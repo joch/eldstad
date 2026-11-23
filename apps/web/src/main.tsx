@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { ChatUser } from "@eldstad/protocol";
 import { api, messageForError } from "./api";
 import { Brand, Chat } from "./chat";
+import { ShareInviteLink } from "./channel-sharing";
 import { InvitationGate, WorkspaceOnboarding } from "./workspace-onboarding";
 import "./styles.css";
 
@@ -18,6 +19,23 @@ function currentInvite(): string | null | undefined {
   if (!/^\/join\/?$/.test(window.location.pathname)) return undefined;
   const token = window.location.hash.slice(1);
   return /^[a-z\d_-]{1,256}$/i.test(token) ? token : null;
+}
+
+function SharedChannelInvite() {
+  const url = new URL(window.location.href);
+  const valid = /^#[a-z\d_-]{43}$/i.test(url.hash);
+  return (
+    <main className="gate">
+      <div className="sign-in share-invite">
+        <Brand />
+        <h1>Shared channel invite</h1>
+        {valid ? <>
+          <p className="input-hint">Copy this link. Open your own Eldstad workspace and paste it under <strong>Join a shared channel</strong>.</p>
+          <ShareInviteLink url={`${url.origin}/share${url.hash}`} />
+        </> : <p role="alert">Ask the channel owner for a new invite link.</p>}
+      </div>
+    </main>
+  );
 }
 
 function SignIn({ demo, notice, onSuccess }: { demo: boolean; notice: string; onSuccess: (user: ChatUser) => void }) {
@@ -133,4 +151,4 @@ function App() {
   return <SignIn demo={demo} notice={notice} onSuccess={setUser} />;
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(/^\/share\/?$/.test(window.location.pathname) ? <SharedChannelInvite /> : <App />);

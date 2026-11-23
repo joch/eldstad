@@ -1,0 +1,361 @@
+import { createHash, createHmac } from "node:crypto";
+import type { ChatMessage, ChatUser, FederationChannel, FederationPending, SendMessageInput } from "@eldstad/protocol";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { Pool } from "pg";
+import { RequestError } from "./store.js";
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const inviteToken = /^[A-Za-z0-9_-]{43}$/;
+const unavailable = () => new RequestError(404, "This shared channel is unavailable.");
+const maxResponseBytes = 16 * 1024 * 1024;
+
+type JoinedChannel = {
+  id: string;
+  home_origin: string;
+  home_channel_id: string;
+  invite_digest: string;
+  name: string;
+  description: string;
+  home_workspace_name: string;
+};
+type WorkspaceIdentity = { id: string; name: string; installation_id: string };
+type Outgoing = JoinedChannel & {
+  delivery_id: string;
+  author_id: string;
+  author_name: string;
+  idempotency_key: string;
+  body: string;
+  thread_id: string | null;
+};
+type HomeChannel = { channel: Pick<FederationChannel, "id" | "name" | "description">; workspaceName: string; origin: string };
+
+class PeerError extends Error {
+  constructor(readonly status: number, readonly resourceUnavailable = false) {
+    super("The shared channel's home instance could not complete the request.");
+  }
+}
+
+export function parseFederationPeers(configured: string | undefined, local: boolean): ReadonlySet<string> {
+  return new Set((configured ?? "").split(",").map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+    const url = new URL(entry);
+    const loopback = local && url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if ((!loopback && url.protocol !== "https:") || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+      throw new Error("ELDSTAD_FEDERATION_PEERS requires comma-separated HTTPS origins. Local instances may use loopback HTTP.");
+    }
+    return url.origin;
+  }));
+}
+
+function inviteOf(input: string, peers: ReadonlySet<string>) {
+  let url: URL;
+  try {
+    url = new URL(input.trim());
+  } catch {
+    throw new RequestError(400, "Paste the full shared channel invite link.");
+  }
+  const token = url.hash.slice(1);
+  if (url.pathname !== "/share" || url.search || url.username || url.password || !inviteToken.test(token)) {
+    throw new RequestError(400, "Paste the full shared channel invite link.");
+  }
+  if (!peers.has(url.origin)) throw new RequestError(403, "This workspace has not enabled connections to that Eldstad instance.");
+  return { origin: url.origin, token };
+}
+
+function channelOf(row: JoinedChannel): FederationChannel {
+  return { id: row.id, name: row.name, description: row.description, origin: row.home_origin, workspaceName: row.home_workspace_name };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isHomeChannel(value: unknown, expectedOrigin: string): value is HomeChannel & Record<string, unknown> {
+  return isRecord(value) && value.origin === expectedOrigin && typeof value.workspaceName === "string" && value.workspaceName.length <= 120
+    && isRecord(value.channel) && typeof value.channel.id === "string" && uuid.test(value.channel.id)
+    && typeof value.channel.name === "string" && /^[a-z0-9-]{1,60}$/.test(value.channel.name)
+    && typeof value.channel.description === "string" && Array.from(value.channel.description).length <= 240;
+}
+
+function isHomeMessage(value: unknown): value is ChatMessage {
+  return isRecord(value) && typeof value.id === "string" && uuid.test(value.id)
+    && typeof value.body === "string" && Array.from(value.body).length <= 8000
+    && typeof value.createdAt === "string" && Number.isFinite(Date.parse(value.createdAt))
+    && Number.isSafeInteger(value.sequence)
+    && (value.threadId === null || (typeof value.threadId === "string" && uuid.test(value.threadId)))
+    && isRecord(value.author) && typeof value.author.id === "string" && typeof value.author.name === "string"
+    && (value.author.workspaceName === undefined || typeof value.author.workspaceName === "string");
+}
+
+async function readJson(response: Response): Promise<unknown> {
+  if (!response.body || !response.headers.get("content-type")?.startsWith("application/json")) return undefined;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxResponseBytes) throw new Error("The remote response is too large.");
+      chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+class FederationPeer {
+  constructor(private readonly pool: Pool, private readonly peers: ReadonlySet<string>, private readonly secret: string) {}
+
+  private accessToken(inviteDigest: string): string {
+    return createHmac("sha256", this.secret).update("eldstad-federation-access:").update(inviteDigest).digest("base64url");
+  }
+
+  private async request(origin: string, path: string, body?: unknown, credential?: string): Promise<unknown> {
+    if (!this.peers.has(origin)) throw new PeerError(503);
+    const headers = new Headers({ Accept: "application/json" });
+    if (body !== undefined) headers.set("Content-Type", "application/json");
+    if (credential) headers.set("Authorization", `Bearer ${credential}`);
+    try {
+      const response = await fetch(new URL(path, origin), {
+        method: body === undefined ? "GET" : "POST", headers, redirect: "error",
+        body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(3_000),
+      });
+      const data = await readJson(response);
+      if (!response.ok) throw new PeerError(response.status,
+        response.status === 404 && isRecord(data) && data.message === "Resource unavailable.");
+      return data;
+    } catch (error) {
+      if (error instanceof PeerError) throw error;
+      throw new PeerError(503);
+    }
+  }
+
+  private async workspace(userId: string) {
+    const { rows } = await this.pool.query<WorkspaceIdentity>(
+      `select w.id, w.name, w.installation_id
+       from workspace_members m join workspaces w on w.id = m.workspace_id
+       where m.user_id = $1 and m.role = 'owner' and m.revoked_at is null`, [userId]);
+    return rows[0];
+  }
+
+  async list(userId: string) {
+    const workspace = await this.workspace(userId);
+    if (!workspace) return { channels: [], canJoin: false };
+    const { rows } = await this.pool.query<JoinedChannel>(
+      `select * from joined_channels
+       where workspace_id = $1 and owner_id = $2 and revoked_at is null
+       order by name, id`, [workspace.id, userId]);
+    return { channels: rows.map(channelOf), canJoin: this.peers.size > 0 };
+  }
+
+  async join(userId: string, url: string) {
+    const workspace = await this.workspace(userId);
+    if (!workspace) throw new RequestError(403, "Only the workspace owner can accept shared channel invites.");
+    const { origin, token } = inviteOf(url, this.peers);
+    const digest = createHash("sha256").update(token).digest("hex");
+    const existing = await this.pool.query<JoinedChannel>(
+      `select * from joined_channels
+       where workspace_id = $1 and owner_id = $2 and home_origin = $3 and invite_digest = $4 and revoked_at is null`,
+      [workspace.id, userId, origin, digest]);
+    if (existing.rows[0]) return channelOf(existing.rows[0]);
+
+    let result: unknown;
+    try {
+      result = await this.request(origin, "/api/federation/redeem", {
+        token, peerId: workspace.installation_id, peerName: workspace.name, accessToken: this.accessToken(digest),
+      });
+    } catch (error) {
+      if (error instanceof PeerError && [400, 403, 404, 409, 410].includes(error.status)) {
+        throw new RequestError(404, "This shared channel invite is unavailable.");
+      }
+      throw new RequestError(503, "Could not reach the channel’s home instance. Try again.");
+    }
+    if (!isHomeChannel(result, origin)) throw new RequestError(502, "The channel’s home instance returned invalid details.");
+
+    const { rows } = await this.pool.query<JoinedChannel>(
+      `insert into joined_channels (workspace_id, owner_id, home_origin, home_channel_id, invite_digest, name, description, home_workspace_name)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)
+       on conflict (workspace_id, home_origin, invite_digest) do update set invite_digest = excluded.invite_digest
+       returning *`,
+      [workspace.id, userId, origin, result.channel.id, digest, result.channel.name, result.channel.description, result.workspaceName]);
+    return channelOf(rows[0]!);
+  }
+
+  private async joined(userId: string, id: string) {
+    const { rows } = await this.pool.query<JoinedChannel & { installation_id: string }>(
+      `select j.*, w.installation_id
+       from joined_channels j
+       join workspace_members m on m.workspace_id = j.workspace_id and m.user_id = j.owner_id
+       join workspaces w on w.id = j.workspace_id
+       where j.id = $1 and j.owner_id = $2 and j.revoked_at is null and m.revoked_at is null and m.role = 'owner'`, [id, userId]);
+    if (!rows[0]) throw unavailable();
+    return rows[0];
+  }
+
+  private async pending(id: string, userId: string) {
+    const { rows } = await this.pool.query<FederationPending>(
+      `select idempotency_key as "idempotencyKey", body, thread_id as "threadId", status, error
+       from shared_channel_outbox where joined_channel_id = $1 and author_id = $2 and status <> 'sent' order by id`, [id, userId]);
+    return rows;
+  }
+
+  async snapshot(userId: string, id: string) {
+    const joined = await this.joined(userId, id);
+    const channel = channelOf(joined);
+    let result: unknown;
+    try {
+      result = await this.request(joined.home_origin, `/api/federation/remote/${joined.home_channel_id}`, undefined, this.accessToken(joined.invite_digest));
+    } catch (error) {
+      if (error instanceof PeerError && error.resourceUnavailable) {
+        await this.pool.query("update joined_channels set revoked_at = now() where id = $1 and revoked_at is null", [id]);
+        throw unavailable();
+      }
+      return { channel, messages: [], pending: await this.pending(id, userId), offline: true };
+    }
+    if (!isRecord(result) || !isHomeChannel(result, joined.home_origin) || result.channel.id !== joined.home_channel_id
+        || !Array.isArray(result.messages) || !result.messages.every(isHomeMessage)) {
+      throw new RequestError(502, "The channel’s home instance returned an invalid conversation.");
+    }
+    const ownAuthor = `${joined.installation_id}:${userId}`;
+    const messages = result.messages.map((message): ChatMessage => ({
+      id: message.id, body: message.body, createdAt: message.createdAt, sequence: message.sequence, threadId: message.threadId,
+      author: message.author.id === ownAuthor ? { id: userId, name: message.author.name }
+        : { id: message.author.id, name: message.author.name, workspaceName: message.author.workspaceName },
+    }));
+    await this.joined(userId, id);
+    return { channel, messages, pending: await this.pending(id, userId) };
+  }
+
+  async queue(user: ChatUser, id: string, input: SendMessageInput) {
+    const inserted = await this.pool.query(
+      `insert into shared_channel_outbox (joined_channel_id, author_id, author_name, idempotency_key, body, thread_id)
+       select j.id, m.user_id, $3, $4, $5, $6
+       from joined_channels j join workspace_members m on m.workspace_id = j.workspace_id and m.user_id = j.owner_id
+       where j.id = $1 and m.user_id = $2 and j.revoked_at is null and m.revoked_at is null and m.role = 'owner'
+       for share of j on conflict (joined_channel_id, author_id, idempotency_key) do nothing returning id`,
+      [id, user.id, user.name, input.idempotencyKey, input.body, input.threadId]);
+    if (inserted.rowCount) return { pending: true };
+    await this.joined(user.id, id);
+    const { rows: [send] } = await this.pool.query<{ status: string; body: string; thread_id: string | null; error: string | null }>(
+      `select status, body, thread_id, error from shared_channel_outbox
+       where joined_channel_id = $1 and author_id = $2 and idempotency_key = $3`,
+      [id, user.id, input.idempotencyKey]);
+    if (send?.body !== input.body || send.thread_id !== input.threadId) {
+      throw new RequestError(409, "This send ID is already associated with another message.");
+    }
+    if (send.status === "rejected") throw new RequestError(422, send.error ?? "The channel’s home rejected this message.");
+    return { pending: send.status === "pending" };
+  }
+
+  async deliverOne(): Promise<boolean> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      const { rows: [item] } = await client.query<Outgoing>(
+        `select j.*, o.id as delivery_id, o.author_id, o.author_name, o.idempotency_key, o.body, o.thread_id
+         from shared_channel_outbox o
+         join joined_channels j on j.id = o.joined_channel_id and j.revoked_at is null
+         join workspace_members m on m.workspace_id = j.workspace_id and m.user_id = o.author_id
+         where m.revoked_at is null and m.role = 'owner' and o.status = 'pending' and o.next_attempt_at <= now()
+           and not exists (select 1 from shared_channel_outbox earlier
+                           where earlier.joined_channel_id = o.joined_channel_id and earlier.status = 'pending' and earlier.id < o.id)
+         order by o.id limit 1 for update of o skip locked`);
+      if (!item) {
+        await client.query("commit");
+        return false;
+      }
+      let revoke = false;
+      try {
+        const result = await this.request(item.home_origin, `/api/federation/remote/${item.home_channel_id}/messages`, {
+          idempotencyKey: item.idempotency_key, body: item.body, threadId: item.thread_id,
+          author: { id: item.author_id, name: item.author_name },
+        }, this.accessToken(item.invite_digest));
+        if (!isRecord(result) || !isHomeMessage(result.message)) throw new PeerError(503);
+        await client.query("update shared_channel_outbox set status = 'sent' where id = $1", [item.delivery_id]);
+      } catch (error) {
+        if (!(error instanceof PeerError)) throw error;
+        if (error.resourceUnavailable || [400, 409, 422].includes(error.status)) {
+          revoke = error.resourceUnavailable;
+          const reason = error.resourceUnavailable ? "The channel is no longer shared."
+            : error.status === 422 ? "That thread is unavailable." : "The channel’s home rejected this message.";
+          await client.query("update shared_channel_outbox set status = 'rejected', error = $2 where id = $1", [item.delivery_id, reason]);
+        } else {
+          await client.query("update shared_channel_outbox set next_attempt_at = now() + interval '3 seconds' where id = $1", [item.delivery_id]);
+        }
+      }
+      await client.query("commit");
+      if (revoke) await client.query("update joined_channels set revoked_at = now() where id = $1 and revoked_at is null", [item.id]);
+      return true;
+    } catch (error) {
+      await client.query("rollback").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+}
+
+const uuidSchema = { type: "string", format: "uuid" };
+const aliasParams = { type: "object", required: ["id"], properties: { id: uuidSchema } };
+const messageBody = {
+  type: "object", additionalProperties: false, required: ["body", "threadId", "idempotencyKey"],
+  properties: {
+    idempotencyKey: uuidSchema, threadId: { anyOf: [uuidSchema, { type: "null" }] },
+    body: { type: "string", minLength: 1, maxLength: 8000 },
+  },
+};
+
+export function registerFederationPeer(
+  app: FastifyInstance,
+  pool: Pool,
+  options: { peers: ReadonlySet<string>; secret: string },
+  requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+) {
+  const peer = new FederationPeer(pool, options.peers, options.secret);
+  let worker: Promise<void> | undefined;
+  let stopping = false;
+
+  function wake() {
+    if (worker || stopping) return;
+    worker = (async () => {
+      for (let count = 0; count < 10 && !stopping && await peer.deliverOne(); count += 1) {
+        // Drain available sends without waiting for the next tick.
+      }
+    })().catch(() => app.log.error("Shared channel delivery will retry.")).finally(() => { worker = undefined; });
+  }
+
+  if (options.peers.size) {
+    const schedule = setInterval(wake, 1_500);
+    schedule.unref();
+    app.addHook("preClose", async () => {
+      stopping = true;
+      clearInterval(schedule);
+      await worker;
+    });
+  }
+
+  app.get("/api/federation/channels", async (request) => peer.list((await requireUser(request)).id));
+  app.post<{ Body: { url: string } }>("/api/federation/channels", {
+    schema: { body: { type: "object", required: ["url"], additionalProperties: false, properties: { url: { type: "string", maxLength: 2048 } } } },
+  }, async (request, reply) => {
+    const channel = await peer.join((await requireUser(request)).id, request.body.url);
+    return reply.code(201).send({ channel });
+  });
+  app.get<{ Params: { id: string } }>("/api/federation/channels/:id", { schema: { params: aliasParams } }, async (request) =>
+    peer.snapshot((await requireUser(request)).id, request.params.id));
+  app.post<{ Params: { id: string }; Body: SendMessageInput }>("/api/federation/channels/:id/messages", {
+    schema: { params: aliasParams, body: messageBody },
+  }, async (request, reply) => {
+    const user = await requireUser(request);
+    const body = request.body.body.trim();
+    if (!body || body.includes("\u0000")) throw new RequestError(400, "Enter a valid message.");
+    const sent = await peer.queue(user, request.params.id, {
+      body, idempotencyKey: request.body.idempotencyKey.toLowerCase(), threadId: request.body.threadId?.toLowerCase() ?? null,
+    });
+    wake();
+    return reply.code(sent.pending ? 202 : 200).send(sent);
+  });
+}

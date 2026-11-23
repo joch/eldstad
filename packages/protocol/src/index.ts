@@ -30,6 +30,7 @@ export interface ChatChannel {
   visibility: ChannelVisibility;
   canManageWebhooks: boolean;
   canManageMembers: boolean;
+  sharedWith?: string;
 }
 
 export interface ChatChannelDirectory {
@@ -44,11 +45,35 @@ export interface ChannelMemberChoice {
   role: "owner" | "member" | null;
 }
 
+export interface FederationShare {
+  id: string;
+  state: "pending" | "active";
+  expiresAt: string;
+  peerName?: string;
+}
+
+export interface FederationChannel {
+  id: string;
+  name: string;
+  description: string;
+  origin: string;
+  workspaceName: string;
+}
+
+export interface FederationPending {
+  idempotencyKey: string;
+  body: string;
+  threadId: string | null;
+  status: "pending" | "rejected";
+  error?: string;
+}
+
 export interface ChatAuthor {
   id: string;
   name: string;
   kind?: "person" | "integration" | "agent";
   owner?: { id: string; name: string };
+  workspaceName?: string;
 }
 
 export const agentScopes = ["threads:read", "threads:reply", "handoffs:send", "handoffs:pick_up"] as const;

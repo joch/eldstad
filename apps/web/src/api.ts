@@ -1,6 +1,6 @@
 import type {
   AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
-  ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput,
+  ChatMessage, ChatSnapshot, ChatUser, FederationChannel, FederationPending, FederationShare, MarkReadInput, SendMessageInput,
   WebhookCredentials, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 
@@ -47,6 +47,12 @@ function agentsPath(channelId: string) {
   return `${channelPath(channelId)}/agents`;
 }
 
+const federationChannels = "/api/federation/channels";
+
+function federationChannelPath(channelId: string) {
+  return `${federationChannels}/${encodeURIComponent(channelId)}`;
+}
+
 function inChannel(path: string, channelId: string) {
   return `${path}?channelId=${encodeURIComponent(channelId)}`;
 }
@@ -76,6 +82,21 @@ export const api = {
     await requestResponse(`${channelPath(channelId)}/members/${encodeURIComponent(memberId)}`,
       { method: allowed ? "PUT" : "DELETE", signal });
   },
+  channelShare: (channelId: string, signal: AbortSignal) =>
+    request<{ share: FederationShare | null }>(`${channelPath(channelId)}/share`, { signal }),
+  createChannelShare: (channelId: string, signal: AbortSignal) =>
+    post<{ share: FederationShare; url: string }>(`${channelPath(channelId)}/share`, {}, signal),
+  revokeChannelShare: async (channelId: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(`${channelPath(channelId)}/share`, { method: "DELETE", signal });
+  },
+  sharedChannels: (signal: AbortSignal) =>
+    request<{ channels: FederationChannel[]; canJoin: boolean }>(federationChannels, { signal }),
+  joinSharedChannel: (url: string, signal: AbortSignal) =>
+    post<{ channel: FederationChannel }>(federationChannels, { url }, signal),
+  sharedSnapshot: (id: string, signal: AbortSignal) =>
+    request<{ channel: FederationChannel; messages: ChatMessage[]; pending: FederationPending[]; offline?: true }>(
+      federationChannelPath(id), { signal }),
+  sendSharedMessage: (id: string, input: SendMessageInput) => post<{ pending: boolean }>(`${federationChannelPath(id)}/messages`, input),
   resolveLink: (kind: ConversationLinkKind, id: string, signal: AbortSignal) =>
     request<{ channelId: string }>(`/api/chat/resolve/${kind}/${encodeURIComponent(id)}`, { signal }),
   snapshot: (channelId: string, signal: AbortSignal) => request<ChatSnapshot>(inChannel("/api/chat", channelId), { signal }),

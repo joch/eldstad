@@ -9,6 +9,8 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { type Pool } from "pg";
 import { registerAgentRoutes } from "./agents.js";
 import { registerChannelRoutes } from "./channels.js";
+import { registerFederationHome } from "./federation-home.js";
+import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
 import { connect, migrate, RequestError } from "./store.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
@@ -39,6 +41,7 @@ function getConfig() {
   return {
     connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
     secure: base.protocol === "https:", demo, host, port, setupToken: ELDSTAD_SETUP_TOKEN,
+    federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, loopback.has(base.hostname)),
   };
 }
 
@@ -225,6 +228,8 @@ async function serve(config: Config): Promise<void> {
   registerAgentRoutes(app, store, config.origin, requireUser);
   registerChannelRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser);
+  registerFederationHome(app, store, config.origin, requireUser);
+  registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
 
   app.get<{ Querystring: ChannelQuery & { after?: unknown } }>("/api/chat/events", {
     schema: { querystring: channelQuerySchema },

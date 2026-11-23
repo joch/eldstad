@@ -3,7 +3,8 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
   AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAuthor, ChatChannel,
-  ChatHandoff, ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput, SlackMessageContent, WorkspaceInvite, WorkspaceMember,
+  ChatHandoff, ChatMessage, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, SendMessageInput, SlackMessageContent,
+  WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 import { type ColumnType, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { Pool } from "pg";
@@ -23,6 +24,9 @@ type MessageRow = {
   webhook_id: string | null;
   slack_content: SlackMessageContent | null;
   webhook_delivery_key: string | null;
+  channel_share_id: string | null;
+  federated_author_id: string | null;
+  federated_author_name: string | null;
 };
 
 interface Tables {
@@ -66,6 +70,17 @@ interface Tables {
     event_sequence: Generated<string>;
   };
   channel_members: { channel_id: string; user_id: string; role: Generated<"owner" | "member"> };
+  channel_shares: {
+    id: Generated<string>;
+    channel_id: string;
+    invite_digest: string | null;
+    access_digest: string | null;
+    expires_at: Generated<Date>;
+    peer_id: string | null;
+    peer_name: string | null;
+    start_sequence: Sequence | null;
+    revoked_at: Date | null;
+  };
   channel_webhooks: {
     id: Generated<string>;
     channel_id: string;
@@ -106,7 +121,7 @@ interface Tables {
     id: Generated<string>;
     channel_id: string;
     sequence: Sequence;
-    kind: "message.created" | "read.updated" | "handoff.updated";
+    kind: "message.created" | "read.updated" | "handoff.updated" | "share.updated";
     subject_id: string;
     viewer_id: string | null;
   };
@@ -138,8 +153,11 @@ type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: numb
 type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
 type WorkspaceAccount = { name: string; email: string; passwordHash: string };
 type InviteRecord = { id: string; email: string; created_at: Date; expires_at: Date };
-type ChannelRecord = { id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member" };
+type ChannelRecord = { id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member"; shared_with?: string | null };
 type ChannelLinkKind = "threads" | "messages" | "handoffs";
+type ChannelShareRecord = { id: string; expires_at: Date; peer_name: string | null };
+type ShareClaim = { token: string; peerId: string; peerName: string; accessToken: string };
+type FederatedPost = SendMessageInput & { author: { id: string; name: string } };
 
 export interface AgentPrincipal {
   id: string;
@@ -182,11 +200,19 @@ function webhookOf(row: StoredWebhook): ChannelWebhook {
   return { id: row.id, name: row.name, createdAt: row.created_at.toISOString(), rotatedAt: row.rotated_at?.toISOString() ?? null };
 }
 
-function channelOf({ id, name, description, visibility, role }: ChannelRecord): ChatChannel {
+function channelOf({ id, name, description, visibility, role, shared_with }: ChannelRecord): ChatChannel {
   return {
     id, name, description, visibility,
     canManageWebhooks: role === "owner",
     canManageMembers: role === "owner" && visibility === "private",
+    ...(shared_with && { sharedWith: shared_with }),
+  };
+}
+
+function shareOf({ id, expires_at, peer_name }: ChannelShareRecord): FederationShare {
+  return {
+    id, state: peer_name === null ? "pending" : "active", expiresAt: expires_at.toISOString(),
+    ...(peer_name !== null && { peerName: peer_name }),
   };
 }
 
@@ -238,9 +264,11 @@ function selectMessages(database: Database) {
     .leftJoin("channel_webhooks", "channel_webhooks.id", "messages.webhook_id")
     .leftJoin("agents as agent", "agent.id", "messages.agent_id")
     .leftJoin("user as agent_owner", "agent_owner.id", "agent.owner_id")
+    .leftJoin("channel_shares as share", "share.id", "messages.channel_share_id")
     .selectAll("messages").select([
       "user.name as author_name", "channel_webhooks.name as webhook_name", "agent.name as agent_name",
       "agent_owner.id as agent_owner_id", "agent_owner.name as agent_owner_name",
+      "share.peer_id", "share.peer_name",
     ]);
 }
 
@@ -285,7 +313,14 @@ function savedAuthor(row: AttributedMessage): ChatAuthor {
   if (row.agent_id && row.agent_name !== null && row.agent_owner_id && row.agent_owner_name !== null) {
     return agentAuthor(row.agent_id, row.agent_name, row.agent_owner_id, row.agent_owner_name);
   }
+  if (row.peer_id && row.peer_name !== null && row.federated_author_id && row.federated_author_name !== null) {
+    return federatedAuthor(row.peer_id, row.peer_name, { id: row.federated_author_id, name: row.federated_author_name });
+  }
   throw new Error("A message is missing its author.");
+}
+
+function federatedAuthor(peerId: string, peerName: string, author: { id: string; name: string }): ChatAuthor {
+  return { id: `${peerId}:${author.id}`, name: author.name, kind: "person", workspaceName: peerName };
 }
 
 async function projectMessages(database: Database, channelId: string, rows: AttributedMessage[]): Promise<ChatMessage[]> {
@@ -539,9 +574,11 @@ export class ChatStore {
       .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
       .innerJoin("workspace_members as workspace_membership", (join) => join
         .onRef("workspace_membership.workspace_id", "=", "workspace.id").onRef("workspace_membership.user_id", "=", "membership.user_id"))
+      .leftJoin("channel_shares as share", (join) => join.onRef("share.channel_id", "=", "channel.id")
+        .on("share.revoked_at", "is", null).on("share.peer_id", "is not", null))
       .select(["channel.id", "channel.name", "channel.description", "channel.visibility", "channel.event_sequence",
         "workspace.id as workspace_id", "workspace.name as workspace_name", "workspace.demo", "workspace.default_channel_id",
-        "workspace_membership.role as workspace_role", "membership.role"])
+        "workspace_membership.role as workspace_role", "membership.role", "share.peer_name as shared_with"])
       .where("membership.user_id", "=", userId).where("workspace_membership.revoked_at", "is", null);
   }
 
@@ -585,6 +622,162 @@ export class ChatStore {
     if (channel.visibility !== "private" || channel.role !== "owner") {
       throw new RequestError(403, "Only the owner of a private channel can manage its members.");
     }
+  }
+
+  async getChannelShare(userId: string, channelId: string): Promise<FederationShare | null> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const channel = await this.memberChannel(transaction, userId, channelId);
+      this.requireShareOwner(channel);
+      const share = await transaction.selectFrom("channel_shares").select(["id", "expires_at", "peer_name"])
+        .where("channel_id", "=", channelId).where("revoked_at", "is", null)
+        .where((filter) => filter.or([filter("peer_id", "is not", null), filter("expires_at", ">", sql<Date>`clock_timestamp()`)]))
+        .executeTakeFirst();
+      return share ? shareOf(share) : null;
+    });
+  }
+
+  async createChannelShare(userId: string, channelId: string): Promise<{ share: FederationShare; token: string }> {
+    const token = randomBytes(32).toString("base64url");
+    return this.db.transaction().execute(async (transaction) => {
+      await this.lockShareOwner(transaction, userId, channelId);
+      await transaction.updateTable("channel_shares")
+        .set({ invite_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
+        .where("channel_id", "=", channelId).where("revoked_at", "is", null).where("peer_id", "is", null)
+        .where("expires_at", "<=", sql<Date>`clock_timestamp()`).execute();
+      const share = await transaction.insertInto("channel_shares")
+        .values({ channel_id: channelId, invite_digest: digestSecret(token) })
+        .onConflict((conflict) => conflict.doNothing()).returning(["id", "expires_at", "peer_name"]).executeTakeFirst();
+      if (!share) throw new RequestError(409, "Disconnect the current share before creating a new invitation.");
+      return { share: shareOf(share), token };
+    });
+  }
+
+  async revokeChannelShare(userId: string, channelId: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      await this.lockShareOwner(transaction, userId, channelId);
+      const share = await transaction.updateTable("channel_shares")
+        .set({ invite_digest: null, access_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
+        .where("channel_id", "=", channelId).where("revoked_at", "is", null)
+        .returning(["id", "peer_id"]).executeTakeFirst();
+      if (share?.peer_id) await this.recordShareUpdate(transaction, channelId, share.id);
+    });
+  }
+
+  private requireShareOwner(channel: Pick<ChannelRecord, "role" | "visibility">): void {
+    if (channel.visibility !== "private" || channel.role !== "owner") {
+      throw new RequestError(403, "Only the owner of a private channel can share it.");
+    }
+  }
+
+  private async lockShareOwner(database: Database, userId: string, channelId: string): Promise<void> {
+    const channel = await this.memberChannel(database, userId, channelId);
+    await this.lockChannel(database, channelId);
+    // Refresh membership after waiting for the lock. Channel removals hold the same lock.
+    this.requireShareOwner(await this.memberChannel(database, userId, channel.id));
+  }
+
+  async acceptChannelShare(input: ShareClaim) {
+    const inviteDigest = digestSecret(input.token);
+    const accessDigest = digestSecret(input.accessToken);
+    return this.db.transaction().execute(async (transaction) => {
+      // Look up the opaque invitation before trying to acquire any channel lock.
+      const invitation = await transaction.selectFrom("channel_shares").select("channel_id")
+        .where("invite_digest", "=", inviteDigest).executeTakeFirst();
+      if (!invitation) throw unavailable();
+      await this.lockChannel(transaction, invitation.channel_id);
+      const grant = await transaction.selectFrom("channel_shares as share")
+        .innerJoin("channels as channel", "channel.id", "share.channel_id")
+        .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
+        .select(["share.id", "share.peer_id", "share.peer_name", "share.access_digest",
+          "channel.id as channel_id", "channel.name", "channel.description", "channel.event_sequence",
+          "workspace.name as workspace_name", "workspace.installation_id"])
+        .where("share.channel_id", "=", invitation.channel_id).where("share.invite_digest", "=", inviteDigest)
+        .where("share.revoked_at", "is", null).where("share.expires_at", ">", sql<Date>`clock_timestamp()`)
+        .where("channel.visibility", "=", "private").executeTakeFirst();
+      if (!grant || grant.installation_id === input.peerId) throw unavailable();
+      if (grant.peer_id === null) {
+        await transaction.updateTable("channel_shares").set({
+          peer_id: input.peerId, peer_name: input.peerName, access_digest: accessDigest, start_sequence: grant.event_sequence,
+        }).where("id", "=", grant.id).execute();
+        await this.recordShareUpdate(transaction, grant.channel_id, grant.id);
+      } else if (grant.peer_id !== input.peerId || grant.peer_name !== input.peerName || grant.access_digest !== accessDigest) {
+        throw unavailable();
+      }
+      return { channel: { id: grant.channel_id, name: grant.name, description: grant.description }, workspaceName: grant.workspace_name };
+    });
+  }
+
+  private async recordShareUpdate(database: Database, channelId: string, shareId: string): Promise<void> {
+    const sequence = await this.nextSequence(database, channelId);
+    await database.insertInto("channel_events").values({
+      channel_id: channelId, sequence, kind: "share.updated", subject_id: shareId, viewer_id: null,
+    }).execute();
+  }
+
+  private async sharedChannel(database: Database, channelId: string, accessDigest: string, lock = false) {
+    const query = database.selectFrom("channel_shares as share")
+      .innerJoin("channels as channel", "channel.id", "share.channel_id")
+      .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
+      .select(["share.id", "share.peer_id", "share.peer_name", "share.start_sequence",
+        "channel.name", "channel.description", "workspace.name as workspace_name", "workspace.installation_id"])
+      .where("share.channel_id", "=", channelId).where("share.access_digest", "=", accessDigest)
+      .where("share.revoked_at", "is", null).where("channel.visibility", "=", "private");
+    const grant = await (lock ? query.forShare("share") : query).executeTakeFirst();
+    if (!grant || grant.peer_id === null || grant.peer_name === null || grant.start_sequence === null) throw unavailable();
+    return { ...grant, peer_id: grant.peer_id, peer_name: grant.peer_name, start_sequence: grant.start_sequence };
+  }
+
+  async readSharedChannel(channelId: string, accessToken: string) {
+    return this.db.transaction().execute(async (transaction) => {
+      const grant = await this.sharedChannel(transaction, channelId, digestSecret(accessToken), true);
+      const rows = await selectMessages(transaction).where("messages.channel_id", "=", channelId)
+        .where("messages.sequence", ">", grant.start_sequence)
+        .where((filter) => filter.or([filter("messages.author_id", "is not", null), filter("messages.channel_share_id", "=", grant.id)]))
+        .where((filter) => filter.or([filter("messages.thread_id", "is", null), filter.exists(
+          filter.selectFrom("messages as root").select("root.id").whereRef("root.id", "=", "messages.thread_id")
+            .whereRef("root.channel_id", "=", "messages.channel_id").where("root.sequence", ">", grant.start_sequence)
+            .where((root) => root.or([root("root.author_id", "is not", null), root("root.channel_share_id", "=", grant.id)])),
+        )])).orderBy("messages.sequence").execute();
+      const messages = rows.map((row) => {
+        const author = savedAuthor(row);
+        return messageOf(row, row.author_id ? federatedAuthor(grant.installation_id, grant.workspace_name, author) : author);
+      });
+      return { channel: { id: channelId, name: grant.name, description: grant.description }, workspaceName: grant.workspace_name, messages };
+    });
+  }
+
+  async postSharedMessage(channelId: string, accessToken: string, input: FederatedPost): Promise<ChatMessage> {
+    const accessDigest = digestSecret(accessToken);
+    return this.db.transaction().execute(async (transaction) => {
+      await this.sharedChannel(transaction, channelId, accessDigest);
+      await this.lockChannel(transaction, channelId);
+      const grant = await this.sharedChannel(transaction, channelId, accessDigest);
+      const existing = await transaction.selectFrom("messages").selectAll()
+        .where("channel_id", "=", channelId).where("channel_share_id", "=", grant.id)
+        .where("federated_author_id", "=", input.author.id).where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
+      if (existing) {
+        if (existing.body !== input.body || existing.thread_id !== input.threadId) {
+          throw new RequestError(409, "This send ID is already associated with another message.");
+        }
+        return messageOf(existing, federatedAuthor(grant.peer_id, grant.peer_name,
+          { id: input.author.id, name: existing.federated_author_name ?? input.author.name }));
+      }
+      if (input.threadId !== null) {
+        const root = await transaction.selectFrom("messages").select("id")
+          .where("channel_id", "=", channelId).where("id", "=", input.threadId).where("thread_id", "is", null)
+          .where("sequence", ">", grant.start_sequence)
+          .where((filter) => filter.or([filter("author_id", "is not", null), filter("channel_share_id", "=", grant.id)]))
+          .executeTakeFirst();
+        if (!root) throw new RequestError(422, "That thread does not exist in this channel.");
+      }
+      const sequence = await this.nextSequence(transaction, channelId);
+      const message = await transaction.insertInto("messages").values({
+        channel_id: channelId, channel_share_id: grant.id, federated_author_id: input.author.id, federated_author_name: input.author.name,
+        body: input.body, idempotency_key: input.idempotencyKey, thread_id: input.threadId, sequence,
+      }).returningAll().executeTakeFirstOrThrow();
+      await this.recordPost(transaction, channelId, sequence, message.id);
+      return messageOf(message, federatedAuthor(grant.peer_id, grant.peer_name, input.author));
+    });
   }
 
   async getChannelMembers(userId: string, channelId: string): Promise<{ members: ChannelMemberChoice[] }> {

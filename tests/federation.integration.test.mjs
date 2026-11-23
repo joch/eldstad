@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+
+const homeUrl = process.env.ELDSTAD_FEDERATION_HOME_URL;
+const peerUrl = process.env.ELDSTAD_FEDERATION_PEER_URL;
+const localChat = "/api/chat";
+const localChannels = `${localChat}/channels`;
+const peerChannels = "/api/federation/channels";
+const redeemPath = "/api/federation/redeem";
+const channelScope = (path, channelId) => `${path}?channelId=${channelId}`;
+const messageInput = (body, threadId = null) => ({ body, threadId, idempotencyKey: randomUUID() });
+const token = () => randomBytes(32).toString("base64url");
+
+function client(config) {
+  const base = new URL(config);
+  assert.ok(["http:", "https:"].includes(base.protocol));
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(base.hostname), "use disposable loopback installations");
+  assert.ok(base.pathname === "/" && !base.search && !base.hash && !base.username && !base.password);
+
+  function request(path, { method = "GET", cookie, body, bearer } = {}) {
+    const url = new URL(path, base);
+    assert.equal(url.origin, base.origin, "test requests stay on the configured installation");
+    return fetch(url, {
+      method,
+      redirect: "error",
+      signal: AbortSignal.timeout(8_000),
+      headers: {
+        Origin: base.origin,
+        ...(cookie && { Cookie: cookie }),
+        ...(bearer && { Authorization: `Bearer ${bearer}` }),
+        ...(body !== undefined && { "Content-Type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+
+  async function expectStatus(path, options, status = 200) {
+    const response = await request(path, options);
+    assert.equal(response.status, status, `${options?.method ?? "GET"} ${new URL(path, base).pathname}`);
+    return response;
+  }
+
+  async function json(path, options, status) {
+    return (await expectStatus(path, options, status)).json();
+  }
+
+  async function signIn({ email, password }) {
+    const response = await expectStatus("/api/auth/sign-in/email", { method: "POST", body: { email, password } });
+    const cookie = response.headers.getSetCookie().map((entry) => entry.split(";", 1)[0]).join("; ");
+    assert.ok(cookie, "sign-in issues a session cookie");
+    return cookie;
+  }
+
+  return { origin: base.origin, request, expectStatus, json, signIn };
+}
+
+async function signInWorkspace(instance, setupToken, name, suffix) {
+  const state = await instance.json("/api/session");
+  if (state.demo) {
+    const password = "eldstad-demo-password";
+    const owner = await instance.signIn({ email: "johnny@example.test", password });
+    const member = await instance.signIn({ email: "nora@example.test", password });
+    return { owner, member };
+  }
+
+  assert.ok(setupToken && state.setupRequired, `provide a setup token and empty database for ${name}`);
+  const ownerAccount = { name: `${name} owner`, email: `owner-${suffix}@example.test`, password: token() };
+  const memberAccount = { name: `${name} member`, email: `member-${suffix}@example.test`, password: token() };
+  await instance.expectStatus("/api/workspace/setup", {
+    method: "POST", body: { ...ownerAccount, workspaceName: name, token: setupToken },
+  }, 201);
+  const owner = await instance.signIn(ownerAccount);
+  const { url } = await instance.json("/api/workspace/invites", {
+    method: "POST", cookie: owner, body: { email: memberAccount.email },
+  }, 201);
+  await instance.expectStatus("/api/workspace/join", {
+    method: "POST", body: { ...memberAccount, token: new URL(url).hash.slice(1) },
+  }, 201);
+  return { owner, member: await instance.signIn(memberAccount) };
+}
+
+function postLocal(instance, cookie, channelId, body) {
+  return instance.json(channelScope(`${localChat}/messages`, channelId), { method: "POST", cookie, body });
+}
+
+function snapshot(instance, cookie, channelId) {
+  return instance.json(channelId ? channelScope(localChat, channelId) : localChat, { cookie });
+}
+
+async function eventually(read, verify, message) {
+  const deadline = performance.now() + 8_000;
+  while (performance.now() < deadline) {
+    const result = await read();
+    if (verify(result)) return result;
+    await delay(150);
+  }
+  assert.fail(message);
+}
+
+async function readLiveChange(response, sequence) {
+  assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    let buffer = "";
+    while (!buffer.includes(`id: ${sequence}\nevent: change\n`)) {
+      const { done, value } = await reader.read();
+      assert.ok(!done, "the host stream receives the committed remote reply");
+      buffer += value;
+    }
+  } finally {
+    await reader.cancel();
+  }
+}
+
+test("a channel invite shares two-way threads with one workspace and stops delivery after revocation", {
+  skip: !homeUrl && !peerUrl ? "Set two loopback federation test origins." : false,
+  timeout: 45_000,
+}, async (t) => {
+  assert.ok(homeUrl && peerUrl, "configure both federation test origins");
+  const home = client(homeUrl);
+  const peer = client(peerUrl);
+  assert.notEqual(home.origin, peer.origin, "the test requires two independent installations");
+  const suffix = randomUUID().slice(0, 12);
+  const [hosting, receiving] = await Promise.all([
+    signInWorkspace(home, process.env.ELDSTAD_FEDERATION_HOME_SETUP_TOKEN, "Hosting test workspace", suffix),
+    signInWorkspace(peer, process.env.ELDSTAD_FEDERATION_PEER_SETUP_TOKEN, "Receiving test workspace", suffix),
+  ]);
+  const [localHome, localPeer] = await Promise.all([snapshot(home, hosting.owner), snapshot(peer, receiving.owner)]);
+  assert.notEqual(localHome.workspace.id, localPeer.workspace.id, "the two sessions belong to different databases");
+
+  const createPrivate = (name) => home.json(localChannels, {
+    method: "POST", cookie: hosting.owner, body: { name, description: "Federation test", visibility: "private" },
+  }, 201);
+  const { channel: shared } = await createPrivate(`shared-${suffix}`);
+  const { channel: privateOnly } = await createPrivate(`private-${suffix}`);
+  const sharePath = `${localChannels}/${shared.id}/share`;
+  const homeRemote = (channelId) => `/api/federation/remote/${channelId}`;
+  const { message: earlyRoot } = await postLocal(home, hosting.owner, shared.id, messageInput("Before the invitation was accepted."));
+  const { message: unrelated } = await postLocal(home, hosting.owner, privateOnly.id, messageInput("A local-only private thread."));
+
+  await home.expectStatus(sharePath, { method: "POST", cookie: hosting.member }, 404);
+  const { url, share } = await home.json(sharePath, { method: "POST", cookie: hosting.owner }, 201);
+  let revoked = false;
+  t.after(async () => {
+    if (!revoked) await home.expectStatus(sharePath, { method: "DELETE", cookie: hosting.owner }, 204);
+  });
+  assert.equal(share.state, "pending");
+  assert.ok(Date.parse(share.expiresAt) > Date.now());
+  const invitation = new URL(url);
+  assert.equal(invitation.origin, home.origin);
+  assert.equal(invitation.pathname, "/share");
+  assert.equal(invitation.search, "");
+  assert.match(invitation.hash, /^#[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(await home.json(sharePath, { cookie: hosting.owner }), { share });
+  await home.expectStatus(sharePath, { method: "POST", cookie: hosting.owner }, 409);
+  await peer.expectStatus(peerChannels, { method: "POST", cookie: receiving.member, body: { url } }, 403);
+  await home.expectStatus(homeRemote(shared.id), { bearer: invitation.hash.slice(1) }, 404);
+
+  const { channel: mounted } = await peer.json(peerChannels, { method: "POST", cookie: receiving.owner, body: { url } }, 201);
+  assert.equal(mounted.name, shared.name);
+  assert.equal(mounted.origin, home.origin);
+  assert.equal(mounted.workspaceName, localHome.workspace.name);
+  const mountedPath = `${peerChannels}/${mounted.id}`;
+  const getShared = () => peer.json(mountedPath, { cookie: receiving.owner });
+  const sendShared = (body, status) => peer.expectStatus(`${mountedPath}/messages`, { method: "POST", cookie: receiving.owner, body }, status);
+  assert.equal((await home.json(sharePath, { cookie: hosting.owner })).share.state, "active");
+  const receiverDirectory = await peer.json(peerChannels, { cookie: receiving.owner });
+  assert.ok(receiverDirectory.channels.some(({ id }) => id === mounted.id));
+  assert.ok(!receiverDirectory.channels.some(({ name }) => name === privateOnly.name));
+  assert.ok(!(await peer.json(peerChannels, { cookie: receiving.member })).channels.some(({ id }) => id === mounted.id));
+  await peer.expectStatus(mountedPath, { cookie: receiving.member }, 404);
+  await home.expectStatus(redeemPath, {
+    method: "POST",
+    body: { token: invitation.hash.slice(1), peerId: randomUUID(), peerName: "A different workspace", accessToken: token() },
+  }, 404);
+
+  const { channel: direct } = await createPrivate(`direct-${suffix}`);
+  const directSharePath = `${localChannels}/${direct.id}/share`;
+  const { url: directInvite } = await home.json(directSharePath, { method: "POST", cookie: hosting.owner }, 201);
+  t.after(async () => home.expectStatus(directSharePath, { method: "DELETE", cookie: hosting.owner }, 204));
+  const directClaim = {
+    token: new URL(directInvite).hash.slice(1), peerId: randomUUID(), peerName: "A second workspace", accessToken: token(),
+  };
+  const redeemed = await home.json(redeemPath, { method: "POST", body: directClaim });
+  assert.equal(redeemed.channel.id, direct.id);
+  assert.deepEqual(await home.json(redeemPath, { method: "POST", body: directClaim }), redeemed);
+  const directAuth = { bearer: directClaim.accessToken };
+  assert.equal((await home.json(homeRemote(direct.id), directAuth)).channel.id, direct.id);
+  await home.expectStatus(homeRemote(shared.id), directAuth, 404);
+  await home.expectStatus(homeRemote(privateOnly.id), directAuth, 404);
+  await home.expectStatus(`${homeRemote(shared.id)}/messages`, {
+    method: "POST", ...directAuth,
+    body: { ...messageInput("A bearer credential for a different channel."), author: { id: "separate-user", name: "A different author" } },
+  }, 404);
+  await home.expectStatus(`${homeRemote(direct.id)}/messages`, {
+    method: "POST", ...directAuth,
+    body: { ...messageInput("A thread from a different channel.", unrelated.id), author: { id: "separate-user", name: "A different author" } },
+  }, 422);
+
+  const initialShared = await getShared();
+  assert.deepEqual(initialShared.channel, mounted);
+  assert.deepEqual(initialShared.messages, [], "history starts when the invite is accepted");
+  assert.deepEqual(initialShared.pending, []);
+  const { message: hiddenReply } = await postLocal(home, hosting.owner, shared.id, messageInput("A new reply to earlier local history.", earlyRoot.id));
+  const { message: homeRoot } = await postLocal(home, hosting.owner, shared.id, messageInput("A new shared topic from home."));
+  const { webhook, url: hookUrl } = await home.json(channelScope(`${localChat}/webhooks`, shared.id), {
+    method: "POST", cookie: hosting.owner, body: { name: "Local deploy test" },
+  }, 201);
+  t.after(async () => home.expectStatus(channelScope(`${localChat}/webhooks/${webhook.id}`, shared.id), {
+    method: "DELETE", cookie: hosting.owner,
+  }, 204));
+  await home.expectStatus(hookUrl, { method: "POST", body: { text: "A bot-only local deployment." } });
+  const hostAfterHook = await snapshot(home, hosting.owner, shared.id);
+  const webhookRoot = hostAfterHook.messages.find(({ author }) => author.id === webhook.id);
+  assert.ok(webhookRoot, "the local webhook really created a message");
+  const { message: hookReply } = await postLocal(home, hosting.owner, shared.id, messageInput("A local reply to the webhook.", webhookRoot.id));
+  const peerHistory = (await getShared()).messages;
+  assert.deepEqual(peerHistory.map(({ id }) => id), [homeRoot.id]);
+  for (const excluded of [earlyRoot, hiddenReply, unrelated, webhookRoot, hookReply]) {
+    assert.ok(!peerHistory.some(({ id }) => id === excluded.id));
+  }
+  assert.equal(peerHistory[0].author.name, localHome.user.name);
+  assert.ok(!("email" in peerHistory[0].author));
+
+  const rejected = [earlyRoot, unrelated, webhookRoot].map(({ id }) => messageInput("This should never be posted.", id));
+  for (const input of rejected) assert.deepEqual(await (await sendShared(input, 202)).json(), { pending: true });
+  await eventually(getShared,
+    ({ pending }) => rejected.every(({ idempotencyKey }) =>
+      pending.some((item) => item.idempotencyKey === idempotencyKey && item.status === "rejected")),
+    "the home rejects replies to roots outside shared human-authored history");
+
+  const replyInput = messageInput("A single reply from the other workspace.", homeRoot.id);
+  const lastHome = await snapshot(home, hosting.owner, shared.id);
+  const stream = await home.expectStatus(`${channelScope(`${localChat}/events`, shared.id)}&after=${lastHome.cursor}`, { cookie: hosting.owner });
+  try {
+    assert.deepEqual(await (await sendShared(replyInput, 202)).json(), { pending: true });
+    const settled = await eventually(getShared, ({ messages, pending }) => messages.some(({ body }) => body === replyInput.body)
+      && !pending.some(({ idempotencyKey }) => idempotencyKey === replyInput.idempotencyKey), "the remote reply is committed and removed from the queue");
+    assert.deepEqual(await (await sendShared(replyInput, 200)).json(), { pending: false });
+    await sendShared({ ...replyInput, body: "Changing the text cannot reuse the send ID." }, 409);
+    const replies = (await snapshot(home, hosting.owner, shared.id)).messages.filter(({ body }) => body === replyInput.body);
+    assert.equal(replies.length, 1, "a retried send commits exactly once");
+    assert.equal(replies[0].threadId, homeRoot.id);
+    assert.equal(replies[0].author.name, localPeer.user.name);
+    assert.equal(replies[0].author.workspaceName, localPeer.workspace.name);
+    assert.ok(!("email" in replies[0].author));
+    await readLiveChange(stream, replies[0].sequence);
+    assert.deepEqual(settled.messages.map(({ id }) => id), [homeRoot.id, replies[0].id]);
+  } finally {
+    if (!stream.body.locked) await stream.body.cancel();
+  }
+
+  const remoteRootInput = messageInput("A topic started in the receiving workspace.");
+  await sendShared(remoteRootInput, 202);
+  const hostAfterRemote = await eventually(() => snapshot(home, hosting.owner, shared.id),
+    ({ messages }) => messages.some(({ body }) => body === remoteRootInput.body), "the home receives a root posted in the remote workspace");
+  const remoteRoot = hostAfterRemote.messages.find(({ body }) => body === remoteRootInput.body);
+  assert.ok(remoteRoot);
+  const { message: hostReply } = await postLocal(home, hosting.owner, shared.id, messageInput("The host can reply to the remote topic.", remoteRoot.id));
+  assert.ok((await getShared()).messages.some(({ id, threadId }) => id === hostReply.id && threadId === remoteRoot.id));
+
+  await home.expectStatus(sharePath, { method: "DELETE", cookie: hosting.owner }, 204);
+  revoked = true;
+  const { message: afterRevocation } = await postLocal(home, hosting.owner, shared.id, messageInput("Only local members can see this now."));
+  await peer.expectStatus(mountedPath, { cookie: receiving.owner }, 404);
+  assert.ok(!(await peer.json(peerChannels, { cookie: receiving.owner })).channels.some(({ id }) => id === mounted.id));
+  const denied = messageInput("Revoked peer has no write access.", homeRoot.id);
+  await sendShared(denied, 404);
+  const preserved = await snapshot(home, hosting.owner, shared.id);
+  assert.ok(preserved.messages.some(({ id }) => id === afterRevocation.id));
+  assert.ok(preserved.messages.some(({ id }) => id === remoteRoot.id));
+  assert.ok(!preserved.messages.some(({ body }) => body === denied.body));
+});
