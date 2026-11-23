@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput } from "@eldstad/protocol";
+import type { ChannelWebhook, ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput, WebhookCredentials } from "@eldstad/protocol";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -18,11 +18,12 @@ async function request<Result>(path: string, options?: RequestInit): Promise<Res
   throw new ApiError(response.status, message);
 }
 
-function post<Result>(path: string, body: object) {
+function post<Result>(path: string, body: object, signal?: AbortSignal) {
   return request<Result>(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
 }
 
@@ -33,6 +34,9 @@ export const api = {
   snapshot: (signal?: AbortSignal) => request<ChatSnapshot>("/api/chat", { signal }),
   send: (input: SendMessageInput) => post<{ message: ChatMessage }>("/api/chat/messages", input),
   markRead: (input: MarkReadInput) => post<{ through: number }>("/api/chat/read", input),
+  webhooks: (signal: AbortSignal) => request<{ webhooks: ChannelWebhook[] }>("/api/chat/webhooks", { signal }),
+  createWebhook: (name: string, signal: AbortSignal) => post<WebhookCredentials>("/api/chat/webhooks", { name }, signal),
+  rotateWebhook: (id: string, signal: AbortSignal) => post<WebhookCredentials>(`/api/chat/webhooks/${encodeURIComponent(id)}/rotate`, {}, signal),
 };
 
 export function messageForError(error: unknown, fallback: string): string {

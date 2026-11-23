@@ -9,7 +9,8 @@
   },
   "scripts": {
     "build": "pnpm -r build",
-    "test:integration": "node --test tests/chat.integration.test.mjs"
+    "test": "pnpm build && node --test apps/server/dist/slack.test.js",
+    "test:integration": "node --test --test-isolation=none tests/*.integration.test.mjs"
   },
   "devDependencies": {
     "typescript": "~5.9.3"

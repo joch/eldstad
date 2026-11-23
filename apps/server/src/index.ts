@@ -8,6 +8,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { type Pool } from "pg";
 import { connect, migrate, RequestError } from "./store.js";
+import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 
 const demoPassword = "eldstad-demo-password";
 const loopback = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -58,6 +59,15 @@ const readSchema = {
     properties: { threadId, through: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER } },
   },
 };
+const createWebhookSchema = {
+  body: {
+    type: "object", additionalProperties: false, required: ["name"],
+    properties: { name: { type: "string", minLength: 1, maxLength: 80 } },
+  },
+};
+const rotateWebhookSchema = {
+  params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
+};
 
 function parseCursor(value: unknown): number {
   if (value === undefined) return 0;
@@ -69,7 +79,12 @@ function parseCursor(value: unknown): number {
 
 async function serve(config: Config): Promise<void> {
   const { pool, store } = connect(config.connection);
-  const app = Fastify({ logger: true, bodyLimit: 48 * 1024, ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
+  const app = Fastify({
+    // Bearer webhook URLs must never be serialized into request logs, even for unmatched routes.
+    logger: { serializers: { req: (request: { method: string }) => ({ method: request.method }) } },
+    bodyLimit: 48 * 1024,
+    ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
+  });
   const auth = makeAuth(pool, config);
   const streams = new Set<AbortController>();
   pool.on("error", (error) => app.log.error(error, "Idle PostgreSQL connection failed"));
@@ -152,6 +167,20 @@ async function serve(config: Config): Promise<void> {
     through: await store.markRead(await requireUser(request), request.body),
   }));
 
+  app.get("/api/chat/webhooks", async (request) => ({ webhooks: await store.listWebhooks((await requireUser(request)).id) }));
+  app.post<{ Body: { name: string } }>("/api/chat/webhooks", { schema: createWebhookSchema }, async (request, reply) => {
+    const user = await requireUser(request);
+    const name = request.body.name.trim();
+    if (!name || /[\p{Cc}]/u.test(name)) throw new RequestError(400, "Enter a valid sender name.");
+    const issued = await store.createWebhook(user.id, name);
+    return reply.code(201).send(webhookUrl(config.origin, issued));
+  });
+  app.post<{ Params: { id: string } }>("/api/chat/webhooks/:id/rotate", { schema: rotateWebhookSchema }, async (request) => {
+    const user = await requireUser(request);
+    return webhookUrl(config.origin, await store.rotateWebhook(user.id, request.params.id));
+  });
+  registerIncomingWebhooks(app, store);
+
   app.get<{ Querystring: { after?: unknown } }>("/api/chat/events", async (request, reply) => {
     const user = await requireUser(request);
     let after = parseCursor(request.headers["last-event-id"] ?? request.query.after);
@@ -193,13 +222,13 @@ async function serve(config: Config): Promise<void> {
 
   if (config.assets) {
     app.register(fastifyStatic, { root: resolve(config.assets), maxAge: 0 });
-    app.setNotFoundHandler(async (request, reply) => {
-      if (request.method === "GET" && !request.url.startsWith("/api/") && request.headers.accept?.includes("text/html")) {
-        return reply.sendFile("index.html");
-      }
-      return reply.code(404).send({ message: "Not found." });
-    });
   }
+  app.setNotFoundHandler(async (request, reply) => {
+    if (config.assets && request.method === "GET" && !request.url.startsWith("/api/") && request.headers.accept?.includes("text/html")) {
+      return reply.sendFile("index.html");
+    }
+    return reply.code(404).send({ message: "Not found." });
+  });
 
   try {
     await migrate(pool);

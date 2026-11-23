@@ -1,42 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-
-const baseUrl = new URL(process.env.ELDSTAD_TEST_URL ?? "http://localhost:4178");
-const password = "eldstad-demo-password";
-
-// This suite writes messages only to the supplied loopback demo.
-assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(baseUrl.hostname));
-
-async function request(path, { method = "GET", body, cookie, signal, headers = {} } = {}) {
-  return fetch(new URL(path, baseUrl), {
-    method,
-    signal: signal ?? AbortSignal.timeout(5_000),
-    headers: {
-      ...(body !== undefined && { "Content-Type": "application/json", Origin: baseUrl.origin }),
-      ...(cookie && { Cookie: cookie }),
-      ...headers,
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-
-async function json(path, options, status = 200) {
-  const response = await request(path, options);
-  assert.equal(response.status, status, `${options?.method ?? "GET"} ${path}`);
-  return response.json();
-}
-
-async function signIn(email) {
-  const response = await request("/api/auth/sign-in/email", {
-    method: "POST",
-    body: { email, password },
-  });
-  assert.equal(response.status, 200, `sign in as ${email}`);
-  const cookie = response.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
-  assert.ok(cookie);
-  return cookie;
-}
+import { json, request, signInDemo } from "./demo-api.mjs";
 
 async function nextEvent(response) {
   assert.equal(response.status, 200);
@@ -69,10 +34,7 @@ test("two demo accounts can catch up, retry a send, and read channel and thread 
   assert.equal((await request(api)).status, 401);
   assert.equal((await request(`${api}/events?after=0`)).status, 401);
 
-  const [johnny, nora] = await Promise.all([
-    signIn("johnny@example.test"),
-    signIn("nora@example.test"),
-  ]);
+  const [johnny, nora] = await signInDemo();
   const initial = await json(api, { cookie: nora });
   const johnnySession = await json("/api/session", { cookie: johnny });
   assert.equal(initial.user.email, "nora@example.test");

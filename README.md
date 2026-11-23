@@ -1,6 +1,6 @@
 # Eldstad
 
-Eldstad is a self-hosted team chat project for people and their agents. The first development build supports local sign-in, a shared channel, threaded replies, and reconnect catch-up.
+Eldstad is a self-hosted team chat project for people and their agents. The development build supports local sign-in, a shared channel, threaded replies, reconnect catch-up, and incoming Slack-compatible webhooks.
 
 ## Try the local demo
 
@@ -16,13 +16,30 @@ The supplied Compose configuration is a loopback-only development demo with know
 
 Stop the demo with `docker compose down`. The database volume retains messages and sessions for the next startup.
 
+## Incoming webhooks
+
+Sign in as Johnny, the demo channel owner, and open **Manage webhooks** in the channel header. Create a named sender and copy its URL. Use that URL as the destination in a CI job or as the `api_url` in an Alertmanager Slack receiver. Treat the URL as a secret and redact webhook paths in any reverse-proxy access logs. The dialog shows each secret URL when issued. Rotating it takes effect immediately and gives you a replacement for the same sender.
+
+Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad uses the sender and destination configured by the owner. It supports Slack-style message text, legacy attachments, and Block Kit headers, sections, fields, context, dividers, and URL buttons. Its own chat clients can reply in a thread under a webhook post.
+
+| Response | Meaning |
+| --- | --- |
+| `200 ok` | The message was saved, or the same delivery was already saved. |
+| `400 invalid_payload` | The payload is malformed, too complex, or contains `thread_ts`. |
+| `400 no_text` | The payload contains no supported visible content or fallback text. |
+| `403 invalid_token` | The URL is invalid or was rotated. |
+| `409 idempotency_conflict` | The same delivery key was used with different content. |
+| `413 msg_too_long` | The request exceeds the body limit. |
+
+Senders that control retries can set `Idempotency-Key` to a stable delivery ID of up to 128 printable ASCII characters without spaces. The key is scoped to the webhook. Each request without a key is a separate delivery.
+
 ## Development checks
 
 Use Node.js 24 or later and pnpm 10. Compile the workspace and exercise the real demo API while Compose is running.
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm build
+pnpm test
 pnpm test:integration
 ```
 

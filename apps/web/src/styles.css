@@ -188,6 +188,7 @@ button:disabled { cursor: default; opacity: .6; }
 .section-header h1, .section-header h2 { font-size: 18px; line-height: 1.25; }
 .section-header p { margin-top: 4px; color: var(--quiet); font-size: 13px; }
 .thread-header { justify-content: space-between; }
+.webhook-manager { flex: none; min-height: 36px; margin-left: auto; padding: 5px 10px; font-size: 13px; }
 
 .icon-button {
   display: grid;
@@ -276,12 +277,41 @@ button:disabled { cursor: default; opacity: .6; }
 }
 
 .avatar.avatar-own { background: var(--avatar-own); color: var(--ink); }
+.avatar.avatar-integration { background: var(--panel); color: var(--accent); border: 1px solid var(--hair); }
 .account .avatar { width: 27px; height: 27px; }
 .message-content { min-width: 0; overflow-wrap: anywhere; }
 .message-byline { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 7px; }
 .message-byline strong { font-size: 14px; }
 .message-byline time { color: var(--quiet); font-size: 11px; font-variant-numeric: tabular-nums; }
 .message-text { margin-top: 3px; white-space: pre-wrap; }
+
+.integration-label {
+  padding: 0 4px;
+  border: 1px solid var(--hair);
+  border-radius: 4px;
+  color: var(--quiet);
+  font-size: 10px;
+}
+
+.slack-message { display: grid; gap: 6px; margin-top: 4px; white-space: pre-wrap; }
+.slack-message a { color: var(--accent); }
+.slack-message code { padding: 1px 3px; border-radius: 3px; background: var(--heat-wash); }
+.slack-card {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hair);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 7px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.slack-card h3 { margin: 0; font-size: 14px; }
+.slack-context { color: var(--quiet); font-size: 12px; }
+.slack-card hr { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--hair); }
+.slack-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 5px 12px; margin: 0; padding: 0; list-style: none; }
+.slack-action { justify-self: start; font-weight: 650; }
 
 .text-button, .thread-trigger {
   border: 0;
@@ -310,6 +340,7 @@ button:disabled { cursor: default; opacity: .6; }
 .thread-parent { padding: 14px clamp(12px, 2.1vw, 24px); border-bottom: 1px solid var(--hair); }
 .thread-parent .message { margin: 0; }
 .thread-parent .message-text { max-height: 18dvh; overflow: auto; }
+.thread-parent .slack-message { max-height: 28dvh; overflow: auto; }
 
 .composer { min-width: 0; margin: 0 clamp(12px, 2.1vw, 20px) 14px; }
 .composer-error { margin-bottom: 6px; }
@@ -352,6 +383,38 @@ button:disabled { cursor: default; opacity: .6; }
 }
 .send span { font-size: 20px; font-weight: 450; }
 
+.webhook-dialog {
+  width: min(calc(100vw - 28px), 520px);
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--paper);
+}
+.webhook-dialog::backdrop { background: rgb(31 24 20 / .55); }
+.webhook-dialog-content { display: grid; gap: 16px; padding: clamp(16px, 4vw, 24px); }
+.webhook-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 9px; }
+.webhook-dialog-header h2 { font-size: 19px; line-height: 1.3; }
+.webhook-dialog-header p, .webhook-empty { color: var(--quiet); font-size: 13px; }
+.webhook-form, .webhook-credentials, .webhook-list-error { display: grid; gap: 7px; }
+.webhook-list-error .secondary { justify-self: start; }
+.webhook-form label, .webhook-credentials label { font-size: 13px; font-weight: 650; }
+.webhook-input-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.webhook-input-row input {
+  min-width: 0;
+  min-height: 43px;
+  padding: 7px 9px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--paper);
+}
+.webhook-credentials { padding: 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--panel); }
+.webhook-credentials p { color: var(--quiet); font-size: 13px; }
+.webhook-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.webhook-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; }
+.webhook-list button { flex: none; min-height: 36px; padding: 4px 8px; font-size: 13px; }
+
 @media (max-width: 900px) {
   .workspace { grid-template-columns: 150px minmax(0, 1fr); }
   .workspace.has-thread { grid-template-columns: 142px minmax(0, 1fr) minmax(238px, 33vw); }
@@ -377,4 +440,11 @@ button:disabled { cursor: default; opacity: .6; }
   .composer { margin-bottom: max(11px, env(safe-area-inset-bottom)); }
   .composer textarea { font-size: 16px; }
   .send { min-width: 42px; height: 42px; }
+  .webhook-manager { min-height: 43px; }
+  .webhook-input-row input { font-size: 16px; }
+}
+
+@media (max-width: 380px) {
+  .webhook-input-row { grid-template-columns: minmax(0, 1fr); }
+  .webhook-input-row button { justify-self: start; }
 }

@@ -1,5 +1,7 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
-import type { ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput } from "@eldstad/protocol";
+import { isDeepStrictEqual } from "node:util";
+import type { ChannelWebhook, ChatAuthor, ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput, SlackMessageContent } from "@eldstad/protocol";
 import { type ColumnType, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { Pool } from "pg";
 
@@ -7,12 +9,15 @@ type Sequence = ColumnType<string, string | number | bigint, string | number | b
 type MessageRow = {
   id: Generated<string>;
   channel_id: string;
-  author_id: string;
+  author_id: string | null;
   body: string;
   created_at: Generated<Date>;
   sequence: Sequence;
   thread_id: string | null;
   idempotency_key: string;
+  webhook_id: string | null;
+  slack_content: SlackMessageContent | null;
+  webhook_delivery_key: string | null;
 };
 
 interface Tables {
@@ -20,7 +25,15 @@ interface Tables {
   user: { id: string; name: string; email: string };
   workspaces: { id: Generated<string>; installation_id: string; slug: string; name: string; demo: Generated<boolean> };
   channels: { id: Generated<string>; workspace_id: string; name: string; description: Generated<string>; event_sequence: Generated<string> };
-  channel_members: { channel_id: string; user_id: string };
+  channel_members: { channel_id: string; user_id: string; role: Generated<"owner" | "member"> };
+  channel_webhooks: {
+    id: Generated<string>;
+    channel_id: string;
+    name: string;
+    secret_digest: string;
+    created_at: Generated<Date>;
+    rotated_at: Date | null;
+  };
   messages: MessageRow;
   read_positions: { channel_id: string; user_id: string; topic_id: string; through_sequence: Sequence };
   channel_events: {
@@ -36,12 +49,15 @@ interface Tables {
 type Database = Kysely<Tables>;
 type MessageRecord = {
   id: string;
-  author_id: string;
   body: string;
   created_at: Date;
   sequence: string;
   thread_id: string | null;
+  slack_content: SlackMessageContent | null;
 };
+
+type StoredWebhook = { id: string; name: string; created_at: Date; rotated_at: Date | null };
+type WebhookPost = { body: string; content: SlackMessageContent; deliveryKey: string | null };
 
 export class RequestError extends Error {
   constructor(readonly statusCode: number, message: string) {
@@ -57,15 +73,24 @@ function cursorOf(sequence: string): number {
   return cursor;
 }
 
-function messageOf(row: MessageRecord, authorName: string): ChatMessage {
+function messageOf(row: MessageRecord, author: ChatAuthor): ChatMessage {
   return {
     id: row.id,
-    author: { id: row.author_id, name: authorName },
+    author,
     body: row.body,
     createdAt: row.created_at.toISOString(),
     sequence: cursorOf(row.sequence),
     threadId: row.thread_id,
+    ...(row.slack_content && { slack: row.slack_content }),
   };
+}
+
+function webhookOf(row: StoredWebhook): ChannelWebhook {
+  return { id: row.id, name: row.name, createdAt: row.created_at.toISOString(), rotatedAt: row.rotated_at?.toISOString() ?? null };
+}
+
+function digestSecret(secret: string): string {
+  return createHash("sha256").update(secret).digest("hex");
 }
 
 export function connect(connectionString: string): { pool: Pool; store: ChatStore } {
@@ -126,10 +151,11 @@ export class ChatStore {
         ?? await transaction.selectFrom("channels").select("id")
           .where("workspace_id", "=", workspace.id).where("name", "=", "releases").executeTakeFirstOrThrow();
 
-      for (const [email, name] of [["johnny@example.test", "Johnny"], ["nora@example.test", "Nora"]]) {
+      const people = [["johnny@example.test", "Johnny", "owner"], ["nora@example.test", "Nora", "member"]] as const;
+      for (const [email, name, role] of people) {
         const user = await transaction.selectFrom("user").select("id").where("email", "=", email).executeTakeFirst()
           ?? await signUp(email, name);
-        await transaction.insertInto("channel_members").values({ channel_id: channel.id, user_id: user.id })
+        await transaction.insertInto("channel_members").values({ channel_id: channel.id, user_id: user.id, role })
           .onConflict((conflict) => conflict.doNothing()).execute();
       }
     });
@@ -144,7 +170,7 @@ export class ChatStore {
     const channel = await database.selectFrom("channel_members as membership")
       .innerJoin("channels as channel", "channel.id", "membership.channel_id")
       .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
-      .select(["channel.id", "channel.name", "channel.description", "channel.event_sequence", "workspace.id as workspace_id", "workspace.name as workspace_name"])
+      .select(["channel.id", "channel.name", "channel.description", "channel.event_sequence", "workspace.id as workspace_id", "workspace.name as workspace_name", "membership.role"])
       .where("membership.user_id", "=", userId).orderBy("channel.id").executeTakeFirst();
     if (!channel) throw new RequestError(403, "You do not have access to a channel.");
     return channel;
@@ -154,29 +180,42 @@ export class ChatStore {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, user.id);
       const messages = await transaction.selectFrom("messages")
-        .innerJoin("user", "user.id", "messages.author_id")
-        .selectAll("messages").select("user.name as author_name")
-        .where("channel_id", "=", channel.id).orderBy("sequence").execute();
+        .leftJoin("user", "user.id", "messages.author_id")
+        .leftJoin("channel_webhooks", "channel_webhooks.id", "messages.webhook_id")
+        .selectAll("messages").select(["user.name as author_name", "channel_webhooks.name as webhook_name"])
+        .where("messages.channel_id", "=", channel.id).orderBy("messages.sequence").execute();
       const positions = await transaction.selectFrom("read_positions").select(["topic_id", "through_sequence"])
         .where("channel_id", "=", channel.id).where("user_id", "=", user.id).execute();
       return {
         user,
         workspace: { id: channel.workspace_id, name: channel.workspace_name },
-        channel: { id: channel.id, name: channel.name, description: channel.description },
-        messages: messages.map((row) => messageOf(row, row.author_name)),
+        channel: { id: channel.id, name: channel.name, description: channel.description, canManageWebhooks: channel.role === "owner" },
+        messages: messages.map((row) => {
+          if (row.webhook_id && row.webhook_name) return messageOf(row, { id: row.webhook_id, name: row.webhook_name, kind: "integration" });
+          if (row.author_id && row.author_name !== null) return messageOf(row, { id: row.author_id, name: row.author_name });
+          throw new Error("A message is missing its author.");
+        }),
         readPositions: Object.fromEntries(positions.map((row) => [row.topic_id, cursorOf(row.through_sequence)])),
         cursor: cursorOf(channel.event_sequence),
       };
     });
   }
 
-  private async lockChannel(database: Database, userId: string): Promise<string> {
-    const channel = await this.memberChannel(database, userId);
-    await database.selectFrom("channels").select("id").where("id", "=", channel.id).forUpdate().executeTakeFirstOrThrow();
-    const membership = await database.selectFrom("channel_members").select("channel_id")
-      .where("channel_id", "=", channel.id).where("user_id", "=", userId).forKeyShare().executeTakeFirst();
+  private async lockChannel(database: Database, channelId: string): Promise<void> {
+    await database.selectFrom("channels").select("id").where("id", "=", channelId).forUpdate().executeTakeFirstOrThrow();
+  }
+
+  private async lockMemberChannel(database: Database, userId: string) {
+    const { id } = await this.memberChannel(database, userId);
+    await this.lockChannel(database, id);
+    const membership = await database.selectFrom("channel_members").select(["channel_id", "role"])
+      .where("channel_id", "=", id).where("user_id", "=", userId).forShare().executeTakeFirst();
     if (!membership) throw new RequestError(403, "You do not have access to this channel.");
-    return channel.id;
+    return membership;
+  }
+
+  private requireOwner(role: "owner" | "member"): void {
+    if (role !== "owner") throw new RequestError(403, "Only the channel owner can manage webhooks.");
   }
 
   private async nextSequence(database: Database, channelId: string): Promise<string> {
@@ -195,7 +234,7 @@ export class ChatStore {
 
   async post(user: ChatUser, input: SendMessageInput): Promise<ChatMessage> {
     return this.db.transaction().execute(async (transaction) => {
-      const channelId = await this.lockChannel(transaction, user.id);
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id);
       const existing = await transaction.selectFrom("messages").selectAll()
         .where("channel_id", "=", channelId).where("author_id", "=", user.id)
         .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
@@ -204,7 +243,7 @@ export class ChatStore {
         if (existing.body !== input.body || existing.thread_id !== input.threadId) {
           throw new RequestError(409, "This send ID is already associated with another message.");
         }
-        return messageOf(existing, user.name);
+        return messageOf(existing, { id: user.id, name: user.name });
       }
 
       await this.checkThread(transaction, channelId, input.threadId);
@@ -217,16 +256,92 @@ export class ChatStore {
         thread_id: input.threadId,
         sequence,
       }).returningAll().executeTakeFirstOrThrow();
-      await transaction.insertInto("channel_events").values({
-        channel_id: channelId, sequence, kind: "message.created", subject_id: message.id, viewer_id: null,
-      }).execute();
-      return messageOf(message, user.name);
+      await this.recordPost(transaction, channelId, sequence, message.id);
+      return messageOf(message, { id: user.id, name: user.name });
+    });
+  }
+
+  private async recordPost(database: Database, channelId: string, sequence: string, messageId: string): Promise<void> {
+    await database.insertInto("channel_events").values({
+      channel_id: channelId, sequence, kind: "message.created", subject_id: messageId, viewer_id: null,
+    }).execute();
+  }
+
+  async listWebhooks(userId: string): Promise<ChannelWebhook[]> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const channel = await this.memberChannel(transaction, userId);
+      this.requireOwner(channel.role);
+      const rows = await transaction.selectFrom("channel_webhooks")
+        .select(["id", "name", "created_at", "rotated_at"]).where("channel_id", "=", channel.id)
+        .orderBy("created_at").orderBy("id").execute();
+      return rows.map(webhookOf);
+    });
+  }
+
+  async createWebhook(userId: string, name: string): Promise<{ webhook: ChannelWebhook; secret: string }> {
+    return this.db.transaction().execute(async (transaction) => {
+      const membership = await this.lockMemberChannel(transaction, userId);
+      this.requireOwner(membership.role);
+      const secret = randomBytes(32).toString("base64url");
+      const row = await transaction.insertInto("channel_webhooks")
+        .values({ channel_id: membership.channel_id, name, secret_digest: digestSecret(secret) })
+        .returning(["id", "name", "created_at", "rotated_at"]).executeTakeFirstOrThrow();
+      return { webhook: webhookOf(row), secret };
+    });
+  }
+
+  async rotateWebhook(userId: string, webhookId: string): Promise<{ webhook: ChannelWebhook; secret: string }> {
+    return this.db.transaction().execute(async (transaction) => {
+      const membership = await this.lockMemberChannel(transaction, userId);
+      this.requireOwner(membership.role);
+      const secret = randomBytes(32).toString("base64url");
+      const row = await transaction.updateTable("channel_webhooks")
+        .set({ secret_digest: digestSecret(secret), rotated_at: new Date() })
+        .where("id", "=", webhookId).where("channel_id", "=", membership.channel_id)
+        .returning(["id", "name", "created_at", "rotated_at"]).executeTakeFirst();
+      if (!row) throw new RequestError(404, "Webhook not found.");
+      return { webhook: webhookOf(row), secret };
+    });
+  }
+
+  async postWebhook(webhookId: string, secret: string, input: WebhookPost): Promise<void> {
+    const digest = digestSecret(secret);
+    await this.db.transaction().execute(async (transaction) => {
+      const webhook = await transaction.selectFrom("channel_webhooks").select(["channel_id", "secret_digest"])
+        .where("id", "=", webhookId).executeTakeFirst();
+      if (!webhook || !timingSafeEqual(Buffer.from(webhook.secret_digest, "hex"), Buffer.from(digest, "hex"))) {
+        throw new RequestError(403, "invalid_token");
+      }
+
+      // Rotation and delivery share the channel lock. Check the digest again in case it changed while waiting.
+      await this.lockChannel(transaction, webhook.channel_id);
+      const current = await transaction.selectFrom("channel_webhooks").select("id")
+        .where("id", "=", webhookId).where("secret_digest", "=", digest).executeTakeFirst();
+      if (!current) throw new RequestError(403, "invalid_token");
+
+      if (input.deliveryKey !== null) {
+        const previous = await transaction.selectFrom("messages").select(["body", "slack_content"])
+          .where("webhook_id", "=", webhookId).where("webhook_delivery_key", "=", input.deliveryKey).executeTakeFirst();
+        if (previous) {
+          if (previous.body !== input.body || !isDeepStrictEqual(previous.slack_content, input.content)) {
+            throw new RequestError(409, "idempotency_conflict");
+          }
+          return;
+        }
+      }
+
+      const sequence = await this.nextSequence(transaction, webhook.channel_id);
+      const message = await transaction.insertInto("messages").values({
+        channel_id: webhook.channel_id, webhook_id: webhookId, author_id: null, body: input.body,
+        slack_content: input.content, webhook_delivery_key: input.deliveryKey, idempotency_key: randomUUID(), thread_id: null, sequence,
+      }).returning("id").executeTakeFirstOrThrow();
+      await this.recordPost(transaction, webhook.channel_id, sequence, message.id);
     });
   }
 
   async markRead(user: ChatUser, input: MarkReadInput): Promise<number> {
     return this.db.transaction().execute(async (transaction) => {
-      const channelId = await this.lockChannel(transaction, user.id);
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id);
       await this.checkThread(transaction, channelId, input.threadId);
       const topicId = input.threadId ?? channelId;
       const existing = await transaction.selectFrom("read_positions").select("through_sequence")

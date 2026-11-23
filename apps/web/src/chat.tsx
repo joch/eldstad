@@ -3,6 +3,8 @@ import type { FormEvent, ReactNode } from "react";
 import type { ChatMessage, ChatUser, SendMessageInput } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { useChatData } from "./chat-data";
+import { ManageWebhooks } from "./manage-webhooks";
+import { SlackMessage } from "./slack-message";
 
 type Draft = {
   text: string;
@@ -19,20 +21,22 @@ export function Brand() {
   return <div className="brand"><span className="brand-mark" aria-hidden="true" />Eldstad</div>;
 }
 
-function Avatar({ name, own = false }: { name: string; own?: boolean }) {
-  return <span className={`avatar${own ? " avatar-own" : ""}`} aria-hidden="true">{Array.from(name.trim())[0]?.toUpperCase()}</span>;
+function Avatar({ name, own = false, integration = false }: { name: string; own?: boolean; integration?: boolean }) {
+  return <span className={`avatar${integration ? " avatar-integration" : own ? " avatar-own" : ""}`} aria-hidden="true">{Array.from(name.trim())[0]?.toUpperCase()}</span>;
 }
 
 function Message({ message, own, children }: { message: ChatMessage; own: boolean; children?: ReactNode }) {
+  const integration = message.author.kind === "integration";
   return (
     <article className="message">
-      <Avatar name={message.author.name} own={own} />
+      <Avatar name={message.author.name} own={own} integration={integration} />
       <div className="message-content">
         <div className="message-byline">
           <strong>{message.author.name}</strong>
+          {integration && <span className="integration-label">Webhook</span>}
           <time dateTime={message.createdAt}>{TIME_FORMAT.format(new Date(message.createdAt))}</time>
         </div>
-        <p className="message-text">{message.body}</p>
+        {message.slack ? <SlackMessage content={message.slack} fallback={message.body} /> : <p className="message-text">{message.body}</p>}
         {children}
       </div>
     </article>
@@ -139,6 +143,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const { snapshot, status, refresh } = useChatData(onSignOut);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
+  const [webhooksOpen, setWebhooksOpen] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [readInFlight, setReadInFlight] = useState<string[]>([]);
   const [readError, setReadError] = useState("");
@@ -149,6 +154,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const threadHeading = useRef<HTMLHeadingElement>(null);
   const channelListButton = useRef<HTMLButtonElement>(null);
   const activeChannel = useRef<HTMLButtonElement>(null);
+  const webhooksButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!threadId) return;
@@ -177,6 +183,11 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   function closeChannels() {
     setMobileNav(false);
     requestAnimationFrame(() => channelListButton.current?.focus({ preventScroll: true }));
+  }
+
+  function closeWebhooks() {
+    setWebhooksOpen(false);
+    requestAnimationFrame(() => webhooksButton.current?.focus({ preventScroll: true }));
   }
 
   async function signOut() {
@@ -308,6 +319,8 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             <h1><span className="hash">#</span> {channel.name}</h1>
             {channel.description && <p>{channel.description}</p>}
           </div>
+          {channel.canManageWebhooks && <button type="button" className="secondary webhook-manager" aria-label="Manage webhooks"
+            aria-haspopup="dialog" ref={webhooksButton} onClick={() => setWebhooksOpen(true)}>Webhooks</button>}
         </header>
         {status === "offline" && <div className="connection" role="status"><span>Connection lost. Reconnecting…</span><button type="button" className="text-button" onClick={refresh}>Retry</button></div>}
         {readError && <p className="connection" role="alert">{readError}</p>}
@@ -345,6 +358,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           {composer(parentMessage.id, parentMessage.id, "Reply to thread", "Reply to thread")}
         </section>
       )}
+      {channel.canManageWebhooks && webhooksOpen && <ManageWebhooks channel={channel.name} onClose={closeWebhooks} onSessionExpired={onSignOut} />}
     </div>
   );
 }
