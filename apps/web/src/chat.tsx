@@ -3,6 +3,8 @@ import type { FormEvent, ReactNode } from "react";
 import type { ChatMessage, ChatUser, SendMessageInput } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { useChatData } from "./chat-data";
+import { HandoffCard } from "./handoff-card";
+import { ManageAgents } from "./manage-agents";
 import { ManageWebhooks } from "./manage-webhooks";
 import { SlackMessage } from "./slack-message";
 
@@ -16,27 +18,49 @@ type Draft = {
 const EMPTY_DRAFT: Draft = { text: "" };
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+type ChatLink = { kind: "threads" | "messages" | "handoffs"; id: string };
+
+function currentLink(): ChatLink | null {
+  const match = /^\/(threads|messages|handoffs)\/([^/]+)\/?$/.exec(window.location.pathname);
+  if (!match) return null;
+  const [, kind, id] = match;
+  if (!(kind === "threads" || kind === "messages" || kind === "handoffs") || !id) return null;
+  return { kind, id: id.toLowerCase() };
+}
+
+function messageAnchor(scope: "channel" | "thread", id: string) {
+  return `${scope}-message-${id}`;
+}
 
 export function Brand() {
   return <div className="brand"><span className="brand-mark" aria-hidden="true" />Eldstad</div>;
 }
 
-function Avatar({ name, own = false, integration = false }: { name: string; own?: boolean; integration?: boolean }) {
-  return <span className={`avatar${integration ? " avatar-integration" : own ? " avatar-own" : ""}`} aria-hidden="true">{Array.from(name.trim())[0]?.toUpperCase()}</span>;
+function Avatar({ name, own = false, kind }: { name: string; own?: boolean; kind?: ChatMessage["author"]["kind"] }) {
+  const variation = kind === "integration" ? " avatar-integration" : kind === "agent" ? ` avatar-agent${own ? " avatar-own" : ""}` : own ? " avatar-own" : "";
+  return <span className={`avatar${variation}`} aria-hidden="true">{kind === "agent" ? "✳" : Array.from(name.trim())[0]?.toUpperCase()}</span>;
 }
 
-function Message({ message, own, children }: { message: ChatMessage; own: boolean; children?: ReactNode }) {
+function Message({ message, ownId, publicOrigin, anchor, children }: {
+  message: ChatMessage; ownId: string; publicOrigin: string; anchor?: string; children?: ReactNode;
+}) {
   const integration = message.author.kind === "integration";
+  const agent = message.author.kind === "agent";
+  const owner = message.author.owner;
+  const own = agent ? owner?.id === ownId : message.author.id === ownId;
   return (
-    <article className="message">
-      <Avatar name={message.author.name} own={own} integration={integration} />
+    <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined}>
+      <Avatar name={message.author.name} own={own} kind={message.author.kind} />
       <div className="message-content">
         <div className="message-byline">
           <strong>{message.author.name}</strong>
           {integration && <span className="integration-label">Webhook</span>}
+          {agent && <span className="integration-label agent-label">Agent</span>}
           <time dateTime={message.createdAt}>{TIME_FORMAT.format(new Date(message.createdAt))}</time>
         </div>
-        {message.slack ? <SlackMessage content={message.slack} fallback={message.body} /> : <p className="message-text">{message.body}</p>}
+        {agent && owner && <p className="agent-owner">{owner.name}’s agent</p>}
+        {message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
+          : message.slack ? <SlackMessage content={message.slack} fallback={message.body} /> : <p className="message-text">{message.body}</p>}
         {children}
       </div>
     </article>
@@ -44,11 +68,12 @@ function Message({ message, own, children }: { message: ChatMessage; own: boolea
 }
 
 function Timeline({
-  scope, messages, ownId, firstUnread, onRead, markingRead, emptyLabel, renderActions,
+  scope, messages, ownId, publicOrigin, firstUnread, onRead, markingRead, emptyLabel, renderActions,
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
   ownId: string;
+  publicOrigin: string;
   firstUnread?: string;
   onRead: () => void;
   markingRead: boolean;
@@ -94,7 +119,7 @@ function Timeline({
                 <button type="button" className="text-button" aria-label={`Mark ${scope} as read`} disabled={markingRead} onClick={onRead}>Mark read</button>
               </div>
             )}
-            <Message message={message} own={message.author.id === ownId}>{renderActions?.(message)}</Message>
+            <Message message={message} ownId={ownId} publicOrigin={publicOrigin} anchor={messageAnchor(scope, message.id)}>{renderActions?.(message)}</Message>
           </Fragment>
         );
       })}
@@ -141,9 +166,10 @@ function Composer({ label, placeholder, draft, onChange, onSend, reply = false }
 
 export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => void }) {
   const { snapshot, status, refresh } = useChatData(onSignOut);
-  const [threadId, setThreadId] = useState<string | null>(null);
+  const [link, setLink] = useState(currentLink);
   const [mobileNav, setMobileNav] = useState(false);
   const [webhooksOpen, setWebhooksOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [readInFlight, setReadInFlight] = useState<string[]>([]);
   const [readError, setReadError] = useState("");
@@ -155,12 +181,33 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const channelListButton = useRef<HTMLButtonElement>(null);
   const activeChannel = useRef<HTMLButtonElement>(null);
   const webhooksButton = useRef<HTMLButtonElement>(null);
+  const agentsButton = useRef<HTMLButtonElement>(null);
+  const linkedMessage = link && snapshot?.messages.find((message) => link.kind === "handoffs" ? message.handoff?.id === link.id : message.id === link.id);
+  const unavailableLink = link && (!linkedMessage || (link.kind === "threads" && linkedMessage.threadId !== null));
+  const threadId = unavailableLink ? null : link?.kind === "threads" ? linkedMessage?.id ?? null : linkedMessage?.threadId ?? null;
+  const focusId = linkedMessage && (link?.kind === "handoffs" ? `handoff-${link.id}`
+    : link?.kind === "messages" ? messageAnchor(threadId ? "thread" : "channel", linkedMessage.id) : null);
 
   useEffect(() => {
+    const updateLink = () => {
+      setLink(currentLink());
+      setMobileNav(false);
+    };
+    window.addEventListener("popstate", updateLink);
+    return () => window.removeEventListener("popstate", updateLink);
+  }, []);
+
+  useEffect(() => {
+    if (focusId) {
+      const target = document.getElementById(focusId);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest" });
+      return;
+    }
     if (!threadId) return;
     if (window.matchMedia("(max-width: 680px)").matches) backButton.current?.focus({ preventScroll: true });
     else threadHeading.current?.focus({ preventScroll: true });
-  }, [threadId]);
+  }, [focusId, threadId]);
 
   useEffect(() => {
     if (mobileNav) activeChannel.current?.focus({ preventScroll: true });
@@ -175,8 +222,15 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     return () => phoneLayout.removeEventListener("change", onChange);
   }, []);
 
+  function openLink(next: ChatLink | null) {
+    const path = next ? `/${next.kind}/${encodeURIComponent(next.id)}` : "/";
+    if (window.location.pathname === path) return;
+    window.history.pushState(null, "", path);
+    setLink(next);
+  }
+
   function closeThread() {
-    setThreadId(null);
+    openLink(null);
     if (threadId) requestAnimationFrame(() => document.getElementById(`thread-trigger-${threadId}`)?.focus({ preventScroll: true }));
   }
 
@@ -188,6 +242,11 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   function closeWebhooks() {
     setWebhooksOpen(false);
     requestAnimationFrame(() => webhooksButton.current?.focus({ preventScroll: true }));
+  }
+
+  function closeAgents() {
+    setAgentsOpen(false);
+    requestAnimationFrame(() => agentsButton.current?.focus({ preventScroll: true }));
   }
 
   async function signOut() {
@@ -262,6 +321,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   }
 
   const { channel, messages, readPositions } = snapshot;
+  const publicOrigin = snapshot.publicOrigin ?? window.location.origin;
   const roots = messages.filter((message) => message.threadId === null);
   const replies = new Map<string, ChatMessage[]>();
   for (const message of messages) {
@@ -298,7 +358,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           <h2>Channels</h2>
           <button type="button" className="channel-entry" aria-current="page" ref={activeChannel} onClick={() => {
             if (mobileNav) closeChannels();
-            else if (parentMessage) closeThread();
+            else if (link) closeThread();
           }}>
             <span aria-hidden="true" className="hash">#</span>
             {channel.name}
@@ -319,12 +379,18 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             <h1><span className="hash">#</span> {channel.name}</h1>
             {channel.description && <p>{channel.description}</p>}
           </div>
-          {channel.canManageWebhooks && <button type="button" className="secondary webhook-manager" aria-label="Manage webhooks"
-            aria-haspopup="dialog" ref={webhooksButton} onClick={() => setWebhooksOpen(true)}>Webhooks</button>}
+          <div className="channel-actions">
+            <button type="button" className="secondary agent-manager" aria-label="Manage your agents" aria-haspopup="dialog"
+              ref={agentsButton} onClick={() => setAgentsOpen(true)}>Agents</button>
+            {channel.canManageWebhooks && <button type="button" className="secondary webhook-manager" aria-label="Manage webhooks"
+              aria-haspopup="dialog" ref={webhooksButton} onClick={() => setWebhooksOpen(true)}>Webhooks</button>}
+          </div>
         </header>
         {status === "offline" && <div className="connection" role="status"><span>Connection lost. Reconnecting…</span><button type="button" className="text-button" onClick={refresh}>Retry</button></div>}
         {readError && <p className="connection" role="alert">{readError}</p>}
-        <Timeline scope="channel" messages={roots} ownId={user.id} firstUnread={unreadChannel?.id} emptyLabel="Start the conversation."
+        {unavailableLink && <div className="connection"><p role="alert">{link.kind === "handoffs" ? "This handoff is unavailable." : "This conversation link is unavailable."}</p>
+          <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
+        <Timeline scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} firstUnread={unreadChannel?.id} emptyLabel="Start the conversation."
           markingRead={readInFlight.includes(channel.id)} onRead={() => void markRead(channel.id, null, roots.at(-1)?.sequence)}
           renderActions={(message) => {
             const entries = replies.get(message.id) ?? [];
@@ -333,7 +399,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             return (
               <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
                 aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
-                aria-expanded={parentMessage?.id === message.id} onClick={() => setThreadId(message.id)}>
+                aria-expanded={parentMessage?.id === message.id} onClick={() => openLink({ kind: "threads", id: message.id })}>
                 {count ? `${count} ${count === 1 ? "reply" : "replies"}` : "Reply in thread"}
                 {unread > 0 && <span className="new-count">{unread} new</span>}
                 <span aria-hidden="true">›</span>
@@ -351,13 +417,14 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           </header>
           {status === "offline" && <div className="connection mobile-only" role="status">Connection lost. Reconnecting…</div>}
           {readError && <p className="connection mobile-only" role="alert">{readError}</p>}
-          <div className="thread-parent"><Message message={parentMessage} own={parentMessage.author.id === user.id} /></div>
-          <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} emptyLabel="No replies yet."
+          <div className="thread-parent"><Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} /></div>
+          <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} emptyLabel="No replies yet."
             firstUnread={firstUnread(activeReplies, parentMessage.id)?.id} markingRead={readInFlight.includes(parentMessage.id)}
             onRead={() => void markRead(parentMessage.id, parentMessage.id, activeReplies.at(-1)?.sequence)} />
           {composer(parentMessage.id, parentMessage.id, "Reply to thread", "Reply to thread")}
         </section>
       )}
+      {agentsOpen && <ManageAgents channel={channel} onClose={closeAgents} onSessionExpired={onSignOut} />}
       {channel.canManageWebhooks && webhooksOpen && <ManageWebhooks channel={channel.name} onClose={closeWebhooks} onSessionExpired={onSignOut} />}
     </div>
   );

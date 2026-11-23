@@ -1,4 +1,4 @@
-import type { ChannelWebhook, ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput, WebhookCredentials } from "@eldstad/protocol";
+import type { AgentConnection, AgentCredentials, ChannelWebhook, ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput, WebhookCredentials } from "@eldstad/protocol";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -32,6 +32,10 @@ function post<Result>(path: string, body: object, signal?: AbortSignal) {
   });
 }
 
+function agentsPath(channelId: string) {
+  return `/api/chat/channels/${encodeURIComponent(channelId)}/agents`;
+}
+
 export const api = {
   session: (signal?: AbortSignal) => request<{ user: ChatUser | null; demo: boolean }>("/api/session", { signal }),
   signIn: (email: string, password: string) => post("/api/auth/sign-in/email", { email, password }),
@@ -44,6 +48,12 @@ export const api = {
   rotateWebhook: (id: string, signal: AbortSignal) => post<WebhookCredentials>(`/api/chat/webhooks/${encodeURIComponent(id)}/rotate`, {}, signal),
   deleteWebhook: async (id: string, signal: AbortSignal): Promise<void> => {
     await requestResponse(`/api/chat/webhooks/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+  },
+  agents: (channelId: string, signal: AbortSignal) => request<{ agents: AgentConnection[] }>(agentsPath(channelId), { signal }),
+  createAgent: (channelId: string, name: string, signal: AbortSignal) => post<AgentCredentials>(agentsPath(channelId), { name }, signal),
+  rotateAgent: (channelId: string, id: string, signal: AbortSignal) => post<AgentCredentials>(`${agentsPath(channelId)}/${encodeURIComponent(id)}/rotate`, {}, signal),
+  revokeAgent: async (channelId: string, id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(`${agentsPath(channelId)}/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
 };
 

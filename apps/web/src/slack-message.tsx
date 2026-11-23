@@ -1,18 +1,5 @@
 import type { SlackMessageContent, SlackPart, SlackSpan } from "@eldstad/protocol";
-
-function webUrl(href: string): string | undefined {
-  try {
-    const url = new URL(href);
-    if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) return url.href;
-  } catch {
-    // Render the text even when an imported link is unavailable.
-  }
-}
-
-function SafeLink({ href, text, className }: { href: string; text: string; className?: string }) {
-  const url = webUrl(href);
-  return url ? <a className={className} href={url} target="_blank" rel="noopener noreferrer">{text}</a> : <span>{text}</span>;
-}
+import { SafeLink } from "./safe-link";
 
 function SlackText({ spans }: { spans: SlackSpan[] }) {
   return spans.map((span, index) => {

@@ -1,0 +1,130 @@
+import type { AgentScope } from "@eldstad/protocol";
+import * as z from "zod";
+import { RequestError, type AgentPrincipal, type ChatStore } from "./store.js";
+
+type ToolResult = Record<string, unknown>;
+
+interface AgentTool {
+  name: string;
+  description: string;
+  scopes: readonly AgentScope[];
+  schema: z.ZodType;
+  readOnly: boolean;
+  invoke: (agent: AgentPrincipal, input: unknown) => Promise<ToolResult>;
+}
+
+function defineTool<S extends z.ZodType>(
+  tool: Omit<AgentTool, "schema" | "invoke"> & { schema: S },
+  run: (agent: AgentPrincipal, input: z.output<S>) => Promise<ToolResult>,
+): AgentTool {
+  return {
+    ...tool,
+    invoke: async (agent, input) => {
+      const checked = tool.schema.safeParse(input);
+      if (!checked.success) throw new RequestError(400, "Supply valid arguments for this Eldstad tool.");
+      return run(agent, checked.data);
+    },
+  };
+}
+
+const resourceId = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const text = (length: number) => z.string().max(length).trim().min(1).refine((value) => !value.includes("\u0000"));
+const reference = text(2048);
+const link = reference.refine((value) => {
+  try {
+    const url = new URL(value);
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}, "Use an HTTP or HTTPS link.");
+
+function localId(origin: string, collection: "threads" | "handoffs", ref: string): string {
+  if (resourceId.test(ref)) return ref.toLowerCase();
+  let url: URL | undefined;
+  try {
+    url = new URL(ref);
+  } catch {
+    // Only an opaque ID or a canonical URL identifies a resource.
+  }
+  if (url?.origin === origin && !url.username && !url.password && !url.search && !url.hash) {
+    const [, resource, id, ...rest] = url.pathname.split("/");
+    if (resource === collection && id && rest.length === 0 && resourceId.test(id)) return id.toLowerCase();
+  }
+  throw new RequestError(400, `Use an Eldstad ${collection === "threads" ? "thread" : "handoff"} ID or a permalink from this instance.`);
+}
+
+export function makeAgentTools(store: ChatStore, origin: string) {
+  const threadId = (ref: string) => localId(origin, "threads", ref);
+  const threadUrl = (id: string) => `${origin}/threads/${id}`;
+  return [
+    defineTool({
+      name: "eldstad_read_thread",
+      description: "Read an Eldstad thread from its ID or permalink. Use nextCursor to read more replies.",
+      scopes: ["threads:read"], readOnly: true,
+      schema: z.strictObject({ threadRef: reference, cursor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional() }),
+    }, async (agent, { threadRef, cursor }) => {
+      const id = threadId(threadRef);
+      return { ...await store.readAgentThread(agent, id, cursor), threadUrl: threadUrl(id) };
+    }),
+    defineTool({
+      name: "eldstad_list_thread_participants",
+      description: "Find the people who can receive an agent handoff in a particular Eldstad thread.",
+      scopes: ["threads:read"], readOnly: true,
+      schema: z.strictObject({ threadRef: reference, cursor: text(128).optional() }),
+    }, (agent, { threadRef, cursor }) => store.listAgentThreadParticipants(agent, threadId(threadRef), cursor)),
+    defineTool({
+      name: "eldstad_create_handoff",
+      description: "Post a handoff to a person in an Eldstad thread. Look up the person's ID with eldstad_list_thread_participants. Generate a UUID and reuse it if this send must be retried.",
+      scopes: ["handoffs:send"], readOnly: false,
+      schema: z.strictObject({
+        threadRef: reference, recipientId: text(128), summary: text(2400), request: text(1200),
+        references: z.array(link).max(6).optional(), idempotencyKey: z.string().uuid(),
+      }),
+    }, async (agent, { threadRef, references, idempotencyKey, ...input }) => {
+      const handoff = await store.createAgentHandoff(agent, {
+        ...input, threadId: threadId(threadRef), references: references ?? [], idempotencyKey: idempotencyKey.toLowerCase(),
+      });
+      return { handoff, handoffUrl: `${origin}/handoffs/${handoff.id}`, threadUrl: threadUrl(handoff.threadId) };
+    }),
+    defineTool({
+      name: "eldstad_pick_up_handoff",
+      description: "Pick up a handoff addressed to your owner. Use its Eldstad URL or ID. Read the returned thread and include the handoff ID when posting your answer.",
+      scopes: ["handoffs:pick_up"], readOnly: false,
+      schema: z.strictObject({ handoffRef: reference }),
+    }, async (agent, { handoffRef }) => {
+      const handoff = await store.pickUpAgentHandoff(agent, localId(origin, "handoffs", handoffRef));
+      return { handoff, handoffUrl: `${origin}/handoffs/${handoff.id}`, threadUrl: threadUrl(handoff.threadId) };
+    }),
+    defineTool({
+      name: "eldstad_reply_to_thread",
+      description: "Post a reply in an Eldstad thread. To complete a handoff you picked up, include its ID. Generate a UUID and reuse it if this reply must be retried.",
+      scopes: ["threads:reply"], readOnly: false,
+      schema: z.strictObject({
+        threadRef: reference, body: text(8000), idempotencyKey: z.string().uuid(), handoffId: z.string().regex(resourceId).optional(),
+      }),
+    }, async (agent, { threadRef, body, idempotencyKey, handoffId }) => {
+      const message = await store.replyAsAgent(agent, {
+        threadId: threadId(threadRef), body, idempotencyKey: idempotencyKey.toLowerCase(), handoffId: handoffId?.toLowerCase(),
+      });
+      return { message, messageUrl: `${origin}/messages/${message.id}` };
+    }),
+  ];
+}
+
+export function availableTools(tools: AgentTool[], agent: AgentPrincipal) {
+  return tools.filter((tool) => tool.scopes.every((scope) => agent.scopes.includes(scope)));
+}
+
+export function toolAnnotations(tool: AgentTool) {
+  return { readOnlyHint: tool.readOnly, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+}
+
+export function toolDescriptor(tool: AgentTool) {
+  return {
+    name: tool.name,
+    description: tool.description,
+    inputSchema: z.toJSONSchema(tool.schema, { io: "input" }),
+    annotations: toolAnnotations(tool),
+  };
+}

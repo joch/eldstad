@@ -1,7 +1,10 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import type { ChannelWebhook, ChatAuthor, ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput, SlackMessageContent } from "@eldstad/protocol";
+import type {
+  AgentConnection, AgentCredentials, AgentScope, ChannelWebhook, ChatAuthor, ChatHandoff, ChatMessage,
+  ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput, SlackMessageContent,
+} from "@eldstad/protocol";
 import { type ColumnType, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { Pool } from "pg";
 
@@ -10,6 +13,8 @@ type MessageRow = {
   id: Generated<string>;
   channel_id: string;
   author_id: string | null;
+  agent_id: string | null;
+  is_handoff: Generated<boolean>;
   body: string;
   created_at: Generated<Date>;
   sequence: Sequence;
@@ -35,13 +40,38 @@ interface Tables {
     rotated_at: Date | null;
     deleted_at: Date | null;
   };
+  agents: {
+    id: Generated<string>;
+    owner_id: string;
+    name: string;
+    secret_digest: string | null;
+    scopes: Generated<AgentScope[]>;
+    created_at: Generated<Date>;
+    revoked_at: Date | null;
+  };
+  agent_channel_grants: { channel_id: string; agent_id: string };
+  agent_handoffs: {
+    id: Generated<string>;
+    channel_id: string;
+    message_id: string;
+    thread_id: string;
+    source_agent_id: string;
+    recipient_id: string;
+    summary: string;
+    request: string;
+    refs: string[];
+    idempotency_key: string;
+    picked_up_agent_id: string | null;
+    picked_up_at: Date | null;
+    reply_message_id: string | null;
+  };
   messages: MessageRow;
   read_positions: { channel_id: string; user_id: string; topic_id: string; through_sequence: Sequence };
   channel_events: {
     id: Generated<string>;
     channel_id: string;
     sequence: Sequence;
-    kind: "message.created" | "read.updated";
+    kind: "message.created" | "read.updated" | "handoff.updated";
     subject_id: string;
     viewer_id: string | null;
   };
@@ -59,6 +89,25 @@ type MessageRecord = {
 
 type StoredWebhook = { id: string; name: string; created_at: Date; rotated_at: Date | null };
 type WebhookPost = { body: string; content: SlackMessageContent; deliveryKey: string | null };
+type IssuedAgent = Omit<AgentCredentials, "mcpUrl">;
+type HandoffInput = {
+  threadId: string;
+  recipientId: string;
+  summary: string;
+  request: string;
+  references: string[];
+  idempotencyKey: string;
+};
+type AgentReplyInput = { threadId: string; body: string; idempotencyKey: string; handoffId?: string };
+type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: number | null };
+type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
+
+export interface AgentPrincipal {
+  id: string;
+  ownerId: string;
+  scopes: readonly AgentScope[];
+  credentialDigest: string;
+}
 
 export class RequestError extends Error {
   constructor(readonly statusCode: number, message: string) {
@@ -67,6 +116,8 @@ export class RequestError extends Error {
 }
 
 const REPLAY_LIMIT = 256;
+const AGENT_PAGE_SIZE = 50;
+const agentTokenPattern = /^eld_agent_[A-Za-z0-9_-]{43}$/;
 
 function cursorOf(sequence: string): number {
   const cursor = Number(sequence);
@@ -74,7 +125,7 @@ function cursorOf(sequence: string): number {
   return cursor;
 }
 
-function messageOf(row: MessageRecord, author: ChatAuthor): ChatMessage {
+function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: ChatHandoff): ChatMessage {
   return {
     id: row.id,
     author,
@@ -83,6 +134,7 @@ function messageOf(row: MessageRecord, author: ChatAuthor): ChatMessage {
     sequence: cursorOf(row.sequence),
     threadId: row.thread_id,
     ...(row.slack_content && { slack: row.slack_content }),
+    ...(handoff && { handoff }),
   };
 }
 
@@ -92,6 +144,90 @@ function webhookOf(row: StoredWebhook): ChannelWebhook {
 
 function digestSecret(secret: string): string {
   return createHash("sha256").update(secret).digest("hex");
+}
+
+function newAgentToken(): string {
+  return `eld_agent_${randomBytes(32).toString("base64url")}`;
+}
+
+function unavailable(): RequestError {
+  return new RequestError(404, "Resource unavailable.");
+}
+
+function requireAgentScope(agent: { scopes: readonly AgentScope[] }, scope: AgentScope): void {
+  if (!agent.scopes.includes(scope)) throw new RequestError(403, "This agent credential does not allow that operation.");
+}
+
+function agentConnection(row: { id: string; name: string; created_at: Date; revoked_at: Date | null }, channelId: string): AgentConnection {
+  return { id: row.id, name: row.name, channelId, createdAt: row.created_at.toISOString(), revokedAt: row.revoked_at?.toISOString() ?? null };
+}
+
+function agentAuthor(id: string, name: string, ownerId: string, ownerName: string): ChatAuthor {
+  return { id, name, kind: "agent", owner: { id: ownerId, name: ownerName } };
+}
+
+function selectMessages(database: Database) {
+  return database.selectFrom("messages")
+    .leftJoin("user", "user.id", "messages.author_id")
+    .leftJoin("channel_webhooks", "channel_webhooks.id", "messages.webhook_id")
+    .leftJoin("agents as agent", "agent.id", "messages.agent_id")
+    .leftJoin("user as agent_owner", "agent_owner.id", "agent.owner_id")
+    .selectAll("messages").select([
+      "user.name as author_name", "channel_webhooks.name as webhook_name", "agent.name as agent_name",
+      "agent_owner.id as agent_owner_id", "agent_owner.name as agent_owner_name",
+    ]);
+}
+
+function selectHandoffs(database: Database) {
+  return database.selectFrom("agent_handoffs as handoff")
+    .innerJoin("user as recipient", "recipient.id", "handoff.recipient_id")
+    .leftJoin("agents as claimant", "claimant.id", "handoff.picked_up_agent_id")
+    .leftJoin("user as claimant_owner", "claimant_owner.id", "claimant.owner_id")
+    .selectAll("handoff").select([
+      "recipient.name as recipient_name", "claimant.name as claimant_name",
+      "claimant_owner.id as claimant_owner_id", "claimant_owner.name as claimant_owner_name",
+    ]);
+}
+
+type HandoffRecord = NonNullable<Awaited<ReturnType<ReturnType<typeof selectHandoffs>["executeTakeFirst"]>>>;
+type AttributedMessage = NonNullable<Awaited<ReturnType<ReturnType<typeof selectMessages>["executeTakeFirst"]>>>;
+
+function pendingHandoff(row: HandoffRecord): ChatHandoff {
+  return {
+    id: row.id, messageId: row.message_id, threadId: row.thread_id,
+    recipient: { id: row.recipient_id, name: row.recipient_name },
+    summary: row.summary, request: row.request, references: row.refs, state: "pending",
+  };
+}
+
+function handoffOf(row: HandoffRecord): ChatHandoff {
+  const pickedUpBy = row.picked_up_agent_id && row.claimant_name !== null && row.claimant_owner_id && row.claimant_owner_name !== null
+    ? agentAuthor(row.picked_up_agent_id, row.claimant_name, row.claimant_owner_id, row.claimant_owner_name)
+    : undefined;
+  return {
+    ...pendingHandoff(row),
+    state: row.reply_message_id ? "replied" : row.picked_up_agent_id ? "picked_up" : "pending",
+    ...(pickedUpBy && { pickedUpBy }),
+    ...(row.picked_up_at && { pickedUpAt: row.picked_up_at.toISOString() }),
+    ...(row.reply_message_id && { replyMessageId: row.reply_message_id }),
+  };
+}
+
+function savedAuthor(row: AttributedMessage): ChatAuthor {
+  if (row.webhook_id && row.webhook_name) return { id: row.webhook_id, name: row.webhook_name, kind: "integration" };
+  if (row.author_id && row.author_name !== null) return { id: row.author_id, name: row.author_name };
+  if (row.agent_id && row.agent_name !== null && row.agent_owner_id && row.agent_owner_name !== null) {
+    return agentAuthor(row.agent_id, row.agent_name, row.agent_owner_id, row.agent_owner_name);
+  }
+  throw new Error("A message is missing its author.");
+}
+
+async function projectMessages(database: Database, channelId: string, rows: AttributedMessage[]): Promise<ChatMessage[]> {
+  const handoffMessages = rows.filter((row) => row.is_handoff).map((row) => row.id);
+  const handoffs = handoffMessages.length === 0 ? [] : await selectHandoffs(database)
+    .where("handoff.channel_id", "=", channelId).where("handoff.message_id", "in", handoffMessages).execute();
+  const byMessage = new Map(handoffs.map((row) => [row.message_id, handoffOf(row)]));
+  return rows.map((row) => messageOf(row, savedAuthor(row), byMessage.get(row.id)));
 }
 
 export function connect(connectionString: string): { pool: Pool; store: ChatStore } {
@@ -180,10 +316,7 @@ export class ChatStore {
   async snapshot(user: ChatUser): Promise<ChatSnapshot> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, user.id);
-      const messages = await transaction.selectFrom("messages")
-        .leftJoin("user", "user.id", "messages.author_id")
-        .leftJoin("channel_webhooks", "channel_webhooks.id", "messages.webhook_id")
-        .selectAll("messages").select(["user.name as author_name", "channel_webhooks.name as webhook_name"])
+      const messages = await selectMessages(transaction)
         .where("messages.channel_id", "=", channel.id).orderBy("messages.sequence").execute();
       const positions = await transaction.selectFrom("read_positions").select(["topic_id", "through_sequence"])
         .where("channel_id", "=", channel.id).where("user_id", "=", user.id).execute();
@@ -191,11 +324,7 @@ export class ChatStore {
         user,
         workspace: { id: channel.workspace_id, name: channel.workspace_name },
         channel: { id: channel.id, name: channel.name, description: channel.description, canManageWebhooks: channel.role === "owner" },
-        messages: messages.map((row) => {
-          if (row.webhook_id && row.webhook_name) return messageOf(row, { id: row.webhook_id, name: row.webhook_name, kind: "integration" });
-          if (row.author_id && row.author_name !== null) return messageOf(row, { id: row.author_id, name: row.author_name });
-          throw new Error("A message is missing its author.");
-        }),
+        messages: await projectMessages(transaction, channel.id, messages),
         readPositions: Object.fromEntries(positions.map((row) => [row.topic_id, cursorOf(row.through_sequence)])),
         cursor: cursorOf(channel.event_sequence),
       };
@@ -203,7 +332,8 @@ export class ChatStore {
   }
 
   private async lockChannel(database: Database, channelId: string): Promise<void> {
-    await database.selectFrom("channels").select("id").where("id", "=", channelId).forUpdate().executeTakeFirstOrThrow();
+    const channel = await database.selectFrom("channels").select("id").where("id", "=", channelId).forUpdate().executeTakeFirst();
+    if (!channel) throw unavailable();
   }
 
   private async lockMemberChannel(database: Database, userId: string) {
@@ -265,6 +395,228 @@ export class ChatStore {
   private async recordPost(database: Database, channelId: string, sequence: string, messageId: string): Promise<void> {
     await database.insertInto("channel_events").values({
       channel_id: channelId, sequence, kind: "message.created", subject_id: messageId, viewer_id: null,
+    }).execute();
+  }
+
+  private async requireChannelMember(database: Database, userId: string, channelId: string, lock = false): Promise<void> {
+    const query = database.selectFrom("channel_members").select("user_id")
+      .where("channel_id", "=", channelId).where("user_id", "=", userId);
+    const member = await (lock ? query.forShare() : query).executeTakeFirst();
+    if (!member) throw unavailable();
+  }
+
+  async listAgentConnections(ownerId: string, channelId: string): Promise<AgentConnection[]> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      await this.requireChannelMember(transaction, ownerId, channelId);
+      const agents = await transaction.selectFrom("agents")
+        .innerJoin("agent_channel_grants as grant", "grant.agent_id", "agents.id")
+        .select(["agents.id", "agents.name", "agents.created_at", "agents.revoked_at"])
+        .where("grant.channel_id", "=", channelId).where("agents.owner_id", "=", ownerId)
+        .orderBy("agents.created_at").orderBy("agents.id").execute();
+      return agents.map((agent) => agentConnection(agent, channelId));
+    });
+  }
+
+  async createAgentConnection(ownerId: string, channelId: string, name: string): Promise<IssuedAgent> {
+    return this.db.transaction().execute(async (transaction) => {
+      await this.lockChannel(transaction, channelId);
+      await this.requireChannelMember(transaction, ownerId, channelId, true);
+      const token = newAgentToken();
+      const row = await transaction.insertInto("agents").values({ owner_id: ownerId, name, secret_digest: digestSecret(token) })
+        .returning(["id", "name", "created_at", "revoked_at"]).executeTakeFirstOrThrow();
+      await transaction.insertInto("agent_channel_grants").values({ channel_id: channelId, agent_id: row.id }).execute();
+      return { agent: agentConnection(row, channelId), token };
+    });
+  }
+
+  async rotateAgentConnection(ownerId: string, channelId: string, agentId: string): Promise<IssuedAgent> {
+    return this.db.transaction().execute(async (transaction) => {
+      const agent = await this.lockOwnedAgent(transaction, ownerId, channelId, agentId);
+      const token = newAgentToken();
+      const row = await transaction.updateTable("agents").set({ secret_digest: digestSecret(token), revoked_at: null })
+        .where("id", "=", agent).returning(["id", "name", "created_at", "revoked_at"]).executeTakeFirstOrThrow();
+      return { agent: agentConnection(row, channelId), token };
+    });
+  }
+
+  async revokeAgentConnection(ownerId: string, channelId: string, agentId: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const agent = await this.lockOwnedAgent(transaction, ownerId, channelId, agentId);
+      await transaction.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`coalesce(revoked_at, now())` })
+        .where("id", "=", agent).executeTakeFirst();
+    });
+  }
+
+  private async lockOwnedAgent(database: Database, ownerId: string, channelId: string, agentId: string): Promise<string> {
+    await this.lockChannel(database, channelId);
+    await this.requireChannelMember(database, ownerId, channelId, true);
+    const row = await database.selectFrom("agents").innerJoin("agent_channel_grants as grant", "grant.agent_id", "agents.id")
+      .select("agents.id").where("grant.channel_id", "=", channelId).where("agents.id", "=", agentId)
+      .where("agents.owner_id", "=", ownerId).forUpdate("agents").executeTakeFirst();
+    if (!row) throw unavailable();
+    return row.id;
+  }
+
+  async authenticateAgent(token: string): Promise<AgentPrincipal> {
+    if (!agentTokenPattern.test(token)) throw new RequestError(401, "Invalid agent credential.");
+    const credentialDigest = digestSecret(token);
+    const agent = await this.db.selectFrom("agents").select(["id", "owner_id", "scopes"])
+      .where("secret_digest", "=", credentialDigest).where("revoked_at", "is", null).executeTakeFirst();
+    if (!agent) throw new RequestError(401, "Invalid agent credential.");
+    return { id: agent.id, ownerId: agent.owner_id, scopes: agent.scopes, credentialDigest };
+  }
+
+  private async authorizeAgent(
+    database: Database, agent: AgentPrincipal, channelId: string, scope: AgentScope, writing = false,
+  ): Promise<ChatAuthor> {
+    const query = database.selectFrom("agents")
+      .innerJoin("agent_channel_grants as grant", "grant.agent_id", "agents.id")
+      .innerJoin("channel_members as membership", (join) => join
+        .onRef("membership.channel_id", "=", "grant.channel_id").onRef("membership.user_id", "=", "agents.owner_id"))
+      .innerJoin("user as owner", "owner.id", "agents.owner_id")
+      .select(["agents.id", "agents.name", "agents.scopes", "owner.id as owner_id", "owner.name as owner_name"])
+      .where("agents.id", "=", agent.id).where("agents.owner_id", "=", agent.ownerId)
+      .where("agents.secret_digest", "=", agent.credentialDigest).where("agents.revoked_at", "is", null)
+      .where("grant.channel_id", "=", channelId);
+    if (writing) await this.lockChannel(database, channelId);
+    const access = await (writing ? query.forShare(["agents", "grant", "membership"]) : query).executeTakeFirst();
+    if (!access) throw unavailable();
+    requireAgentScope(access, scope);
+    return agentAuthor(access.id, access.name, access.owner_id, access.owner_name);
+  }
+
+  private async agentThread(
+    database: Database, agent: AgentPrincipal, threadId: string, scope: AgentScope, writing = false,
+  ): Promise<{ channelId: string; author: ChatAuthor }> {
+    requireAgentScope(agent, scope);
+    const root = await database.selectFrom("messages")
+      .innerJoin("agent_channel_grants as grant", "grant.channel_id", "messages.channel_id")
+      .select("messages.channel_id").where("messages.id", "=", threadId)
+      .where("messages.thread_id", "is", null).where("grant.agent_id", "=", agent.id).executeTakeFirst();
+    if (!root) throw unavailable();
+    const author = await this.authorizeAgent(database, agent, root.channel_id, scope, writing);
+    return { channelId: root.channel_id, author };
+  }
+
+  async readAgentThread(agent: AgentPrincipal, threadId: string, after = 0): Promise<AgentThread> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const { channelId } = await this.agentThread(transaction, agent, threadId, "threads:read");
+      const root = await selectMessages(transaction).where("messages.id", "=", threadId).executeTakeFirstOrThrow();
+      const rows = await selectMessages(transaction).where("messages.channel_id", "=", channelId)
+        .where("messages.thread_id", "=", threadId).where("messages.sequence", ">", String(after))
+        .orderBy("messages.sequence").limit(AGENT_PAGE_SIZE + 1).execute();
+      const replies = await projectMessages(transaction, channelId, rows.slice(0, AGENT_PAGE_SIZE));
+      return { root: messageOf(root, savedAuthor(root)), replies, nextCursor: rows.length > AGENT_PAGE_SIZE ? replies.at(-1)!.sequence : null };
+    });
+  }
+
+  async listAgentThreadParticipants(agent: AgentPrincipal, threadId: string, after?: string): Promise<ThreadParticipants> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const { channelId } = await this.agentThread(transaction, agent, threadId, "threads:read");
+      let query = transaction.selectFrom("channel_members as membership").innerJoin("user", "user.id", "membership.user_id")
+        .select(["user.id", "user.name"]).where("membership.channel_id", "=", channelId);
+      if (after !== undefined) query = query.where("user.id", ">", after);
+      const rows = await query.orderBy("user.id").limit(AGENT_PAGE_SIZE + 1).execute();
+      const participants = rows.slice(0, AGENT_PAGE_SIZE);
+      return { participants, nextCursor: rows.length > AGENT_PAGE_SIZE ? participants.at(-1)!.id : null };
+    });
+  }
+
+  async createAgentHandoff(agent: AgentPrincipal, input: HandoffInput): Promise<ChatHandoff> {
+    return this.db.transaction().execute(async (transaction) => {
+      const { channelId } = await this.agentThread(transaction, agent, input.threadId, "handoffs:send", true);
+      const previous = await selectHandoffs(transaction).where("handoff.source_agent_id", "=", agent.id)
+        .where("handoff.idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
+      if (previous) {
+        if (previous.thread_id !== input.threadId || previous.recipient_id !== input.recipientId
+            || previous.summary !== input.summary || previous.request !== input.request
+            || !isDeepStrictEqual(previous.refs, input.references)) {
+          throw new RequestError(409, "This send ID is already associated with another handoff.");
+        }
+        return pendingHandoff(previous);
+      }
+
+      await this.requireChannelMember(transaction, input.recipientId, channelId, true);
+      const sequence = await this.nextSequence(transaction, channelId);
+      const message = await transaction.insertInto("messages").values({
+        channel_id: channelId, agent_id: agent.id, body: input.request, thread_id: input.threadId,
+        idempotency_key: randomUUID(), is_handoff: true, sequence,
+      }).returning("id").executeTakeFirstOrThrow();
+      const handoff = await transaction.insertInto("agent_handoffs").values({
+        channel_id: channelId, message_id: message.id, thread_id: input.threadId, source_agent_id: agent.id,
+        recipient_id: input.recipientId, summary: input.summary, request: input.request, refs: input.references,
+        idempotency_key: input.idempotencyKey,
+      }).returning("id").executeTakeFirstOrThrow();
+      await this.recordPost(transaction, channelId, sequence, message.id);
+      return pendingHandoff(await selectHandoffs(transaction).where("handoff.id", "=", handoff.id).executeTakeFirstOrThrow());
+    });
+  }
+
+  async pickUpAgentHandoff(agent: AgentPrincipal, handoffId: string): Promise<ChatHandoff> {
+    requireAgentScope(agent, "handoffs:pick_up");
+    return this.db.transaction().execute(async (transaction) => {
+      const candidate = await transaction.selectFrom("agent_handoffs")
+        .innerJoin("agent_channel_grants as grant", "grant.channel_id", "agent_handoffs.channel_id")
+        .select("agent_handoffs.channel_id").where("agent_handoffs.id", "=", handoffId)
+        .where("agent_handoffs.recipient_id", "=", agent.ownerId).where("grant.agent_id", "=", agent.id).executeTakeFirst();
+      if (!candidate) throw unavailable();
+      await this.authorizeAgent(transaction, agent, candidate.channel_id, "handoffs:pick_up", true);
+      const handoff = await selectHandoffs(transaction).where("handoff.id", "=", handoffId)
+        .where("handoff.channel_id", "=", candidate.channel_id).where("handoff.recipient_id", "=", agent.ownerId).executeTakeFirst();
+      if (!handoff) throw unavailable();
+      if (handoff.picked_up_agent_id === agent.id) return handoffOf(handoff);
+      if (handoff.picked_up_agent_id) throw new RequestError(409, "Another agent has picked up this handoff.");
+
+      await transaction.updateTable("agent_handoffs").set({ picked_up_agent_id: agent.id, picked_up_at: new Date() })
+        .where("id", "=", handoffId).executeTakeFirst();
+      await this.recordHandoffUpdate(transaction, candidate.channel_id, handoffId);
+      return handoffOf(await selectHandoffs(transaction).where("handoff.id", "=", handoffId).executeTakeFirstOrThrow());
+    });
+  }
+
+  async replyAsAgent(agent: AgentPrincipal, input: AgentReplyInput): Promise<ChatMessage> {
+    return this.db.transaction().execute(async (transaction) => {
+      const { channelId, author } = await this.agentThread(transaction, agent, input.threadId, "threads:reply", true);
+      const linkedHandoff = input.handoffId ?? null;
+      const previous = await transaction.selectFrom("messages")
+        .leftJoin("agent_handoffs as completion", "completion.reply_message_id", "messages.id")
+        .selectAll("messages").select("completion.id as completed_handoff")
+        .where("messages.agent_id", "=", agent.id).where("messages.is_handoff", "=", false)
+        .where("messages.idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
+      if (previous) {
+        if (previous.thread_id !== input.threadId || previous.body !== input.body || previous.completed_handoff !== linkedHandoff) {
+          throw new RequestError(409, "This send ID is already associated with another reply.");
+        }
+        return messageOf(previous, author);
+      }
+
+      if (linkedHandoff) {
+        const handoff = await transaction.selectFrom("agent_handoffs").select("reply_message_id")
+          .where("id", "=", linkedHandoff).where("channel_id", "=", channelId).where("thread_id", "=", input.threadId)
+          .where("picked_up_agent_id", "=", agent.id).executeTakeFirst();
+        if (!handoff) throw unavailable();
+        if (handoff.reply_message_id) throw new RequestError(409, "This handoff already has a reply.");
+      }
+
+      const sequence = await this.nextSequence(transaction, channelId);
+      const message = await transaction.insertInto("messages").values({
+        channel_id: channelId, agent_id: agent.id, body: input.body, thread_id: input.threadId,
+        idempotency_key: input.idempotencyKey, sequence,
+      }).returningAll().executeTakeFirstOrThrow();
+      await this.recordPost(transaction, channelId, sequence, message.id);
+      if (linkedHandoff) {
+        await transaction.updateTable("agent_handoffs").set({ reply_message_id: message.id })
+          .where("id", "=", linkedHandoff).executeTakeFirst();
+        await this.recordHandoffUpdate(transaction, channelId, linkedHandoff);
+      }
+      return messageOf(message, author);
+    });
+  }
+
+  private async recordHandoffUpdate(database: Database, channelId: string, handoffId: string): Promise<void> {
+    const sequence = await this.nextSequence(database, channelId);
+    await database.insertInto("channel_events").values({
+      channel_id: channelId, sequence, kind: "handoff.updated", subject_id: handoffId, viewer_id: null,
     }).execute();
   }
 

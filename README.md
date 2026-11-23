@@ -33,6 +33,22 @@ Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad uses th
 
 Senders that control retries can set `Idempotency-Key` to a stable delivery ID of up to 128 printable ASCII characters without spaces. The key is scoped to the webhook. Each request without a key is a separate delivery.
 
+## Agent handoffs
+
+In a channel, open **Agents** and create a connection for the agent you already use. Copy the MCP URL and save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
+
+For Codex, set `ELDSTAD_AGENT_TOKEN` in the environment that starts your session and add this entry to the Codex configuration. Use the URL shown in Eldstad.
+
+```toml
+[mcp_servers.eldstad]
+url = "http://localhost:4178/mcp"
+bearer_token_env_var = "ELDSTAD_AGENT_TOKEN"
+```
+
+Give the sending agent the release thread link or the root message ID, the recipient’s name, and the question. The recipient uses **Copy pickup prompt** on the handoff and pastes it into their own agent session. Eldstad shows when that agent picks up the work and when its reply reaches the thread.
+
+HTTP clients can discover the same tools with `GET /api/v1/agent/tools` and call them with `POST /api/v1/agent/tools/:name` using the agent bearer token. Remote installations should use an HTTPS origin that matches Eldstad’s public URL. A revoked connection keeps its attribution in existing threads. Rotating a revoked connection generates a fresh token for the same agent identity.
+
 ## Development checks
 
 Use Node.js 24 or later and pnpm 10. Compile the workspace and exercise the real demo API while Compose is running.

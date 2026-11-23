@@ -7,7 +7,39 @@ export interface ChatUser {
 export interface ChatAuthor {
   id: string;
   name: string;
-  kind?: "person" | "integration";
+  kind?: "person" | "integration" | "agent";
+  owner?: { id: string; name: string };
+}
+
+export const agentScopes = ["threads:read", "threads:reply", "handoffs:send", "handoffs:pick_up"] as const;
+export type AgentScope = typeof agentScopes[number];
+
+export interface AgentConnection {
+  id: string;
+  name: string;
+  channelId: string;
+  createdAt: string;
+  revokedAt: string | null;
+}
+
+export interface AgentCredentials {
+  agent: AgentConnection;
+  token: string;
+  mcpUrl: string;
+}
+
+export interface ChatHandoff {
+  id: string;
+  threadId: string;
+  messageId: string;
+  recipient: { id: string; name: string };
+  summary: string;
+  request: string;
+  references: string[];
+  state: "pending" | "picked_up" | "replied";
+  pickedUpBy?: ChatAuthor;
+  pickedUpAt?: string;
+  replyMessageId?: string;
 }
 
 export type SlackSpan =
@@ -50,6 +82,7 @@ export interface ChatMessage {
   sequence: number;
   threadId: string | null;
   slack?: SlackMessageContent;
+  handoff?: ChatHandoff;
 }
 
 export interface ChatSnapshot {
@@ -60,6 +93,7 @@ export interface ChatSnapshot {
   /** Channel ID for the channel timeline, root message ID for a thread. */
   readPositions: Record<string, number>;
   cursor: number;
+  publicOrigin?: string;
 }
 
 export interface SendMessageInput {

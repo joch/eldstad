@@ -7,6 +7,7 @@ import { betterAuth } from "better-auth";
 import { fromNodeHeaders } from "better-auth/node";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { type Pool } from "pg";
+import { registerAgentRoutes } from "./agents.js";
 import { connect, migrate, RequestError } from "./store.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 
@@ -153,7 +154,7 @@ async function serve(config: Config): Promise<void> {
     }
   });
 
-  app.get("/api/chat", async (request) => store.snapshot(await requireUser(request)));
+  app.get("/api/chat", async (request) => ({ ...await store.snapshot(await requireUser(request)), publicOrigin: config.origin }));
   app.post<{ Body: SendMessageInput }>("/api/chat/messages", { schema: sendSchema }, async (request) => {
     const user = await requireUser(request);
     const body = request.body.body.trim();
@@ -185,6 +186,7 @@ async function serve(config: Config): Promise<void> {
     return reply.code(204).send();
   });
   registerIncomingWebhooks(app, store);
+  registerAgentRoutes(app, store, config.origin, requireUser);
 
   app.get<{ Querystring: { after?: unknown } }>("/api/chat/events", async (request, reply) => {
     const user = await requireUser(request);
