@@ -1,0 +1,236 @@
+import { once } from "node:events";
+import { resolve } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import type { ChatUser, MarkReadInput, SendMessageInput } from "@eldstad/protocol";
+import fastifyStatic from "@fastify/static";
+import { betterAuth } from "better-auth";
+import { fromNodeHeaders } from "better-auth/node";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
+import { type Pool } from "pg";
+import { connect, migrate, RequestError } from "./store.js";
+
+const demoPassword = "eldstad-demo-password";
+const loopback = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function getConfig() {
+  const { DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL, APP_ASSET_DIR, ELDSTAD_DEMO } = process.env;
+  if (!DATABASE_URL) throw new Error("DATABASE_URL is required.");
+  if (!BETTER_AUTH_SECRET || BETTER_AUTH_SECRET.length < 32) {
+    throw new Error("BETTER_AUTH_SECRET must contain at least 32 characters.");
+  }
+  if (!BETTER_AUTH_URL) throw new Error("BETTER_AUTH_URL must be an HTTP or HTTPS origin.");
+  const base = new URL(BETTER_AUTH_URL);
+  if (!["http:", "https:"].includes(base.protocol) || base.pathname !== "/" || base.search || base.hash || base.username || base.password) {
+    throw new Error("BETTER_AUTH_URL must be an HTTP or HTTPS origin.");
+  }
+  const demo = ELDSTAD_DEMO === "true";
+  if (demo && !loopback.has(base.hostname)) throw new Error("Demo accounts require a loopback BETTER_AUTH_URL.");
+  const host = process.env.HOST ?? "127.0.0.1";
+  const port = Number(process.env.PORT ?? 3000);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("PORT must be between 0 and 65535.");
+  return { connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR, secure: base.protocol === "https:", demo, host, port };
+}
+
+type Config = ReturnType<typeof getConfig>;
+
+function makeAuth(pool: Pool, config: Config, allowSignUp = false) {
+  return betterAuth({
+    appName: "Eldstad",
+    baseURL: config.origin,
+    secret: config.secret,
+    database: pool,
+    emailAndPassword: { enabled: true, disableSignUp: !allowSignUp, autoSignIn: !allowSignUp },
+    advanced: { cookiePrefix: "eldstad", useSecureCookies: config.secure },
+    rateLimit: { enabled: true },
+  });
+}
+
+const threadId = { anyOf: [{ type: "string", format: "uuid" }, { type: "null" }] };
+const sendSchema = {
+  body: {
+    type: "object", additionalProperties: false, required: ["idempotencyKey", "threadId", "body"],
+    properties: { idempotencyKey: { type: "string", format: "uuid" }, threadId, body: { type: "string", minLength: 1, maxLength: 8000 } },
+  },
+};
+const readSchema = {
+  body: {
+    type: "object", additionalProperties: false, required: ["threadId", "through"],
+    properties: { threadId, through: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER } },
+  },
+};
+
+function parseCursor(value: unknown): number {
+  if (value === undefined) return 0;
+  if (typeof value !== "string" || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new RequestError(400, "Use a valid event cursor.");
+  }
+  return Number(value);
+}
+
+async function serve(config: Config): Promise<void> {
+  const { pool, store } = connect(config.connection);
+  const app = Fastify({ logger: true, bodyLimit: 48 * 1024, ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
+  const auth = makeAuth(pool, config);
+  const streams = new Set<AbortController>();
+  pool.on("error", (error) => app.log.error(error, "Idle PostgreSQL connection failed"));
+
+  app.addHook("preClose", async () => {
+    for (const stream of streams) stream.abort();
+  });
+  app.addHook("onClose", () => store.close());
+  app.addHook("onRequest", async (request, reply) => {
+    if (!request.url.startsWith("/api/")) return;
+    reply.header("Cache-Control", "no-store");
+    const origin = request.headers.origin;
+    if ((origin !== undefined && origin !== config.origin) || request.headers["sec-fetch-site"] === "cross-site") {
+      throw new RequestError(403, "This request must come from the Eldstad application.");
+    }
+  });
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof RequestError) return reply.code(error.statusCode).send({ message: error.message });
+    if (typeof error === "object" && error !== null && "statusCode" in error
+        && typeof error.statusCode === "number" && error.statusCode >= 400 && error.statusCode < 500) {
+      return reply.code(error.statusCode).send({ message: error instanceof Error ? error.message : "The request is invalid." });
+    }
+    request.log.error(error);
+    return reply.code(500).send({ message: "Something went wrong." });
+  });
+
+  async function currentUser(request: FastifyRequest): Promise<ChatUser | null> {
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers), query: { disableRefresh: true } });
+    if (!session) return null;
+    const { id, name, email } = session.user;
+    return { id, name, email };
+  }
+
+  async function requireUser(request: FastifyRequest): Promise<ChatUser> {
+    const user = await currentUser(request);
+    if (!user) throw new RequestError(401, "Sign in to continue.");
+    return user;
+  }
+
+  async function authHandler(request: FastifyRequest, reply: FastifyReply) {
+    const headers = fromNodeHeaders(request.headers);
+    headers.delete("content-length");
+    const response = await auth.handler(new Request(new URL(request.url, config.origin), {
+      method: request.method,
+      headers,
+      body: request.body === undefined ? undefined : JSON.stringify(request.body),
+    }));
+    for (const [name, value] of response.headers) {
+      if (name !== "set-cookie") reply.header(name, value);
+    }
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length > 0) reply.header("Set-Cookie", cookies);
+    return reply.code(response.status).send(await response.text());
+  }
+
+  app.post("/api/auth/sign-in/email", authHandler);
+  app.post("/api/auth/sign-out", authHandler);
+  app.get("/api/session", async (request) => ({ user: await currentUser(request), demo: config.demo }));
+  app.get("/healthz", async (_request, reply) => {
+    try {
+      await store.ready();
+      return { ready: true };
+    } catch {
+      return reply.code(503).send({ ready: false });
+    }
+  });
+
+  app.get("/api/chat", async (request) => store.snapshot(await requireUser(request)));
+  app.post<{ Body: SendMessageInput }>("/api/chat/messages", { schema: sendSchema }, async (request) => {
+    const user = await requireUser(request);
+    const body = request.body.body.trim();
+    if (!body || body.includes("\u0000")) throw new RequestError(400, "Enter a valid message.");
+    const message = await store.post(user, {
+      body, idempotencyKey: request.body.idempotencyKey.toLowerCase(), threadId: request.body.threadId?.toLowerCase() ?? null,
+    });
+    return { message };
+  });
+  app.post<{ Body: MarkReadInput }>("/api/chat/read", { schema: readSchema }, async (request) => ({
+    through: await store.markRead(await requireUser(request), request.body),
+  }));
+
+  app.get<{ Querystring: { after?: unknown } }>("/api/chat/events", async (request, reply) => {
+    const user = await requireUser(request);
+    let after = parseCursor(request.headers["last-event-id"] ?? request.query.after);
+    let result = await store.eventCursor(user.id, after);
+    const controller = new AbortController();
+    streams.add(controller);
+    reply.raw.once("close", () => controller.abort());
+    try {
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store, no-transform",
+        "X-Accel-Buffering": "no",
+      });
+      const write = async (frame: string) => {
+        if (!reply.raw.write(frame)) await once(reply.raw, "drain", { signal: controller.signal });
+      };
+      await write(": connected\n\n");
+      let heartbeat = Date.now() + 15_000;
+      while (!controller.signal.aborted) {
+        after = result.scanned;
+        if (result.change !== null) {
+          await write(`id: ${result.change}\nevent: change\ndata: ${JSON.stringify({ cursor: result.change })}\n\n`);
+        } else if (Date.now() >= heartbeat) {
+          await write(": keep-alive\n\n");
+          heartbeat = Date.now() + 15_000;
+        }
+        await wait(750, undefined, { signal: controller.signal });
+        if ((await currentUser(request))?.id !== user.id) break;
+        result = await store.eventCursor(user.id, after);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && !(error instanceof RequestError)) request.log.error(error, "Event stream closed unexpectedly");
+    } finally {
+      streams.delete(controller);
+      if (!reply.raw.destroyed) reply.raw.end();
+    }
+  });
+
+  if (config.assets) {
+    app.register(fastifyStatic, { root: resolve(config.assets), maxAge: 0 });
+    app.setNotFoundHandler(async (request, reply) => {
+      if (request.method === "GET" && !request.url.startsWith("/api/") && request.headers.accept?.includes("text/html")) {
+        return reply.sendFile("index.html");
+      }
+      return reply.code(404).send({ message: "Not found." });
+    });
+  }
+
+  try {
+    await migrate(pool);
+    if (config.demo) {
+      const bootstrapAuth = makeAuth(pool, config, true);
+      await store.prepareDemo(async (email, name) => {
+        const result = await bootstrapAuth.api.signUpEmail({ body: { email, name, password: demoPassword } });
+        return result.user;
+      });
+    } else {
+      await store.checkNonDemo();
+    }
+    await app.listen({ host: config.host, port: config.port });
+  } catch (error) {
+    await app.close();
+    throw error;
+  }
+
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => {
+      app.close().catch((error: unknown) => {
+        app.log.error(error, "Could not close Eldstad cleanly");
+        process.exitCode = 1;
+      });
+    });
+  }
+}
+
+try {
+  await serve(getConfig());
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+}

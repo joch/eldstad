@@ -1,0 +1,36 @@
+name: eldstad
+services:
+  app:
+    build: .
+    environment:
+      HOST: 0.0.0.0
+      DATABASE_URL: postgres://eldstad:eldstad@db:5432/eldstad
+      BETTER_AUTH_URL: http://localhost:${ELDSTAD_PORT:-4178}
+      BETTER_AUTH_SECRET: ${ELDSTAD_DEMO_AUTH_SECRET:-eldstad-local-demo-secret-change-before-reuse}
+      ELDSTAD_DEMO: 'true'
+    ports:
+      - 127.0.0.1:${ELDSTAD_PORT:-4178}:3000
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 3s
+      timeout: 2s
+      start_period: 15s
+      retries: 10
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: eldstad
+      POSTGRES_PASSWORD: eldstad
+      POSTGRES_DB: eldstad
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U eldstad -d eldstad']
+      interval: 2s
+      timeout: 2s
+      retries: 15
+volumes:
+  pgdata:

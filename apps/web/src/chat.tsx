@@ -1,0 +1,350 @@
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import type { ChatMessage, ChatUser, SendMessageInput } from "@eldstad/protocol";
+import { api, ApiError, messageForError } from "./api";
+import { useChatData } from "./chat-data";
+
+type Draft = {
+  text: string;
+  sending?: boolean;
+  error?: string;
+  attempt?: SendMessageInput;
+};
+
+const EMPTY_DRAFT: Draft = { text: "" };
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+
+export function Brand() {
+  return <div className="brand"><span className="brand-mark" aria-hidden="true" />Eldstad</div>;
+}
+
+function Avatar({ name, own = false }: { name: string; own?: boolean }) {
+  return <span className={`avatar${own ? " avatar-own" : ""}`} aria-hidden="true">{Array.from(name.trim())[0]?.toUpperCase()}</span>;
+}
+
+function Message({ message, own, children }: { message: ChatMessage; own: boolean; children?: ReactNode }) {
+  return (
+    <article className="message">
+      <Avatar name={message.author.name} own={own} />
+      <div className="message-content">
+        <div className="message-byline">
+          <strong>{message.author.name}</strong>
+          <time dateTime={message.createdAt}>{TIME_FORMAT.format(new Date(message.createdAt))}</time>
+        </div>
+        <p className="message-text">{message.body}</p>
+        {children}
+      </div>
+    </article>
+  );
+}
+
+function Timeline({
+  scope, messages, ownId, firstUnread, onRead, markingRead, emptyLabel, renderActions,
+}: {
+  scope: "channel" | "thread";
+  messages: ChatMessage[];
+  ownId: string;
+  firstUnread?: string;
+  onRead: () => void;
+  markingRead: boolean;
+  emptyLabel: string;
+  renderActions?: (message: ChatMessage) => ReactNode;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const lastMessage = messages.at(-1)?.id;
+  const priorLastMessage = useRef<string | undefined>(undefined);
+  const initialUnread = useRef(firstUnread);
+  const stickToEnd = useRef(true);
+
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element || !lastMessage) return;
+    if (!priorLastMessage.current && initialUnread.current) {
+      const marker = element.querySelector(".unread-line");
+      if (marker) {
+        element.scrollTop += marker.getBoundingClientRect().top - element.getBoundingClientRect().top - 16;
+      }
+    } else if (stickToEnd.current) {
+      element.scrollTop = element.scrollHeight;
+    }
+    priorLastMessage.current = lastMessage;
+  }, [lastMessage]);
+
+  return (
+    <div className="timeline" ref={list} role="log" aria-label={scope === "channel" ? "Channel messages" : "Thread replies"}
+      onScroll={({ currentTarget }) => {
+        stickToEnd.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 64;
+      }}>
+      {messages.length === 0 && <p className="empty">{emptyLabel}</p>}
+      {messages.map((message, index) => {
+        const date = new Date(message.createdAt);
+        const previous = index > 0 ? new Date(messages[index - 1].createdAt) : undefined;
+        const newDay = scope === "channel" && date.toDateString() !== previous?.toDateString();
+        return (
+          <Fragment key={message.id}>
+            {newDay && <div className="day-divider">{date.toDateString() === new Date().toDateString() ? "Today" : DATE_FORMAT.format(date)}</div>}
+            {message.id === firstUnread && (
+              <div className="unread-line">
+                <span>{scope === "channel" ? "New messages" : "New replies"}</span>
+                <button type="button" className="text-button" aria-label={`Mark ${scope} as read`} disabled={markingRead} onClick={onRead}>Mark read</button>
+              </div>
+            )}
+            <Message message={message} own={message.author.id === ownId}>{renderActions?.(message)}</Message>
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
+function Composer({ label, placeholder, draft, onChange, onSend, reply = false }: {
+  label: string;
+  placeholder: string;
+  draft: Draft;
+  onChange: (text: string) => void;
+  onSend: () => void;
+  reply?: boolean;
+}) {
+  const form = useRef<HTMLFormElement>(null);
+  const sendLabel = reply ? "Send reply" : "Send message";
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (draft.text.trim() && !draft.sending) onSend();
+  }
+
+  return (
+    <form className="composer" ref={form} onSubmit={submit}>
+      {draft.error && <p className="composer-error" role="alert">{draft.error}</p>}
+      <div className="composer-box">
+        <textarea aria-label={label} rows={1} value={draft.text} placeholder={placeholder} maxLength={4000}
+          readOnly={Boolean(draft.attempt)} onChange={(event) => onChange(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              form.current?.requestSubmit();
+            }
+          }} />
+        <button className="send" disabled={!draft.text.trim() || draft.sending}
+          aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
+          {draft.sending ? "…" : draft.attempt ? "Retry" : <span aria-hidden="true">↑</span>}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => void }) {
+  const { snapshot, status, refresh } = useChatData(onSignOut);
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [mobileNav, setMobileNav] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [readInFlight, setReadInFlight] = useState<string[]>([]);
+  const [readError, setReadError] = useState("");
+  const [signOutError, setSignOutError] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
+  const outgoing = useRef(new Set<string>());
+  const backButton = useRef<HTMLButtonElement>(null);
+  const threadHeading = useRef<HTMLHeadingElement>(null);
+  const channelListButton = useRef<HTMLButtonElement>(null);
+  const activeChannel = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!threadId) return;
+    if (window.matchMedia("(max-width: 680px)").matches) backButton.current?.focus({ preventScroll: true });
+    else threadHeading.current?.focus({ preventScroll: true });
+  }, [threadId]);
+
+  useEffect(() => {
+    if (mobileNav) activeChannel.current?.focus({ preventScroll: true });
+  }, [mobileNav]);
+
+  useEffect(() => {
+    const phoneLayout = window.matchMedia("(max-width: 680px)");
+    const onChange = (event: MediaQueryListEvent) => {
+      if (!event.matches) setMobileNav(false);
+    };
+    phoneLayout.addEventListener("change", onChange);
+    return () => phoneLayout.removeEventListener("change", onChange);
+  }, []);
+
+  function closeThread() {
+    setThreadId(null);
+    if (threadId) requestAnimationFrame(() => document.getElementById(`thread-trigger-${threadId}`)?.focus({ preventScroll: true }));
+  }
+
+  function closeChannels() {
+    setMobileNav(false);
+    requestAnimationFrame(() => channelListButton.current?.focus({ preventScroll: true }));
+  }
+
+  async function signOut() {
+    setSignOutError("");
+    setSigningOut(true);
+    try {
+      await api.signOut();
+      onSignOut();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onSignOut();
+      else setSignOutError(messageForError(error, "Could not sign out. Try again."));
+    } finally {
+      setSigningOut(false);
+    }
+  }
+
+  async function send(scope: string, parent: string | null) {
+    const draft = drafts[scope] ?? EMPTY_DRAFT;
+    const body = draft.text.trim();
+    if (!body || outgoing.current.has(scope)) return;
+    const attempt = draft.attempt ?? { idempotencyKey: crypto.randomUUID(), body, threadId: parent };
+    outgoing.current.add(scope);
+    setDrafts((previous) => ({ ...previous, [scope]: { text: draft.text, attempt, sending: true } }));
+    try {
+      await api.send(attempt);
+      setDrafts((previous) => ({ ...previous, [scope]: EMPTY_DRAFT }));
+      refresh();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        onSignOut();
+        return;
+      }
+      const unconfirmed = !(error instanceof ApiError) || error.status >= 500 || error.status === 408 || error.status === 429;
+      setDrafts((previous) => ({
+        ...previous,
+        [scope]: {
+          text: draft.text,
+          attempt: unconfirmed ? attempt : undefined,
+          error: unconfirmed ? "Could not confirm delivery. Retry to send safely." : error.message,
+        },
+      }));
+    } finally {
+      outgoing.current.delete(scope);
+    }
+  }
+
+  async function markRead(scope: string, parent: string | null, through: number | undefined) {
+    if (through === undefined || readInFlight.includes(scope)) return;
+    setReadError("");
+    setReadInFlight((previous) => [...previous, scope]);
+    try {
+      await api.markRead({ threadId: parent, through });
+      refresh();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onSignOut();
+      else setReadError(messageForError(error, "Could not mark as read. Try again."));
+    } finally {
+      setReadInFlight((previous) => previous.filter((entry) => entry !== scope));
+    }
+  }
+
+  if (!snapshot) {
+    return (
+      <main className="gate">
+        <div className="sign-in">
+          <Brand />
+          {status === "offline" ? <><p role="alert">Could not load the channel.</p><button className="secondary" onClick={refresh}>Try again</button></>
+            : <p role="status">Opening your channel…</p>}
+        </div>
+      </main>
+    );
+  }
+
+  const { channel, messages, readPositions } = snapshot;
+  const roots = messages.filter((message) => message.threadId === null);
+  const replies = new Map<string, ChatMessage[]>();
+  for (const message of messages) {
+    if (!message.threadId) continue;
+    const thread = replies.get(message.threadId);
+    if (thread) thread.push(message);
+    else replies.set(message.threadId, [message]);
+  }
+  const parentMessage = roots.find((message) => message.id === threadId);
+  const activeReplies = parentMessage ? replies.get(parentMessage.id) ?? [] : [];
+  const firstUnread = (entries: ChatMessage[], scope: string) => entries.find((message) => message.author.id !== user.id && message.sequence > (readPositions[scope] ?? 0));
+  const unreadChannel = firstUnread(roots, channel.id);
+
+  function composer(scope: string, parent: string | null, label: string, placeholder: string) {
+    return <Composer label={label} placeholder={placeholder} draft={drafts[scope] ?? EMPTY_DRAFT}
+      reply={parent !== null} onSend={() => void send(scope, parent)} onChange={(text) => {
+        setDrafts((previous) => ({ ...previous, [scope]: { text } }));
+      }} />;
+  }
+
+  return (
+    <div className={`workspace${parentMessage ? " has-thread" : ""}${mobileNav ? " show-channels" : ""}`}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        if (mobileNav) closeChannels();
+        else if (threadId) closeThread();
+      }}>
+      <aside className="rail" id="channel-list" aria-label="Channel list">
+        <div className="rail-header">
+          <Brand />
+          <button type="button" className="icon-button mobile-only" aria-label="Close channel list" onClick={closeChannels}>×</button>
+        </div>
+        <nav aria-label="Channels" className="channel-nav">
+          <h2>Channels</h2>
+          <button type="button" className="channel-entry" aria-current="page" ref={activeChannel} onClick={() => {
+            if (mobileNav) closeChannels();
+            else if (parentMessage) closeThread();
+          }}>
+            <span aria-hidden="true" className="hash">#</span>
+            {channel.name}
+            {unreadChannel && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
+          </button>
+        </nav>
+        <div className="account">
+          {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
+          <div className="account-name"><Avatar name={user.name} own /><strong>{user.name}</strong></div>
+          <button type="button" className="text-button" disabled={signingOut} onClick={() => void signOut()}>{signingOut ? "Signing out…" : "Sign out"}</button>
+        </div>
+      </aside>
+      <main className="channel">
+        <header className="section-header">
+          <button className="icon-button mobile-only" type="button" aria-label="Open channel list" aria-controls="channel-list"
+            aria-expanded={mobileNav} ref={channelListButton} onClick={() => setMobileNav(true)}><span className="menu-icon" aria-hidden="true" /></button>
+          <div className="section-title">
+            <h1><span className="hash">#</span> {channel.name}</h1>
+            {channel.description && <p>{channel.description}</p>}
+          </div>
+        </header>
+        {status === "offline" && <div className="connection" role="status"><span>Connection lost. Reconnecting…</span><button type="button" className="text-button" onClick={refresh}>Retry</button></div>}
+        {readError && <p className="connection" role="alert">{readError}</p>}
+        <Timeline scope="channel" messages={roots} ownId={user.id} firstUnread={unreadChannel?.id} emptyLabel="Start the conversation."
+          markingRead={readInFlight.includes(channel.id)} onRead={() => void markRead(channel.id, null, roots.at(-1)?.sequence)}
+          renderActions={(message) => {
+            const entries = replies.get(message.id) ?? [];
+            const unread = entries.filter((reply) => reply.author.id !== user.id && reply.sequence > (readPositions[message.id] ?? 0)).length;
+            const count = entries.length;
+            return (
+              <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
+                aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
+                aria-expanded={parentMessage?.id === message.id} onClick={() => setThreadId(message.id)}>
+                {count ? `${count} ${count === 1 ? "reply" : "replies"}` : "Reply in thread"}
+                {unread > 0 && <span className="new-count">{unread} new</span>}
+                <span aria-hidden="true">›</span>
+              </button>
+            );
+          }} />
+        {composer(channel.id, null, "Message to channel", `Message #${channel.name}`)}
+      </main>
+      {parentMessage && (
+        <section className="thread" id="thread-view" aria-labelledby="thread-title">
+          <header className="section-header thread-header">
+            <button type="button" className="text-button mobile-only" ref={backButton} onClick={closeThread}>← Back to #{channel.name}</button>
+            <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>
+            <button type="button" className="icon-button desktop-only" aria-label="Close thread" onClick={closeThread}>×</button>
+          </header>
+          {status === "offline" && <div className="connection mobile-only" role="status">Connection lost. Reconnecting…</div>}
+          {readError && <p className="connection mobile-only" role="alert">{readError}</p>}
+          <div className="thread-parent"><Message message={parentMessage} own={parentMessage.author.id === user.id} /></div>
+          <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} emptyLabel="No replies yet."
+            firstUnread={firstUnread(activeReplies, parentMessage.id)?.id} markingRead={readInFlight.includes(parentMessage.id)}
+            onRead={() => void markRead(parentMessage.id, parentMessage.id, activeReplies.at(-1)?.sequence)} />
+          {composer(parentMessage.id, parentMessage.id, "Reply to thread", "Reply to thread")}
+        </section>
+      )}
+    </div>
+  );
+}
