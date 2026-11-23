@@ -412,8 +412,12 @@ button:disabled { cursor: default; opacity: .6; }
 .webhook-credentials { padding: 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--panel); }
 .webhook-credentials p { color: var(--quiet); font-size: 13px; }
 .webhook-list { display: grid; margin: 0; padding: 0; list-style: none; }
-.webhook-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; }
+.webhook-list li { display: grid; gap: 7px; padding: 7px 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; }
+.webhook-list-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.webhook-row-actions { display: flex; flex: none; flex-wrap: wrap; gap: 5px; }
 .webhook-list button { flex: none; min-height: 36px; padding: 4px 8px; font-size: 13px; }
+.webhook-delete { color: var(--accent); }
+.webhook-delete-confirmation { display: grid; gap: 7px; padding: 9px; border: 1px solid var(--hair); border-radius: 7px; background: var(--panel); font-size: 13px; }
 
 @media (max-width: 900px) {
   .workspace { grid-template-columns: 150px minmax(0, 1fr); }
@@ -442,6 +446,7 @@ button:disabled { cursor: default; opacity: .6; }
   .send { min-width: 42px; height: 42px; }
   .webhook-manager { min-height: 43px; }
   .webhook-input-row input { font-size: 16px; }
+  .webhook-list button { min-height: 43px; }
 }
 
 @media (max-width: 380px) {

@@ -30,9 +30,10 @@ interface Tables {
     id: Generated<string>;
     channel_id: string;
     name: string;
-    secret_digest: string;
+    secret_digest: string | null;
     created_at: Generated<Date>;
     rotated_at: Date | null;
+    deleted_at: Date | null;
   };
   messages: MessageRow;
   read_positions: { channel_id: string; user_id: string; topic_id: string; through_sequence: Sequence };
@@ -273,6 +274,7 @@ export class ChatStore {
       this.requireOwner(channel.role);
       const rows = await transaction.selectFrom("channel_webhooks")
         .select(["id", "name", "created_at", "rotated_at"]).where("channel_id", "=", channel.id)
+        .where("deleted_at", "is", null)
         .orderBy("created_at").orderBy("id").execute();
       return rows.map(webhookOf);
     });
@@ -298,9 +300,23 @@ export class ChatStore {
       const row = await transaction.updateTable("channel_webhooks")
         .set({ secret_digest: digestSecret(secret), rotated_at: new Date() })
         .where("id", "=", webhookId).where("channel_id", "=", membership.channel_id)
+        .where("deleted_at", "is", null)
         .returning(["id", "name", "created_at", "rotated_at"]).executeTakeFirst();
       if (!row) throw new RequestError(404, "Webhook not found.");
       return { webhook: webhookOf(row), secret };
+    });
+  }
+
+  async deleteWebhook(userId: string, webhookId: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const membership = await this.lockMemberChannel(transaction, userId);
+      this.requireOwner(membership.role);
+      // Existing posts still reference this sender. Remove the credential and retain its attribution.
+      const row = await transaction.updateTable("channel_webhooks")
+        .set({ secret_digest: null, deleted_at: sql<Date>`coalesce(deleted_at, now())` })
+        .where("id", "=", webhookId).where("channel_id", "=", membership.channel_id)
+        .returning("id").executeTakeFirst();
+      if (!row) throw new RequestError(404, "Webhook not found.");
     });
   }
 
@@ -308,15 +324,15 @@ export class ChatStore {
     const digest = digestSecret(secret);
     await this.db.transaction().execute(async (transaction) => {
       const webhook = await transaction.selectFrom("channel_webhooks").select(["channel_id", "secret_digest"])
-        .where("id", "=", webhookId).executeTakeFirst();
-      if (!webhook || !timingSafeEqual(Buffer.from(webhook.secret_digest, "hex"), Buffer.from(digest, "hex"))) {
+        .where("id", "=", webhookId).where("deleted_at", "is", null).executeTakeFirst();
+      if (!webhook?.secret_digest || !timingSafeEqual(Buffer.from(webhook.secret_digest, "hex"), Buffer.from(digest, "hex"))) {
         throw new RequestError(403, "invalid_token");
       }
 
-      // Rotation and delivery share the channel lock. Check the digest again in case it changed while waiting.
+      // Credential changes and delivery share the channel lock. Recheck authorization after acquiring it.
       await this.lockChannel(transaction, webhook.channel_id);
       const current = await transaction.selectFrom("channel_webhooks").select("id")
-        .where("id", "=", webhookId).where("secret_digest", "=", digest).executeTakeFirst();
+        .where("id", "=", webhookId).where("secret_digest", "=", digest).where("deleted_at", "is", null).executeTakeFirst();
       if (!current) throw new RequestError(403, "invalid_token");
 
       if (input.deliveryKey !== null) {

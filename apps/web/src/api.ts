@@ -7,15 +7,20 @@ export class ApiError extends Error {
   }
 }
 
-async function request<Result>(path: string, options?: RequestInit): Promise<Result> {
+async function requestResponse(path: string, options?: RequestInit): Promise<Response> {
   const response = await fetch(path, { cache: "no-store", ...options });
-  if (response.ok) return response.json() as Promise<Result>;
+  if (response.ok) return response;
 
   const payload: unknown = await response.json().catch(() => undefined);
   const message = typeof payload === "object" && payload !== null && "message" in payload && typeof payload.message === "string"
     ? payload.message
     : "The request could not be completed.";
   throw new ApiError(response.status, message);
+}
+
+async function request<Result>(path: string, options?: RequestInit): Promise<Result> {
+  const response = await requestResponse(path, options);
+  return response.json() as Promise<Result>;
 }
 
 function post<Result>(path: string, body: object, signal?: AbortSignal) {
@@ -37,6 +42,9 @@ export const api = {
   webhooks: (signal: AbortSignal) => request<{ webhooks: ChannelWebhook[] }>("/api/chat/webhooks", { signal }),
   createWebhook: (name: string, signal: AbortSignal) => post<WebhookCredentials>("/api/chat/webhooks", { name }, signal),
   rotateWebhook: (id: string, signal: AbortSignal) => post<WebhookCredentials>(`/api/chat/webhooks/${encodeURIComponent(id)}/rotate`, {}, signal),
+  deleteWebhook: async (id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(`/api/chat/webhooks/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+  },
 };
 
 export function messageForError(error: unknown, fallback: string): string {

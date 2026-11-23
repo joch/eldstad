@@ -18,7 +18,7 @@ Stop the demo with `docker compose down`. The database volume retains messages a
 
 ## Incoming webhooks
 
-Sign in as Johnny, the demo channel owner, and open **Manage webhooks** in the channel header. Create a named sender and copy its URL. Use that URL as the destination in a CI job or as the `api_url` in an Alertmanager Slack receiver. Treat the URL as a secret and redact webhook paths in any reverse-proxy access logs. The dialog shows each secret URL when issued. Rotating it takes effect immediately and gives you a replacement for the same sender.
+Sign in as Johnny, the demo channel owner, and open **Manage webhooks** in the channel header. Create a named sender and copy its URL. Use that URL as the destination in a CI job or as the `api_url` in an Alertmanager Slack receiver. Treat the URL as a secret and redact webhook paths in any reverse-proxy access logs. The dialog shows each secret URL when issued. Rotate a URL to replace it, or delete the webhook to stop deliveries and remove it from settings. Past posts and replies remain in chat.
 
 Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad uses the sender and destination configured by the owner. It supports Slack-style message text, legacy attachments, and Block Kit headers, sections, fields, context, dividers, and URL buttons. Its own chat clients can reply in a thread under a webhook post.
 
@@ -27,7 +27,7 @@ Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad uses th
 | `200 ok` | The message was saved, or the same delivery was already saved. |
 | `400 invalid_payload` | The payload is malformed, too complex, or contains `thread_ts`. |
 | `400 no_text` | The payload contains no supported visible content or fallback text. |
-| `403 invalid_token` | The URL is invalid or was rotated. |
+| `403 invalid_token` | The URL is invalid, was rotated, or belongs to a deleted webhook. |
 | `409 idempotency_conflict` | The same delivery key was used with different content. |
 | `413 msg_too_long` | The request exceeds the body limit. |
 

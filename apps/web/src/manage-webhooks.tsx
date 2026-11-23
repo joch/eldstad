@@ -20,6 +20,11 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
   const [credentials, setCredentials] = useState<WebhookCredentials>();
   const [copyStatus, setCopyStatus] = useState("");
   const clipboardAttempt = useRef(0);
+  const [deleteConfirmation, setDeleteConfirmation] = useState<string>();
+  const [announcement, setAnnouncement] = useState("");
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null);
+  const cancelDeleteButton = useRef<HTMLButtonElement>(null);
+  const senderNameInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const element = dialog.current;
@@ -46,6 +51,10 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
     return () => controller.abort();
   }, [loadAttempt, onSessionExpired]);
 
+  useEffect(() => {
+    if (deleteConfirmation) cancelDeleteButton.current?.focus();
+  }, [deleteConfirmation]);
+
   async function issue(operation: "create" | "rotate", value: string) {
     const signal = lifetime.current?.signal;
     if (!signal || mutationInFlight.current) return;
@@ -55,6 +64,7 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
     setCredentials(undefined);
     setCopyStatus("");
     setError("");
+    setAnnouncement("");
     try {
       const issued = operation === "create" ? await api.createWebhook(value, signal) : await api.rotateWebhook(value, signal);
       if (signal.aborted) return;
@@ -80,6 +90,41 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
     if (sender) void issue("create", sender);
   }
 
+  function cancelDelete() {
+    setDeleteConfirmation(undefined);
+    setError("");
+    requestAnimationFrame(() => deleteTrigger.current?.focus());
+  }
+
+  async function remove(webhook: ChannelWebhook) {
+    const signal = lifetime.current?.signal;
+    if (!signal || mutationInFlight.current || deleteConfirmation !== webhook.id) return;
+    mutationInFlight.current = true;
+    setPending(true);
+    setError("");
+    try {
+      await api.deleteWebhook(webhook.id, signal);
+      if (signal.aborted) return;
+      setList((previous = []) => previous.filter(({ id }) => id !== webhook.id));
+      if (credentials?.webhook.id === webhook.id) {
+        clipboardAttempt.current += 1;
+        setCredentials(undefined);
+        setCopyStatus("");
+      }
+      setDeleteConfirmation(undefined);
+      setAnnouncement(`${webhook.name} deleted.`);
+      requestAnimationFrame(() => senderNameInput.current?.focus());
+    } catch (cause) {
+      if (signal.aborted) return;
+      if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
+      else if (cause instanceof ApiError && cause.status === 403) setError("Only the channel owner can manage webhooks.");
+      else setError("Could not delete the webhook. Try again.");
+    } finally {
+      mutationInFlight.current = false;
+      if (!signal.aborted) setPending(false);
+    }
+  }
+
   async function copyUrl(url: string) {
     const attempt = ++clipboardAttempt.current;
     const signal = lifetime.current?.signal;
@@ -94,7 +139,11 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
 
   return (
     <dialog className="webhook-dialog" aria-labelledby="webhook-dialog-title" ref={dialog}
-      onCancel={(event) => { event.preventDefault(); onClose(); }} onKeyDown={(event) => event.stopPropagation()}>
+      onCancel={(event) => {
+        event.preventDefault();
+        if (deleteConfirmation && !pending) cancelDelete();
+        else onClose();
+      }} onKeyDown={(event) => event.stopPropagation()}>
       <div className="webhook-dialog-content">
         <header className="webhook-dialog-header">
           <div><h2 id="webhook-dialog-title">Manage webhooks</h2><p>Incoming webhooks post to #{channel}.</p></div>
@@ -113,12 +162,13 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
             <form className="webhook-form" onSubmit={create}>
               <label htmlFor="webhook-sender-name">Sender name</label>
               <div className="webhook-input-row">
-                <input id="webhook-sender-name" type="text" autoComplete="off" placeholder="Deploys" value={name} required maxLength={80}
+                <input id="webhook-sender-name" ref={senderNameInput} type="text" autoComplete="off" placeholder="Deploys" value={name} required maxLength={80}
                   onChange={(event) => setName(event.currentTarget.value)} />
-                <button className="primary" disabled={pending || !name.trim()}>Create webhook</button>
+                <button className="primary" disabled={pending || Boolean(deleteConfirmation) || !name.trim()}>Create webhook</button>
               </div>
             </form>
-            {error && <p className="form-error" role="alert">{error}</p>}
+            {error && !deleteConfirmation && <p className="form-error" role="alert">{error}</p>}
+            <p className="sr-only" role="status">{announcement}</p>
             {credentials && (
               <section className="webhook-credentials" aria-label="New webhook credentials">
                 <label htmlFor="new-webhook-url">Webhook URL</label>
@@ -133,9 +183,30 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
               <ul className="webhook-list" aria-label="Configured webhooks">
                 {list.map((webhook) => (
                   <li key={webhook.id}>
-                    <strong>{webhook.name}</strong>
-                    <button className="secondary" type="button" aria-label={`Rotate ${webhook.name}`} disabled={pending}
-                      onClick={() => void issue("rotate", webhook.id)}>Rotate</button>
+                    <div className="webhook-list-row">
+                      <strong>{webhook.name}</strong>
+                      <div className="webhook-row-actions">
+                        <button className="secondary" type="button" aria-label={`Rotate ${webhook.name}`} disabled={pending || Boolean(deleteConfirmation)}
+                          onClick={() => void issue("rotate", webhook.id)}>Rotate</button>
+                        <button className="secondary webhook-delete" type="button" aria-label={`Delete ${webhook.name}`} disabled={pending || Boolean(deleteConfirmation)}
+                          onClick={(event) => {
+                            deleteTrigger.current = event.currentTarget;
+                            setDeleteConfirmation(webhook.id);
+                            setError("");
+                            setAnnouncement("");
+                          }}>Delete</button>
+                      </div>
+                    </div>
+                    {deleteConfirmation === webhook.id && (
+                      <div className="webhook-delete-confirmation" role="group" aria-label={`Confirm deletion of ${webhook.name}`}>
+                        <p>Delete <strong>{webhook.name}</strong> to stop new posts to its URL. Existing messages stay in this channel.</p>
+                        {error && <p className="form-error" role="alert">{error}</p>}
+                        <div className="webhook-row-actions">
+                          <button className="secondary" type="button" ref={cancelDeleteButton} disabled={pending} onClick={cancelDelete}>Cancel</button>
+                          <button className="primary" type="button" disabled={pending} onClick={() => void remove(webhook)}>{pending ? "Deleting…" : "Delete webhook"}</button>
+                        </div>
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>

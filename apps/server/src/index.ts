@@ -65,7 +65,7 @@ const createWebhookSchema = {
     properties: { name: { type: "string", minLength: 1, maxLength: 80 } },
   },
 };
-const rotateWebhookSchema = {
+const webhookIdSchema = {
   params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
 };
 
@@ -175,9 +175,14 @@ async function serve(config: Config): Promise<void> {
     const issued = await store.createWebhook(user.id, name);
     return reply.code(201).send(webhookUrl(config.origin, issued));
   });
-  app.post<{ Params: { id: string } }>("/api/chat/webhooks/:id/rotate", { schema: rotateWebhookSchema }, async (request) => {
+  app.post<{ Params: { id: string } }>("/api/chat/webhooks/:id/rotate", { schema: webhookIdSchema }, async (request) => {
     const user = await requireUser(request);
     return webhookUrl(config.origin, await store.rotateWebhook(user.id, request.params.id));
+  });
+  app.delete<{ Params: { id: string } }>("/api/chat/webhooks/:id", { schema: webhookIdSchema }, async (request, reply) => {
+    const user = await requireUser(request);
+    await store.deleteWebhook(user.id, request.params.id);
+    return reply.code(204).send();
   });
   registerIncomingWebhooks(app, store);
 

@@ -10,7 +10,7 @@ async function deliver(url, body, { type, key, status = 200, result = "ok" } = {
   assert.equal(await response.text(), result);
 }
 
-test("Slack webhooks are post-only, idempotent, threadable, and rotate independently", async () => {
+test("Slack webhooks are post-only, idempotent, threadable, and can be retired independently", async () => {
   const settings = "/api/chat/webhooks";
   const [owner, member] = await signInDemo();
   assert.equal((await request(settings)).status, 401);
@@ -78,4 +78,23 @@ test("Slack webhooks are post-only, idempotent, threadable, and rotate independe
   const refreshed = (await json("/api/chat", { cookie: owner })).messages;
   assert.equal(refreshed.filter((message) => message.author.id === issued.webhook.id).length, 1);
   assert.equal(refreshed.filter((message) => message.author.id === other.webhook.id).length, 2);
+
+  const deletePath = `${settings}/${issued.webhook.id}`;
+  assert.equal((await request(deletePath, { method: "DELETE" })).status, 401);
+  assert.equal((await request(deletePath, { method: "DELETE", cookie: member })).status, 403);
+  assert.equal((await request(`${settings}/${randomUUID()}`, { method: "DELETE", cookie: owner })).status, 404);
+  const deleted = await request(deletePath, { method: "DELETE", cookie: owner });
+  assert.equal(deleted.status, 204);
+  assert.equal(await deleted.text(), "");
+  assert.equal((await request(deletePath, { method: "DELETE", cookie: owner })).status, 204);
+  assert.equal((await request(rotatePath, { method: "POST", cookie: owner, body: {} })).status, 404);
+  await deliver(replacement.url, body, { key, status: 403, result: "invalid_token" });
+  await deliver(other.url, legacy, { type: "application/x-www-form-urlencoded" });
+
+  const available = (await json(settings, { cookie: owner })).webhooks;
+  assert.ok(!available.some((item) => item.id === issued.webhook.id));
+  assert.ok(available.some((item) => item.id === other.webhook.id));
+  const history = (await json("/api/chat", { cookie: member })).messages;
+  assert.deepEqual(history.find((message) => message.id === post.id), post);
+  assert.ok(history.some((message) => message.id === reply.message.id && message.threadId === post.id));
 });
