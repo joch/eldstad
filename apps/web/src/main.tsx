@@ -4,9 +4,23 @@ import { createRoot } from "react-dom/client";
 import type { ChatUser } from "@eldstad/protocol";
 import { api, messageForError } from "./api";
 import { Brand, Chat } from "./chat";
+import { InvitationGate, WorkspaceOnboarding } from "./workspace-onboarding";
 import "./styles.css";
 
-function SignIn({ demo, onSuccess }: { demo: boolean; onSuccess: (user: ChatUser) => void }) {
+async function authenticate(email: string, password: string): Promise<ChatUser> {
+  await api.signIn(email, password);
+  const { user } = await api.session();
+  if (!user) throw new Error("Session unavailable");
+  return user;
+}
+
+function currentInvite(): string | null | undefined {
+  if (!/^\/join\/?$/.test(window.location.pathname)) return undefined;
+  const token = window.location.hash.slice(1);
+  return /^[a-z\d_-]{1,256}$/i.test(token) ? token : null;
+}
+
+function SignIn({ demo, notice, onSuccess }: { demo: boolean; notice: string; onSuccess: (user: ChatUser) => void }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
@@ -15,10 +29,7 @@ function SignIn({ demo, onSuccess }: { demo: boolean; onSuccess: (user: ChatUser
     setPending(true);
     setError("");
     try {
-      await api.signIn(email, password);
-      const { user } = await api.session();
-      if (!user) throw new Error("Session unavailable");
-      onSuccess(user);
+      onSuccess(await authenticate(email, password));
     } catch (cause) {
       setError(messageForError(cause, "Could not sign in. Check your connection and try again."));
     } finally {
@@ -37,6 +48,7 @@ function SignIn({ demo, onSuccess }: { demo: boolean; onSuccess: (user: ChatUser
       <div className="sign-in">
         <Brand />
         <h1>Sign in</h1>
+        {notice && <p className="input-hint" role="status">{notice}</p>}
         <form onSubmit={submit}>
           <label htmlFor="email">Email</label>
           <input id="email" name="email" type="email" autoComplete="username" required />
@@ -60,15 +72,19 @@ function SignIn({ demo, onSuccess }: { demo: boolean; onSuccess: (user: ChatUser
 function App() {
   const [user, setUser] = useState<ChatUser | null>(null);
   const [demo, setDemo] = useState(false);
+  const [setupRequired, setSetupRequired] = useState(false);
+  const [invite, setInvite] = useState(currentInvite);
+  const [notice, setNotice] = useState("");
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    api.session(controller.signal).then(({ user: currentUser, demo: isDemo }) => {
+    api.session(controller.signal).then(({ user: currentUser, demo: isDemo, setupRequired: needsSetup }) => {
       if (controller.signal.aborted) return;
       setUser(currentUser);
       setDemo(isDemo);
+      setSetupRequired(needsSetup);
       setStatus("ready");
     }).catch(() => {
       if (!controller.signal.aborted) setStatus("failed");
@@ -76,7 +92,21 @@ function App() {
     return () => controller.abort();
   }, [attempt]);
 
-  const signedOut = useCallback(() => setUser(null), []);
+  const signedOut = useCallback(() => {
+    setUser(null);
+    setNotice("");
+  }, []);
+
+  async function accountCreated(email: string, password: string) {
+    try {
+      setUser(await authenticate(email, password));
+    } catch {
+      setNotice("Your account is ready. Sign in to continue.");
+    }
+    window.history.replaceState(null, "", "/");
+    setSetupRequired(false);
+    setInvite(undefined);
+  }
 
   if (status === "loading") return <main className="gate"><p role="status">Opening Eldstad…</p></main>;
   if (status === "failed") {
@@ -93,7 +123,14 @@ function App() {
       </main>
     );
   }
-  return user ? <Chat key={user.id} user={user} onSignOut={signedOut} /> : <SignIn demo={demo} onSuccess={setUser} />;
+  if (invite === null) return <InvitationGate onSignOut={signedOut} />;
+  if (invite) {
+    if (user) return <InvitationGate signedInEmail={user.email} onSignOut={signedOut} />;
+    return <WorkspaceOnboarding mode={{ kind: "join", token: invite }} onCreated={accountCreated} />;
+  }
+  if (user) return <Chat key={user.id} user={user} onSignOut={signedOut} />;
+  if (setupRequired) return <WorkspaceOnboarding mode={{ kind: "setup" }} onCreated={accountCreated} />;
+  return <SignIn demo={demo} notice={notice} onSuccess={setUser} />;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

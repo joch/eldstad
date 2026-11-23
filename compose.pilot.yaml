@@ -1,0 +1,12 @@
+name: eldstad-pilot
+services:
+  app:
+    environment:
+      BETTER_AUTH_URL: ${ELDSTAD_PUBLIC_ORIGIN:?Set the workspace origin}
+      BETTER_AUTH_SECRET: ${ELDSTAD_AUTH_SECRET:?Set a private session secret}
+      DATABASE_URL: postgres://eldstad:${ELDSTAD_DB_PASSWORD:?Set a URL-safe database password}@db:5432/eldstad
+      ELDSTAD_DEMO: 'false'
+      ELDSTAD_SETUP_TOKEN: ${ELDSTAD_SETUP_TOKEN:-}
+  db:
+    environment:
+      POSTGRES_PASSWORD: ${ELDSTAD_DB_PASSWORD:?Set a URL-safe database password}

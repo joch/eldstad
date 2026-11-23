@@ -4,6 +4,22 @@ export interface ChatUser {
   email: string;
 }
 
+export interface WorkspaceMember {
+  id: string;
+  name: string;
+  email: string;
+  role: "owner" | "member";
+  joinedAt: string;
+  revokedAt: string | null;
+}
+
+export interface WorkspaceInvite {
+  id: string;
+  email: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
 export interface ChatAuthor {
   id: string;
   name: string;
@@ -87,7 +103,7 @@ export interface ChatMessage {
 
 export interface ChatSnapshot {
   user: ChatUser;
-  workspace: { id: string; name: string };
+  workspace: { id: string; name: string; canManageMembers?: boolean };
   channel: { id: string; name: string; description: string; canManageWebhooks: boolean };
   messages: ChatMessage[];
   /** Channel ID for the channel timeline, root message ID for a thread. */

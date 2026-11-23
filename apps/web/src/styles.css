@@ -95,6 +95,12 @@ button:disabled { cursor: default; opacity: .6; }
   background: var(--panel);
 }
 
+.workspace-onboarding { width: min(100%, 420px); }
+.gate-heading { display: grid; gap: 5px; }
+.gate-heading p, .input-hint { color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
+.workspace-onboarding form .input-hint { margin-top: -8px; margin-bottom: 3px; }
+.gate-link { justify-self: start; color: var(--accent); }
+
 .primary, .secondary {
   min-height: 43px;
   padding: 8px 14px;
@@ -137,6 +143,8 @@ button:disabled { cursor: default; opacity: .6; }
   justify-content: space-between;
   padding-inline: 5px;
 }
+.rail-brand { min-width: 0; }
+.rail-workspace-name { margin: 5px 0 0; color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
 
 .channel-nav { display: grid; gap: 6px; }
 .channel-nav h2 { margin-inline: 7px; font-size: 11px; letter-spacing: .08em; color: var(--quiet); text-transform: uppercase; }
@@ -156,6 +164,16 @@ button:disabled { cursor: default; opacity: .6; }
   background: var(--heat-wash);
   font-weight: 650;
 }
+
+.workspace-action {
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+.workspace-action:hover, .workspace-action:focus-visible { background: var(--panel); }
 
 .hash { color: var(--quiet); font-weight: 500; }
 .unread-dot { width: 7px; height: 7px; flex: none; margin-left: auto; border-radius: 50%; background: var(--accent); }
@@ -415,7 +433,7 @@ button:disabled { cursor: default; opacity: .6; }
 }
 .send span { font-size: 20px; font-weight: 450; }
 
-:is(.webhook-dialog, .agent-dialog) {
+:is(.webhook-dialog, .agent-dialog, .members-dialog) {
   width: min(calc(100vw - 28px), 520px);
   max-height: calc(100dvh - 28px);
   padding: 0;
@@ -424,16 +442,19 @@ button:disabled { cursor: default; opacity: .6; }
   color: var(--ink);
   background: var(--paper);
 }
-:is(.webhook-dialog, .agent-dialog)::backdrop { background: rgb(31 24 20 / .55); }
-:is(.webhook-dialog-content, .agent-dialog-content) { display: grid; gap: 16px; padding: clamp(16px, 4vw, 24px); }
-:is(.webhook-dialog-header, .agent-dialog-header) { display: flex; align-items: flex-start; justify-content: space-between; gap: 9px; }
-:is(.webhook-dialog-header, .agent-dialog-header) h2 { font-size: 19px; line-height: 1.3; }
-:is(.webhook-dialog-header, .agent-dialog-header) p, .webhook-empty, .agent-empty { color: var(--quiet); font-size: 13px; }
-:is(.webhook-form, .webhook-credentials, .webhook-list-error, .agent-form, .agent-credentials, .agent-list-error, .agent-credential) { display: grid; gap: 7px; }
-:is(.webhook-list-error, .agent-list-error) .secondary { justify-self: start; }
-:is(.webhook-form, .webhook-credentials, .agent-form, .agent-credentials) label { font-size: 13px; font-weight: 650; }
-:is(.webhook-input-row, .agent-input-row) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-:is(.webhook-input-row, .agent-input-row) input {
+:is(.webhook-dialog, .agent-dialog, .members-dialog)::backdrop { background: rgb(31 24 20 / .55); }
+:is(.webhook-dialog-content, .agent-dialog-content, .members-dialog-content) { display: grid; gap: 16px; padding: clamp(16px, 4vw, 24px); }
+:is(.webhook-dialog-header, .agent-dialog-header, .members-dialog-header) { display: flex; align-items: flex-start; justify-content: space-between; gap: 9px; }
+:is(.webhook-dialog-header, .agent-dialog-header, .members-dialog-header) h2 { font-size: 19px; line-height: 1.3; }
+:is(.webhook-dialog-header, .agent-dialog-header, .members-dialog-header) p, .webhook-empty, .agent-empty, .members-notice { color: var(--quiet); font-size: 13px; }
+:is(.webhook-form, .webhook-credentials, .webhook-list-error, .agent-form, .agent-credentials, .agent-list-error, .agent-credential, .members-form, .members-list-error, .members-issued, .members-group) {
+  display: grid;
+  gap: 7px;
+}
+:is(.webhook-list-error, .agent-list-error, .members-list-error) .secondary { justify-self: start; }
+:is(.webhook-form, .webhook-credentials, .agent-form, .agent-credentials, .members-form, .members-issued) label { font-size: 13px; font-weight: 650; }
+:is(.webhook-input-row, .agent-input-row, .members-input-row) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+:is(.webhook-input-row, .agent-input-row, .members-input-row) input {
   min-width: 0;
   min-height: 43px;
   padding: 7px 9px;
@@ -441,15 +462,18 @@ button:disabled { cursor: default; opacity: .6; }
   border-radius: 7px;
   background: var(--paper);
 }
-:is(.webhook-credentials, .agent-credentials) { padding: 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--panel); }
-:is(.webhook-credentials, .agent-credentials) p, .agent-list-row p { color: var(--quiet); font-size: 13px; }
-:is(.webhook-list, .agent-list) { display: grid; margin: 0; padding: 0; list-style: none; }
-:is(.webhook-list, .agent-list) li { display: grid; gap: 7px; padding: 7px 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; }
-:is(.webhook-list-row, .agent-list-row) { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-:is(.webhook-row-actions, .agent-row-actions) { display: flex; flex: none; flex-wrap: wrap; gap: 5px; }
-:is(.webhook-list, .agent-list) button { flex: none; min-height: 36px; padding: 4px 8px; font-size: 13px; }
-:is(.webhook-delete, .agent-revoke) { color: var(--accent); }
-:is(.webhook-delete-confirmation, .agent-confirmation) { display: grid; gap: 7px; padding: 9px; border: 1px solid var(--hair); border-radius: 7px; background: var(--panel); font-size: 13px; }
+:is(.webhook-credentials, .agent-credentials, .members-issued) { padding: 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--panel); }
+:is(.webhook-credentials, .agent-credentials, .members-issued, .agent-list-row, .members-row) p { color: var(--quiet); font-size: 13px; }
+:is(.webhook-list, .agent-list, .members-list) { display: grid; margin: 0; padding: 0; list-style: none; }
+:is(.webhook-list, .agent-list, .members-list) li { display: grid; gap: 7px; padding: 7px 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; }
+:is(.webhook-list-row, .agent-list-row, .members-row) { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+:is(.webhook-row-actions, .agent-row-actions, .members-row-actions) { display: flex; flex: none; flex-wrap: wrap; gap: 5px; }
+:is(.webhook-list, .agent-list, .members-list) button { flex: none; min-height: 36px; padding: 4px 8px; font-size: 13px; }
+:is(.webhook-delete, .agent-revoke, .member-revoke) { color: var(--accent); }
+:is(.webhook-delete-confirmation, .agent-confirmation, .member-confirmation) { display: grid; gap: 7px; padding: 9px; border: 1px solid var(--hair); border-radius: 7px; background: var(--panel); font-size: 13px; }
+.members-group h3 { margin: 0; font-size: 14px; }
+:is(.members-dialog-header, .members-issued) p { overflow-wrap: anywhere; }
+.members-row > div { min-width: 0; }
 
 @media (max-width: 900px) {
   .workspace { grid-template-columns: 150px minmax(0, 1fr); }
@@ -465,7 +489,7 @@ button:disabled { cursor: default; opacity: .6; }
   .workspace.show-channels :is(.channel, .thread), .workspace.has-thread .channel { display: none; }
   .rail { border-right: 0; padding: 13px 13px max(13px, env(safe-area-inset-bottom)); }
   .rail-header { padding-bottom: 12px; border-bottom: 1px solid var(--hair); }
-  .channel-entry { min-height: 44px; }
+  :is(.channel-entry, .workspace-action) { min-height: 44px; }
   .thread { border-left: 0; background: var(--paper); }
   .section-header { min-height: 64px; }
   .thread-header { flex-direction: column; align-items: flex-start; gap: 5px; }
@@ -477,14 +501,14 @@ button:disabled { cursor: default; opacity: .6; }
   .composer textarea { font-size: 16px; }
   .send { min-width: 42px; height: 42px; }
   :is(.webhook-manager, .agent-manager) { min-height: 43px; }
-  :is(.webhook-input-row, .agent-input-row) input, .handoff-prompt textarea { font-size: 16px; }
-  :is(.webhook-list, .agent-list) button, .handoff-prompt .text-button { min-height: 43px; }
+  :is(.webhook-input-row, .agent-input-row, .members-input-row) input, .handoff-prompt textarea { font-size: 16px; }
+  :is(.webhook-list, .agent-list, .members-list) button, .handoff-prompt .text-button { min-height: 43px; }
 }
 
 @media (max-width: 380px) {
-  :is(.webhook-input-row, .agent-input-row) { grid-template-columns: minmax(0, 1fr); }
-  :is(.webhook-input-row, .agent-input-row) button { justify-self: start; }
-  .agent-list-row { flex-wrap: wrap; }
+  :is(.webhook-input-row, .agent-input-row, .members-input-row) { grid-template-columns: minmax(0, 1fr); }
+  :is(.webhook-input-row, .agent-input-row, .members-input-row) button { justify-self: start; }
+  :is(.agent-list-row, .members-row) { flex-wrap: wrap; }
   .section-header { gap: 8px; }
   .channel-actions button { padding-inline: 8px; }
 }

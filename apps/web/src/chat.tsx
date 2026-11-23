@@ -5,6 +5,7 @@ import { api, ApiError, messageForError } from "./api";
 import { useChatData } from "./chat-data";
 import { HandoffCard } from "./handoff-card";
 import { ManageAgents } from "./manage-agents";
+import { ManageMembers } from "./manage-members";
 import { ManageWebhooks } from "./manage-webhooks";
 import { SlackMessage } from "./slack-message";
 
@@ -170,6 +171,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const [mobileNav, setMobileNav] = useState(false);
   const [webhooksOpen, setWebhooksOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [readInFlight, setReadInFlight] = useState<string[]>([]);
   const [readError, setReadError] = useState("");
@@ -182,6 +184,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const activeChannel = useRef<HTMLButtonElement>(null);
   const webhooksButton = useRef<HTMLButtonElement>(null);
   const agentsButton = useRef<HTMLButtonElement>(null);
+  const membersButton = useRef<HTMLButtonElement>(null);
   const linkedMessage = link && snapshot?.messages.find((message) => link.kind === "handoffs" ? message.handoff?.id === link.id : message.id === link.id);
   const unavailableLink = link && (!linkedMessage || (link.kind === "threads" && linkedMessage.threadId !== null));
   const threadId = unavailableLink ? null : link?.kind === "threads" ? linkedMessage?.id ?? null : linkedMessage?.threadId ?? null;
@@ -247,6 +250,11 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   function closeAgents() {
     setAgentsOpen(false);
     requestAnimationFrame(() => agentsButton.current?.focus({ preventScroll: true }));
+  }
+
+  function closeMembers() {
+    setMembersOpen(false);
+    requestAnimationFrame(() => membersButton.current?.focus({ preventScroll: true }));
   }
 
   async function signOut() {
@@ -320,7 +328,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     );
   }
 
-  const { channel, messages, readPositions } = snapshot;
+  const { workspace, channel, messages, readPositions } = snapshot;
   const publicOrigin = snapshot.publicOrigin ?? window.location.origin;
   const roots = messages.filter((message) => message.threadId === null);
   const replies = new Map<string, ChatMessage[]>();
@@ -351,7 +359,10 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       }}>
       <aside className="rail" id="channel-list" aria-label="Channel list">
         <div className="rail-header">
-          <Brand />
+          <div className="rail-brand">
+            <Brand />
+            {workspace.name !== "Eldstad" && <p className="rail-workspace-name">{workspace.name}</p>}
+          </div>
           <button type="button" className="icon-button mobile-only" aria-label="Close channel list" onClick={closeChannels}>×</button>
         </div>
         <nav aria-label="Channels" className="channel-nav">
@@ -365,6 +376,11 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             {unreadChannel && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
           </button>
         </nav>
+        {workspace.canManageMembers && <nav aria-label="Workspace" className="channel-nav">
+          <h2>Workspace</h2>
+          <button type="button" className="workspace-action" aria-label="Manage members" aria-haspopup="dialog"
+            ref={membersButton} onClick={() => setMembersOpen(true)}>Members</button>
+        </nav>}
         <div className="account">
           {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
           <div className="account-name"><Avatar name={user.name} own /><strong>{user.name}</strong></div>
@@ -425,6 +441,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         </section>
       )}
       {agentsOpen && <ManageAgents channel={channel} onClose={closeAgents} onSessionExpired={onSignOut} />}
+      {workspace.canManageMembers && membersOpen && <ManageMembers workspaceName={workspace.name} onClose={closeMembers} onSessionExpired={onSignOut} />}
       {channel.canManageWebhooks && webhooksOpen && <ManageWebhooks channel={channel.name} onClose={closeWebhooks} onSessionExpired={onSignOut} />}
     </div>
   );

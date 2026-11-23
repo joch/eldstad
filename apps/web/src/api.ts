@@ -1,4 +1,9 @@
-import type { AgentConnection, AgentCredentials, ChannelWebhook, ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput, WebhookCredentials } from "@eldstad/protocol";
+import type {
+  AgentConnection, AgentCredentials, ChannelWebhook, ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput,
+  WebhookCredentials, WorkspaceInvite, WorkspaceMember,
+} from "@eldstad/protocol";
+
+type NewAccount = { name: string; email: string; password: string; token: string };
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -37,9 +42,19 @@ function agentsPath(channelId: string) {
 }
 
 export const api = {
-  session: (signal?: AbortSignal) => request<{ user: ChatUser | null; demo: boolean }>("/api/session", { signal }),
+  session: (signal?: AbortSignal) => request<{ user: ChatUser | null; demo: boolean; setupRequired: boolean }>("/api/session", { signal }),
   signIn: (email: string, password: string) => post("/api/auth/sign-in/email", { email, password }),
   signOut: () => post("/api/auth/sign-out", {}),
+  setupWorkspace: (input: NewAccount & { workspaceName: string }) => post<{ created: true }>("/api/workspace/setup", input),
+  joinWorkspace: (input: NewAccount) => post<{ created: true }>("/api/workspace/join", input),
+  workspaceMembers: (signal: AbortSignal) => request<{ members: WorkspaceMember[]; invites: WorkspaceInvite[] }>("/api/workspace/members", { signal }),
+  createWorkspaceInvite: (email: string, signal: AbortSignal) => post<{ invite: WorkspaceInvite; url: string }>("/api/workspace/invites", { email }, signal),
+  cancelWorkspaceInvite: async (id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(`/api/workspace/invites/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+  },
+  revokeWorkspaceMember: async (id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(`/api/workspace/members/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+  },
   snapshot: (signal?: AbortSignal) => request<ChatSnapshot>("/api/chat", { signal }),
   send: (input: SendMessageInput) => post<{ message: ChatMessage }>("/api/chat/messages", input),
   markRead: (input: MarkReadInput) => post<{ through: number }>("/api/chat/read", input),

@@ -10,12 +10,13 @@ import { type Pool } from "pg";
 import { registerAgentRoutes } from "./agents.js";
 import { connect, migrate, RequestError } from "./store.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
+import { registerWorkspaceRoutes } from "./workspace.js";
 
 const demoPassword = "eldstad-demo-password";
 const loopback = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 function getConfig() {
-  const { DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL, APP_ASSET_DIR, ELDSTAD_DEMO } = process.env;
+  const { DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL, APP_ASSET_DIR, ELDSTAD_DEMO, ELDSTAD_SETUP_TOKEN } = process.env;
   if (!DATABASE_URL) throw new Error("DATABASE_URL is required.");
   if (!BETTER_AUTH_SECRET || BETTER_AUTH_SECRET.length < 32) {
     throw new Error("BETTER_AUTH_SECRET must contain at least 32 characters.");
@@ -27,15 +28,22 @@ function getConfig() {
   }
   const demo = ELDSTAD_DEMO === "true";
   if (demo && !loopback.has(base.hostname)) throw new Error("Demo accounts require a loopback BETTER_AUTH_URL.");
+  if (!loopback.has(base.hostname) && base.protocol !== "https:") throw new Error("A public BETTER_AUTH_URL must use HTTPS.");
+  if (ELDSTAD_SETUP_TOKEN && (ELDSTAD_SETUP_TOKEN.length < 32 || ELDSTAD_SETUP_TOKEN.length > 256)) {
+    throw new Error("ELDSTAD_SETUP_TOKEN must contain between 32 and 256 characters.");
+  }
   const host = process.env.HOST ?? "127.0.0.1";
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("PORT must be between 0 and 65535.");
-  return { connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR, secure: base.protocol === "https:", demo, host, port };
+  return {
+    connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
+    secure: base.protocol === "https:", demo, host, port, setupToken: ELDSTAD_SETUP_TOKEN,
+  };
 }
 
 type Config = ReturnType<typeof getConfig>;
 
-function makeAuth(pool: Pool, config: Config, allowSignUp = false) {
+function makeAuth(pool: Pool, config: Config, allowSignUp = false, isMember?: (userId: string) => Promise<boolean>) {
   return betterAuth({
     appName: "Eldstad",
     baseURL: config.origin,
@@ -44,6 +52,9 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false) {
     emailAndPassword: { enabled: true, disableSignUp: !allowSignUp, autoSignIn: !allowSignUp },
     advanced: { cookiePrefix: "eldstad", useSecureCookies: config.secure },
     rateLimit: { enabled: true },
+    ...(isMember && { databaseHooks: { session: { create: {
+      before: async (session: { userId: string }) => await isMember(session.userId) ? undefined : false,
+    } } } }),
   });
 }
 
@@ -86,7 +97,7 @@ async function serve(config: Config): Promise<void> {
     bodyLimit: 48 * 1024,
     ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
   });
-  const auth = makeAuth(pool, config);
+  const auth = makeAuth(pool, config, false, config.demo ? undefined : (userId) => store.hasActiveWorkspaceMembership(userId));
   const streams = new Set<AbortController>();
   pool.on("error", (error) => app.log.error(error, "Idle PostgreSQL connection failed"));
 
@@ -117,6 +128,7 @@ async function serve(config: Config): Promise<void> {
     const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers), query: { disableRefresh: true } });
     if (!session) return null;
     const { id, name, email } = session.user;
+    if (!config.demo && !await store.hasActiveWorkspaceMembership(id)) return null;
     return { id, name, email };
   }
 
@@ -144,7 +156,9 @@ async function serve(config: Config): Promise<void> {
 
   app.post("/api/auth/sign-in/email", authHandler);
   app.post("/api/auth/sign-out", authHandler);
-  app.get("/api/session", async (request) => ({ user: await currentUser(request), demo: config.demo }));
+  app.get("/api/session", async (request) => ({
+    user: await currentUser(request), demo: config.demo, setupRequired: !config.demo && await store.needsWorkspaceSetup(),
+  }));
   app.get("/healthz", async (_request, reply) => {
     try {
       await store.ready();
@@ -187,6 +201,7 @@ async function serve(config: Config): Promise<void> {
   });
   registerIncomingWebhooks(app, store);
   registerAgentRoutes(app, store, config.origin, requireUser);
+  registerWorkspaceRoutes(app, store, config, requireUser);
 
   app.get<{ Querystring: { after?: unknown } }>("/api/chat/events", async (request, reply) => {
     const user = await requireUser(request);

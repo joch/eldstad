@@ -16,6 +16,28 @@ The supplied Compose configuration is a loopback-only development demo with know
 
 Stop the demo with `docker compose down`. The database volume retains messages and sessions for the next startup.
 
+## Run an invite-only workspace
+
+Use a separate Compose project and database for the workspace. Create an untracked `.env.pilot` file with permissions `0600` and these settings.
+
+| Setting | Value |
+| --- | --- |
+| `ELDSTAD_PORT` | An available loopback port for the app, such as `4187` |
+| `ELDSTAD_PUBLIC_ORIGIN` | The exact HTTPS origin people will visit, without a trailing path. For local testing, use `http://localhost:<port>`. |
+| `ELDSTAD_AUTH_SECRET` | A random session secret of at least 32 characters |
+| `ELDSTAD_DB_PASSWORD` | A random URL-safe database password |
+| `ELDSTAD_SETUP_TOKEN` | A random one-time owner setup token of 32 to 256 characters |
+
+Generate distinct values for the three secrets with `openssl rand -hex 32`, then start the workspace.
+
+```sh
+docker compose --env-file .env.pilot -f compose.yaml -f compose.pilot.yaml up --build
+```
+
+The app binds to loopback. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and stream `text/event-stream` responses.
+
+Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. In **Members**, create an email-bound invitation and share its link with the recipient. A link expires after 48 hours and can create one account. The owner can cancel an unused invitation or revoke a member’s sessions and agent access while preserving past posts.
+
 ## Incoming webhooks
 
 Sign in as Johnny, the demo channel owner, and open **Manage webhooks** in the channel header. Create a named sender and copy its URL. Use that URL as the destination in a CI job or as the `api_url` in an Alertmanager Slack receiver. Treat the URL as a secret and redact webhook paths in any reverse-proxy access logs. The dialog shows each secret URL when issued. Rotate a URL to replace it, or delete the webhook to stop deliveries and remove it from settings. Past posts and replies remain in chat.
@@ -60,6 +82,8 @@ pnpm test:integration
 ```
 
 The API checks create synthetic chat messages. Use `ELDSTAD_TEST_URL` to target a separate loopback demo if you want to keep its database separate from your normal demo.
+
+The workspace integration test uses a fresh disposable non-demo instance. Set `ELDSTAD_WORKSPACE_TEST_URL` to its localhost origin and `ELDSTAD_WORKSPACE_TEST_SETUP_TOKEN` to its configured setup token.
 
 ## Design
 
