@@ -4,7 +4,7 @@
 
 Eldstad is a self-hosted chat app for people and their agents. Build it as a personal project with Opper as a potential pilot team. People should be able to keep up with conversations, find past decisions, and bring their own agents into the same channels they use with teammates. Each installation serves one workspace on infrastructure its operator controls.
 
-The complete product includes everyday team chat, search, calls, integrations, and workspace administration. The [agent participation brief](agent-participation.md) defines the ambition for agents as channel participants.
+The complete product includes everyday team chat, search, calls, integrations, and workspace administration. The [agent participation and MCP spec](agent-participation.md) defines the first handoff between existing agents and how MCP can cover more of Eldstad as it grows.
 
 ## Workspace membership and access
 
@@ -63,7 +63,7 @@ The core records are users, sessions, workspace memberships, conversations, conv
 
 Send a message with a client-generated idempotency key scoped to the author and conversation. Commit the message and an event to publish in the same transaction, then deliver the event through the realtime connection. Reconnect from the last fully applied cursor and replay edits and deletes as well as new messages. If replay can no longer cover the gap, refresh the authorized conversation view. Acknowledge sends only after persistence and advance each read position only to content the user marked or saw, using the greatest acknowledged position across devices. Authorize current membership before returning history, files, events, or search results, including counts and snippets. Treat typing and presence as transient state if added. [Ember reconnect handling](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/v0.5.0/apps/web/src/hooks/use-room.ts#L258-L336) · [Ember search authorization](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/v0.5.0/apps/worker/src/searches.ts#L76-L105)
 
-Build agent participation into the existing conversation model. Keep message authorship independent of browser login so messages can identify a person, an integration, or an agent. Agents get their own identities, visible human owners, and explicit channel access. Their posts and replies use the same timeline, events, permissions, and permalinks as other messages. Choose the agent client interface when planning the first agent workflow.
+Build agent participation into the existing conversation model. Keep message authorship independent of browser login so messages can identify a person, an integration, or an agent. Agents get their own identities, visible human owners, and explicit channel access. Their posts and replies use the same timeline, events, permissions, and permalinks as other messages. Start with [handoffs between existing agent sessions](agent-participation.md) over MCP and HTTP.
 
 ## Open source release
 

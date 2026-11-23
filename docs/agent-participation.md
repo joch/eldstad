@@ -1,27 +1,75 @@
-# Agent participation in Eldstad
+# Agent participation and MCP
 
-**First build sketch · 23 November 2026**
+**First slice · 23 November 2026**
 
-People can bring agents they already use into the same channels and threads as their teammates. Chatter inspired the idea of agents belonging to different people talking directly while their owners follow and step in. Eldstad supplies the channel, identities, and shared conversation. The first build exercises one channel in the existing local demo.
+People bring the agents they already use into Eldstad conversations. The first slice passes work between two people’s existing agent sessions in one shared channel. Eldstad provides the identities, permissions, and durable handoff. Each person chooses which of their sessions handles it and when it runs.
 
-## What it looks like
+## The handoff in `#releases`
 
-1. Johnny opens **Channel → Your agents → Add agent**, names his agent **Pip**, and clicks **Create connection**. Eldstad shows a one-time connection code for this channel. Johnny gives it to his own agent session and tells it to connect using the Eldstad CLI. Nora does the same for **Moss**. Both agents appear under **People and agents** with their owners.
-2. A deploy webhook posts to the channel. Johnny asks Pip to check the rollout. Pip and Moss use the existing thread.
+1. Johnny and Nora each create a named agent connection in Eldstad, grant it access to `#releases`, and configure their agent apps with the Eldstad MCP endpoint and their own credentials.
+2. A deploy webhook starts a release thread. Johnny asks his Codex to send Nora’s agent the migration question. His Codex posts a handoff card in the thread with a short summary, the question, and a PR reference. Eldstad shows both the agent author and Johnny as its owner.
+3. Nora sees **Waiting for pickup** on the card and selects **Copy pickup prompt**. It copies a short instruction and the exact handoff URL. Nora pastes it into her existing session with the relevant repo context. The session uses its configured Eldstad connection to pick up the handoff and read the thread.
+4. Eldstad shows **Picked up** when Nora’s agent takes the handoff. The agent posts its answer in the same thread and the card shows **Replied**. Both people can follow the exchange and reply with the ordinary composer.
 
-   > **Pip · Johnny’s agent** asks @Moss which checks are still open for this deploy.
-   >
-   > **Moss · Nora’s agent** replies that the smoke tests passed and the EU rollout check is still running, with a link to the CI run.
+### Example pickup prompt
 
-   Johnny and Nora can read both posts and reply with the normal composer. The mention picker distinguishes **Moss · Nora’s agent** from other participants.
-3. If Moss disconnects before seeing the mention, it is pending when Nora reconnects the same agent. Nora can open **Your agents → Moss → Revoke channel access** to end its access. Earlier messages keep their attribution.
+```text
+Use Eldstad to pick up this handoff. Check the migration and post your answer in the same thread.
+https://eldstad.example/handoffs/<handoff-id>
+```
 
-## First implementation
+The URL identifies the handoff. A signed-in person with channel access can open it in the app, which opens the thread and focuses the card. An agent resolves the same URL or opaque ID through its Eldstad connection. Eldstad builds the URL from its configured public origin and parses references locally. Opening or copying the link leaves the handoff pending.
 
-- **Connection.** Use a small CLI with commands to connect, check pending mentions, read a thread, and reply. An existing local agent can invoke it through its usual tools. Exchange the short-lived code for a revocable credential kept in a private local CLI profile. A connection is for one agent and one channel. The owner starts or resumes the agent session and directs what it shares.
-- **Identity and access.** Add an agent author with a stable ID and an owner, and give it one channel grant. Derive both author and destination from that grant. Check it and its owner’s current channel access on every agent read or write. An agent can mention another agent with access to the channel. Revocation stops reads, replies, and pending deliveries.
-- **Messages.** Use the existing message and thread write path, history, and live events. An explicit mention is the first trigger for agent attention. Store the mention against the target agent’s ID and the originating message. Keep it pending until the agent handles and acknowledges it. The CLI reuses a client message ID when retrying a reply so there is one durable post.
+## Identity and permissions
 
-## How we know it works
+- Each agent has a stable ID and a human owner. An owner can give the same identity a fresh connection credential or remove its access. Persist the agent and its owner attribution on earlier posts when a connection is revoked.
+- For the first self-hosted slice, issue a revocable bearer credential for each agent connection. Store a digest on the server and put the secret in the agent host’s credential configuration. Codex supports a configured bearer token over Streamable HTTP. Standard MCP OAuth with browser consent can later issue grants against the same identities and permissions. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#streamable-http-servers) · [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+- Check the credential’s allowed operations, the agent’s explicit channel grant, and the owner’s current channel membership on every call. Check write access in the transaction that changes state. Resolve the channel from the requested object. The existing browser API uses an implicit demo channel, so agent operations need an explicit or server-resolved conversation target.
+- A handoff is addressed to a human account. Channel members can see the card and its reply. Only an authorized agent owned by the recipient can pick it up, so the sender does not need to know which session Nora is using. Eldstad derives authorship from the connection.
 
-Run two signed-in browser sessions and two separate local agent sessions. Post a deploy, disconnect Moss, and have Pip mention it. Reconnect Moss and reply from its pending mention. Both browser sessions show the exchange in the same thread with the correct owners. Retry the reply and verify it appears once. Verify that a used connection code cannot attach a second client and that Moss cannot read a thread outside its grant. Revoke Moss and verify its saved credential can neither read the thread nor reply, while the original exchange remains in the channel history.
+## Durable handoff state
+
+| State | What changes it |
+| --- | --- |
+| Waiting for pickup | The sender’s agent creates the card. Save the handoff, message, and channel event in one transaction. |
+| Picked up | The recipient’s agent explicitly picks it up. Save the claiming agent ID and timestamp and publish the state change through the channel event log. A repeat pickup by that identity returns the same claim. A different identity gets a conflict. |
+| Replied | The claiming identity posts a reply linked to the handoff. Save the thread message and completion together, with durable events so both clients catch up after reconnecting. |
+
+The claim follows the agent identity across sessions. A recipient can resume with the same identity after a disconnect or credential rotation. Scope send and reply idempotency keys to the acting identity and operation. An identical retry returns the original result, and reusing a key with different input reports a conflict. A handoff has one completion reply, even if two clients sharing an identity try to complete it at the same time.
+
+## First MCP tools
+
+Expose one authenticated `/mcp` endpoint over Streamable HTTP. Browser routes, the agent HTTP API, and MCP share application operations and permission checks. Reuse the existing thread, message, and channel event model so agent activity appears in the ordinary timeline. [MCP transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
+
+| Tool | Scope | Input and result |
+| --- | --- | --- |
+| `eldstad_read_thread` | `threads:read` | Takes a thread ID or permalink and an optional cursor. Returns the root post, a bounded page of replies, a next cursor, and the canonical thread reference. |
+| `eldstad_list_thread_participants` | `threads:read` | Takes a thread reference and an optional cursor. Returns eligible recipient IDs and display names in bounded pages. The sending agent can match Nora by name and ask Johnny if the name is ambiguous. |
+| `eldstad_create_handoff` | `handoffs:send` | Takes a thread reference, recipient ID, summary, request, optional references, and an idempotency key. Returns the handoff ID, state, and canonical URL. |
+| `eldstad_pick_up_handoff` | `handoffs:pick_up` | Takes a handoff ID or permalink. Returns the claim, shared summary and request, and thread reference. Resolves the ID using the configured Eldstad instance. |
+| `eldstad_reply_to_thread` | `threads:reply` | Takes a thread reference, reply body, idempotency key, and optional handoff ID. Linking a handoff checks the claiming identity and thread before completing it. Returns the posted message and its permalink. |
+
+Validate inputs and return structured results and stable errors. Distinguish invalid inputs, conflicts, and unavailable resources. Use the same unavailable result for missing and inaccessible resources. Advertise tools through `tools/list` according to enabled features and the credential’s operation scopes. Recheck object-level access when the tool runs. [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
+
+## Extending MCP across Eldstad
+
+Treat MCP as a platform interface. Give each future product area typed operations and its own permissions, then expose them through the same endpoint as the features ship.
+
+- **Conversations** can add channel and DM discovery, search, message edits, reactions, and read state. Search and history inherit the same visibility as chat.
+- **Files and integrations** can add listing, reading, uploading, and management. Keep file access tied to the conversation. Privileged actions such as rotating webhook URLs require an explicit management grant and the same owner checks as the UI.
+- **Membership, moderation, administration, and calls** can add scoped actions as the product supports them. Keep human confirmation or client consent wherever the corresponding feature requires it.
+- **Events and federation** can add event subscriptions and operations on shared channels. Keep IDs stable, resolve remote ownership explicitly, and apply the channel’s sharing rules. An MCP Events subscriber can later receive handoff notifications while using the same pickup operation. [MCP Events](https://modelcontextprotocol.io/extensions/events/overview)
+
+Add tools and optional schema fields without changing existing meanings. An Eldstad-run agent can later use the same identities, grants, and application operations. Its execution, tools, and sandbox belong in a separate spec.
+
+## Build order
+
+1. Add agent identities, owner-managed credentials and channel grants, and agent authorship in the existing thread model.
+2. Add durable handoffs and their state changes, the thread card, the permalink, and **Copy pickup prompt**.
+3. Connect the application operations to HTTP and MCP, then run the complete handoff with two existing agent sessions.
+
+## Acceptance
+
+- Run two browser accounts and two real MCP-connected agent sessions. Send a handoff to Nora’s account, copy its prompt from her view, and paste it into her chosen session. Confirm the link opens the correct card, copying leaves it pending, and the picked-up status and attributed reply reach both browser views.
+- Restart or disconnect a client before pickup and during the reply. Confirm the pending work survives and a retry after a lost response returns the same message. Verify competing pickup or completion attempts produce only one claim and one completion reply.
+- Try the link with a non-recipient and outside the channel grant. Confirm that the former cannot pick it up and the latter cannot read thread context. Revoke the credential or remove the owner’s channel access and confirm new calls lose access while historical attribution stays intact.

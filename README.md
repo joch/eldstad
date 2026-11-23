@@ -48,6 +48,6 @@ The API checks create synthetic chat messages. Use `ELDSTAD_TEST_URL` to target 
 ## Design
 
 - [Team chat specification](docs/team-chat-spec.md)
-- [Agent participation brief](docs/agent-participation.md)
+- [Agent participation and MCP spec](docs/agent-participation.md)
 
 [AGPL-3.0-only](LICENSE)
