@@ -1,9 +1,11 @@
 import type {
-  AgentConnection, AgentCredentials, ChannelWebhook, ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput,
+  AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
+  ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput,
   WebhookCredentials, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
+export type ConversationLinkKind = "threads" | "messages" | "handoffs";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -37,9 +39,19 @@ function post<Result>(path: string, body: object, signal?: AbortSignal) {
   });
 }
 
-function agentsPath(channelId: string) {
-  return `/api/chat/channels/${encodeURIComponent(channelId)}/agents`;
+function channelPath(channelId: string) {
+  return `/api/chat/channels/${encodeURIComponent(channelId)}`;
 }
+
+function agentsPath(channelId: string) {
+  return `${channelPath(channelId)}/agents`;
+}
+
+function inChannel(path: string, channelId: string) {
+  return `${path}?channelId=${encodeURIComponent(channelId)}`;
+}
+
+export const channelEventsUrl = (channelId: string, cursor: number) => `${inChannel("/api/chat/events", channelId)}&after=${encodeURIComponent(cursor)}`;
 
 export const api = {
   session: (signal?: AbortSignal) => request<{ user: ChatUser | null; demo: boolean; setupRequired: boolean }>("/api/session", { signal }),
@@ -55,14 +67,27 @@ export const api = {
   revokeWorkspaceMember: async (id: string, signal: AbortSignal): Promise<void> => {
     await requestResponse(`/api/workspace/members/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
-  snapshot: (signal?: AbortSignal) => request<ChatSnapshot>("/api/chat", { signal }),
-  send: (input: SendMessageInput) => post<{ message: ChatMessage }>("/api/chat/messages", input),
-  markRead: (input: MarkReadInput) => post<{ through: number }>("/api/chat/read", input),
-  webhooks: (signal: AbortSignal) => request<{ webhooks: ChannelWebhook[] }>("/api/chat/webhooks", { signal }),
-  createWebhook: (name: string, signal: AbortSignal) => post<WebhookCredentials>("/api/chat/webhooks", { name }, signal),
-  rotateWebhook: (id: string, signal: AbortSignal) => post<WebhookCredentials>(`/api/chat/webhooks/${encodeURIComponent(id)}/rotate`, {}, signal),
-  deleteWebhook: async (id: string, signal: AbortSignal): Promise<void> => {
-    await requestResponse(`/api/chat/webhooks/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+  listChannels: (signal: AbortSignal) => request<ChatChannelDirectory>("/api/chat/channels", { signal }),
+  createChannel: (input: { name: string; description: string; visibility: ChannelVisibility }, signal: AbortSignal) =>
+    post<{ channel: ChatChannel }>("/api/chat/channels", input, signal),
+  channelMembers: (id: string, signal: AbortSignal) =>
+    request<{ members: ChannelMemberChoice[] }>(`${channelPath(id)}/members`, { signal }),
+  setChannelMember: async (channelId: string, memberId: string, allowed: boolean, signal: AbortSignal): Promise<void> => {
+    await requestResponse(`${channelPath(channelId)}/members/${encodeURIComponent(memberId)}`,
+      { method: allowed ? "PUT" : "DELETE", signal });
+  },
+  resolveLink: (kind: ConversationLinkKind, id: string, signal: AbortSignal) =>
+    request<{ channelId: string }>(`/api/chat/resolve/${kind}/${encodeURIComponent(id)}`, { signal }),
+  snapshot: (channelId: string, signal: AbortSignal) => request<ChatSnapshot>(inChannel("/api/chat", channelId), { signal }),
+  send: (channelId: string, input: SendMessageInput) => post<{ message: ChatMessage }>(inChannel("/api/chat/messages", channelId), input),
+  markRead: (channelId: string, input: MarkReadInput) => post<{ through: number }>(inChannel("/api/chat/read", channelId), input),
+  webhooks: (channelId: string, signal: AbortSignal) => request<{ webhooks: ChannelWebhook[] }>(inChannel("/api/chat/webhooks", channelId), { signal }),
+  createWebhook: (channelId: string, name: string, signal: AbortSignal) =>
+    post<WebhookCredentials>(inChannel("/api/chat/webhooks", channelId), { name }, signal),
+  rotateWebhook: (channelId: string, id: string, signal: AbortSignal) =>
+    post<WebhookCredentials>(inChannel(`/api/chat/webhooks/${encodeURIComponent(id)}/rotate`, channelId), {}, signal),
+  deleteWebhook: async (channelId: string, id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(inChannel(`/api/chat/webhooks/${encodeURIComponent(id)}`, channelId), { method: "DELETE", signal });
   },
   agents: (channelId: string, signal: AbortSignal) => request<{ agents: AgentConnection[] }>(agentsPath(channelId), { signal }),
   createAgent: (channelId: string, name: string, signal: AbortSignal) => post<AgentCredentials>(agentsPath(channelId), { name }, signal),

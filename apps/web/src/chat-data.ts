@@ -1,17 +1,82 @@
-import { useEffect, useRef, useState } from "react";
-import type { ChatSnapshot } from "@eldstad/protocol";
-import { api, ApiError } from "./api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChatChannelDirectory, ChatSnapshot } from "@eldstad/protocol";
+import { api, ApiError, channelEventsUrl } from "./api";
 
-export function useChatData(onSessionExpired: () => void) {
-  const [snapshot, setSnapshot] = useState<ChatSnapshot>();
-  const [status, setStatus] = useState<"connecting" | "online" | "offline">("connecting");
+export function useChannelDirectory(onSessionExpired: () => void) {
+  const [directory, setDirectory] = useState<ChatChannelDirectory>();
+  const [failed, setFailed] = useState(false);
   const refreshRef = useRef<() => void>(() => {});
+  const refresh = useCallback(() => refreshRef.current(), []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    let refreshing = false;
+    let queued = false;
+
+    async function reload() {
+      queued = true;
+      if (refreshing || controller.signal.aborted) return;
+      refreshing = true;
+      try {
+        while (queued && !controller.signal.aborted) {
+          queued = false;
+          try {
+            const next = await api.listChannels(controller.signal);
+            if (controller.signal.aborted) return;
+            setDirectory(next);
+            setFailed(false);
+          } catch (error) {
+            if (controller.signal.aborted) return;
+            if (error instanceof ApiError && error.status === 401) onSessionExpired();
+            else setFailed(true);
+          }
+        }
+      } finally {
+        refreshing = false;
+      }
+    }
+
+    const refreshWhileVisible = () => { if (document.visibilityState === "visible") void reload(); };
+    refreshRef.current = reload;
+    const timer = window.setInterval(refreshWhileVisible, 5_000);
+    document.addEventListener("visibilitychange", refreshWhileVisible);
+    window.addEventListener("focus", reload);
+    window.addEventListener("online", reload);
+    void reload();
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshWhileVisible);
+      window.removeEventListener("focus", reload);
+      window.removeEventListener("online", reload);
+    };
+  }, [onSessionExpired]);
+
+  return { directory, failed, refresh };
+}
+
+type ChannelState = { channelId: string; status: "connecting" | "online" | "offline" | "unavailable"; snapshot?: ChatSnapshot };
+
+export function useChatData(channelId: string | undefined, onSessionExpired: () => void, onUnavailable: () => void) {
+  const [state, setState] = useState<ChannelState>();
+  const refreshRef = useRef<() => void>(() => {});
+  const retry = useCallback(() => refreshRef.current(), []);
+
+  useEffect(() => {
+    refreshRef.current = () => {};
+    if (!channelId) return;
+    const selected = channelId;
     const controller = new AbortController();
     let connection: EventSource | undefined;
     let refreshing = false;
     let queued = false;
+    let unavailable = false;
+
+    setState({ channelId: selected, status: "connecting" });
+
+    function setStatus(status: ChannelState["status"]) {
+      setState((previous) => previous?.channelId === selected ? { ...previous, status } : previous);
+    }
 
     async function refresh() {
       queued = true;
@@ -21,15 +86,31 @@ export function useChatData(onSessionExpired: () => void) {
         while (queued && !controller.signal.aborted) {
           queued = false;
           try {
-            const next = await api.snapshot(controller.signal);
+            const next = await api.snapshot(selected, controller.signal);
             if (controller.signal.aborted) return;
-            setSnapshot((previous) => previous && previous.cursor > next.cursor ? previous : next);
+            if (next.channel.id !== selected) throw new Error("The response loaded another channel.");
+            unavailable = false;
+            setState((previous) => {
+              const current = previous?.channelId === selected ? previous : undefined;
+              return {
+                channelId: selected,
+                status: connection?.readyState === EventSource.OPEN ? "online" : current?.status === "offline" ? "offline" : "connecting",
+                snapshot: current?.snapshot && current.snapshot.cursor > next.cursor ? current.snapshot : next,
+              };
+            });
             if (!connection) connect(next.cursor);
-            if (connection?.readyState === EventSource.OPEN) setStatus("online");
           } catch (error) {
             if (controller.signal.aborted) return;
             if (error instanceof ApiError && error.status === 401) {
               onSessionExpired();
+              return;
+            }
+            if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+              connection?.close();
+              connection = undefined;
+              setState({ channelId: selected, status: "unavailable" });
+              if (!unavailable) onUnavailable();
+              unavailable = true;
               return;
             }
             setStatus("offline");
@@ -41,7 +122,7 @@ export function useChatData(onSessionExpired: () => void) {
     }
 
     function connect(cursor: number) {
-      connection = new EventSource(`/api/chat/events?after=${encodeURIComponent(cursor)}`);
+      connection = new EventSource(channelEventsUrl(selected, cursor));
       connection.addEventListener("change", refresh);
       connection.addEventListener("reset", refresh);
       connection.onopen = () => {
@@ -65,15 +146,18 @@ export function useChatData(onSessionExpired: () => void) {
     const offline = () => setStatus("offline");
     refreshRef.current = retry;
     window.addEventListener("online", retry);
+    window.addEventListener("focus", retry);
     window.addEventListener("offline", offline);
     void refresh();
     return () => {
       controller.abort();
       connection?.close();
       window.removeEventListener("online", retry);
+      window.removeEventListener("focus", retry);
       window.removeEventListener("offline", offline);
     };
-  }, [onSessionExpired]);
+  }, [channelId, onSessionExpired, onUnavailable]);
 
-  return { snapshot, status, refresh: () => refreshRef.current() };
+  const current = state?.channelId === channelId ? state : undefined;
+  return { snapshot: current?.snapshot, status: current?.status ?? "connecting", refresh: retry };
 }

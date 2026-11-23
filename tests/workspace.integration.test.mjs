@@ -6,6 +6,7 @@ const configuredUrl = process.env.ELDSTAD_WORKSPACE_TEST_URL;
 const setupToken = process.env.ELDSTAD_WORKSPACE_TEST_SETUP_TOKEN;
 const accountsPath = "/api/workspace/members";
 const invitesPath = "/api/workspace/invites";
+const channelsPath = "/api/chat/channels";
 const agentTools = "/api/v1/agent/tools";
 
 function workspaceClient(config) {
@@ -124,6 +125,16 @@ test("an owner can set up a workspace, invite a teammate once, and revoke their 
   assert.equal(foundOwner.revokedAt, null);
   assert.ok(Number.isFinite(Date.parse(foundOwner.joinedAt)));
 
+  const createChannel = (name, visibility) => json(channelsPath, {
+    method: "POST", cookie: ownerCookie, body: { name, visibility, description: "" },
+  }, 201);
+  const { channel: shared } = await createChannel("engineering", "workspace");
+  const { channel: privateChannel } = await createChannel("private-planning", "private");
+  const { message: announcement } = await json(`/api/chat/messages?channelId=${shared.id}`, {
+    method: "POST", cookie: ownerCookie,
+    body: { body: "A workspace announcement from before the invite.", threadId: null, idempotencyKey: randomUUID() },
+  });
+
   const cancelledEmail = `cancelled-${suffix}@example.test`;
   const cancelled = await createInvite(cancelledEmail, ownerCookie);
   await expectStatus(`${invitesPath}/${cancelled.invite.id}`, { method: "DELETE", cookie: ownerCookie }, 204);
@@ -147,6 +158,12 @@ test("an owner can set up a workspace, invite a teammate once, and revoke their 
   assert.equal(memberChat.channel.id, ownerChat.channel.id);
   assert.ok(!memberChat.workspace.canManageMembers);
   assert.equal(memberChat.channel.canManageWebhooks, false);
+  const memberChannels = await json(channelsPath, { cookie: memberCookie });
+  assert.equal(memberChannels.defaultChannelId, ownerChat.channel.id);
+  assert.deepEqual(new Set(memberChannels.channels.map(({ id }) => id)), new Set([ownerChat.channel.id, shared.id]));
+  const sharedHistory = await json(`/api/chat?channelId=${shared.id}`, { cookie: memberCookie });
+  assert.deepEqual(sharedHistory.messages.find(({ id }) => id === announcement.id), announcement);
+  await expectStatus(`/api/chat?channelId=${privateChannel.id}`, { cookie: memberCookie }, 404);
   const directory = await json(accountsPath, { cookie: ownerCookie });
   const foundMember = directory.members.find(({ email }) => email === member.email);
   assert.equal(foundMember.role, "member");

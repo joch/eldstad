@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { json, request, signInDemo } from "./demo-api.mjs";
+
+const chat = "/api/chat";
+const directory = `${chat}/channels`;
+const origin = new URL(process.env.ELDSTAD_TEST_URL ?? "http://localhost:4178").origin;
+const scoped = (path, channelId) => `${path}?channelId=${channelId}`;
+const settings = (channelId) => scoped(`${chat}/webhooks`, channelId);
+const roster = (channelId) => `${directory}/${channelId}/members`;
+const agents = (channelId) => `${directory}/${channelId}/agents`;
+const resolve = (kind, id) => `${chat}/resolve/${kind}/${id}`;
+
+function snapshot(cookie, channelId) {
+  return json(channelId ? scoped(chat, channelId) : chat, { cookie });
+}
+
+async function send(cookie, channelId, body, threadId = null) {
+  const result = await json(scoped(`${chat}/messages`, channelId), {
+    method: "POST", cookie, body: { body, threadId, idempotencyKey: randomUUID() },
+  });
+  return result.message;
+}
+
+async function callAgent(token, tool, body, expectedStatus = 200) {
+  const response = await fetch(new URL(`/api/v1/agent/tools/${tool}`, origin), {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  assert.equal(response.status, expectedStatus, tool);
+  return response.json();
+}
+
+async function subscribe(cookie, channelId, after) {
+  const response = await request(`${scoped(`${chat}/events`, channelId)}&after=${after}`, { cookie });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  return {
+    async frame() {
+      while (!buffer.includes("\n\n")) {
+        const { done, value } = await reader.read();
+        if (done) return undefined;
+        buffer += value;
+      }
+      const end = buffer.indexOf("\n\n");
+      const frame = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      return frame;
+    },
+    cancel: () => reader.cancel(),
+  };
+}
+
+test("channels isolate membership, links, live updates, webhooks, and agent grants", async (t) => {
+  const [owner, member] = await signInDemo();
+  const suffix = randomUUID().slice(0, 12);
+  const ownerHome = await snapshot(owner);
+  const memberHome = await snapshot(member);
+  assert.equal(ownerHome.channel.id, memberHome.channel.id);
+  const { user: teammate } = memberHome;
+  const baseDirectory = await json(directory, { cookie: owner });
+  assert.equal(baseDirectory.defaultChannelId, ownerHome.channel.id);
+  assert.equal(baseDirectory.canCreateChannel, true);
+  assert.equal((await json(directory, { cookie: member })).canCreateChannel, false);
+
+  const workspaceInput = { name: `shared-${suffix}`, description: "Workspace-wide channel", visibility: "workspace" };
+  const privateInput = { name: `private-${suffix}`, description: "Owner-controlled channel", visibility: "private" };
+  assert.equal((await request(directory, { method: "POST", cookie: member, body: workspaceInput })).status, 403);
+  const { channel: shared } = await json(directory, { method: "POST", cookie: owner, body: workspaceInput }, 201);
+  const { channel: hidden } = await json(directory, { method: "POST", cookie: owner, body: privateInput }, 201);
+  assert.equal((await request(directory, { method: "POST", cookie: owner, body: privateInput })).status, 409);
+  assert.equal(shared.visibility, "workspace");
+  assert.equal(hidden.visibility, "private");
+  assert.equal(hidden.canManageMembers, true);
+  assert.equal(hidden.canManageWebhooks, true);
+
+  const memberDirectory = await json(directory, { cookie: member });
+  assert.equal(memberDirectory.defaultChannelId, memberHome.channel.id);
+  assert.ok(memberDirectory.channels.some(({ id }) => id === shared.id));
+  assert.ok(!memberDirectory.channels.some(({ id }) => id === hidden.id));
+  assert.equal((await snapshot(member)).channel.id, memberHome.channel.id);
+  assert.equal((await snapshot(member, shared.id)).channel.canManageWebhooks, false);
+  assert.equal((await request(scoped(chat, hidden.id), { cookie: member })).status, 404);
+  assert.equal((await request(`${scoped(`${chat}/events`, hidden.id)}&after=0`, { cookie: member })).status, 404);
+  assert.equal((await request(roster(hidden.id), { cookie: member })).status, 404);
+  assert.equal((await request(settings(hidden.id), { cookie: member })).status, 404);
+  assert.equal((await request(agents(hidden.id), { cookie: member })).status, 404);
+  assert.equal((await request(`${roster(hidden.id)}/${ownerHome.user.id}`, { method: "DELETE", cookie: owner })).status, 409);
+  const rosterForOwner = () => json(roster(hidden.id), { cookie: owner });
+  const initialRoster = (await rosterForOwner()).members;
+  assert.equal(initialRoster.find(({ id }) => id === ownerHome.user.id).role, "owner");
+  assert.equal(initialRoster.find(({ id }) => id === teammate.id).role, null);
+
+  const sharedRoot = await send(member, shared.id, "A workspace-visible thread.");
+  const hiddenRoot = await send(owner, hidden.id, "This thread starts private.");
+  assert.equal(sharedRoot.sequence, hiddenRoot.sequence, "fresh channels have independent cursors");
+  assert.deepEqual(await json(resolve("threads", hiddenRoot.id), { cookie: owner }), { channelId: hidden.id });
+  for (const kind of ["threads", "messages"]) {
+    const unavailable = await json(resolve(kind, hiddenRoot.id), { cookie: member }, 404);
+    const missing = await json(resolve(kind, randomUUID()), { cookie: member }, 404);
+    assert.deepEqual(unavailable, missing);
+  }
+  const wrongThread = { body: "Wrong channel.", threadId: hiddenRoot.id, idempotencyKey: randomUUID() };
+  assert.equal((await request(scoped(`${chat}/messages`, shared.id), { method: "POST", cookie: owner, body: wrongThread })).status, 404);
+  assert.equal((await request(scoped(`${chat}/read`, shared.id), {
+    method: "POST", cookie: owner, body: { threadId: hiddenRoot.id, through: hiddenRoot.sequence },
+  })).status, 404);
+
+  const grant = `${roster(hidden.id)}/${teammate.id}`;
+  assert.equal((await request(grant, { method: "PUT", cookie: owner })).status, 204);
+  assert.equal((await request(grant, { method: "PUT", cookie: owner })).status, 204);
+  assert.equal((await request(grant, { method: "DELETE", cookie: member })).status, 403);
+  assert.equal((await request(roster(hidden.id), { cookie: member })).status, 403);
+  assert.equal((await rosterForOwner()).members.find(({ id }) => id === teammate.id).role, "member");
+  assert.ok((await json(directory, { cookie: member })).channels.some(({ id }) => id === hidden.id));
+  assert.deepEqual(await json(resolve("threads", hiddenRoot.id), { cookie: member }), { channelId: hidden.id });
+  assert.ok((await snapshot(member, hidden.id)).messages.some(({ id }) => id === hiddenRoot.id));
+  const hiddenReply = await send(member, hidden.id, "A reply written with access.", hiddenRoot.id);
+  assert.deepEqual(await json(resolve("messages", hiddenReply.id), { cookie: member }), { channelId: hidden.id });
+  assert.equal((await request(resolve("threads", hiddenReply.id), { cookie: member })).status, 404);
+
+  const mark = { method: "POST", cookie: member, body: { threadId: null, through: sharedRoot.sequence } };
+  assert.equal((await json(scoped(`${chat}/read`, shared.id), mark)).through, sharedRoot.sequence);
+  assert.equal((await snapshot(member, shared.id)).readPositions[shared.id], sharedRoot.sequence);
+  assert.equal((await snapshot(member, hidden.id)).readPositions[hidden.id] ?? 0, 0);
+  assert.equal((await json(scoped(`${chat}/read`, hidden.id), mark)).through, hiddenRoot.sequence);
+  assert.equal((await snapshot(member, hidden.id)).readPositions[hidden.id], hiddenRoot.sequence);
+
+  const hook = await json(settings(hidden.id), {
+    method: "POST", cookie: owner, body: { name: `Private deploys ${suffix}` },
+  }, 201);
+  const webhooksPath = `${chat}/webhooks/${hook.webhook.id}`;
+  t.after(async () => {
+    assert.equal((await request(scoped(webhooksPath, hidden.id), { method: "DELETE", cookie: owner })).status, 204);
+  });
+  assert.ok((await json(settings(hidden.id), { cookie: owner })).webhooks.some(({ id }) => id === hook.webhook.id));
+  assert.ok(!(await json(settings(shared.id), { cookie: owner })).webhooks.some(({ id }) => id === hook.webhook.id));
+  assert.equal((await request(settings(hidden.id), { cookie: member })).status, 403);
+  assert.equal((await request(scoped(`${webhooksPath}/rotate`, shared.id), { method: "POST", cookie: owner, body: {} })).status, 404);
+  assert.equal((await request(scoped(webhooksPath, shared.id), { method: "DELETE", cookie: owner })).status, 404);
+  assert.equal((await request(hook.url, {
+    method: "POST", body: { text: "Private deploy complete.", channel: `#${shared.name}` },
+  })).status, 200);
+  assert.ok((await snapshot(owner, hidden.id)).messages.some(({ author }) => author.id === hook.webhook.id));
+  assert.ok(!(await snapshot(owner, shared.id)).messages.some(({ author }) => author.id === hook.webhook.id));
+
+  const registerAgent = (cookie, channelId, name) => json(agents(channelId), { method: "POST", cookie, body: { name } }, 201);
+  const [sender, privateAgent, workspaceAgent] = await Promise.all([
+    registerAgent(owner, hidden.id, `Sender ${suffix}`),
+    registerAgent(member, hidden.id, `Private agent ${suffix}`),
+    registerAgent(member, shared.id, `Workspace agent ${suffix}`),
+  ]);
+  t.after(async () => {
+    assert.equal((await request(`${agents(hidden.id)}/${sender.agent.id}`, { method: "DELETE", cookie: owner })).status, 204);
+    assert.equal((await request(`${agents(shared.id)}/${workspaceAgent.agent.id}`, { method: "DELETE", cookie: member })).status, 204);
+  });
+  const readPrivate = { threadRef: hiddenRoot.id };
+  assert.equal((await callAgent(privateAgent.token, "eldstad_read_thread", readPrivate)).root.id, hiddenRoot.id);
+  await callAgent(workspaceAgent.token, "eldstad_read_thread", readPrivate, 404);
+  await callAgent(privateAgent.token, "eldstad_read_thread", { threadRef: sharedRoot.id }, 404);
+  const { handoff } = await callAgent(sender.token, "eldstad_create_handoff", {
+    threadRef: hiddenRoot.id, recipientId: teammate.id, summary: "A scoped agent handoff.", request: "Check this private deploy.", idempotencyKey: randomUUID(),
+  });
+  assert.deepEqual(await json(resolve("handoffs", handoff.id), { cookie: member }), { channelId: hidden.id });
+
+  const after = (await snapshot(member, hidden.id)).cursor;
+  const live = await subscribe(member, hidden.id, after);
+  t.after(live.cancel);
+  assert.equal(await live.frame(), ": connected");
+  const livePost = await send(owner, hidden.id, "Live before membership removal.");
+  let change = await live.frame();
+  while (change?.startsWith(":")) change = await live.frame();
+  assert.match(change ?? "", new RegExp(`(^|\\n)id: ${livePost.sequence}($|\\n)`));
+
+  assert.equal((await request(grant, { method: "DELETE", cookie: owner })).status, 204);
+  await send(owner, hidden.id, "Created after membership removal.");
+  let afterRevoke = await live.frame();
+  while (afterRevoke?.startsWith(":")) afterRevoke = await live.frame();
+  assert.equal(afterRevoke, undefined, "the old stream must close without replaying a private change");
+  assert.equal((await request(scoped(chat, hidden.id), { cookie: member })).status, 404);
+  assert.equal((await request(resolve("messages", hiddenReply.id), { cookie: member })).status, 404);
+  assert.equal((await request(resolve("handoffs", handoff.id), { cookie: member })).status, 404);
+  assert.ok(!(await json(directory, { cookie: member })).channels.some(({ id }) => id === hidden.id));
+  await callAgent(privateAgent.token, "eldstad_read_thread", readPrivate, 401);
+  assert.equal((await callAgent(workspaceAgent.token, "eldstad_read_thread", { threadRef: sharedRoot.id })).root.id, sharedRoot.id);
+  assert.ok((await snapshot(owner, hidden.id)).messages.some(({ id, author }) => id === hiddenReply.id && author.id === teammate.id));
+});

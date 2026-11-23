@@ -4,7 +4,7 @@ import type { ChannelWebhook, WebhookCredentials } from "@eldstad/protocol";
 import { api, ApiError } from "./api";
 
 export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
-  channel: string;
+  channel: { id: string; name: string };
   onClose: () => void;
   onSessionExpired: () => void;
 }) {
@@ -39,7 +39,7 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
 
   useEffect(() => {
     const controller = new AbortController();
-    api.webhooks(controller.signal).then(({ webhooks }) => {
+    api.webhooks(channel.id, controller.signal).then(({ webhooks }) => {
       if (!controller.signal.aborted) setList(webhooks);
     }).catch((cause: unknown) => {
       if (controller.signal.aborted) return;
@@ -49,7 +49,7 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
         : "Could not load webhooks. Try again.");
     });
     return () => controller.abort();
-  }, [loadAttempt, onSessionExpired]);
+  }, [channel.id, loadAttempt, onSessionExpired]);
 
   useEffect(() => {
     if (deleteConfirmation) cancelDeleteButton.current?.focus();
@@ -66,7 +66,7 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
     setError("");
     setAnnouncement("");
     try {
-      const issued = operation === "create" ? await api.createWebhook(value, signal) : await api.rotateWebhook(value, signal);
+      const issued = operation === "create" ? await api.createWebhook(channel.id, value, signal) : await api.rotateWebhook(channel.id, value, signal);
       if (signal.aborted) return;
       setList((previous = []) => operation === "create"
         ? [...previous, issued.webhook]
@@ -103,7 +103,7 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
     setPending(true);
     setError("");
     try {
-      await api.deleteWebhook(webhook.id, signal);
+      await api.deleteWebhook(channel.id, webhook.id, signal);
       if (signal.aborted) return;
       setList((previous = []) => previous.filter(({ id }) => id !== webhook.id));
       if (credentials?.webhook.id === webhook.id) {
@@ -146,7 +146,7 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
       }} onKeyDown={(event) => event.stopPropagation()}>
       <div className="webhook-dialog-content">
         <header className="webhook-dialog-header">
-          <div><h2 id="webhook-dialog-title">Manage webhooks</h2><p>Incoming webhooks post to #{channel}.</p></div>
+          <div><h2 id="webhook-dialog-title">Manage webhooks</h2><p>Incoming webhooks post to #{channel.name}.</p></div>
           <button type="button" className="icon-button" aria-label="Close webhooks" onClick={onClose}>×</button>
         </header>
         {listError ? (

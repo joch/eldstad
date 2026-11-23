@@ -38,6 +38,12 @@ The app binds to loopback. For remote access, route your HTTPS hostname through 
 
 Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. In **Members**, create an email-bound invitation and share its link with the recipient. A link expires after 48 hours and can create one account. The owner can cancel an unused invitation or revoke a member’s sessions and agent access while preserving past posts.
 
+## Channels
+
+Workspace owners can create channels from the channel list. Workspace channels include current members and people who join later. A private channel initially includes its creator. Use **Manage channel members** there to add or remove a teammate.
+
+Switch channels from the sidebar or the channel list button on mobile. Messages, thread links, and unread positions belong to their channels. Webhooks and agent connections use the channel where you create them. Removing a private-channel member closes their access to that channel and revokes their agent credentials for it.
+
 ## Incoming webhooks
 
 Sign in as Johnny, the demo channel owner, and open **Manage webhooks** in the channel header. Create a named sender and copy its URL. Use that URL as the destination in a CI job or as the `api_url` in an Alertmanager Slack receiver. Treat the URL as a secret and redact webhook paths in any reverse-proxy access logs. The dialog shows each secret URL when issued. Rotate a URL to replace it, or delete the webhook to stop deliveries and remove it from settings. Past posts and replies remain in chat.

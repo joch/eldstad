@@ -2,8 +2,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
-  AgentConnection, AgentCredentials, AgentScope, ChannelWebhook, ChatAuthor, ChatHandoff, ChatMessage,
-  ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput, SlackMessageContent, WorkspaceInvite, WorkspaceMember,
+  AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAuthor, ChatChannel,
+  ChatHandoff, ChatMessage, ChatSnapshot, ChatUser, MarkReadInput, SendMessageInput, SlackMessageContent, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 import { type ColumnType, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { Pool } from "pg";
@@ -57,7 +57,14 @@ interface Tables {
     accepted_by: string | null;
     cancelled_at: Date | null;
   };
-  channels: { id: Generated<string>; workspace_id: string; name: string; description: Generated<string>; event_sequence: Generated<string> };
+  channels: {
+    id: Generated<string>;
+    workspace_id: string;
+    name: string;
+    description: Generated<string>;
+    visibility: Generated<ChannelVisibility>;
+    event_sequence: Generated<string>;
+  };
   channel_members: { channel_id: string; user_id: string; role: Generated<"owner" | "member"> };
   channel_webhooks: {
     id: Generated<string>;
@@ -131,6 +138,8 @@ type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: numb
 type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
 type WorkspaceAccount = { name: string; email: string; passwordHash: string };
 type InviteRecord = { id: string; email: string; created_at: Date; expires_at: Date };
+type ChannelRecord = { id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member" };
+type ChannelLinkKind = "threads" | "messages" | "handoffs";
 
 export interface AgentPrincipal {
   id: string;
@@ -171,6 +180,14 @@ function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: ChatHandoff
 
 function webhookOf(row: StoredWebhook): ChannelWebhook {
   return { id: row.id, name: row.name, createdAt: row.created_at.toISOString(), rotatedAt: row.rotated_at?.toISOString() ?? null };
+}
+
+function channelOf({ id, name, description, visibility, role }: ChannelRecord): ChatChannel {
+  return {
+    id, name, description, visibility,
+    canManageWebhooks: role === "owner",
+    canManageMembers: role === "owner" && visibility === "private",
+  };
 }
 
 function digestSecret(secret: string): string {
@@ -401,14 +418,18 @@ export class ChatStore {
         .where("id", "=", matchingInvite.workspace_id).where("demo", "=", false).forUpdate().executeTakeFirst();
       if (!workspace?.default_channel_id) throw invitationUnavailable();
       // Workspace membership changes hold the workspace lock before taking channel locks.
-      await this.lockChannel(transaction, workspace.default_channel_id);
+      const workspaceChannels = await transaction.selectFrom("channels").select("id")
+        .where("workspace_id", "=", workspace.id).where("visibility", "=", "workspace")
+        .orderBy("id").forUpdate().execute();
       const invite = await activeWorkspaceInvite(transaction, input.token, email);
       if (!invite) throw invitationUnavailable();
 
       const userId = await this.createWorkspaceAccount(transaction, input);
       if (!userId) throw invitationUnavailable();
       await transaction.insertInto("workspace_members").values({ workspace_id: workspace.id, user_id: userId, role: "member" }).execute();
-      await transaction.insertInto("channel_members").values({ channel_id: workspace.default_channel_id, user_id: userId }).execute();
+      if (workspaceChannels.length) {
+        await transaction.insertInto("channel_members").values(workspaceChannels.map(({ id }) => ({ channel_id: id, user_id: userId }))).execute();
+      }
       const redeemed = await transaction.updateTable("workspace_invites")
         .set({ secret_digest: null, accepted_at: sql<Date>`clock_timestamp()`, accepted_by: userId })
         .where("id", "=", invite.id).where("expires_at", ">", sql<Date>`clock_timestamp()`)
@@ -428,13 +449,14 @@ export class ChatStore {
     return id;
   }
 
-  private async ownedWorkspace(database: Database, ownerId: string, lock = false): Promise<string> {
-    const query = database.selectFrom("workspaces as workspace")
+  private async ownedWorkspace(database: Database, ownerId: string, options: { lock?: boolean; allowDemo?: boolean } = {}): Promise<string> {
+    let query = database.selectFrom("workspaces as workspace")
       .innerJoin("workspace_members as membership", "membership.workspace_id", "workspace.id")
       .select("workspace.id").where("membership.user_id", "=", ownerId)
-      .where("membership.role", "=", "owner").where("membership.revoked_at", "is", null).where("workspace.demo", "=", false);
-    const workspace = await (lock ? query.forUpdate("workspace") : query).executeTakeFirst();
-    if (!workspace) throw new RequestError(403, "Only the workspace owner can manage membership.");
+      .where("membership.role", "=", "owner").where("membership.revoked_at", "is", null);
+    if (!options.allowDemo) query = query.where("workspace.demo", "=", false);
+    const workspace = await (options.lock ? query.forUpdate("workspace") : query).executeTakeFirst();
+    if (!workspace) throw new RequestError(403, "Only the workspace owner can manage this workspace.");
     return workspace.id;
   }
 
@@ -462,7 +484,7 @@ export class ChatStore {
   async createWorkspaceInvite(ownerId: string, email: string): Promise<{ invite: WorkspaceInvite; token: string }> {
     const normalizedEmail = email.toLowerCase();
     return this.db.transaction().execute(async (transaction) => {
-      const workspaceId = await this.ownedWorkspace(transaction, ownerId, true);
+      const workspaceId = await this.ownedWorkspace(transaction, ownerId, { lock: true });
       const existingUser = await transaction.selectFrom("user").select("id").where("email", "=", normalizedEmail).executeTakeFirst();
       if (existingUser) throw new RequestError(409, "An account already exists for this email.");
       const openInvite = await transaction.selectFrom("workspace_invites").select("id")
@@ -479,7 +501,7 @@ export class ChatStore {
 
   async cancelWorkspaceInvite(ownerId: string, inviteId: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
-      const workspaceId = await this.ownedWorkspace(transaction, ownerId, true);
+      const workspaceId = await this.ownedWorkspace(transaction, ownerId, { lock: true });
       const invite = await transaction.updateTable("workspace_invites")
         .set({ secret_digest: null, cancelled_at: sql<Date>`coalesce(cancelled_at, clock_timestamp())` })
         .where("workspace_id", "=", workspaceId).where("id", "=", inviteId).where("accepted_at", "is", null)
@@ -490,7 +512,7 @@ export class ChatStore {
 
   async revokeWorkspaceMember(ownerId: string, memberId: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
-      const workspaceId = await this.ownedWorkspace(transaction, ownerId, true);
+      const workspaceId = await this.ownedWorkspace(transaction, ownerId, { lock: true });
       const member = await transaction.selectFrom("workspace_members").select(["role", "revoked_at"])
         .where("workspace_id", "=", workspaceId).where("user_id", "=", memberId).executeTakeFirst();
       if (!member) throw unavailable();
@@ -511,23 +533,124 @@ export class ChatStore {
     });
   }
 
-  private async memberChannel(database: Database, userId: string) {
-    const channel = await database.selectFrom("channel_members as membership")
+  private visibleChannels(database: Database, userId: string) {
+    return database.selectFrom("channel_members as membership")
       .innerJoin("channels as channel", "channel.id", "membership.channel_id")
       .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
       .innerJoin("workspace_members as workspace_membership", (join) => join
         .onRef("workspace_membership.workspace_id", "=", "workspace.id").onRef("workspace_membership.user_id", "=", "membership.user_id"))
-      .select(["channel.id", "channel.name", "channel.description", "channel.event_sequence", "workspace.id as workspace_id",
-        "workspace.name as workspace_name", "workspace.demo", "workspace_membership.role as workspace_role", "membership.role"])
-      .where("membership.user_id", "=", userId).where("workspace_membership.revoked_at", "is", null)
-      .orderBy("channel.id").executeTakeFirst();
-    if (!channel) throw new RequestError(403, "You do not have access to a channel.");
+      .select(["channel.id", "channel.name", "channel.description", "channel.visibility", "channel.event_sequence",
+        "workspace.id as workspace_id", "workspace.name as workspace_name", "workspace.demo", "workspace.default_channel_id",
+        "workspace_membership.role as workspace_role", "membership.role"])
+      .where("membership.user_id", "=", userId).where("workspace_membership.revoked_at", "is", null);
+  }
+
+  private async memberChannel(database: Database, userId: string, channelId?: string) {
+    const visible = this.visibleChannels(database, userId);
+    const channel = await (channelId === undefined
+      ? visible.orderBy(sql<boolean>`channel.id = workspace.default_channel_id`, (order) => order.desc().nullsLast())
+        .orderBy("channel.name").orderBy("channel.id")
+      : visible.where("channel.id", "=", channelId)).executeTakeFirst();
+    if (!channel) throw channelId === undefined ? new RequestError(403, "You do not have access to a channel.") : unavailable();
     return channel;
   }
 
-  async snapshot(user: ChatUser): Promise<ChatSnapshot> {
+  async listChannels(userId: string): Promise<{ channels: ChatChannel[]; defaultChannelId: string; canCreateChannel: boolean }> {
+    const channels = await this.visibleChannels(this.db, userId).orderBy("channel.name").orderBy("channel.id").execute();
+    const first = channels.find((channel) => channel.id === channel.default_channel_id) ?? channels[0];
+    if (!first) throw new RequestError(403, "You do not have access to a channel.");
+    return { channels: channels.map(channelOf), defaultChannelId: first.id, canCreateChannel: first.workspace_role === "owner" };
+  }
+
+  async createChannel(userId: string, input: { name: string; description: string; visibility: ChannelVisibility }): Promise<ChatChannel> {
+    return this.db.transaction().execute(async (transaction) => {
+      const workspaceId = await this.ownedWorkspace(transaction, userId, { lock: true, allowDemo: true });
+      const channel = await transaction.insertInto("channels").values({ workspace_id: workspaceId, ...input })
+        .onConflict((conflict) => conflict.columns(["workspace_id", "name"]).doNothing())
+        .returning(["id", "name", "description", "visibility"]).executeTakeFirst();
+      if (!channel) throw new RequestError(409, "That channel name is already in use.");
+      await transaction.insertInto("channel_members").values({ channel_id: channel.id, user_id: userId, role: "owner" }).execute();
+      if (channel.visibility === "workspace") {
+        await transaction.insertInto("channel_members").columns(["channel_id", "user_id"]).expression(
+          transaction.selectFrom("workspace_members")
+            .select([sql<string>`${channel.id}::uuid`.as("channel_id"), "user_id"])
+            .where("workspace_id", "=", workspaceId).where("user_id", "!=", userId).where("revoked_at", "is", null),
+        ).execute();
+      }
+      return channelOf({ ...channel, role: "owner" });
+    });
+  }
+
+  private requirePrivateChannelOwner(channel: ChannelRecord): void {
+    if (channel.visibility !== "private" || channel.role !== "owner") {
+      throw new RequestError(403, "Only the owner of a private channel can manage its members.");
+    }
+  }
+
+  async getChannelMembers(userId: string, channelId: string): Promise<{ members: ChannelMemberChoice[] }> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const channel = await this.memberChannel(transaction, user.id);
+      const channel = await this.memberChannel(transaction, userId, channelId);
+      this.requirePrivateChannelOwner(channel);
+      const members = await transaction.selectFrom("workspace_members as membership")
+        .innerJoin("user as person", "person.id", "membership.user_id")
+        .leftJoin("channel_members as channel_member", (join) => join.onRef("channel_member.user_id", "=", "person.id")
+          .on("channel_member.channel_id", "=", channelId))
+        .select(["person.id", "person.name", "channel_member.role"])
+        .where("membership.workspace_id", "=", channel.workspace_id).where("membership.revoked_at", "is", null)
+        .orderBy("person.name").orderBy("person.id").execute();
+      return { members };
+    });
+  }
+
+  async setPrivateChannelMember(userId: string, channelId: string, memberId: string, allowed: boolean): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const channel = await this.memberChannel(transaction, userId, channelId);
+      this.requirePrivateChannelOwner(channel);
+      // Workspace-level changes acquire the same lock before taking channel locks.
+      await transaction.selectFrom("workspaces").select("id").where("id", "=", channel.workspace_id).forUpdate().executeTakeFirstOrThrow();
+      await this.lockChannel(transaction, channelId);
+      this.requirePrivateChannelOwner(await this.memberChannel(transaction, userId, channelId));
+      const person = await transaction.selectFrom("workspace_members").select("user_id")
+        .where("workspace_id", "=", channel.workspace_id).where("user_id", "=", memberId)
+        .where("revoked_at", "is", null).executeTakeFirst();
+      if (!person) throw unavailable();
+
+      if (allowed) {
+        await transaction.insertInto("channel_members").values({ channel_id: channelId, user_id: memberId, role: "member" })
+          .onConflict((conflict) => conflict.doNothing()).execute();
+        return;
+      }
+      const member = await transaction.selectFrom("channel_members").select("role")
+        .where("channel_id", "=", channelId).where("user_id", "=", memberId).executeTakeFirst();
+      if (member?.role === "owner") throw new RequestError(409, "The channel owner’s access cannot be removed.");
+      await transaction.deleteFrom("channel_members").where("channel_id", "=", channelId).where("user_id", "=", memberId).execute();
+      await this.revokeChannelAgents(transaction, memberId, channelId);
+    });
+  }
+
+  private async revokeChannelAgents(database: Database, ownerId: string, channelId: string): Promise<void> {
+    await database.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
+      .where("owner_id", "=", ownerId).where("revoked_at", "is", null)
+      .where("id", "in", database.selectFrom("agent_channel_grants").select("agent_id").where("channel_id", "=", channelId)).execute();
+  }
+
+  async findChannelForLink(userId: string, kind: ChannelLinkKind, id: string): Promise<string> {
+    let query = this.visibleChannels(this.db, userId);
+    if (kind === "handoffs") {
+      query = query.where("channel.id", "in", this.db.selectFrom("agent_handoffs").select("channel_id").where("id", "=", id));
+    } else {
+      let target = this.db.selectFrom("messages").select("channel_id").where("id", "=", id);
+      if (kind === "threads") target = target.where("thread_id", "is", null);
+      query = query.where("channel.id", "in", target);
+    }
+    const channel = await query.executeTakeFirst();
+    if (!channel) throw unavailable();
+    return channel.id;
+  }
+
+  async snapshot(user: ChatUser, channelId?: string): Promise<ChatSnapshot> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const channel = await this.memberChannel(transaction, user.id, channelId);
       const messages = await selectMessages(transaction)
         .where("messages.channel_id", "=", channel.id).orderBy("messages.sequence").execute();
       const positions = await transaction.selectFrom("read_positions").select(["topic_id", "through_sequence"])
@@ -535,7 +658,7 @@ export class ChatStore {
       return {
         user,
         workspace: { id: channel.workspace_id, name: channel.workspace_name, canManageMembers: !channel.demo && channel.workspace_role === "owner" },
-        channel: { id: channel.id, name: channel.name, description: channel.description, canManageWebhooks: channel.role === "owner" },
+        channel: channelOf(channel),
         messages: await projectMessages(transaction, channel.id, messages),
         readPositions: Object.fromEntries(positions.map((row) => [row.topic_id, cursorOf(row.through_sequence)])),
         cursor: cursorOf(channel.event_sequence),
@@ -548,12 +671,12 @@ export class ChatStore {
     if (!channel) throw unavailable();
   }
 
-  private async lockMemberChannel(database: Database, userId: string) {
-    const { id } = await this.memberChannel(database, userId);
+  private async lockMemberChannel(database: Database, userId: string, channelId?: string) {
+    const { id } = await this.memberChannel(database, userId, channelId);
     await this.lockChannel(database, id);
     const membership = await database.selectFrom("channel_members").select(["channel_id", "role"])
       .where("channel_id", "=", id).where("user_id", "=", userId).forShare().executeTakeFirst();
-    if (!membership) throw new RequestError(403, "You do not have access to this channel.");
+    if (!membership) throw channelId === undefined ? new RequestError(403, "You do not have access to this channel.") : unavailable();
     return membership;
   }
 
@@ -575,9 +698,9 @@ export class ChatStore {
     if (!thread) throw new RequestError(404, "That thread does not exist in this channel.");
   }
 
-  async post(user: ChatUser, input: SendMessageInput): Promise<ChatMessage> {
+  async post(user: ChatUser, input: SendMessageInput, selectedChannelId?: string): Promise<ChatMessage> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id);
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       const existing = await transaction.selectFrom("messages").selectAll()
         .where("channel_id", "=", channelId).where("author_id", "=", user.id)
         .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
@@ -832,9 +955,9 @@ export class ChatStore {
     }).execute();
   }
 
-  async listWebhooks(userId: string): Promise<ChannelWebhook[]> {
+  async listWebhooks(userId: string, channelId?: string): Promise<ChannelWebhook[]> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const channel = await this.memberChannel(transaction, userId);
+      const channel = await this.memberChannel(transaction, userId, channelId);
       this.requireOwner(channel.role);
       const rows = await transaction.selectFrom("channel_webhooks")
         .select(["id", "name", "created_at", "rotated_at"]).where("channel_id", "=", channel.id)
@@ -844,9 +967,9 @@ export class ChatStore {
     });
   }
 
-  async createWebhook(userId: string, name: string): Promise<{ webhook: ChannelWebhook; secret: string }> {
+  async createWebhook(userId: string, name: string, channelId?: string): Promise<{ webhook: ChannelWebhook; secret: string }> {
     return this.db.transaction().execute(async (transaction) => {
-      const membership = await this.lockMemberChannel(transaction, userId);
+      const membership = await this.lockMemberChannel(transaction, userId, channelId);
       this.requireOwner(membership.role);
       const secret = randomBytes(32).toString("base64url");
       const row = await transaction.insertInto("channel_webhooks")
@@ -856,9 +979,9 @@ export class ChatStore {
     });
   }
 
-  async rotateWebhook(userId: string, webhookId: string): Promise<{ webhook: ChannelWebhook; secret: string }> {
+  async rotateWebhook(userId: string, webhookId: string, channelId?: string): Promise<{ webhook: ChannelWebhook; secret: string }> {
     return this.db.transaction().execute(async (transaction) => {
-      const membership = await this.lockMemberChannel(transaction, userId);
+      const membership = await this.lockMemberChannel(transaction, userId, channelId);
       this.requireOwner(membership.role);
       const secret = randomBytes(32).toString("base64url");
       const row = await transaction.updateTable("channel_webhooks")
@@ -871,9 +994,9 @@ export class ChatStore {
     });
   }
 
-  async deleteWebhook(userId: string, webhookId: string): Promise<void> {
+  async deleteWebhook(userId: string, webhookId: string, channelId?: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
-      const membership = await this.lockMemberChannel(transaction, userId);
+      const membership = await this.lockMemberChannel(transaction, userId, channelId);
       this.requireOwner(membership.role);
       // Existing posts still reference this sender. Remove the credential and retain its attribution.
       const row = await transaction.updateTable("channel_webhooks")
@@ -919,9 +1042,9 @@ export class ChatStore {
     });
   }
 
-  async markRead(user: ChatUser, input: MarkReadInput): Promise<number> {
+  async markRead(user: ChatUser, input: MarkReadInput, selectedChannelId?: string): Promise<number> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id);
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       await this.checkThread(transaction, channelId, input.threadId);
       const topicId = input.threadId ?? channelId;
       const existing = await transaction.selectFrom("read_positions").select("through_sequence")
@@ -946,9 +1069,9 @@ export class ChatStore {
     });
   }
 
-  async eventCursor(userId: string, after: number): Promise<{ scanned: number; change: number | null }> {
+  async eventCursor(userId: string, after: number, channelId?: string): Promise<{ scanned: number; change: number | null }> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const channel = await this.memberChannel(transaction, userId);
+      const channel = await this.memberChannel(transaction, userId, channelId);
       const current = cursorOf(channel.event_sequence);
       if (after === current) return { scanned: current, change: null };
       if (after > current || current - after > REPLAY_LIMIT) return { scanned: current, change: current };

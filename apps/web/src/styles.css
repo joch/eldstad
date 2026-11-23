@@ -132,9 +132,11 @@ button:disabled { cursor: default; opacity: .6; }
   flex-direction: column;
   gap: 25px;
   min-width: 0;
+  min-height: 0;
   padding: 22px 14px 14px;
   border-right: 1px solid var(--hair);
   background: var(--rail);
+  overflow-y: auto;
 }
 
 .rail-header {
@@ -148,6 +150,8 @@ button:disabled { cursor: default; opacity: .6; }
 
 .channel-nav { display: grid; gap: 6px; }
 .channel-nav h2 { margin-inline: 7px; font-size: 11px; letter-spacing: .08em; color: var(--quiet); text-transform: uppercase; }
+.channel-nav-heading { display: flex; align-items: center; justify-content: space-between; }
+.channel-nav-heading .add-channel { min-width: 30px; min-height: 29px; font-size: 18px; line-height: 1; }
 
 .channel-entry {
   display: flex;
@@ -160,10 +164,14 @@ button:disabled { cursor: default; opacity: .6; }
   border-radius: 8px;
   text-align: left;
   overflow-wrap: anywhere;
-  color: var(--accent);
-  background: var(--heat-wash);
-  font-weight: 650;
+  color: var(--ink);
+  background: transparent;
 }
+
+.channel-entry:hover { background: var(--panel); }
+.channel-entry[aria-current="page"] { color: var(--accent); background: var(--heat-wash); font-weight: 650; }
+.private-lock { position: relative; width: 10px; height: 8px; flex: none; border: 1px solid var(--quiet); border-radius: 2px; margin-top: 3px; }
+.private-lock::before { content: ""; position: absolute; inset: -5px 1px auto; height: 4px; border: 1px solid var(--quiet); border-bottom: 0; border-radius: 5px 5px 0 0; }
 
 .workspace-action {
   min-height: 36px;
@@ -207,7 +215,7 @@ button:disabled { cursor: default; opacity: .6; }
 .section-header p { margin-top: 4px; color: var(--quiet); font-size: 13px; }
 .thread-header { justify-content: space-between; }
 .channel-actions { display: flex; flex: none; gap: 6px; margin-left: auto; }
-:is(.webhook-manager, .agent-manager) { flex: none; min-height: 36px; padding: 5px 10px; font-size: 13px; }
+:is(.webhook-manager, .agent-manager, .channel-members-manager) { flex: none; min-height: 36px; padding: 5px 10px; font-size: 13px; }
 
 .icon-button {
   display: grid;
@@ -474,6 +482,20 @@ button:disabled { cursor: default; opacity: .6; }
 .members-group h3 { margin: 0; font-size: 14px; }
 :is(.members-dialog-header, .members-issued) p { overflow-wrap: anywhere; }
 .members-row > div { min-width: 0; }
+.channel-form { display: grid; gap: 7px; }
+.channel-form label { font-size: 13px; font-weight: 650; }
+.channel-form :is(input, textarea, select) {
+  width: 100%;
+  min-height: 43px;
+  padding: 7px 9px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+.channel-form textarea { resize: vertical; }
+.channel-form .primary { justify-self: start; margin-top: 3px; }
 
 @media (max-width: 900px) {
   .workspace { grid-template-columns: 150px minmax(0, 1fr); }
@@ -490,6 +512,7 @@ button:disabled { cursor: default; opacity: .6; }
   .rail { border-right: 0; padding: 13px 13px max(13px, env(safe-area-inset-bottom)); }
   .rail-header { padding-bottom: 12px; border-bottom: 1px solid var(--hair); }
   :is(.channel-entry, .workspace-action) { min-height: 44px; }
+  .channel-nav-heading .add-channel { min-width: 44px; min-height: 44px; }
   .thread { border-left: 0; background: var(--paper); }
   .section-header { min-height: 64px; }
   .thread-header { flex-direction: column; align-items: flex-start; gap: 5px; }
@@ -500,8 +523,11 @@ button:disabled { cursor: default; opacity: .6; }
   .composer { margin-bottom: max(11px, env(safe-area-inset-bottom)); }
   .composer textarea { font-size: 16px; }
   .send { min-width: 42px; height: 42px; }
-  :is(.webhook-manager, .agent-manager) { min-height: 43px; }
+  :is(.webhook-manager, .agent-manager, .channel-members-manager) { min-height: 43px; }
+  .channel-with-members .section-header { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .channel-with-members .channel-actions { grid-column: 1 / -1; flex-wrap: wrap; margin-left: 0; }
   :is(.webhook-input-row, .agent-input-row, .members-input-row) input, .handoff-prompt textarea { font-size: 16px; }
+  .channel-form :is(input, textarea, select) { font-size: 16px; }
   :is(.webhook-list, .agent-list, .members-list) button, .handoff-prompt .text-button { min-height: 43px; }
 }
 

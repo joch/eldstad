@@ -8,6 +8,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { type Pool } from "pg";
 import { registerAgentRoutes } from "./agents.js";
+import { registerChannelRoutes } from "./channels.js";
 import { connect, migrate, RequestError } from "./store.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
@@ -80,6 +81,13 @@ const createWebhookSchema = {
 const webhookIdSchema = {
   params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
 };
+
+type ChannelQuery = { channelId?: string };
+const channelQuerySchema = { type: "object", properties: { channelId: { type: "string", format: "uuid" } } };
+
+function selectedChannel({ query }: { query: ChannelQuery }) {
+  return query.channelId?.toLowerCase();
+}
 
 function parseCursor(value: unknown): number {
   if (value === undefined) return 0;
@@ -168,45 +176,63 @@ async function serve(config: Config): Promise<void> {
     }
   });
 
-  app.get("/api/chat", async (request) => ({ ...await store.snapshot(await requireUser(request)), publicOrigin: config.origin }));
-  app.post<{ Body: SendMessageInput }>("/api/chat/messages", { schema: sendSchema }, async (request) => {
+  app.get<{ Querystring: ChannelQuery }>("/api/chat", { schema: { querystring: channelQuerySchema } }, async (request) => ({
+    ...await store.snapshot(await requireUser(request), selectedChannel(request)), publicOrigin: config.origin,
+  }));
+  app.post<{ Body: SendMessageInput; Querystring: ChannelQuery }>("/api/chat/messages", {
+    schema: { ...sendSchema, querystring: channelQuerySchema },
+  }, async (request) => {
     const user = await requireUser(request);
     const body = request.body.body.trim();
     if (!body || body.includes("\u0000")) throw new RequestError(400, "Enter a valid message.");
     const message = await store.post(user, {
       body, idempotencyKey: request.body.idempotencyKey.toLowerCase(), threadId: request.body.threadId?.toLowerCase() ?? null,
-    });
+    }, selectedChannel(request));
     return { message };
   });
-  app.post<{ Body: MarkReadInput }>("/api/chat/read", { schema: readSchema }, async (request) => ({
-    through: await store.markRead(await requireUser(request), request.body),
+  app.post<{ Body: MarkReadInput; Querystring: ChannelQuery }>("/api/chat/read", {
+    schema: { ...readSchema, querystring: channelQuerySchema },
+  }, async (request) => ({
+    through: await store.markRead(await requireUser(request), request.body, selectedChannel(request)),
   }));
 
-  app.get("/api/chat/webhooks", async (request) => ({ webhooks: await store.listWebhooks((await requireUser(request)).id) }));
-  app.post<{ Body: { name: string } }>("/api/chat/webhooks", { schema: createWebhookSchema }, async (request, reply) => {
+  app.get<{ Querystring: ChannelQuery }>("/api/chat/webhooks", { schema: { querystring: channelQuerySchema } }, async (request) => ({
+    webhooks: await store.listWebhooks((await requireUser(request)).id, selectedChannel(request)),
+  }));
+  app.post<{ Body: { name: string }; Querystring: ChannelQuery }>("/api/chat/webhooks", {
+    schema: { ...createWebhookSchema, querystring: channelQuerySchema },
+  }, async (request, reply) => {
     const user = await requireUser(request);
     const name = request.body.name.trim();
     if (!name || /[\p{Cc}]/u.test(name)) throw new RequestError(400, "Enter a valid sender name.");
-    const issued = await store.createWebhook(user.id, name);
+    const issued = await store.createWebhook(user.id, name, selectedChannel(request));
     return reply.code(201).send(webhookUrl(config.origin, issued));
   });
-  app.post<{ Params: { id: string } }>("/api/chat/webhooks/:id/rotate", { schema: webhookIdSchema }, async (request) => {
+  app.post<{ Params: { id: string }; Querystring: ChannelQuery }>("/api/chat/webhooks/:id/rotate", {
+    schema: { ...webhookIdSchema, querystring: channelQuerySchema },
+  }, async (request) => {
     const user = await requireUser(request);
-    return webhookUrl(config.origin, await store.rotateWebhook(user.id, request.params.id));
+    return webhookUrl(config.origin, await store.rotateWebhook(user.id, request.params.id, selectedChannel(request)));
   });
-  app.delete<{ Params: { id: string } }>("/api/chat/webhooks/:id", { schema: webhookIdSchema }, async (request, reply) => {
+  app.delete<{ Params: { id: string }; Querystring: ChannelQuery }>("/api/chat/webhooks/:id", {
+    schema: { ...webhookIdSchema, querystring: channelQuerySchema },
+  }, async (request, reply) => {
     const user = await requireUser(request);
-    await store.deleteWebhook(user.id, request.params.id);
+    await store.deleteWebhook(user.id, request.params.id, selectedChannel(request));
     return reply.code(204).send();
   });
   registerIncomingWebhooks(app, store);
   registerAgentRoutes(app, store, config.origin, requireUser);
+  registerChannelRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser);
 
-  app.get<{ Querystring: { after?: unknown } }>("/api/chat/events", async (request, reply) => {
+  app.get<{ Querystring: ChannelQuery & { after?: unknown } }>("/api/chat/events", {
+    schema: { querystring: channelQuerySchema },
+  }, async (request, reply) => {
     const user = await requireUser(request);
+    const channelId = selectedChannel(request);
     let after = parseCursor(request.headers["last-event-id"] ?? request.query.after);
-    let result = await store.eventCursor(user.id, after);
+    let result = await store.eventCursor(user.id, after, channelId);
     const controller = new AbortController();
     streams.add(controller);
     reply.raw.once("close", () => controller.abort());
@@ -232,7 +258,7 @@ async function serve(config: Config): Promise<void> {
         }
         await wait(750, undefined, { signal: controller.signal });
         if ((await currentUser(request))?.id !== user.id) break;
-        result = await store.eventCursor(user.id, after);
+        result = await store.eventCursor(user.id, after, channelId);
       }
     } catch (error) {
       if (!controller.signal.aborted && !(error instanceof RequestError)) request.log.error(error, "Event stream closed unexpectedly");

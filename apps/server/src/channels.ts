@@ -1,0 +1,62 @@
+import type { ChannelVisibility, ChatUser, ConversationLinkKind } from "@eldstad/protocol";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { RequestError, type ChatStore } from "./store.js";
+
+type ChannelParams = { id: string };
+type MemberParams = ChannelParams & { memberId: string };
+type ChannelInput = { name: string; description?: string; visibility: ChannelVisibility };
+type LinkParams = { kind: ConversationLinkKind; id: string };
+
+const uuid = { type: "string", format: "uuid" };
+const channelParams = { type: "object", required: ["id"], properties: { id: uuid } };
+const memberParams = {
+  type: "object", required: ["id", "memberId"],
+  properties: { id: uuid, memberId: { type: "string", minLength: 1, maxLength: 128 } },
+};
+const linkParams = {
+  type: "object", required: ["kind", "id"],
+  properties: { id: uuid, kind: { type: "string", enum: ["threads", "messages", "handoffs"] } },
+};
+const createChannelSchema = {
+  type: "object", additionalProperties: false, required: ["name", "visibility"],
+  properties: {
+    name: { type: "string", minLength: 1, maxLength: 60 },
+    description: { type: "string", maxLength: 240 },
+    visibility: { type: "string", enum: ["workspace", "private"] },
+  },
+};
+
+export function registerChannelRoutes(
+  app: FastifyInstance,
+  store: ChatStore,
+  requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+) {
+  app.get("/api/chat/channels", async (request) => store.listChannels((await requireUser(request)).id));
+  app.post<{ Body: ChannelInput }>("/api/chat/channels", { schema: { body: createChannelSchema } }, async (request, reply) => {
+    const user = await requireUser(request);
+    const name = request.body.name.trim().toLowerCase();
+    const description = request.body.description?.trim() ?? "";
+    if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name)) {
+      throw new RequestError(400, "Use lowercase letters, numbers, and hyphens inside the channel name.");
+    }
+    if (/\p{Cc}/u.test(description)) throw new RequestError(400, "Enter a valid channel description.");
+    const channel = await store.createChannel(user.id, { name, description, visibility: request.body.visibility });
+    return reply.code(201).send({ channel });
+  });
+  app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/members", { schema: { params: channelParams } }, async (request) => {
+    const user = await requireUser(request);
+    return store.getChannelMembers(user.id, request.params.id.toLowerCase());
+  });
+  app.route<{ Params: MemberParams }>({
+    method: ["PUT", "DELETE"], url: "/api/chat/channels/:id/members/:memberId", schema: { params: memberParams },
+    handler: async (request, reply) => {
+      const user = await requireUser(request);
+      await store.setPrivateChannelMember(user.id, request.params.id.toLowerCase(), request.params.memberId, request.method === "PUT");
+      return reply.code(204).send();
+    },
+  });
+  app.get<{ Params: LinkParams }>("/api/chat/resolve/:kind/:id", { schema: { params: linkParams } }, async (request) => {
+    const user = await requireUser(request);
+    return { channelId: await store.findChannelForLink(user.id, request.params.kind, request.params.id.toLowerCase()) };
+  });
+}

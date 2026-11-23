@@ -20,6 +20,30 @@ export interface WorkspaceInvite {
   expiresAt: string;
 }
 
+export type ChannelVisibility = "workspace" | "private";
+export type ConversationLinkKind = "threads" | "messages" | "handoffs";
+
+export interface ChatChannel {
+  id: string;
+  name: string;
+  description: string;
+  visibility: ChannelVisibility;
+  canManageWebhooks: boolean;
+  canManageMembers: boolean;
+}
+
+export interface ChatChannelDirectory {
+  channels: ChatChannel[];
+  defaultChannelId: string;
+  canCreateChannel: boolean;
+}
+
+export interface ChannelMemberChoice {
+  id: string;
+  name: string;
+  role: "owner" | "member" | null;
+}
+
 export interface ChatAuthor {
   id: string;
   name: string;
@@ -104,7 +128,7 @@ export interface ChatMessage {
 export interface ChatSnapshot {
   user: ChatUser;
   workspace: { id: string; name: string; canManageMembers?: boolean };
-  channel: { id: string; name: string; description: string; canManageWebhooks: boolean };
+  channel: ChatChannel;
   messages: ChatMessage[];
   /** Channel ID for the channel timeline, root message ID for a thread. */
   readPositions: Record<string, number>;
