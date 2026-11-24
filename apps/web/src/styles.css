@@ -290,6 +290,8 @@ button:disabled { cursor: default; opacity: .6; }
 .section-header p { margin-top: 4px; color: var(--quiet); font-size: 12px; }
 .channel .section-header { flex-wrap: wrap; row-gap: 5px; }
 .channel .section-title { flex: 1 1 auto; }
+.channel .room-header .section-title { flex-basis: 0; }
+.room-header :is(h1, .section-title > p, .channel-title-name) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-header { justify-content: space-between; }
 .thread-tools { display: flex; align-items: center; flex: none; gap: 4px; }
 .follow-thread {
@@ -307,8 +309,8 @@ button:disabled { cursor: default; opacity: .6; }
 }
 .follow-thread[aria-pressed="true"] { color: var(--ink); }
 .follow-thread:hover { background: var(--panel); }
-.channel-actions { display: flex; flex-wrap: wrap; flex: 0 1 auto; gap: 6px; margin-inline-start: auto; }
-:is(.webhook-manager, .agent-manager, .channel-members-manager, .channel-share-manager) { flex: none; min-height: 36px; padding: 5px 10px; font-size: 13px; }
+.channel-actions { display: flex; align-items: center; flex: none; gap: 6px; margin-inline-start: auto; }
+.agent-manager { min-height: 36px; padding: 5px 10px; font-size: 13px; }
 
 .icon-button {
   display: grid;
@@ -809,7 +811,8 @@ a.message-reference:hover { background: var(--panel); }
   cursor: pointer;
   list-style: none;
 }
-.message-action::-webkit-details-marker { display: none; }
+.message-action::-webkit-details-marker, .channel-menu-trigger::-webkit-details-marker { display: none; }
+.channel-menu-trigger { cursor: pointer; list-style: none; }
 .message-action:hover, details[open] > .message-action { background: var(--panel); color: var(--ink); }
 .message-menu-items, .reaction-options {
   position: fixed;
@@ -821,6 +824,7 @@ a.message-reference:hover { background: var(--panel); }
   box-shadow: 0 8px 24px rgb(0 0 0 / .16);
 }
 .message-menu-items { display: grid; width: min(168px, calc(100vw - 24px)); }
+.channel-menu-items { width: min(200px, calc(100vw - 24px)); }
 .message-menu-items button {
   display: flex;
   align-items: center;
@@ -1278,6 +1282,7 @@ a.message-reference:hover { background: var(--panel); }
 }
 .channel-form textarea { resize: vertical; }
 .channel-form .primary { justify-self: start; margin-top: 3px; }
+.channel-settings-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-block-start: 10px; border-block-start: 1px solid var(--hair); }
 .share-invite { width: min(100%, 480px); }
 .message-workspace { color: var(--quiet); font-size: 12px; }
 .queued-message { padding-inline-start: 42px; }
@@ -1334,9 +1339,7 @@ a.message-reference:hover { background: var(--panel); }
   .composer { margin-bottom: max(12px, env(safe-area-inset-bottom)); }
   .composer :is(textarea, .reference-preview) { font-size: 16px; }
   .send { min-width: 44px; height: 44px; }
-  :is(.webhook-manager, .agent-manager, .channel-members-manager, .channel-share-manager) { min-height: 43px; }
-  .channel-with-owner-actions .section-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
-  .channel-with-owner-actions .channel-actions { grid-column: 1 / -1; flex-wrap: wrap; margin-left: 0; }
+  .agent-manager, .channel-settings-actions button { min-height: 44px; }
   :is(.webhook-input-row, .agent-input-row, .members-input-row, .message-menu-items) input, .handoff-prompt textarea { font-size: 16px; }
   .channel-form :is(input, textarea, select) { font-size: 16px; }
   :is(.webhook-list, .agent-list, .members-list) button, .handoff-prompt .text-button { min-height: 43px; }

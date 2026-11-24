@@ -191,3 +191,69 @@ test("channels isolate membership, links, live updates, webhooks, and agent gran
   assert.equal((await callAgent(workspaceAgent.token, "eldstad_read_thread", { threadRef: sharedRoot.id })).root.id, sharedRoot.id);
   assert.ok((await snapshot(owner, hidden.id)).messages.some(({ id, author }) => id === hiddenReply.id && author.id === teammate.id));
 });
+
+test("only channel owners can rename channels, and existing links and live readers follow the change", async (t) => {
+  const [owner, member] = await signInDemo();
+  const memberId = (await snapshot(member)).user.id;
+  const suffix = randomUUID().slice(0, 12);
+  const createChannel = async (kind, visibility) => (await json(directory, {
+    method: "POST", cookie: owner, body: { name: `settings-${kind}-${suffix}`, description: "Original description", visibility },
+  }, 201)).channel;
+  const update = (id, cookie, body) => request(`${directory}/${id}`, { method: "PATCH", cookie, body });
+  const publicChannel = await createChannel("public", "workspace");
+  const privateChannel = await createChannel("private", "private");
+  const input = { name: `renamed-${suffix}`, description: "Updated description" };
+
+  assert.equal(publicChannel.canManageSettings, true);
+  assert.equal(privateChannel.canManageSettings, true);
+  assert.equal((await snapshot(member, publicChannel.id)).channel.canManageSettings, false);
+  assert.equal((await update(publicChannel.id, undefined, input)).status, 401);
+  assert.equal((await update(publicChannel.id, member, input)).status, 403);
+  const hidden = await update(privateChannel.id, member, input);
+  const unknown = await update(randomUUID(), member, input);
+  assert.equal(hidden.status, 404);
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(await hidden.json(), await unknown.json());
+
+  const { channel: direct } = await json(`${chat}/direct-messages`, { method: "POST", cookie: owner, body: { userId: memberId } });
+  assert.equal(direct.canManageSettings, false);
+  assert.equal((await update(direct.id, owner, input)).status, 403);
+  assert.equal((await update(publicChannel.id, owner, { ...input, name: "has spaces" })).status, 400);
+  assert.equal((await update(publicChannel.id, owner, { ...input, description: "A\0B" })).status, 400);
+  assert.equal((await update(publicChannel.id, owner, { name: input.name })).status, 400);
+  assert.equal((await update(publicChannel.id, owner, { ...input, visibility: "private" })).status, 400);
+  assert.equal((await update(publicChannel.id, owner, { ...input, name: privateChannel.name })).status, 409);
+
+  const root = await send(member, publicChannel.id, "This thread keeps its link after the channel is renamed.");
+  const before = await snapshot(member, publicChannel.id);
+  const live = await subscribe(member, publicChannel.id, before.cursor);
+  t.after(live.cancel);
+  assert.equal(await live.frame(), ": connected");
+  const changed = await update(publicChannel.id, owner, { name: input.name.toUpperCase(), description: ` ${input.description} ` });
+  assert.equal(changed.status, 200);
+  assert.deepEqual((await changed.json()).channel, { ...publicChannel, ...input });
+  assert.match(await live.frame() ?? "", new RegExp(`(^|\\n)id: ${before.cursor + 1}($|\\n)`));
+
+  const current = await snapshot(member, publicChannel.id);
+  assert.equal(current.channel.name, input.name);
+  assert.equal(current.channel.description, input.description);
+  assert.equal(current.channel.visibility, "workspace");
+  assert.equal(current.cursor, before.cursor + 1);
+  assert.deepEqual(current.messages, before.messages);
+  assert.deepEqual(await json(resolve("threads", root.id), { cookie: member }), { channelId: publicChannel.id });
+  assert.equal((await json(directory, { cookie: member })).channels.find(({ id }) => id === publicChannel.id).name, input.name);
+  assert.equal((await update(publicChannel.id, owner, input)).status, 200);
+  assert.equal((await snapshot(member, publicChannel.id)).cursor, current.cursor);
+
+  const openPrivate = `${roster(privateChannel.id)}/${memberId}`;
+  const other = await createChannel("other", "workspace");
+  const collision = { name: `concurrent-${suffix}`, description: "" };
+  const attempts = await Promise.all([update(privateChannel.id, owner, collision), update(other.id, owner, collision)]);
+  assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 409]);
+  assert.equal((await update(privateChannel.id, owner, { name: privateChannel.name, description: "" })).status, 200);
+  assert.equal((await snapshot(owner, privateChannel.id)).channel.visibility, "private");
+  assert.equal((await request(scoped(chat, privateChannel.id), { cookie: member })).status, 404);
+  assert.equal((await request(openPrivate, { method: "PUT", cookie: owner })).status, 204);
+  assert.equal((await update(privateChannel.id, member, input)).status, 403);
+  assert.equal((await snapshot(member, privateChannel.id)).channel.description, "");
+});

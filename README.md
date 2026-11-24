@@ -62,7 +62,9 @@ Send the link privately to the verified account owner. They choose a new passwor
 
 ## Channels
 
-Workspace owners can create channels from the channel list. Workspace channels include current members and people who join later. A private channel initially includes its creator. Use **Manage channel members** there to add or remove a teammate.
+Workspace owners can create channels from the channel list. Workspace channels include current members and people who join later. A private channel initially includes its creator.
+
+Open the **…** menu in the channel header to copy a link that works for people who already have access. Channel owners can open **Channel settings** to change the name and description or manage existing integrations. In private channels, use **Channel members** in those settings to add or remove a teammate.
 
 Switch channels from the sidebar or the channel list button on mobile. Messages, thread links, and unread positions belong to their channels. Webhooks and agent connections use the channel where you create them. Removing a private-channel member closes their access to that channel and revokes their agent credentials for it.
 
@@ -133,7 +135,7 @@ The AWS SDK uses its [standard credential chain](https://docs.aws.amazon.com/sdk
 
 The receiving operator sets `ELDSTAD_FEDERATION_PEERS` to a comma-separated list of Eldstad HTTPS origins the instance can contact. Loopback HTTP is available when both instances run locally. Keep the receiving instance's session secret stable across restarts because it also derives the credentials used to contact the channel's home.
 
-1. On the home instance, open a workspace or private channel as its owner and choose **Share with another workspace**. Create the invite and send it to the other workspace's owner. The invite expires after 48 hours and grants access to one workspace.
+1. On the home instance, open **Channel settings** as the channel owner and choose **Share with another workspace**. Create the invite and send it to the other workspace's owner. The invite expires after 48 hours and grants access to one workspace.
 2. In their own workspace, the recipient uses the **+** beside **Shared channels** and pastes the link. The same conversation opens in their sidebar.
 3. Post or reply from either workspace. The home instance orders and stores the conversation. If delivery is delayed, the message shows a warning with **Retry**. Eldstad also retries queued sends automatically.
 
@@ -141,7 +143,7 @@ The receiving workspace's owner can read and reply to human posts created after 
 
 ## Incoming webhooks
 
-Sign in as Johnny, the demo channel owner, and open **Manage webhooks** in the channel header. Create a named sender and copy the Slack- or Discord-compatible URL for your alerting tool. Both URLs post to the configured channel as the named sender. Treat each URL as a secret and redact webhook paths in any reverse-proxy access logs. The dialog shows the URLs when issued. Rotating the webhook replaces both URLs. Deleting it stops delivery to both URLs and preserves past posts and replies.
+Sign in as Johnny, the demo channel owner, and choose **Webhooks** in **Channel settings**. Create a named sender and copy the Slack- or Discord-compatible URL for your alerting tool. Both URLs post to the configured channel as the named sender. Treat each URL as a secret and redact webhook paths in any reverse-proxy access logs. The dialog shows the URLs when issued. Rotating the webhook replaces both URLs. Deleting it stops delivery to both URLs and preserves past posts and replies.
 
 ### Slack payloads
 

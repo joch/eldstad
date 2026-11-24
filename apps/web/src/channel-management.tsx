@@ -5,6 +5,87 @@ import { api, ApiError, messageForError } from "./api";
 
 type DialogCallbacks = { onClose: () => void; onSessionExpired: () => void };
 
+export type ChannelSettingsPage = "members" | "webhooks" | "sharing";
+
+export function ChannelSettings({ channel, onClose, onSaved, onManage, returnFrom, onSessionExpired }: DialogCallbacks & {
+  channel: ChatChannel; onSaved: () => void; onManage: (page: ChannelSettingsPage) => void;
+  returnFrom?: ChannelSettingsPage;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const lifetime = useRef<AbortController>(null);
+  const sending = useRef(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const initialFocus = useRef(returnFrom);
+
+  useEffect(() => {
+    const element = dialog.current;
+    const controller = new AbortController();
+    lifetime.current = controller;
+    element?.showModal();
+    if (initialFocus.current) element?.querySelector<HTMLButtonElement>(`[data-channel-settings-page="${initialFocus.current}"]`)?.focus();
+    return () => {
+      controller.abort();
+      element?.close();
+    };
+  }, []);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const signal = lifetime.current?.signal;
+    if (!signal || sending.current) return;
+    const fields = new FormData(event.currentTarget);
+    const name = String(fields.get("name") ?? "").trim();
+    const description = String(fields.get("description") ?? "").trim();
+    sending.current = true;
+    setPending(true);
+    setError("");
+    try {
+      await api.updateChannel(channel.id, { name, description }, signal);
+      if (!signal.aborted) onSaved();
+    } catch (cause) {
+      if (signal.aborted) return;
+      if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
+      else setError(messageForError(cause, "Could not save channel settings. Try again."));
+    } finally {
+      sending.current = false;
+      if (!signal.aborted) setPending(false);
+    }
+  }
+
+  return (
+    <dialog className="members-dialog" ref={dialog} aria-labelledby="channel-settings-title"
+      onCancel={(event) => { event.preventDefault(); if (!sending.current) onClose(); }}
+      onKeyDown={(event) => event.stopPropagation()}>
+      <div className="members-dialog-content">
+        <header className="members-dialog-header">
+          <div><h2 id="channel-settings-title">Channel settings</h2><p>#{channel.name}</p></div>
+          <button type="button" className="icon-button" aria-label="Close channel settings" disabled={pending} onClick={onClose}>×</button>
+        </header>
+        <form className="channel-form" onSubmit={(event) => void submit(event)}>
+          <label htmlFor="channel-settings-name">Channel name</label>
+          <input autoFocus id="channel-settings-name" name="name" defaultValue={channel.name} maxLength={60} readOnly={pending}
+            autoComplete="off" spellCheck={false} pattern="[a-z0-9]+(?:-+[a-z0-9]+)*" aria-describedby="channel-settings-name-hint" required />
+          <p className="input-hint" id="channel-settings-name-hint">Use lowercase letters, numbers, or hyphens between words.</p>
+          <label htmlFor="channel-settings-description">Description</label>
+          <textarea id="channel-settings-description" name="description" defaultValue={channel.description} rows={2} maxLength={240}
+            readOnly={pending} />
+          {error && <p className="form-error" role="alert">{error}</p>}
+          <button type="submit" className="primary" disabled={pending}>{pending ? "Saving…" : "Save changes"}</button>
+        </form>
+        <div className="channel-settings-actions">
+          {channel.canManageMembers && <button type="button" className="secondary" data-channel-settings-page="members"
+            aria-haspopup="dialog" disabled={pending} onClick={() => onManage("members")}>Channel members</button>}
+          {channel.canManageWebhooks && <button type="button" className="secondary" data-channel-settings-page="webhooks"
+            aria-haspopup="dialog" disabled={pending} onClick={() => onManage("webhooks")}>Webhooks</button>}
+          {channel.canShare && <button type="button" className="secondary" data-channel-settings-page="sharing"
+            aria-haspopup="dialog" disabled={pending} onClick={() => onManage("sharing")}>Share with another workspace</button>}
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
 export function CreateChannel({ onClose, onCreated, onSessionExpired }: DialogCallbacks & {
   onCreated: (channel: ChatChannel) => void;
 }) {

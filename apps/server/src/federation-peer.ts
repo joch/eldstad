@@ -210,7 +210,6 @@ class FederationPeer {
 
   async snapshot(userId: string, id: string) {
     const joined = await this.joined(userId, id);
-    const channel = channelOf(joined);
     let result: unknown;
     try {
       result = await this.request(joined.home_origin, `/api/federation/remote/${joined.home_channel_id}`, undefined, this.accessToken(joined.invite_digest));
@@ -219,7 +218,7 @@ class FederationPeer {
         await this.pool.query("update joined_channels set revoked_at = now() where id = $1 and revoked_at is null", [id]);
         throw unavailable();
       }
-      return { channel, messages: [], pending: await this.pending(id, userId), offline: true };
+      return { channel: channelOf(joined), messages: [], pending: await this.pending(id, userId), offline: true };
     }
     if (!isRecord(result) || !isHomeChannel(result, joined.home_origin) || result.channel.id !== joined.home_channel_id
         || !Array.isArray(result.messages) || !result.messages.every(isHomeMessage)) {
@@ -233,8 +232,19 @@ class FederationPeer {
       author: message.author.id === ownAuthor ? { id: userId, name: message.author.name }
         : { id: message.author.id, name: message.author.name, workspaceName: message.author.workspaceName },
     }));
-    await this.joined(userId, id);
-    return { channel, messages, pending: await this.pending(id, userId) };
+    const { name, description } = result.channel;
+    if (name !== joined.name || description !== joined.description) {
+      // Cache the home metadata for the directory and offline view. A late response cannot overwrite a concurrent refresh.
+      await this.pool.query(
+        `update joined_channels j set name = $3, description = $4
+         where j.id = $1 and j.owner_id = $2 and j.revoked_at is null and j.name = $5 and j.description = $6
+           and exists (select 1 from workspace_members m where m.workspace_id = j.workspace_id
+             and m.user_id = j.owner_id and m.revoked_at is null and m.role = 'owner')`,
+        [id, userId, name, description, joined.name, joined.description],
+      );
+    }
+    const current = await this.joined(userId, id);
+    return { channel: channelOf(current), messages, pending: await this.pending(id, userId) };
   }
 
   async queue(user: ChatUser, id: string, input: SendMessageInput) {

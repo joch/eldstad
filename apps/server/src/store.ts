@@ -10,7 +10,7 @@ import type {
 } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import { type ColumnType, type Expression, type Generated, Kysely, PostgresDialect, sql } from "kysely";
-import { Pool } from "pg";
+import { DatabaseError, Pool } from "pg";
 
 type Sequence = ColumnType<string, string | number | bigint, string | number | bigint>;
 type PasswordResetSource = "operator" | "email";
@@ -183,7 +183,7 @@ interface Tables {
     id: Generated<string>;
     channel_id: string;
     sequence: Sequence;
-    kind: "message.created" | "message.updated" | "read.updated" | "handoff.updated" | "share.updated" | "follow.updated" | "reaction.updated";
+    kind: "message.created" | "message.updated" | "read.updated" | "handoff.updated" | "share.updated" | "follow.updated" | "reaction.updated" | "channel.updated";
     subject_id: string;
     viewer_id: string | null;
   };
@@ -352,14 +352,19 @@ function webhookOf(row: StoredWebhook): ChannelWebhook {
   return { id: row.id, name: row.name, createdAt: row.created_at.toISOString(), rotatedAt: row.rotated_at?.toISOString() ?? null };
 }
 
+function ownsRoom({ role, is_direct }: Pick<ChannelRecord, "role" | "is_direct">): boolean {
+  return role === "owner" && !is_direct;
+}
+
 function channelOf({ id, name, description, visibility, role, shared_with, is_direct, direct_peer_id,
   direct_group_participants, direct_unread }: ChannelRecord): ChatChannel {
-  const isOwner = role === "owner" && !is_direct;
+  const isOwner = ownsRoom({ role, is_direct });
   const unread = direct_unread ?? false;
   const direct = direct_peer_id ? { peerId: direct_peer_id, unread }
     : direct_group_participants ? { participants: direct_group_participants, unread } : undefined;
   return {
     id, name, description, visibility,
+    canManageSettings: isOwner,
     canManageWebhooks: isOwner,
     canManageMembers: isOwner && visibility === "private",
     canShare: isOwner,
@@ -977,6 +982,36 @@ export class ChatStore {
       }
       return channelOf({ ...channel, role: "owner" });
     });
+  }
+
+  async updateChannel(userId: string, channelId: string, input: { name: string; description: string }): Promise<ChatChannel> {
+    const requireOwner = (channel: ChannelRecord) => {
+      if (!ownsRoom(channel)) throw new RequestError(403, "Only the channel owner can edit channel settings.");
+    };
+    try {
+      return await this.db.transaction().execute(async (transaction) => {
+        const visible = await this.memberChannel(transaction, userId, channelId);
+        requireOwner(visible);
+        // Creation, renames, and membership changes acquire the workspace lock before channel locks.
+        await transaction.selectFrom("workspaces").select("id").where("id", "=", visible.workspace_id).forUpdate().executeTakeFirstOrThrow();
+        await this.lockChannel(transaction, channelId);
+        const channel = await this.memberChannel(transaction, userId, channelId);
+        requireOwner(channel);
+        if (channel.name === input.name && channel.description === input.description) return channelOf(channel);
+
+        await transaction.updateTable("channels").set(input).where("id", "=", channelId).execute();
+        const sequence = await this.nextSequence(transaction, channelId);
+        await transaction.insertInto("channel_events").values({
+          channel_id: channelId, sequence, kind: "channel.updated", subject_id: channelId, viewer_id: null,
+        }).execute();
+        return channelOf({ ...channel, ...input });
+      });
+    } catch (error) {
+      if (error instanceof DatabaseError && error.code === "23505" && error.constraint === "channels_workspace_id_name_key") {
+        throw new RequestError(409, "That channel name is already in use.");
+      }
+      throw error;
+    }
   }
 
   private requirePrivateChannelOwner(channel: ChannelRecord): void {

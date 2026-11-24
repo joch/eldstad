@@ -5,6 +5,7 @@ import { RequestError, type ChatStore } from "./store.js";
 type ChannelParams = { id: string };
 type MemberParams = ChannelParams & { memberId: string };
 type ChannelInput = { name: string; description?: string; visibility: ChannelVisibility };
+type ChannelSettingsInput = { name: string; description: string };
 type LinkParams = { kind: ConversationLinkKind; id: string };
 type DirectMessageInput = { userId: string } | { userIds: string[] };
 
@@ -19,14 +20,30 @@ const linkParams = {
   type: "object", required: ["kind", "id"],
   properties: { id: uuid, kind: { type: "string", enum: ["threads", "messages", "handoffs"] } },
 };
+const channelDetails = {
+  name: { type: "string", minLength: 1, maxLength: 60 },
+  description: { type: "string", maxLength: 240 },
+};
 const createChannelSchema = {
   type: "object", additionalProperties: false, required: ["name", "visibility"],
   properties: {
-    name: { type: "string", minLength: 1, maxLength: 60 },
-    description: { type: "string", maxLength: 240 },
+    ...channelDetails,
     visibility: { type: "string", enum: ["workspace", "private"] },
   },
 };
+const updateChannelSchema = {
+  type: "object", additionalProperties: false, required: ["name", "description"], properties: channelDetails,
+};
+
+function normalizeChannelDetails(body: { name: string; description?: string }): ChannelSettingsInput {
+  const name = body.name.trim().toLowerCase();
+  const description = body.description?.trim() ?? "";
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name)) {
+    throw new RequestError(400, "Use lowercase letters, numbers, and hyphens inside the channel name.");
+  }
+  if (/\p{Cc}/u.test(description)) throw new RequestError(400, "Enter a valid channel description.");
+  return { name, description };
+}
 
 export function registerChannelRoutes(
   app: FastifyInstance,
@@ -50,15 +67,14 @@ export function registerChannelRoutes(
   }));
   app.post<{ Body: ChannelInput }>("/api/chat/channels", { schema: { body: createChannelSchema } }, async (request, reply) => {
     const user = await requireUser(request);
-    const name = request.body.name.trim().toLowerCase();
-    const description = request.body.description?.trim() ?? "";
-    if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name)) {
-      throw new RequestError(400, "Use lowercase letters, numbers, and hyphens inside the channel name.");
-    }
-    if (/\p{Cc}/u.test(description)) throw new RequestError(400, "Enter a valid channel description.");
-    const channel = await store.createChannel(user.id, { name, description, visibility: request.body.visibility });
+    const channel = await store.createChannel(user.id, { ...normalizeChannelDetails(request.body), visibility: request.body.visibility });
     return reply.code(201).send({ channel });
   });
+  app.patch<{ Params: ChannelParams; Body: ChannelSettingsInput }>("/api/chat/channels/:id", {
+    schema: { params: channelParams, body: updateChannelSchema },
+  }, async (request) => ({
+    channel: await store.updateChannel((await requireUser(request)).id, request.params.id.toLowerCase(), normalizeChannelDetails(request.body)),
+  }));
   app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/members", { schema: { params: channelParams } }, async (request) => {
     const user = await requireUser(request);
     return store.getChannelMembers(user.id, request.params.id.toLowerCase());

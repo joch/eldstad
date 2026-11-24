@@ -6,8 +6,10 @@ import type {
 } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { ConversationLinkKind } from "./api";
+import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attachments";
-import { CreateChannel, ManageChannelMembers } from "./channel-management";
+import { ChannelSettings, CreateChannel, ManageChannelMembers } from "./channel-management";
+import type { ChannelSettingsPage } from "./channel-management";
 import { JoinSharedChannel, ShareChannel } from "./channel-sharing";
 import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
@@ -440,7 +442,8 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const [lastWorkspace, setLastWorkspace] = useState<ChatSnapshot["workspace"]>();
   const workspace = local.snapshot?.workspace ?? lastWorkspace;
   const channel = sharedLink ? shared.snapshot && {
-    ...shared.snapshot.channel, visibility: "private" as const, canManageWebhooks: false, canManageMembers: false, canShare: false,
+    ...shared.snapshot.channel, visibility: "private" as const, canManageSettings: false,
+    canManageWebhooks: false, canManageMembers: false, canShare: false,
   } : local.snapshot?.channel;
   const direct = sharedLink ? undefined : local.snapshot?.channel.direct;
   const groupParticipants = direct && "participants" in direct ? direct.participants : undefined;
@@ -464,12 +467,10 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const [directMessagePicker, setDirectMessagePicker] = useState<{ recipients: string[]; opener: HTMLButtonElement | null }>();
   const directMessageOpen = directMessagePicker !== undefined;
-  const [webhooksOpen, setWebhooksOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
-  const [channelMembersOpen, setChannelMembersOpen] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
+  const [channelSettings, setChannelSettings] = useState<{ page?: ChannelSettingsPage; returnFrom?: ChannelSettingsPage }>();
   const [joinOpen, setJoinOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment } = useComposerDrafts(onSignOut);
@@ -490,12 +491,10 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const conversationHeading = useRef<HTMLHeadingElement>(null);
   const focusConversation = useRef<ConversationTarget>(undefined);
   const activityHeading = useRef<HTMLHeadingElement>(null);
-  const webhooksButton = useRef<HTMLButtonElement>(null);
   const agentsButton = useRef<HTMLButtonElement>(null);
   const membersButton = useRef<HTMLButtonElement>(null);
   const createChannelButton = useRef<HTMLButtonElement>(null);
-  const channelMembersButton = useRef<HTMLButtonElement>(null);
-  const shareButton = useRef<HTMLButtonElement>(null);
+  const channelMenuButton = useRef<HTMLElement>(null);
   const joinButton = useRef<HTMLButtonElement>(null);
   const focusAfterDelete = useRef<{ target: DeleteTarget; route: ChatRoute }>(undefined);
   const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity" ? link : null;
@@ -550,6 +549,12 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     if (loadedChannelId && directory && !listedChannel && !emptyDirectMessage) local.refresh();
   }, [directory, loadedChannelId, listedChannel, emptyDirectMessage, local.refresh]);
 
+  const sharedChannelName = shared.snapshot?.channel.name;
+  const listedSharedChannelName = sharedDirectory?.channels.find(({ id }) => id === sharedLink?.id)?.name;
+  useEffect(() => {
+    if (sharedChannelName && listedSharedChannelName && sharedChannelName !== listedSharedChannelName) refreshSharedDirectory();
+  }, [sharedChannelName, listedSharedChannelName, refreshSharedDirectory]);
+
   useEffect(() => {
     const target = focusConversation.current;
     const visibleId = target?.kind === "shared" ? shared.snapshot?.channel.id : loadedChannelId;
@@ -587,10 +592,8 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       setSearchOpen(false);
       setQuickSwitchOpen(false);
       setDirectMessagePicker(undefined);
-      setWebhooksOpen(false);
       setAgentsOpen(false);
-      setChannelMembersOpen(false);
-      setShareOpen(false);
+      setChannelSettings(undefined);
       setJoinOpen(false);
       setDeleteTarget(undefined);
       setActionError("");
@@ -659,10 +662,8 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     setRoute({ link: next, knownChannelId: channelId });
     setQuickSwitchOpen(false);
     setDirectMessagePicker(undefined);
-    setWebhooksOpen(false);
     setAgentsOpen(false);
-    setChannelMembersOpen(false);
-    setShareOpen(false);
+    setChannelSettings(undefined);
     setDeleteTarget(undefined);
     setActionError("");
     setActionNotice("");
@@ -690,11 +691,6 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     requestAnimationFrame(() => channelListButton.current?.focus({ preventScroll: true }));
   }
 
-  function closeWebhooks() {
-    setWebhooksOpen(false);
-    requestAnimationFrame(() => webhooksButton.current?.focus({ preventScroll: true }));
-  }
-
   function closeAgents() {
     setAgentsOpen(false);
     requestAnimationFrame(() => agentsButton.current?.focus({ preventScroll: true }));
@@ -710,9 +706,9 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     requestAnimationFrame(() => createChannelButton.current?.focus({ preventScroll: true }));
   }
 
-  function closeChannelMembers() {
-    setChannelMembersOpen(false);
-    requestAnimationFrame(() => channelMembersButton.current?.focus({ preventScroll: true }));
+  function closeChannelSettings() {
+    setChannelSettings(undefined);
+    requestAnimationFrame(() => channelMenuButton.current?.focus({ preventScroll: true }));
   }
 
   async function signOut() {
@@ -1123,8 +1119,10 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const sharedWith = local.snapshot?.channel.sharedWith;
   const attachmentChannelId = selectedLocalId;
   const allowAttachments = Boolean(attachmentChannelId && !sharedWith);
-  const channelDetail = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
+  const sharingLabel = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
     : sharedWith ? `Shared with ${sharedWith}` : "";
+  const channelDetail = direct ? "" : [channel.description, sharingLabel].filter(Boolean).join(" · ");
+  const channelUrl = new URL(chatPath({ kind: sharedLink ? "shared" : "channels", id: channel.id }), publicOrigin).href;
   const conversationName = direct ? channel.name : "#" + channel.name;
   const privateChannel = !direct && !sharedLink && channel.visibility === "private";
   const offlineNotice = shared.snapshot?.offline
@@ -1239,32 +1237,34 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         else if (threadId) closeThread();
       }}>
       <ResizableColumn pane="sidebar">{renderRail(workspace, Boolean(unreadChannel))}</ResizableColumn>
-      <main className={`channel${channel.canShare ? " channel-with-owner-actions" : ""}`}>
-        <header className="section-header">
+      <main className="channel">
+        <header className={direct ? "section-header" : "section-header room-header"}>
           {renderChannelListButton()}
           <div className="section-title">
-            <h1 className={direct || privateChannel ? "conversation-title" : undefined}
+            <h1 className={direct || privateChannel ? "conversation-title" : undefined} title={direct ? undefined : channel.name}
               tabIndex={-1} ref={conversationHeading}>
               {groupParticipants ? <GroupAvatar /> : direct ? <Avatar name={channel.name} /> : privateChannel ? <>
                 <span className="private-lock" aria-hidden="true" title="Private channel" />
                 <span className="sr-only">Private channel </span>
               </> : <span className="hash"># </span>}
-              {groupParticipants ? <span className="group-conversation-name" title={channel.name}>{channel.name}</span> : channel.name}
+              {groupParticipants ? <span className="group-conversation-name" title={channel.name}>{channel.name}</span>
+                : direct ? channel.name : <span className="channel-title-name">{channel.name}</span>}
             </h1>
             {groupParticipants && <GroupParticipants key={channel.id} participants={groupParticipants} ownId={user.id}
               onAddPeople={(recipients, opener) => setDirectMessagePicker({ recipients, opener })} />}
-            {channelDetail && <p>{channelDetail}</p>}
+            {channelDetail && <p title={channelDetail}>{channelDetail}</p>}
           </div>
           {renderSearchButton()}
-          {!sharedLink && !direct && <div className="channel-actions">
-            <button type="button" className="secondary agent-manager" aria-label="Manage your agents" aria-haspopup="dialog"
-              ref={agentsButton} onClick={() => setAgentsOpen(true)}>Agents</button>
-            {channel.canManageWebhooks && <button type="button" className="secondary webhook-manager" aria-label="Manage webhooks"
-              aria-haspopup="dialog" ref={webhooksButton} onClick={() => setWebhooksOpen(true)}>Webhooks</button>}
-            {channel.canManageMembers && <button type="button" className="secondary channel-members-manager" aria-label="Manage channel members"
-              aria-haspopup="dialog" ref={channelMembersButton} onClick={() => setChannelMembersOpen(true)}>Members</button>}
-            {channel.canShare && <button type="button" className="secondary channel-share-manager" aria-label="Share with another workspace"
-              aria-haspopup="dialog" ref={shareButton} onClick={() => setShareOpen(true)}>Share</button>}
+          {!direct && <div className="channel-actions">
+            {!sharedLink && <button type="button" className="secondary agent-manager" aria-label="Manage your agents" aria-haspopup="dialog"
+              ref={agentsButton} onClick={() => setAgentsOpen(true)}>Agents</button>}
+            <ActionMenu key={channel.id} kind="channel" openerRef={channelMenuButton}>{(close) => <>
+              <CopyLinkAction url={channelUrl} target="channel" />
+              {channel.canManageSettings && <button type="button" aria-haspopup="dialog" onClick={() => {
+                close();
+                setChannelSettings({});
+              }}><ChatIcon name="edit" /> Channel settings</button>}
+            </>}</ActionMenu>
           </div>}
         </header>
         {status === "offline" && <div className="connection" role="status"><span>{offlineNotice}</span><button type="button" className="text-button" onClick={refresh}>Retry</button></div>}
@@ -1339,14 +1339,20 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       )}
       {!sharedLink && !direct && agentsOpen && <ManageAgents key={channel.id} channel={channel} onClose={closeAgents} onSessionExpired={onSignOut} />}
       {workspace?.canManageMembers && membersOpen && <ManageMembers workspaceName={workspace.name} onClose={closeMembers} onSessionExpired={onSignOut} />}
-      {channel.canManageWebhooks && webhooksOpen && <ManageWebhooks key={channel.id} channel={channel} onClose={closeWebhooks} onSessionExpired={onSignOut} />}
-      {channel.canManageMembers && channelMembersOpen && <ManageChannelMembers key={channel.id} channel={channel}
-        onClose={closeChannelMembers} onSessionExpired={onSignOut} />}
-      {channel.canShare && shareOpen && <ShareChannel key={channel.id} channel={channel} onSessionExpired={onSignOut}
-        onClose={() => {
-          setShareOpen(false);
-          requestAnimationFrame(() => shareButton.current?.focus({ preventScroll: true }));
+      {channel.canManageSettings && channelSettings && !channelSettings.page && <ChannelSettings key={channel.id}
+        channel={channel} returnFrom={channelSettings.returnFrom} onClose={closeChannelSettings} onSessionExpired={onSignOut}
+        onManage={(page) => setChannelSettings({ page })} onSaved={() => {
+          local.refresh();
+          refreshDirectory();
+          setActionNotice("Channel settings saved.");
+          closeChannelSettings();
         }} />}
+      {channel.canManageWebhooks && channelSettings?.page === "webhooks" && <ManageWebhooks key={channel.id} channel={channel}
+        onClose={() => setChannelSettings({ returnFrom: "webhooks" })} onSessionExpired={onSignOut} />}
+      {channel.canManageMembers && channelSettings?.page === "members" && <ManageChannelMembers key={channel.id} channel={channel}
+        onClose={() => setChannelSettings({ returnFrom: "members" })} onSessionExpired={onSignOut} />}
+      {channel.canShare && channelSettings?.page === "sharing" && <ShareChannel key={channel.id} channel={channel}
+        onClose={() => setChannelSettings({ returnFrom: "sharing" })} onSessionExpired={onSignOut} />}
       {renderCreateChannel()}
       {renderDirectMessagePicker()}
       {renderJoinChannel()}

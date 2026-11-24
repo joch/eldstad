@@ -322,6 +322,17 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   assert.ok(!("email" in peerHistory[0].author));
   assert.equal(peerHistory[0].body, homeRoot.body);
   assert.ok(!("references" in peerHistory[0]), "federation keeps readable text and does not export local reference identifiers");
+  const metadata = { name: `renamed-${suffix}`, description: "Updated shared channel description" };
+  const { channel: renamed } = await home.json(`${localChannels}/${shared.id}`, {
+    method: "PATCH", cookie: hosting.owner, body: metadata,
+  });
+  assert.equal(renamed.id, shared.id);
+  assert.equal((await home.json(sharePath, { cookie: hosting.owner })).share.id, share.id);
+  const afterRename = await getShared();
+  assert.deepEqual(afterRename.channel, { ...mounted, ...metadata });
+  assert.deepEqual(afterRename.messages, peerHistory);
+  const refreshedDirectory = await peer.json(peerChannels, { cookie: receiving.owner });
+  assert.deepEqual(refreshedDirectory.channels.find(({ id }) => id === mounted.id), afterRename.channel);
   const searchPath = localChat + "/search?q=shared+topic";
   const homeSearch = await home.json(searchPath, { cookie: hosting.member });
   assert.deepEqual(homeSearch.results.map(({ messageId }) => messageId), [homeRoot.id]);

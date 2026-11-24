@@ -29,6 +29,7 @@ export interface ChatChannel {
   name: string;
   description: string;
   visibility: ChannelVisibility;
+  canManageSettings: boolean;
   canManageWebhooks: boolean;
   canManageMembers: boolean;
   canShare: boolean;

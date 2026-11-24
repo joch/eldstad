@@ -164,6 +164,10 @@ export const api = {
   },
   createChannel: (input: { name: string; description: string; visibility: ChannelVisibility }, signal: AbortSignal) =>
     post<{ channel: ChatChannel }>("/api/chat/channels", input, signal),
+  updateChannel: (channelId: string, input: { name: string; description: string }, signal: AbortSignal) =>
+    request<{ channel: ChatChannel }>(channelPath(channelId), {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
+    }),
   channelMembers: (id: string, signal: AbortSignal) =>
     request<{ members: ChannelMemberChoice[] }>(`${channelPath(id)}/members`, { signal }),
   messageReferenceChoices: (id: string, signal: AbortSignal) =>
