@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { carryMessageReferences, messageReferenceLimit } from "@eldstad/protocol";
 import type { MessageReference, MessageReferenceChoices } from "@eldstad/protocol";
@@ -25,6 +25,16 @@ function tokenAt(text: string, caret: Caret | undefined, references: MessageRefe
   return { kind: indicator === "@" ? "user" : "channel", start, end, query };
 }
 
+function previewText(text: string, references: MessageReference[]) {
+  let offset = 0;
+  const chips = references.map(({ start, end }) => {
+    const preceding = text.slice(offset, start);
+    offset = end;
+    return <Fragment key={start}>{preceding}<span className="message-reference">{text.slice(start, end)}</span></Fragment>;
+  });
+  return <>{chips}{text.slice(offset)}{text.endsWith("\n") && "\u200b"}</>;
+}
+
 export function ReferenceTextarea({ label, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
   onChange, onSubmit, onSessionExpired }: {
   label: string;
@@ -38,6 +48,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   onSessionExpired: () => void;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
+  const preview = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const restoreCaret = useRef<number | undefined>(undefined);
   const id = useId();
@@ -55,6 +66,26 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   const active = Math.min(Math.max(0, options.length - 1), highlight?.key === tokenKey ? highlight?.index ?? 0 : 0);
   const indicator = token?.kind === "user" ? "@" : "#";
   const showList = opened && options.length > 0;
+  const showPreview = references.length > 0 && !composing;
+
+  function syncPreview() {
+    const input = field.current;
+    const layer = preview.current;
+    if (!input || !layer) return;
+    layer.style.width = input.clientWidth + "px";
+    layer.scrollTop = input.scrollTop;
+    layer.scrollLeft = input.scrollLeft;
+  }
+
+  useLayoutEffect(syncPreview, [text, showPreview]);
+
+  useLayoutEffect(() => {
+    const input = field.current;
+    if (!input) return;
+    const observer = new ResizeObserver(syncPreview);
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!opened || !channelId) return;
@@ -126,7 +157,9 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   return <div className="reference-field" onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) setCaret(undefined);
   }}>
-    <textarea ref={field} aria-label={label} rows={1} value={text} placeholder={placeholder} maxLength={MAX_DRAFT_LENGTH}
+    {showPreview && <div className="reference-preview" ref={preview} aria-hidden="true">{previewText(text, references)}</div>}
+    <textarea ref={field} className={showPreview ? "has-reference-preview" : undefined}
+      aria-label={label} rows={1} value={text} placeholder={placeholder} maxLength={MAX_DRAFT_LENGTH}
       readOnly={readOnly} aria-autocomplete={channelId ? "list" : undefined} aria-controls={showList ? id : undefined}
       aria-activedescendant={showList ? id + "-" + active : undefined}
       onFocus={(event) => updateCaret(event.currentTarget)} onSelect={(event) => updateCaret(event.currentTarget)}
@@ -140,6 +173,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
         setComposing(false);
         updateCaret(event.currentTarget);
       }}
+      onScroll={syncPreview}
       onKeyDown={handleKeys} />
     {showList && <ul className="reference-options" ref={list} id={id} role="listbox"
       aria-label={token?.kind === "user" ? "People to mention" : "Channels to link"}>

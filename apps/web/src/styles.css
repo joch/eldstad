@@ -852,22 +852,43 @@ a.message-reference:hover { background: var(--panel); }
 
 .composer-box:focus-within { border-color: color-mix(in srgb, var(--accent) 50%, var(--hair)); }
 .composer-box:has(textarea:focus-visible) { border-color: var(--accent); }
-.composer textarea {
+.composer :is(textarea, .reference-preview) {
   width: 100%;
   min-width: 0;
-  min-height: 38px;
-  max-height: clamp(38px, 28dvh, 126px);
   padding: 3px 5px;
-  background: transparent;
   border: 0;
   border-radius: 5px;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.composer textarea {
+  position: relative;
+  min-height: 38px;
+  max-height: clamp(38px, 28dvh, 126px);
+  background: transparent;
   resize: none;
   field-sizing: content;
 }
 
 .composer textarea:focus-visible { outline: none; }
-.composer textarea::placeholder { color: var(--quiet); }
+.composer textarea::placeholder { color: light-dark(#6c7077, #9a9da4); opacity: 1; }
 .reference-field { position: relative; display: grid; min-width: 0; }
+.reference-preview {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* Keep the same character widths in both layers so the native caret stays aligned. */
+.reference-preview .message-reference { padding: 0; font-weight: inherit; box-shadow: 0 0 0 1px var(--heat-wash); }
+.composer textarea.has-reference-preview { color: transparent; caret-color: var(--ink); }
+.composer textarea.has-reference-preview::selection { color: transparent; background: color-mix(in srgb, var(--accent) 20%, transparent); }
+@media (forced-colors: active) {
+  .reference-preview { display: none; }
+  .composer textarea.has-reference-preview { color: CanvasText; caret-color: auto; }
+  .composer textarea.has-reference-preview::selection { color: HighlightText; background: Highlight; }
+}
 .reference-options {
   position: absolute;
   z-index: 5;
@@ -1092,7 +1113,7 @@ a.message-reference:hover { background: var(--panel); }
   .search-scope > span, .search-scope-trigger, .search-scope-options [role="option"] { min-height: 44px; }
   .search-result-context time { margin-inline-start: 0; }
   .composer { margin-bottom: max(12px, env(safe-area-inset-bottom)); }
-  .composer textarea { font-size: 16px; }
+  .composer :is(textarea, .reference-preview) { font-size: 16px; }
   .send { min-width: 44px; height: 44px; }
   :is(.webhook-manager, .agent-manager, .channel-members-manager, .channel-share-manager) { min-height: 43px; }
   .channel-with-owner-actions .section-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
