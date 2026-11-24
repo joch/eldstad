@@ -152,3 +152,9 @@ function App() {
 }
 
 createRoot(document.getElementById("root")!).render(/^\/share\/?$/.test(window.location.pathname) ? <SharedChannelInvite /> : <App />);
+
+if ("serviceWorker" in navigator) {
+  void navigator.serviceWorker.register("/sw.js").catch(() => {
+    // The web app still works in browsers that block service worker registration.
+  });
+}

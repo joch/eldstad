@@ -54,6 +54,12 @@ In a local channel post or reply, type `@` and choose a channel member to mentio
 
 Type `#` and choose a suggested channel to link it. The picker includes workspace channels and the current channel, so links are available to local members of the conversation.
 
+## Install Eldstad
+
+On iPhone, open your workspace in Safari, use **Share → Add to Home Screen**, and turn on **Open as Web App**. Open Eldstad from its icon and sign in. On browsers that offer an install action, use the browser's install menu.
+
+Eldstad connects to the workspace when you open it. A saved message or thread link keeps its destination through the sign-in screen.
+
 ## Find messages
 
 Open **Search** to find words in posts, thread replies, and attached filenames across channels you can access on this workspace. Use the channel picker to narrow the results. Open a result to jump to the original post or reply.
