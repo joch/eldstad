@@ -181,9 +181,57 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
   );
 }
 
+function QueuedMessage({ entry, offline, orphanedReply, onRetry }: {
+  entry: FederationPending;
+  offline: boolean;
+  orphanedReply: boolean;
+  onRetry?: (id: string, signal: AbortSignal) => Promise<void>;
+}) {
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState("");
+  const request = useRef<AbortController>(null);
+  const statusId = useId();
+  const rejected = entry.status === "rejected";
+  const delayed = !rejected && (entry.delayed || offline);
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function retry() {
+    if (!onRetry || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setRetrying(true);
+    setRetryError("");
+    try {
+      await onRetry(entry.idempotencyKey, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
+    } catch (error) {
+      if (!controller.signal.aborted) setRetryError(messageForError(error, "Could not retry delivery. Try again."));
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setRetrying(false);
+    }
+  }
+
+  return <article className="message queued-message">
+    <div className="message-content">
+      {orphanedReply && <p className="input-hint">Thread reply</p>}
+      <MessageText body={entry.body} />
+      <div className="queued-message-status">
+        <p className={rejected || delayed ? "form-error" : "input-hint"} id={statusId} role="status">
+          {rejected ? `Not delivered. ${entry.error ?? "The other workspace rejected this message."}`
+            : retrying ? "Retrying delivery…" : delayed ? "Delivery delayed" : "Sending…"}
+        </p>
+        {delayed && onRetry && <button type="button" className="text-button" disabled={retrying}
+          aria-describedby={statusId} onClick={() => void retry()}>Retry delivery</button>}
+      </div>
+      {!rejected && retryError && <p className="form-error" role="alert">{retryError}</p>}
+    </div>
+  </article>;
+}
+
 function Timeline({
   scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
-  onSaveEdit, onOpenChannel, pending = [],
+  onSaveEdit, onOpenChannel, pending = [], sharedOffline = false, onRetryDelivery,
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
@@ -199,6 +247,8 @@ function Timeline({
   onSaveEdit?: SaveMessageEdit;
   onOpenChannel?: (id: string) => void;
   pending?: FederationPending[];
+  sharedOffline?: boolean;
+  onRetryDelivery?: (id: string, signal: AbortSignal) => Promise<void>;
 }) {
   const list = useRef<HTMLDivElement>(null);
   const lastMessage = pending.at(-1)?.idempotencyKey ?? messages.at(-1)?.id;
@@ -250,14 +300,8 @@ function Timeline({
         );
       })}
       {pending.map((entry) => (
-        <article className="message queued-message" key={entry.idempotencyKey}>
-          <div className="message-content">
-            <MessageText body={entry.body} />
-            <p className={entry.status === "rejected" ? "form-error" : "input-hint"} role="status">
-              {entry.status === "rejected" ? entry.error ?? "This message was rejected." : "Queued until the other workspace is reachable."}
-            </p>
-          </div>
-        </article>
+        <QueuedMessage key={entry.idempotencyKey} entry={entry} offline={sharedOffline}
+          orphanedReply={scope === "channel" && entry.threadId !== null} onRetry={onRetryDelivery} />
       ))}
     </div>
   );
@@ -1051,6 +1095,18 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const readPositions = local.snapshot?.readPositions ?? {};
   const pendingMessages = shared.snapshot?.pending ?? [];
   const roots = messages.filter((message) => message.threadId === null);
+  const rootIds = new Set(roots.map(({ id }) => id));
+  const pendingRoots: FederationPending[] = [];
+  const pendingReplies = new Map<string, FederationPending[]>();
+  for (const entry of pendingMessages) {
+    if (!entry.threadId || !rootIds.has(entry.threadId)) {
+      pendingRoots.push(entry);
+      continue;
+    }
+    const thread = pendingReplies.get(entry.threadId);
+    if (thread) thread.push(entry);
+    else pendingReplies.set(entry.threadId, [entry]);
+  }
   const replies = new Map<string, ChatMessage[]>();
   for (const message of messages) {
     if (!message.threadId) continue;
@@ -1073,6 +1129,22 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const privateChannel = !direct && !sharedLink && channel.visibility === "private";
   const offlineNotice = shared.snapshot?.offline
     ? "The other workspace is unreachable. New messages will be queued." : "Connection lost. Reconnecting…";
+
+  async function retrySharedDelivery(idempotencyKey: string, signal: AbortSignal) {
+    if (!sharedLink) return;
+    try {
+      await api.retrySharedMessage(sharedLink.id, idempotencyKey, signal);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (error instanceof ApiError && error.status === 401) {
+        onSignOut();
+        return;
+      }
+      throw error;
+    } finally {
+      if (!signal.aborted) shared.refresh();
+    }
+  }
 
   function composer(parent: string | null, label: string, placeholder: string) {
     const channelId = channel?.id;
@@ -1201,19 +1273,24 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
         <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
           emptyLabel={shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
-          pending={pendingMessages.filter((entry) => entry.threadId === null)}
+          pending={pendingRoots} sharedOffline={shared.snapshot?.offline}
+          onRetryDelivery={sharedLink ? retrySharedDelivery : undefined}
           markingRead={actionsInFlight.includes("read:" + channel.id)} onRead={() => markRead(channel.id, null, roots.at(-1)?.sequence)}
           renderControls={renderMessageControls} onSaveEdit={selectedLocalId ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
           renderActions={(message) => {
             const entries = replies.get(message.id) ?? [];
+            const queuedReplies = pendingReplies.get(message.id);
+            const deliveryIssue = parentMessage?.id !== message.id
+              && queuedReplies?.some((entry) => entry.status === "rejected" || entry.delayed || shared.snapshot?.offline);
             const unread = sharedLink ? 0 : entries.filter((reply) => reply.author.id !== user.id && reply.sequence > (readPositions[message.id] ?? 0)).length;
             const count = entries.length;
             return <>
               <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
                 aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
                 aria-expanded={parentMessage?.id === message.id} onClick={() => openThread(message.id)}>
-                {count ? `${count} ${count === 1 ? "reply" : "replies"}` : "Reply in thread"}
+                {count ? `${count} ${count === 1 ? "reply" : "replies"}` : queuedReplies?.length ? "Open thread" : "Reply in thread"}
                 {unread > 0 && <span className="new-count">{unread} new</span>}
+                {deliveryIssue && <span className="new-count thread-delivery-warning">Delivery issue</span>}
                 <span aria-hidden="true">›</span>
               </button>
               {renderReactions(message)}
@@ -1250,7 +1327,8 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
               onOpenChannel={selectChannel}>
               {renderReactions(parentMessage)}</Message></div>
             <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
-              pending={pendingMessages.filter((entry) => entry.threadId === parentMessage.id)}
+              pending={pendingReplies.get(parentMessage.id)} sharedOffline={shared.snapshot?.offline}
+              onRetryDelivery={sharedLink ? retrySharedDelivery : undefined}
               firstUnread={firstUnread(activeReplies, parentMessage.id)?.id} markingRead={actionsInFlight.includes("read:" + parentMessage.id)}
               renderControls={(message, onEdit) => renderMessageControls(message, onEdit, true)} renderActions={renderReactions}
               onSaveEdit={selectedLocalId ? saveMessageEdit : undefined} onOpenChannel={selectChannel}

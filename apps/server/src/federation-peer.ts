@@ -8,6 +8,8 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const inviteToken = /^[A-Za-z0-9_-]{43}$/;
 const unavailable = () => new RequestError(404, "This shared channel is unavailable.");
 const maxResponseBytes = 16 * 1024 * 1024;
+const rejectedMessage = "The channel’s home rejected this message.";
+const delayedMessage = "The channel’s home could not confirm delivery.";
 
 type JoinedChannel = {
   id: string;
@@ -199,7 +201,9 @@ class FederationPeer {
 
   private async pending(id: string, userId: string) {
     const { rows } = await this.pool.query<FederationPending>(
-      `select idempotency_key as "idempotencyKey", body, thread_id as "threadId", status, error
+      `select idempotency_key as "idempotencyKey", body, thread_id as "threadId", status,
+        case when status = 'rejected' then error end as error,
+        status = 'pending' and bool_or(status = 'pending' and error is not null) over (order by id) as delayed
        from shared_channel_outbox where joined_channel_id = $1 and author_id = $2 and status <> 'sent' order by id`, [id, userId]);
     return rows;
   }
@@ -250,8 +254,28 @@ class FederationPeer {
     if (send?.body !== input.body || send.thread_id !== input.threadId) {
       throw new RequestError(409, "This send ID is already associated with another message.");
     }
-    if (send.status === "rejected") throw new RequestError(422, send.error ?? "The channel’s home rejected this message.");
+    if (send.status === "rejected") throw new RequestError(422, send.error ?? rejectedMessage);
     return { pending: send.status === "pending" };
+  }
+
+  async retry(userId: string, id: string, idempotencyKey: string): Promise<{ pending: boolean }> {
+    const { rows: [target] } = await this.pool.query<{ status: FederationPending["status"] | "sent"; error: string | null }>(
+      `with target as (
+         select o.id, o.status, o.error from shared_channel_outbox o
+         join joined_channels j on j.id = o.joined_channel_id and j.owner_id = o.author_id
+         join workspace_members m on m.workspace_id = j.workspace_id and m.user_id = j.owner_id
+         where j.id = $1 and o.author_id = $2 and o.idempotency_key = $3
+           and j.revoked_at is null and m.revoked_at is null and m.role = 'owner'
+         for share of j, m
+       ), rescheduled as (
+         update shared_channel_outbox o set next_attempt_at = now() from target
+         where target.status = 'pending' and o.joined_channel_id = $1 and o.author_id = $2
+           and o.id <= target.id and o.status = 'pending' and o.next_attempt_at > now()
+       )
+       select status, error from target`, [id, userId, idempotencyKey]);
+    if (!target) throw unavailable();
+    if (target.status === "rejected") throw new RequestError(422, target.error ?? rejectedMessage);
+    return { pending: target.status === "pending" };
   }
 
   async deliverOne(): Promise<boolean> {
@@ -278,16 +302,17 @@ class FederationPeer {
           author: { id: item.author_id, name: item.author_name },
         }, this.accessToken(item.invite_digest));
         if (!isRecord(result) || !isHomeMessage(result.message)) throw new PeerError(503);
-        await client.query("update shared_channel_outbox set status = 'sent' where id = $1", [item.delivery_id]);
+        await client.query("update shared_channel_outbox set status = 'sent', error = null where id = $1", [item.delivery_id]);
       } catch (error) {
         if (!(error instanceof PeerError)) throw error;
         if (error.resourceUnavailable || [400, 409, 422].includes(error.status)) {
           revoke = error.resourceUnavailable;
           const reason = error.resourceUnavailable ? "The channel is no longer shared."
-            : error.status === 422 ? "That thread is unavailable." : "The channel’s home rejected this message.";
+            : error.status === 422 ? "That thread is unavailable." : rejectedMessage;
           await client.query("update shared_channel_outbox set status = 'rejected', error = $2 where id = $1", [item.delivery_id, reason]);
         } else {
-          await client.query("update shared_channel_outbox set next_attempt_at = now() + interval '3 seconds' where id = $1", [item.delivery_id]);
+          await client.query(`update shared_channel_outbox set error = $2, next_attempt_at = clock_timestamp() + interval '3 seconds'
+            where id = $1`, [item.delivery_id, delayedMessage]);
         }
       }
       await client.query("commit");
@@ -304,6 +329,9 @@ class FederationPeer {
 
 const uuidSchema = { type: "string", format: "uuid" };
 const aliasParams = { type: "object", required: ["id"], properties: { id: uuidSchema } };
+const retryParams = {
+  type: "object", required: ["id", "idempotencyKey"], properties: { id: uuidSchema, idempotencyKey: uuidSchema },
+};
 const messageBody = {
   type: "object", additionalProperties: false, required: ["body", "threadId", "idempotencyKey"],
   properties: {
@@ -361,5 +389,13 @@ export function registerFederationPeer(
     });
     wake();
     return reply.code(sent.pending ? 202 : 200).send(sent);
+  });
+  app.post<{ Params: { id: string; idempotencyKey: string } }>("/api/federation/channels/:id/messages/:idempotencyKey/retry", {
+    schema: { params: retryParams },
+  }, async (request, reply) => {
+    const { id } = await requireUser(request);
+    const result = await peer.retry(id, request.params.id.toLowerCase(), request.params.idempotencyKey.toLowerCase());
+    if (result.pending) wake();
+    return reply.code(result.pending ? 202 : 200).send(result);
   });
 }

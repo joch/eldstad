@@ -187,6 +187,8 @@ export const api = {
     request<{ channel: FederationChannel; messages: ChatMessage[]; pending: FederationPending[]; offline?: true }>(
       federationChannelPath(id), { signal }),
   sendSharedMessage: (id: string, input: SendMessageInput) => post<{ pending: boolean }>(`${federationChannelPath(id)}/messages`, input),
+  retrySharedMessage: (id: string, idempotencyKey: string, signal: AbortSignal) =>
+    request<{ pending: boolean }>(`${federationChannelPath(id)}/messages/${encodeURIComponent(idempotencyKey)}/retry`, { method: "POST", signal }),
   resolveLink: (kind: ConversationLinkKind, id: string, signal: AbortSignal) =>
     request<{ channelId: string }>(`/api/chat/resolve/${kind}/${encodeURIComponent(id)}`, { signal }),
   snapshot: (channelId: string, signal: AbortSignal) => request<ChatSnapshot>(inChannel("/api/chat", channelId), { signal }),

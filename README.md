@@ -135,7 +135,7 @@ The receiving operator sets `ELDSTAD_FEDERATION_PEERS` to a comma-separated list
 
 1. On the home instance, open a workspace or private channel as its owner and choose **Share with another workspace**. Create the invite and send it to the other workspace's owner. The invite expires after 48 hours and grants access to one workspace.
 2. In their own workspace, the recipient uses the **+** beside **Shared channels** and pastes the link. The same conversation opens in their sidebar.
-3. Post or reply from either workspace. The home instance orders and stores the conversation. The receiving instance queues sends if the home is offline and retries them when it is reachable.
+3. Post or reply from either workspace. The home instance orders and stores the conversation. If delivery is delayed, the message shows a warning with **Retry**. Eldstad also retries queued sends automatically.
 
 The receiving workspace's owner can read and reply to human posts created after joining, including threads started after joining. The home owner can disconnect the share to stop reads and delivery. This first version reads the shared conversation from its home instance and is intended for small channels.
 

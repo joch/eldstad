@@ -69,6 +69,7 @@ export interface FederationPending {
   body: string;
   threadId: string | null;
   status: "pending" | "rejected";
+  delayed?: boolean;
   error?: string;
 }
 

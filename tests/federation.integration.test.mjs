@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { createServer, request as forwardRequest } from "node:http";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 const homeUrl = process.env.ELDSTAD_FEDERATION_HOME_URL;
 const peerUrl = process.env.ELDSTAD_FEDERATION_PEER_URL;
+const homeTarget = process.env.ELDSTAD_FEDERATION_TEST_HOME_TARGET;
 const localChat = "/api/chat";
 const localChannels = `${localChat}/channels`;
 const peerChannels = "/api/federation/channels";
@@ -115,6 +117,56 @@ async function readLiveChange(response, sequence) {
   }
 }
 
+// The home app can listen behind this loopback relay while advertising the public test origin.
+async function deliveryRelay(publicOrigin, upstreamOrigin) {
+  const upstream = client(upstreamOrigin).origin;
+  const publicUrl = new URL(publicOrigin);
+  assert.equal(publicUrl.protocol, "http:");
+  assert.equal(new URL(upstream).protocol, "http:");
+  assert.notEqual(upstream, publicOrigin);
+  let fault;
+  const relay = createServer((incoming, outgoing) => {
+    const path = incoming.url;
+    if (!path?.startsWith("/") || path.startsWith("//")) {
+      outgoing.writeHead(400).end();
+      return;
+    }
+    const delivery = incoming.method === "POST" && /^\/api\/federation\/remote\/[a-f0-9-]+\/messages$/.test(path);
+    const failure = delivery && fault;
+    if (failure === "offline") {
+      incoming.resume();
+      outgoing.writeHead(503).end();
+      return;
+    }
+    const request = forwardRequest(upstream + path, { method: incoming.method, headers: incoming.headers }, (response) => {
+      if (failure === "lost response" && (response.statusCode ?? 500) < 300) {
+        response.resume();
+        response.once("end", () => outgoing.writeHead(503).end());
+        return;
+      }
+      outgoing.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(outgoing);
+    });
+    request.on("error", () => {
+      if (outgoing.headersSent) outgoing.destroy();
+      else outgoing.writeHead(502).end();
+    });
+    outgoing.once("close", () => request.destroy());
+    incoming.pipe(request);
+  });
+  await new Promise((resolve, reject) => {
+    relay.once("error", reject);
+    relay.listen(Number(publicUrl.port), "127.0.0.1", resolve);
+  });
+  return {
+    setFault(next) { fault = next; },
+    close: () => new Promise((resolve) => {
+      relay.close(resolve);
+      relay.closeAllConnections();
+    }),
+  };
+}
+
 test("a workspace channel shares two-way threads only after an owner invite and stops delivery after revocation", {
   skip: !homeUrl && !peerUrl ? "Set two loopback federation test origins." : false,
   timeout: 45_000,
@@ -123,6 +175,15 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   const home = client(homeUrl);
   const peer = client(peerUrl);
   assert.notEqual(home.origin, peer.origin, "the test requires two independent installations");
+  const relay = homeTarget ? await deliveryRelay(home.origin, homeTarget) : undefined;
+  const cleanups = [];
+  t.after(async () => {
+    try {
+      for (const cleanup of cleanups) await cleanup();
+    } finally {
+      await relay?.close();
+    }
+  });
   const suffix = randomUUID().slice(0, 12);
   const [hosting, receiving] = await Promise.all([
     signInWorkspace(home, process.env.ELDSTAD_FEDERATION_HOME_SETUP_TOKEN, "Hosting test workspace", suffix),
@@ -156,7 +217,7 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   await home.expectStatus(sharePath, { method: "POST", cookie: hosting.member }, 403);
   const { url, share } = await home.json(sharePath, { method: "POST", cookie: hosting.owner }, 201);
   let revoked = false;
-  t.after(async () => {
+  cleanups.push(async () => {
     if (!revoked) await home.expectStatus(sharePath, { method: "DELETE", cookie: hosting.owner }, 204);
   });
   assert.equal((await snapshot(home, hosting.owner, shared.id)).channel.canShare, true);
@@ -181,6 +242,9 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   const mountedPath = `${peerChannels}/${mounted.id}`;
   const getShared = () => peer.json(mountedPath, { cookie: receiving.owner });
   const sendShared = (body, status) => peer.expectStatus(`${mountedPath}/messages`, { method: "POST", cookie: receiving.owner, body }, status);
+  const retryShared = (idempotencyKey, status, cookie = receiving.owner) => peer.expectStatus(
+    `${mountedPath}/messages/${idempotencyKey}/retry`, { method: "POST", cookie }, status,
+  );
   assert.equal((await home.json(sharePath, { cookie: hosting.owner })).share.state, "active");
   await home.expectStatus(attachmentPath(randomUUID()), draftFile(), 409);
   await home.expectStatus(channelScope(`${localChat}/messages`, shared.id), {
@@ -203,7 +267,7 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   const directSharePath = `${localChannels}/${direct.id}/share`;
   await home.expectStatus(directSharePath, { method: "POST", cookie: hosting.member }, 404);
   const { url: directInvite } = await home.json(directSharePath, { method: "POST", cookie: hosting.owner }, 201);
-  t.after(async () => home.expectStatus(directSharePath, { method: "DELETE", cookie: hosting.owner }, 204));
+  cleanups.push(async () => home.expectStatus(directSharePath, { method: "DELETE", cookie: hosting.owner }, 204));
   const directClaim = {
     token: new URL(directInvite).hash.slice(1), peerId: randomUUID(), peerName: "A second workspace", accessToken: token(),
   };
@@ -241,7 +305,7 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   const { webhook, url: hookUrl } = await home.json(channelScope(`${localChat}/webhooks`, shared.id), {
     method: "POST", cookie: hosting.owner, body: { name: "Local deploy test" },
   }, 201);
-  t.after(async () => home.expectStatus(channelScope(`${localChat}/webhooks/${webhook.id}`, shared.id), {
+  cleanups.push(async () => home.expectStatus(channelScope(`${localChat}/webhooks/${webhook.id}`, shared.id), {
     method: "DELETE", cookie: hosting.owner,
   }, 204));
   await home.expectStatus(hookUrl, { method: "POST", body: { text: "A bot-only local deployment." } });
@@ -280,6 +344,8 @@ test("a workspace channel shares two-way threads only after an owner invite and 
     ({ pending }) => rejected.every(({ idempotencyKey }) =>
       pending.some((item) => item.idempotencyKey === idempotencyKey && item.status === "rejected")),
     "the home rejects replies to roots outside shared human-authored history");
+  await retryShared(rejected[0].idempotencyKey, 422);
+  await retryShared(randomUUID(), 404);
 
   const replyInput = messageInput("A single reply from the other workspace.", homeRoot.id);
   const lastHome = await snapshot(home, hosting.owner, shared.id);
@@ -289,6 +355,8 @@ test("a workspace channel shares two-way threads only after an owner invite and 
     const settled = await eventually(getShared, ({ messages, pending }) => messages.some(({ body }) => body === replyInput.body)
       && !pending.some(({ idempotencyKey }) => idempotencyKey === replyInput.idempotencyKey), "the remote reply is committed and removed from the queue");
     assert.deepEqual(await (await sendShared(replyInput, 200)).json(), { pending: false });
+    assert.deepEqual(await (await retryShared(replyInput.idempotencyKey, 200)).json(), { pending: false });
+    await retryShared(replyInput.idempotencyKey, 404, receiving.member);
     await sendShared({ ...replyInput, body: "Changing the text cannot reuse the send ID." }, 409);
     const replies = (await snapshot(home, hosting.owner, shared.id)).messages.filter(({ body }) => body === replyInput.body);
     assert.equal(replies.length, 1, "a retried send commits exactly once");
@@ -328,6 +396,38 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   await eventually(getShared, ({ messages }) => messages.some(({ body }) => body === continuation.body),
     "the peer can reply to a deleted root that still has visible replies");
 
+  if (relay) {
+    const offlinePost = messageInput("The first queued message.");
+    const offlineReply = messageInput("The queued reply behind it.", homeRoot.id);
+    relay.setFault("offline");
+    try {
+      for (const input of [offlinePost, offlineReply]) await sendShared(input, 202);
+      await eventually(getShared, ({ pending }) => [offlinePost, offlineReply].every(({ idempotencyKey }) =>
+        pending.some((item) => item.idempotencyKey === idempotencyKey && item.status === "pending" && item.delayed)),
+      "the failed message and the reply blocked behind it are both reported as delayed");
+      assert.ok(!(await snapshot(home, hosting.owner, shared.id)).messages.some(({ body }) => body === offlinePost.body));
+
+      relay.setFault("lost response");
+      assert.deepEqual(await (await retryShared(offlineReply.idempotencyKey, 202)).json(), { pending: true });
+      const readHome = () => snapshot(home, hosting.owner, shared.id);
+      const committed = await eventually(readHome, ({ messages }) => messages.some(({ body }) => body === offlinePost.body),
+        "retrying the reply also tries the earlier queued message");
+      assert.ok(!committed.messages.some(({ body }) => body === offlineReply.body));
+      assert.ok((await getShared()).pending.some(({ idempotencyKey }) => idempotencyKey === offlinePost.idempotencyKey),
+        "the sender keeps the message pending until the home acknowledges it");
+
+      relay.setFault(undefined);
+      await retryShared(offlineReply.idempotencyKey, 202);
+      await eventually(getShared, ({ messages, pending }) => messages.some(({ body }) => body === offlineReply.body)
+        && !pending.some(({ idempotencyKey }) => [offlinePost.idempotencyKey, offlineReply.idempotencyKey].includes(idempotencyKey)),
+      "both queued messages settle after the home recovers");
+      assert.deepEqual((await readHome()).messages.filter(({ body }) => [offlinePost.body, offlineReply.body].includes(body)).map(({ body }) => body),
+        [offlinePost.body, offlineReply.body], "the lost response and retries do not duplicate the message or reorder the queue");
+    } finally {
+      relay.setFault(undefined);
+    }
+  }
+
   await home.expectStatus(sharePath, { method: "DELETE", cookie: hosting.owner }, 204);
   revoked = true;
   const { message: afterRevocation } = await postLocal(home, hosting.owner, shared.id, messageInput("Only local members can see this now."));
@@ -335,6 +435,7 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   assert.ok(!(await peer.json(peerChannels, { cookie: receiving.owner })).channels.some(({ id }) => id === mounted.id));
   const denied = messageInput("Revoked peer has no write access.", homeRoot.id);
   await sendShared(denied, 404);
+  await retryShared(replyInput.idempotencyKey, 404);
   const preserved = await snapshot(home, hosting.owner, shared.id);
   assert.ok(preserved.messages.some(({ id }) => id === afterRevocation.id));
   assert.ok(preserved.messages.some(({ id }) => id === remoteRoot.id));

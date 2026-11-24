@@ -989,6 +989,7 @@ a.message-reference:hover { background: var(--panel); }
 
 .new-count { color: var(--quiet); font-size: 11px; font-weight: 550; white-space: nowrap; }
 .new-count::before { margin-inline-end: 4px; content: "·"; }
+.thread-delivery-warning { color: var(--accent); }
 
 .thread-parent { padding: 14px clamp(12px, 2.1vw, 24px); border-bottom: 1px solid var(--hair); }
 .thread-parent .message { margin: 0; }
@@ -1280,6 +1281,8 @@ a.message-reference:hover { background: var(--panel); }
 .message-workspace { color: var(--quiet); font-size: 12px; }
 .queued-message { padding-inline-start: 42px; }
 .queued-message .message-text { color: var(--quiet); }
+.queued-message-status { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 5px; }
+.queued-message-status .text-button { min-height: 29px; }
 
 @media (max-width: 900px) {
   .workspace { grid-template-columns: var(--sidebar-width, 150px) minmax(0, 1fr); }
@@ -1342,7 +1345,7 @@ a.message-reference:hover { background: var(--panel); }
   :is(html, body):has(.workspace) { overflow: hidden; overscroll-behavior: none; }
   :is(.rail, .timeline, .activity-inbox) { overflow-x: hidden; overscroll-behavior: none; }
   .sign-in input { font-size: 16px; }
-  :is(.message-action, .reaction-chip, .reaction-options button, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button) { min-height: 44px; min-width: 44px; }
+  :is(.message-action, .reaction-chip, .reaction-options button, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button, .queued-message-status .text-button) { min-height: 44px; min-width: 44px; }
   :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
   .message-editor textarea { font-size: 16px; }
   .message-editor-actions button { min-height: 44px; }
