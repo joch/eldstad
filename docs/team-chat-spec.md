@@ -19,6 +19,7 @@ Revoking a membership cuts off new reads, writes, file requests, live events, an
 On desktop, show channels, DMs, and activity in the sidebar and the current conversation in the main view. Open threads in a side panel by default. On mobile, keep the channel name as a plain title and give the channel list its own button and view. Choosing a channel opens its conversation. Opening a thread replaces the conversation with a full-width view that shows the original message above the replies. Back returns to the channel and preserves the channel draft. Keep search and new messages reachable from each conversation.
 
 - **Channels and DMs.** Create, rename, describe, mute, star, and archive channels. Start one-to-one and group DMs from the directory. Archiving keeps retained history available to authorized readers and makes the channel read-only.
+- **Quick switcher.** Use Cmd+K on macOS or Ctrl+K on other desktop platforms to jump to a person, channel, or recent conversation. Type to narrow the results, use the arrow keys to move, and press Enter to open the selection. Picking a person opens their existing DM or a draft for the first message. Results follow the same visibility rules as the sidebar and member directory.
 - **Messages and threads.** Send formatted text, links, code, mentions, files, and images. Reply in a thread, react with emoji, edit or delete your own messages, and copy a stable link to a message or reply. Channel members can pin useful messages. Deleted content disappears from normal history and search, with a placeholder where needed to preserve a thread.
 - **Catch-up.** Highlight unread channels, DMs, subscribed threads, and direct mentions. Mark the first new message in the channel and show new replies on the thread entry. Inside a thread, mark the first new reply. Track channel and thread read positions separately so marking a channel as read leaves unread thread replies available. Provide an explicit Mark read action in each view and sync read positions across devices. A person can follow a thread, mute a channel, choose notification preferences, and pause notifications.
 - **Search.** Search retained message text and attachment names across accessible conversations, including thread replies. Filter by channel, author, date, or presence of a file. Open the result in its original context. Permission changes, edits, and deletes take effect in search, including snippets and counts.
@@ -97,6 +98,8 @@ Decide before building the wire protocol whether interoperability with Matrix cl
 ## Implementation dependencies
 
 Build the one-instance channel and thread flow first, with stable identities and a durable event log. A working thread and integration identity are enough to test the deploy webhook. Native agent participation builds on existing channel membership and the ability to attribute messages to different kinds of authors. The two-instance federation pilot needs channel permissions, event replay, and the Compose installation. It can proceed independently of calls.
+
+Add the quick switcher after one-to-one DMs so selecting a person can reuse the same conversation flow as the DM picker.
 
 ## Decisions to revisit before an Opper pilot
 
