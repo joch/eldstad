@@ -12,6 +12,7 @@ import { ManageAgents } from "./manage-agents";
 import { ManageMembers } from "./manage-members";
 import { ManageWebhooks } from "./manage-webhooks";
 import { MessageControls, ReactionList } from "./message-actions";
+import { ResizableSidebar } from "./resizable-sidebar";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { SlackMessage } from "./slack-message";
 
@@ -658,7 +659,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       <div className={`workspace${mobileNav ? " show-channels" : ""}`} onKeyDown={(event) => {
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
-        {renderRail(workspace)}
+        <ResizableSidebar>{renderRail(workspace)}</ResizableSidebar>
         <main className="activity" aria-labelledby="activity-title">
           <header className="section-header activity-header">
             {renderChannelListButton()}
@@ -686,7 +687,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       <div className={`workspace${mobileNav ? " show-channels" : ""}`} onKeyDown={(event) => {
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
-        {renderRail(workspace)}
+        <ResizableSidebar>{renderRail(workspace)}</ResizableSidebar>
         <main className="channel">
           <header className="section-header">
             {renderChannelListButton()}
@@ -780,7 +781,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         if (mobileNav) closeChannels();
         else if (threadId) closeThread();
       }}>
-      {renderRail(workspace, Boolean(unreadChannel))}
+      <ResizableSidebar>{renderRail(workspace, Boolean(unreadChannel))}</ResizableSidebar>
       <main className={`channel${channel.canShare ? " channel-with-owner-actions" : ""}`}>
         <header className="section-header">
           {renderChannelListButton()}
