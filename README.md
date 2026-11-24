@@ -50,6 +50,10 @@ Switch channels from the sidebar or the channel list button on mobile. Messages,
 
 Use **Edit message** in the menu of a post or reply you sent from this workspace. Readers see **Edited** next to the original time after you save.
 
+In a local channel post or reply, type `@` and choose a channel member to mention them. The recipient sees the message in **Activity**, including replies in threads they haven't followed. Open that item to jump to the message. **Mark read** in the channel or thread updates its unread state.
+
+Type `#` and choose a suggested channel to link it. The picker includes workspace channels and the current channel, so links are available to local members of the conversation.
+
 ## Find messages
 
 Open **Search** to find words in posts, thread replies, and attached filenames across channels you can access on this workspace. Use the channel picker to narrow the results. Open a result to jump to the original post or reply.

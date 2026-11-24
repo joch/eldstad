@@ -377,6 +377,7 @@ button:disabled { cursor: default; opacity: .6; }
 .activity-preview { overflow: hidden; color: var(--quiet); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .activity-meta { justify-items: end; white-space: nowrap; }
 .activity-count { color: var(--accent); font-size: 12px; font-weight: 650; }
+.activity-row[data-unread="false"] .activity-count { color: var(--quiet); }
 
 .search-dialog {
   position: fixed;
@@ -571,6 +572,15 @@ button:disabled { cursor: default; opacity: .6; }
 .message-byline strong { font-size: 14px; }
 .message-byline time { color: var(--quiet); font-size: 11px; font-variant-numeric: tabular-nums; }
 .message-text { max-inline-size: 80ch; margin-top: 3px; white-space: pre-wrap; }
+.message-reference {
+  padding: 1px 3px;
+  border-radius: 4px;
+  color: var(--accent);
+  background: var(--heat-wash);
+  font-weight: 600;
+}
+a.message-reference { text-underline-offset: 2px; }
+a.message-reference:hover { background: var(--panel); }
 .message-copy code {
   padding: .1em .28em;
   border-radius: 4px;
@@ -857,6 +867,37 @@ button:disabled { cursor: default; opacity: .6; }
 
 .composer textarea:focus-visible { outline: none; }
 .composer textarea::placeholder { color: var(--quiet); }
+.reference-field { position: relative; display: grid; min-width: 0; }
+.reference-options {
+  position: absolute;
+  z-index: 5;
+  inset-block-end: calc(100% + 8px);
+  inset-inline-start: 0;
+  width: min(100%, 280px);
+  max-height: min(32dvh, 264px);
+  margin: 0;
+  padding: 5px;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--hair);
+  border-radius: 11px;
+  background: var(--paper);
+  box-shadow: 0 8px 26px color-mix(in srgb, var(--ink) 14%, transparent);
+}
+.reference-options li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.reference-options li > span { color: var(--quiet); }
+.reference-options li[aria-selected="true"], .reference-options li:hover { background: var(--panel); }
+@media (max-width: 680px), (pointer: coarse) { .reference-options li { min-height: 44px; } }
 .composer-actions { display: flex; align-items: center; gap: 6px; }
 .attachment-picker { position: relative; }
 .attachment-toggle, .attachment-remove {

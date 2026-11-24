@@ -2,8 +2,9 @@ import type {
   AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
   ChatAttachment, ChatMessage, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, MarkReadInput, SendMessageInput,
-  MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember,
+  MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
+import type { MessageReferenceChoices } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
@@ -130,6 +131,8 @@ export const api = {
     post<{ channel: ChatChannel }>("/api/chat/channels", input, signal),
   channelMembers: (id: string, signal: AbortSignal) =>
     request<{ members: ChannelMemberChoice[] }>(`${channelPath(id)}/members`, { signal }),
+  messageReferenceChoices: (id: string, signal: AbortSignal) =>
+    request<MessageReferenceChoices>(`${channelPath(id)}/references`, { signal }),
   setChannelMember: async (channelId: string, memberId: string, allowed: boolean, signal: AbortSignal): Promise<void> => {
     await requestResponse(`${channelPath(channelId)}/members/${encodeURIComponent(memberId)}`,
       { method: allowed ? "PUT" : "DELETE", signal });
@@ -162,7 +165,7 @@ export const api = {
     await requestResponse(attachmentUrl(channelId, attachmentId), { method: "DELETE" });
   },
   markRead: (channelId: string, input: MarkReadInput) => post<{ through: number }>(inChannel("/api/chat/read", channelId), input),
-  activity: (signal: AbortSignal) => request<{ threads: ThreadActivityEntry[] }>("/api/chat/activity", { signal }),
+  activity: (signal: AbortSignal) => request<{ threads: ThreadActivityEntry[]; mentions: MentionActivityEntry[] }>("/api/chat/activity", { signal }),
   followThread: (threadId: string, following: boolean) =>
     post<{ following: boolean }>(`/api/chat/threads/${encodeURIComponent(threadId)}/follow`, { following }),
   react: (channelId: string, messageId: string, emoji: MessageReactionEmoji, reacted: boolean) =>

@@ -1,5 +1,5 @@
 import { attachmentMaxBytes, attachmentMaxPerMessage } from "@eldstad/protocol";
-import type { ChatAttachment, SendMessageInput } from "@eldstad/protocol";
+import type { ChatAttachment, MessageReference, SendMessageInput } from "@eldstad/protocol";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, messageForError } from "./api";
 
@@ -16,6 +16,7 @@ export type DraftAttachment = UploadState & {
 
 export type Draft = {
   text: string;
+  references?: MessageReference[];
   attachments: DraftAttachment[];
   sending?: boolean;
   error?: string;

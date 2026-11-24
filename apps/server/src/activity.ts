@@ -7,9 +7,7 @@ export function registerActivityRoutes(
   store: ChatStore,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
 ): void {
-  app.get("/api/chat/activity", async (request) => ({
-    threads: await store.threadActivity((await requireUser(request)).id),
-  }));
+  app.get("/api/chat/activity", async (request) => store.activity((await requireUser(request)).id));
   app.post<{ Params: { threadId: string }; Body: { following: boolean } }>("/api/chat/threads/:threadId/follow", {
     schema: {
       params: {

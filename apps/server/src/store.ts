@@ -1,10 +1,11 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
+import { carryMessageReferences } from "@eldstad/protocol";
 import type {
   AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel,
   ChatHandoff, ChatMessage, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
-  EditMessageInput, SendMessageInput, SetReactionInput, SlackMessageContent,
+  EditMessageInput, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
   ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 import { type ColumnType, type Generated, Kysely, PostgresDialect, sql } from "kysely";
@@ -22,6 +23,7 @@ type MessageRow = {
   edited_at: Generated<Date | null>;
   edit_version: Generated<number>;
   original_body_digest: Generated<string | null>;
+  original_reference_digest: Generated<string | null>;
   sequence: Sequence;
   thread_id: string | null;
   idempotency_key: string;
@@ -47,6 +49,15 @@ type AttachmentRow = {
   cleanup_after: Generated<Date | null>;
   message_id: string | null;
   position: number | null;
+};
+
+type MessageReferenceRow = {
+  channel_id: string;
+  message_id: string;
+  start_offset: number;
+  end_offset: number;
+  user_id: string | null;
+  target_channel_id: string | null;
 };
 
 interface Tables {
@@ -137,6 +148,7 @@ interface Tables {
   };
   messages: MessageRow;
   message_attachments: AttachmentRow;
+  message_references: MessageReferenceRow;
   message_reactions: { channel_id: string; message_id: string; user_id: string; emoji: MessageReactionEmoji };
   read_positions: { channel_id: string; user_id: string; topic_id: string; through_sequence: Sequence };
   thread_follows: { channel_id: string; user_id: string; thread_id: string; following: boolean };
@@ -233,8 +245,30 @@ function attachmentOf(row: Pick<AttachmentRow, "id" | "file_name" | "size" | "co
   };
 }
 
-function withAttachments(message: ChatMessage, attachments: ChatAttachment[]): ChatMessage {
-  return attachments.length > 0 ? { ...message, attachments } : message;
+function withMessageDetails(message: ChatMessage, attachments: ChatAttachment[], references: MessageReference[]): ChatMessage {
+  return {
+    ...message,
+    ...(attachments.length > 0 && { attachments }),
+    ...(references.length > 0 && { references }),
+  };
+}
+
+function referenceOf(row: MessageReferenceRow): MessageReference {
+  const span = { start: row.start_offset, end: row.end_offset };
+  if (row.user_id !== null) return { kind: "user", id: row.user_id, ...span };
+  if (row.target_channel_id !== null) return { kind: "channel", id: row.target_channel_id, ...span };
+  throw new Error("A message reference is missing its target.");
+}
+
+function checkedReferenceRanges(body: string, input: readonly MessageReference[]): MessageReference[] {
+  let lastEnd = 0;
+  return input.map(({ kind, id, start, end }) => {
+    if (start < lastEnd || end <= start || end > body.length) {
+      throw new RequestError(400, "Enter valid message reference ranges.");
+    }
+    lastEnd = end;
+    return { kind, id: kind === "channel" ? id.toLowerCase() : id, start, end };
+  });
 }
 
 function webhookOf(row: StoredWebhook): ChannelWebhook {
@@ -659,6 +693,33 @@ export class ChatStore {
     return { channels: channels.map(channelOf), defaultChannelId: first.id, canCreateChannel: first.workspace_role === "owner" };
   }
 
+  private async referenceChoices(
+    database: Database, userId: string, channel: { id: string; workspace_id: string },
+  ): Promise<MessageReferenceChoices> {
+    const users = await database.selectFrom("channel_members as membership")
+      .innerJoin("workspace_members as workspace_member", (join) => join
+        .onRef("workspace_member.user_id", "=", "membership.user_id")
+        .on("workspace_member.workspace_id", "=", channel.workspace_id))
+      .innerJoin("user as person", "person.id", "membership.user_id")
+      .select(["person.id", "person.name"])
+      .where("membership.channel_id", "=", channel.id)
+      .where("membership.user_id", "!=", userId).where("workspace_member.revoked_at", "is", null)
+      .orderBy("person.name").orderBy("person.id").execute();
+    const channels = await this.visibleChannels(database, userId)
+      .clearSelect().select(["channel.id", "channel.name"])
+      .where("workspace.id", "=", channel.workspace_id)
+      .where((filter) => filter.or([filter("channel.id", "=", channel.id), filter("channel.visibility", "=", "workspace")]))
+      .orderBy("channel.name").orderBy("channel.id").execute();
+    return { users, channels };
+  }
+
+  async messageReferenceChoices(userId: string, channelId: string): Promise<MessageReferenceChoices> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const channel = await this.memberChannel(transaction, userId, channelId);
+      return this.referenceChoices(transaction, userId, channel);
+    });
+  }
+
   async createChannel(userId: string, input: { name: string; description: string; visibility: ChannelVisibility }): Promise<ChatChannel> {
     return this.db.transaction().execute(async (transaction) => {
       const workspaceId = await this.ownedWorkspace(transaction, userId, { lock: true, allowDemo: true });
@@ -960,9 +1021,9 @@ export class ChatStore {
       ]));
   }
 
-  async threadActivity(userId: string): Promise<ThreadActivityEntry[]> {
-    const visible = this.visibleChannels(this.db, userId).clearSelect().select("channel.id");
-    const followed = this.followedThreads(this.db, userId).where("root.channel_id", "in", visible)
+  private async threadActivity(database: Database, userId: string): Promise<ThreadActivityEntry[]> {
+    const visible = this.visibleChannels(database, userId).clearSelect().select("channel.id");
+    const followed = this.followedThreads(database, userId).where("root.channel_id", "in", visible)
       .innerJoin("channels as activity_channel", "activity_channel.id", "root.channel_id")
       .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "root.channel_id")
         .onRef("position.topic_id", "=", "root.id").on("position.user_id", "=", userId))
@@ -976,7 +1037,7 @@ export class ChatStore {
           and unread.sequence > coalesce(position.through_sequence, 0)
           and unread.author_id is distinct from ${userId}
       )`.as("unread_count"));
-    const rows = await selectMessages(this.db).innerJoin(followed.as("activity"), "activity.reply_id", "messages.id")
+    const rows = await selectMessages(database).innerJoin(followed.as("activity"), "activity.reply_id", "messages.id")
       .select(["activity.root_id", "activity.root_body", "activity.channel_name", "activity.unread_count"])
       .orderBy("messages.created_at", "desc").orderBy("messages.id").execute();
     return rows.map((row) => ({
@@ -986,6 +1047,33 @@ export class ChatStore {
       subject: activityPreview(row.root_body, 160) || "Attachment",
       latestReply: { author: savedAuthor(row), body: activityPreview(row.body, 240) || "Attachment", createdAt: row.created_at.toISOString() },
       unreadCount: cursorOf(row.unread_count),
+    }));
+  }
+
+  private async mentionActivity(database: Database, userId: string): Promise<MentionActivityEntry[]> {
+    const visible = this.visibleChannels(database, userId).clearSelect().select("channel.id");
+    const rows = await selectMessages(database)
+      .innerJoin("channels as activity_channel", "activity_channel.id", "messages.channel_id")
+      .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "messages.channel_id")
+        .onRef("position.topic_id", "=", sql<string>`coalesce(messages.thread_id, messages.channel_id)`)
+        .on("position.user_id", "=", userId))
+      .where("messages.channel_id", "in", visible).where("messages.author_id", "!=", userId)
+      .where((filter) => filter.exists(filter.selectFrom("message_references as mention").select("mention.message_id")
+        .whereRef("mention.channel_id", "=", "messages.channel_id").whereRef("mention.message_id", "=", "messages.id")
+        .where("mention.user_id", "=", userId)))
+      .select("activity_channel.name as channel_name")
+      .select(sql<boolean>`messages.sequence > coalesce(position.through_sequence, 0)`.as("unread"))
+      .orderBy("messages.created_at", "desc").orderBy("messages.id").execute();
+    return rows.map((row) => ({
+      messageId: row.id, threadId: row.thread_id, channelId: row.channel_id, channelName: row.channel_name,
+      author: savedAuthor(row), body: activityPreview(row.body, 240), createdAt: row.created_at.toISOString(), unread: row.unread,
+    }));
+  }
+
+  async activity(userId: string): Promise<{ threads: ThreadActivityEntry[]; mentions: MentionActivityEntry[] }> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => ({
+      threads: await this.threadActivity(transaction, userId),
+      mentions: await this.mentionActivity(transaction, userId),
     }));
   }
 
@@ -1025,6 +1113,12 @@ export class ChatStore {
         if (files) files.push(attachmentOf(item));
         else attachmentsByMessage.set(item.message_id, [attachmentOf(item)]);
       }
+      const referencesByMessage = new Map<string, MessageReference[]>();
+      for (const row of await this.messageReferences(transaction, channel.id).execute()) {
+        const references = referencesByMessage.get(row.message_id);
+        if (references) references.push(referenceOf(row));
+        else referencesByMessage.set(row.message_id, [referenceOf(row)]);
+      }
       const positions = await transaction.selectFrom("read_positions").select(["topic_id", "through_sequence"])
         .where("channel_id", "=", channel.id).where("user_id", "=", user.id).execute();
       const followed = await this.followedThreads(transaction, user.id).where("root.channel_id", "=", channel.id)
@@ -1035,8 +1129,10 @@ export class ChatStore {
         channel: channelOf(channel),
         messages: projectedMessages.map((message) => {
           const reactions = reactionsByMessage.get(message.id);
-          const attachments = attachmentsByMessage.get(message.id);
-          return { ...message, ...(reactions && { reactions }), ...(attachments && { attachments }) };
+          return {
+            ...withMessageDetails(message, attachmentsByMessage.get(message.id) ?? [], referencesByMessage.get(message.id) ?? []),
+            ...(reactions && { reactions }),
+          };
         }),
         readPositions: Object.fromEntries(positions.map((row) => [row.topic_id, cursorOf(row.through_sequence)])),
         followedThreadIds: followed.map((row) => row.id),
@@ -1081,6 +1177,23 @@ export class ChatStore {
     return database.selectFrom("message_attachments").select(["id", "file_name", "size", "content_type", "message_id"])
       .where("channel_id", "=", channelId).where("message_id", "is not", null).orderBy("position")
       .$narrowType<{ message_id: string }>();
+  }
+
+  private messageReferences(database: Database, channelId: string) {
+    return database.selectFrom("message_references").selectAll()
+      .where("channel_id", "=", channelId).orderBy("start_offset");
+  }
+
+  private async saveReferences(database: Database, channelId: string, messageId: string, references: MessageReference[]) {
+    if (!references.length) return;
+    await database.insertInto("message_references").values(references.map((reference) => ({
+      channel_id: channelId,
+      message_id: messageId,
+      start_offset: reference.start,
+      end_offset: reference.end,
+      user_id: reference.kind === "user" ? reference.id : null,
+      target_channel_id: reference.kind === "channel" ? reference.id : null,
+    }))).execute();
   }
 
   private async uploadChannel(database: Database, userId: string, channelId: string) {
@@ -1197,6 +1310,8 @@ export class ChatStore {
   async post(user: ChatUser, input: SendMessageInput, selectedChannelId?: string): Promise<ChatMessage> {
     const attachmentIds = input.attachmentIds ?? [];
     if (!input.body && attachmentIds.length === 0) throw new RequestError(400, "Enter a message or add an attachment.");
+    const references = checkedReferenceRanges(input.body, input.references ?? []);
+    const referenceDigest = references.length ? createHash("sha256").update(JSON.stringify(references)).digest("hex") : null;
     return this.db.transaction().execute(async (transaction) => {
       const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       const existing = await transaction.selectFrom("messages").selectAll()
@@ -1209,14 +1324,28 @@ export class ChatStore {
         const sameBody = existing.original_body_digest === null
           ? existing.body === input.body
           : existing.original_body_digest === digestMessageBody(input.body);
-        if (!sameBody || existing.thread_id !== input.threadId
+        if (!sameBody || existing.thread_id !== input.threadId || existing.original_reference_digest !== referenceDigest
           || !isDeepStrictEqual(attachments.map(({ id }) => id), attachmentIds)) {
           throw new RequestError(409, "This send ID is already associated with another message.");
         }
-        return withAttachments(messageOf(existing, { id: user.id, name: user.name }), attachments);
+        const saved = (await this.messageReferences(transaction, channelId)
+          .where("message_id", "=", existing.id).execute()).map(referenceOf);
+        return withMessageDetails(messageOf(existing, { id: user.id, name: user.name }), attachments, saved);
       }
 
       await this.checkThread(transaction, channelId, input.threadId);
+      if (references.length) {
+        const channel = await this.memberChannel(transaction, user.id, channelId);
+        const choices = await this.referenceChoices(transaction, user.id, channel);
+        const users = new Map(choices.users.map(({ id, name }) => [id, "@" + name]));
+        const channels = new Map(choices.channels.map(({ id, name }) => [id, "#" + name]));
+        for (const reference of references) {
+          const label = (reference.kind === "user" ? users : channels).get(reference.id);
+          if (label !== input.body.slice(reference.start, reference.end)) {
+            throw new RequestError(422, "One or more message references are unavailable. Choose them again.");
+          }
+        }
+      }
       const attachments: ChatAttachment[] = [];
       if (attachmentIds.length > 0) {
         await this.uploadChannel(transaction, user.id, channelId);
@@ -1235,6 +1364,7 @@ export class ChatStore {
         channel_id: channelId,
         author_id: user.id,
         body: input.body,
+        original_reference_digest: referenceDigest,
         idempotency_key: input.idempotencyKey,
         thread_id: input.threadId,
         sequence,
@@ -1244,8 +1374,9 @@ export class ChatStore {
           message_id: message.id, position, expires_at: null, cleanup_after: null,
         }).where("channel_id", "=", channelId).where("id", "=", attachment.id).execute();
       }
+      await this.saveReferences(transaction, channelId, message.id, references);
       await this.recordPost(transaction, channelId, sequence, message.id);
-      return withAttachments(messageOf(message, { id: user.id, name: user.name }), attachments);
+      return withMessageDetails(messageOf(message, { id: user.id, name: user.name }), attachments, references);
     });
   }
 
@@ -1264,6 +1395,9 @@ export class ChatStore {
       const attachments = (await this.publishedAttachments(transaction, channelId)
         .where("message_id", "=", messageId).execute()).map(attachmentOf);
       if (!input.body && attachments.length === 0) throw new RequestError(400, "Enter a message or add an attachment.");
+      const previousReferences = (await this.messageReferences(transaction, channelId)
+        .where("message_id", "=", messageId).execute()).map(referenceOf);
+      const references = carryMessageReferences(message.body, input.body, previousReferences);
 
       if (changed) {
         message = await transaction.updateTable("messages").set({
@@ -1273,6 +1407,10 @@ export class ChatStore {
           // Retries of the original send must still match its original body.
           original_body_digest: message.original_body_digest ?? digestMessageBody(message.body),
         }).where("channel_id", "=", channelId).where("id", "=", messageId).returningAll().executeTakeFirstOrThrow();
+        if (!isDeepStrictEqual(previousReferences, references)) {
+          await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+          await this.saveReferences(transaction, channelId, messageId, references);
+        }
         const sequence = await this.nextSequence(transaction, channelId);
         await transaction.insertInto("channel_events").values({
           channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
@@ -1282,7 +1420,7 @@ export class ChatStore {
       const reactions = (await selectReactions(transaction, channelId, user.id)
         .where("message_id", "=", messageId).execute()).map(({ emoji, count, reacted }) => ({ emoji, count, reacted }));
       return {
-        ...withAttachments(messageOf(message, { id: user.id, name: user.name }), attachments),
+        ...withMessageDetails(messageOf(message, { id: user.id, name: user.name }), attachments, references),
         ...(reactions.length > 0 && { reactions }),
       };
     });

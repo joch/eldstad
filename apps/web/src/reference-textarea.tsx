@@ -1,0 +1,152 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
+import { carryMessageReferences, messageReferenceLimit } from "@eldstad/protocol";
+import type { MessageReference, MessageReferenceChoices } from "@eldstad/protocol";
+import { api, ApiError } from "./api";
+import { isCodeAtEnd } from "./message-code";
+
+type Caret = { start: number; end: number };
+type Token = { kind: MessageReference["kind"]; start: number; end: number; query: string };
+type Choice = { id: string; name: string };
+const MAX_DRAFT_LENGTH = 4000;
+const EMPTY_REFERENCES: MessageReference[] = [];
+const QUERY = /(^|[\s([{])([@#])([\p{L}\p{M}\p{N}_-]*)$/u;
+const TOKEN_SUFFIX = /^[\p{L}\p{M}\p{N}_-]*/u;
+
+function tokenAt(text: string, caret: Caret | undefined, references: MessageReference[]): Token | undefined {
+  if (!caret || caret.start !== caret.end || references.length >= messageReferenceLimit) return;
+  const before = text.slice(0, caret.start);
+  const match = QUERY.exec(before);
+  if (!match || isCodeAtEnd(before)) return;
+  const [, boundary, indicator, query] = match;
+  const start = match.index + boundary.length;
+  const end = caret.start + (TOKEN_SUFFIX.exec(text.slice(caret.start))?.[0].length ?? 0);
+  if (references.some((reference) => reference.start < end && reference.end > start)) return;
+  return { kind: indicator === "@" ? "user" : "channel", start, end, query };
+}
+
+export function ReferenceTextarea({ label, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
+  onChange, onSubmit, onSessionExpired }: {
+  label: string;
+  placeholder: string;
+  text: string;
+  references?: MessageReference[];
+  channelId?: string;
+  readOnly: boolean;
+  onChange: (text: string, references: MessageReference[]) => void;
+  onSubmit: () => void;
+  onSessionExpired: () => void;
+}) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const restoreCaret = useRef<number | undefined>(undefined);
+  const id = useId();
+  const [caret, setCaret] = useState<Caret>();
+  const [composing, setComposing] = useState(false);
+  const [dismissed, setDismissed] = useState<string>();
+  const [highlight, setHighlight] = useState<{ key: string; index: number }>();
+  const [choices, setChoices] = useState<{ channelId: string; values?: MessageReferenceChoices }>();
+  const token = channelId && !readOnly && !composing ? tokenAt(text, caret, references) : undefined;
+  const tokenKey = token && String(token.start) + ":" + token.kind + ":" + token.query;
+  const opened = Boolean(tokenKey && tokenKey !== dismissed);
+  const options = opened && token && choices?.channelId === channelId
+    ? (token.kind === "user" ? choices?.values?.users : choices?.values?.channels)
+      ?.filter(({ name }) => name.toLocaleLowerCase().includes(token.query.toLocaleLowerCase())).slice(0, 8) ?? [] : [];
+  const active = Math.min(Math.max(0, options.length - 1), highlight?.key === tokenKey ? highlight?.index ?? 0 : 0);
+  const indicator = token?.kind === "user" ? "@" : "#";
+  const showList = opened && options.length > 0;
+
+  useEffect(() => {
+    if (!opened || !channelId) return;
+    const controller = new AbortController();
+    void api.messageReferenceChoices(channelId, controller.signal).then((values) => {
+      if (!controller.signal.aborted) setChoices({ channelId, values });
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) onSessionExpired();
+      else setChoices({ channelId });
+    });
+    return () => controller.abort();
+  }, [opened, channelId, onSessionExpired]);
+
+  useLayoutEffect(() => {
+    const offset = restoreCaret.current;
+    const element = field.current;
+    if (offset === undefined || !element) return;
+    restoreCaret.current = undefined;
+    element.focus();
+    element.setSelectionRange(offset, offset);
+  }, [text, references]);
+
+  useEffect(() => {
+    if (showList) list.current?.children.item(active)?.scrollIntoView({ block: "nearest" });
+  }, [active, showList]);
+
+  function updateCaret(element: HTMLTextAreaElement) {
+    const { selectionStart: start, selectionEnd: end } = element;
+    setCaret((previous) => previous?.start === start && previous.end === end ? previous : { start, end });
+  }
+
+  function choose(choice: Choice) {
+    if (!token) return;
+    const referenceText = indicator + choice.name;
+    const suffix = text.slice(token.end);
+    const space = /^[\s.,!?;:)\]}]/u.test(suffix) ? "" : " ";
+    const next = text.slice(0, token.start) + referenceText + space + suffix;
+    if (next.length > MAX_DRAFT_LENGTH) return;
+    const reference = { kind: token.kind, id: choice.id, start: token.start, end: token.start + referenceText.length };
+    const kept = carryMessageReferences(text, next, references);
+    restoreCaret.current = reference.end + space.length;
+    setCaret({ start: restoreCaret.current, end: restoreCaret.current });
+    setDismissed(tokenKey);
+    onChange(next, [...kept, reference].sort((left, right) => left.start - right.start));
+  }
+
+  function handleKeys(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.nativeEvent.isComposing || composing) return;
+    if (opened && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setDismissed(tokenKey);
+      return;
+    }
+    if (showList && (event.key === "ArrowUp" || event.key === "ArrowDown") && !event.shiftKey && tokenKey) {
+      event.preventDefault();
+      const next = active + (event.key === "ArrowDown" ? 1 : -1);
+      setHighlight({ key: tokenKey, index: (next + options.length) % options.length });
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (showList) choose(options[active]);
+      else if (!opened || choices?.channelId === channelId) onSubmit();
+    }
+  }
+
+  return <div className="reference-field" onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setCaret(undefined);
+  }}>
+    <textarea ref={field} aria-label={label} rows={1} value={text} placeholder={placeholder} maxLength={MAX_DRAFT_LENGTH}
+      readOnly={readOnly} aria-autocomplete={channelId ? "list" : undefined} aria-controls={showList ? id : undefined}
+      aria-activedescendant={showList ? id + "-" + active : undefined}
+      onFocus={(event) => updateCaret(event.currentTarget)} onSelect={(event) => updateCaret(event.currentTarget)}
+      onChange={(event) => {
+        const next = event.currentTarget.value;
+        updateCaret(event.currentTarget);
+        setDismissed(undefined);
+        onChange(next, carryMessageReferences(text, next, references));
+      }}
+      onCompositionStart={() => setComposing(true)} onCompositionEnd={(event) => {
+        setComposing(false);
+        updateCaret(event.currentTarget);
+      }}
+      onKeyDown={handleKeys} />
+    {showList && <ul className="reference-options" ref={list} id={id} role="listbox"
+      aria-label={token?.kind === "user" ? "People to mention" : "Channels to link"}>
+      {options.map((choice, index) => <li key={choice.id} id={id + "-" + index} role="option"
+        aria-selected={index === active} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(choice)}>
+        <span aria-hidden="true">{indicator}</span>{choice.name}
+      </li>)}
+    </ul>}
+  </div>;
+}

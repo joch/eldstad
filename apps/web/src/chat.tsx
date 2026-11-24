@@ -1,12 +1,15 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent, ReactNode } from "react";
-import type { ChatMessage, ChatSnapshot, ChatUser, FederationPending, MessageReactionEmoji, SendMessageInput, ThreadActivityEntry } from "@eldstad/protocol";
+import type {
+  ChatMessage, ChatSnapshot, ChatUser, FederationPending, MentionActivityEntry, MessageReactionEmoji,
+  MessageReference, SendMessageInput, ThreadActivityEntry,
+} from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { ConversationLinkKind } from "./api";
 import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attachments";
 import { CreateChannel, ManageChannelMembers } from "./channel-management";
 import { JoinSharedChannel, ShareChannel } from "./channel-sharing";
-import { useChannelDirectory, useChatData, useThreadActivity } from "./chat-data";
+import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
 import { ChatIcon } from "./chat-icons";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
@@ -18,6 +21,7 @@ import { MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageSearch } from "./message-search";
 import { MessageText } from "./message-text";
+import { ReferenceTextarea } from "./reference-textarea";
 import { ResizableColumn } from "./resizable-column";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { SlackMessage } from "./slack-message";
@@ -69,9 +73,10 @@ function Avatar({ name, own = false, kind }: { name: string; own?: boolean; kind
   return <span className={`avatar${variation}`} aria-hidden="true">{kind === "agent" ? "✳" : Array.from(name.trim())[0]?.toUpperCase()}</span>;
 }
 
-function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, controls, onSaveEdit, children }: {
+function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, controls, onSaveEdit, onOpenChannel, children }: {
   message: ChatMessage; ownId: string; publicOrigin: string; attachmentChannelId?: string;
   anchor?: string; controls?: (onEdit?: () => void) => ReactNode; onSaveEdit?: SaveMessageEdit; children?: ReactNode;
+  onOpenChannel?: (id: string) => void;
 }) {
   const article = useRef<HTMLElement>(null);
   const [editing, setEditing] = useState(false);
@@ -115,7 +120,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
           }} />
           : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
           : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
-          : content.body ? <MessageText body={content.body} /> : null}
+          : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel} /> : null}
         {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments} channelId={attachmentChannelId} />}
         {children}
       </div>
@@ -124,7 +129,8 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
 }
 
 function Timeline({
-  scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls, onSaveEdit, pending = [],
+  scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
+  onSaveEdit, onOpenChannel, pending = [],
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
@@ -138,6 +144,7 @@ function Timeline({
   renderActions?: (message: ChatMessage) => ReactNode;
   renderControls?: (message: ChatMessage, onEdit?: () => void) => ReactNode;
   onSaveEdit?: SaveMessageEdit;
+  onOpenChannel?: (id: string) => void;
   pending?: FederationPending[];
 }) {
   const list = useRef<HTMLDivElement>(null);
@@ -183,7 +190,9 @@ function Timeline({
               </div>
             )}
             <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
-              controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit}>{renderActions?.(message)}</Message>
+              controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit} onOpenChannel={onOpenChannel}>
+              {renderActions?.(message)}
+            </Message>
           </Fragment>
         );
       })}
@@ -201,31 +210,41 @@ function Timeline({
   );
 }
 
-function ActivityInbox({ threads, failed, onRetry, onOpen, ownId }: {
-  threads: ThreadActivityEntry[] | undefined; failed: boolean; onRetry: () => void;
-  onOpen: (thread: ThreadActivityEntry) => void; ownId: string;
+function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId }: {
+  threads: ThreadActivityEntry[] | undefined; mentions: MentionActivityEntry[] | undefined; failed: boolean; onRetry: () => void;
+  onOpen: (kind: "threads" | "messages", id: string, channelId: string) => void; ownId: string;
 }) {
-  function renderGroup(title: string, entries: ThreadActivityEntry[], emptyLabel: string) {
+  const entries = [
+    ...(threads ?? []).map(({ threadId, channelId, channelName, subject, latestReply, unreadCount }) => ({
+      kind: "threads" as const, id: threadId, channelId, channelName, subject, ...latestReply, unread: unreadCount > 0,
+      detail: unreadCount ? `${unreadCount} ${unreadCount === 1 ? "new reply" : "new replies"}` : undefined,
+    })),
+    ...(mentions ?? []).map(({ messageId, channelId, channelName, author, body, createdAt, unread }) => ({
+      kind: "messages" as const, id: messageId, channelId, channelName, subject: undefined, author, body, createdAt, unread,
+      detail: unread ? "New mention" : "Mention",
+    })),
+  ].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+
+  function renderGroup(title: string, rows: typeof entries, emptyLabel: string) {
     return (
-      <section className="activity-group" aria-label={title + " threads"}>
+      <section className="activity-group" aria-label={title + " activity"}>
         <h2>{title}</h2>
-        {entries.length === 0 && <p className="empty">{emptyLabel}</p>}
-        {entries.map((entry) => {
-          const { author, body, createdAt } = entry.latestReply;
+        {rows.length === 0 && <p className="empty">{emptyLabel}</p>}
+        {rows.map(({ kind, id, channelId, channelName, author, body, createdAt, unread, subject, detail }) => {
           const date = new Date(createdAt);
           const label = date.toDateString() === new Date().toDateString() ? TIME_FORMAT.format(date) : DATE_FORMAT.format(date);
           return (
-            <button type="button" className="activity-row" data-unread={entry.unreadCount > 0}
-              key={entry.threadId} onClick={() => onOpen(entry)}>
+            <button type="button" className="activity-row" data-unread={unread}
+              key={kind + ":" + id} onClick={() => onOpen(kind, id, channelId)}>
               <Avatar name={author.name} own={(author.owner?.id ?? author.id) === ownId} kind={author.kind} />
               <span className="activity-content">
-                <span className="activity-context">#{entry.channelName} · {author.name}</span>
-                <strong>{entry.subject}</strong>
-                <span className="activity-preview">{body}</span>
+                <span className="activity-context">#{channelName} · {author.name}</span>
+                <strong>{subject ?? body}</strong>
+                {subject !== undefined && <span className="activity-preview">{body}</span>}
               </span>
               <span className="activity-meta">
                 <time dateTime={createdAt}>{label}</time>
-                {entry.unreadCount > 0 && <span className="activity-count">{entry.unreadCount} {entry.unreadCount === 1 ? "new reply" : "new replies"}</span>}
+                {detail && <span className="activity-count">{detail}</span>}
               </span>
             </button>
           );
@@ -237,22 +256,25 @@ function ActivityInbox({ threads, failed, onRetry, onOpen, ownId }: {
   return <div className="activity-inbox">
     {failed && <div className="activity-error" role="status">Could not refresh Activity. <button type="button" className="text-button" onClick={onRetry}>Try again</button></div>}
     {threads ? <>
-      {renderGroup("Unread", threads.filter((thread) => thread.unreadCount > 0), "You’re all caught up.")}
-      {renderGroup("Earlier", threads.filter((thread) => thread.unreadCount === 0), "No earlier threads.")}
+      {renderGroup("Unread", entries.filter(({ unread }) => unread), "You’re all caught up.")}
+      {renderGroup("Earlier", entries.filter(({ unread }) => !unread), "No earlier activity.")}
     </> : !failed && <p className="empty" role="status">Loading Activity…</p>}
   </div>;
 }
 
-function Composer({ label, placeholder, draft, allowAttachments, onChange, onSend, onAdd, onRemove, onRetry, reply = false }: {
+function Composer({ label, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
+  onSessionExpired, reply = false }: {
   label: string;
   placeholder: string;
   draft: Draft;
   allowAttachments: boolean;
-  onChange: (text: string) => void;
+  channelId?: string;
+  onChange: (text: string, references: MessageReference[]) => void;
   onSend: () => void;
   onAdd: (files: File[]) => void;
   onRemove: (id: string) => void;
   onRetry: (id: string) => void;
+  onSessionExpired: () => void;
   reply?: boolean;
 }) {
   const form = useRef<HTMLFormElement>(null);
@@ -273,14 +295,9 @@ function Composer({ label, placeholder, draft, allowAttachments, onChange, onSen
       <div className="composer-box">
         <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
           onRemove={onRemove} onRetry={onRetry} />
-        <textarea aria-label={label} rows={1} value={draft.text} placeholder={placeholder} maxLength={4000}
-          readOnly={Boolean(draft.attempt)} onChange={(event) => onChange(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              form.current?.requestSubmit();
-            }
-          }} />
+        <ReferenceTextarea label={label} placeholder={placeholder} text={draft.text} references={draft.references}
+          channelId={channelId} readOnly={locked} onChange={onChange} onSessionExpired={onSessionExpired}
+          onSubmit={() => form.current?.requestSubmit()} />
         <div className="composer-actions">
           {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
           <button type="submit" className="send" disabled={!ready}
@@ -308,11 +325,16 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const selectedChannelId = sharedLink?.id ?? selectedLocalId;
   const local = useChatData(activityOpen ? directory?.defaultChannelId : selectedLocalId, onSignOut, refreshDirectory);
   const shared = useSharedChatData(sharedLink?.id, onSignOut, refreshSharedDirectory);
-  const { threads: activityData, failed: activityFailed, refresh: refreshActivity } = useThreadActivity(onSignOut);
+  const { data: activityData, failed: activityFailed, refresh: refreshActivity } = useActivity(onSignOut);
   const visibleChannelIds = new Set(directory?.channels.map(({ id }) => id));
-  const activityThreads = activityData?.filter(({ channelId }) => visibleChannelIds.has(channelId));
-  const unreadThreadCount = activityThreads?.filter(({ unreadCount }) => unreadCount > 0).length ?? 0;
-  const activityBadgeLabel = unreadThreadCount + (unreadThreadCount === 1 ? " unread thread" : " unread threads");
+  const activityThreads = activityData?.threads.filter(({ channelId }) => visibleChannelIds.has(channelId));
+  const activityMentions = activityData?.mentions?.filter(({ channelId }) => visibleChannelIds.has(channelId));
+  const unreadMentions = activityMentions?.filter(({ unread }) => unread) ?? [];
+  const mentionedThreads = new Set(unreadMentions.map(({ threadId }) => threadId));
+  const unreadActivityCount = unreadMentions.length
+    + (activityThreads?.filter(({ unreadCount, threadId }) => unreadCount > 0 && !mentionedThreads.has(threadId)).length ?? 0);
+  const activityBadgeNoun = unreadMentions.length ? "item" : "thread";
+  const activityBadgeLabel = `${unreadActivityCount} unread ${activityBadgeNoun}${unreadActivityCount === 1 ? "" : "s"}`;
   const [lastWorkspace, setLastWorkspace] = useState<ChatSnapshot["workspace"]>();
   const workspace = local.snapshot?.workspace ?? lastWorkspace;
   const channel = sharedLink ? shared.snapshot && {
@@ -519,11 +541,17 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     if (!selectedChannelId) return;
     const draft = getDraft(scope);
     if (!canSendDraft(draft, Boolean(selectedLocalId && !local.snapshot?.channel.sharedWith)) || outgoing.current.has(scope)) return;
+    const body = draft.text.trim();
+    const leadingSpace = draft.text.length - draft.text.trimStart().length;
+    const references = selectedLocalId ? draft.references?.map((reference) => ({
+      ...reference, start: reference.start - leadingSpace, end: reference.end - leadingSpace,
+    })) : undefined;
     const attempt: SendMessageInput = draft.attempt ?? {
       idempotencyKey: crypto.randomUUID(),
-      body: draft.text.trim(),
+      body,
       threadId: parent,
       ...(draft.attachments.length && { attachmentIds: draft.attachments.map(({ id }) => id) }),
+      ...(references?.length && { references }),
     };
     outgoing.current.add(scope);
     updateDraft(scope, (previous) => ({ ...previous, attempt, sending: true, error: undefined }));
@@ -587,10 +615,10 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
 
   function renderChannelListButton() {
     return <button className="icon-button mobile-only open-channels" type="button"
-      aria-label={unreadThreadCount ? "Open channel list, " + activityBadgeLabel : "Open channel list"} aria-controls="channel-list"
+      aria-label={unreadActivityCount ? "Open channel list, " + activityBadgeLabel : "Open channel list"} aria-controls="channel-list"
       aria-expanded={mobileNav} ref={channelListButton} onClick={() => setMobileNav(true)}>
       <span className="menu-icon" aria-hidden="true" />
-      {unreadThreadCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadThreadCount}</span>}
+      {unreadActivityCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadActivityCount}</span>}
     </button>;
   }
 
@@ -637,10 +665,10 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             <ChatIcon name="search" /><span>Search</span>
           </button>
           <button type="button" className="channel-entry" aria-current={activityOpen ? "page" : undefined}
-            aria-label={unreadThreadCount ? "Activity, " + activityBadgeLabel : "Activity"} ref={activityOpen ? activeChannel : undefined}
+            aria-label={unreadActivityCount ? "Activity, " + activityBadgeLabel : "Activity"} ref={activityOpen ? activeChannel : undefined}
             onClick={selectActivity}>
             <ChatIcon name="inbox" /><span>Activity</span>
-            {unreadThreadCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadThreadCount}</span>}
+            {unreadActivityCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadActivityCount}</span>}
           </button>
         </div>
         <nav aria-label="Channels" className="channel-nav">
@@ -744,12 +772,12 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             {renderChannelListButton()}
             <div className="section-title">
               <h1 id="activity-title" tabIndex={-1} ref={activityHeading}>Activity</h1>
-              <p>Replies in followed threads</p>
+              <p>Mentions and replies in followed threads</p>
             </div>
             {renderSearchButton()}
           </header>
-          <ActivityInbox threads={activityThreads} failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
-            onOpen={(thread) => openLink({ kind: "threads", id: thread.threadId }, thread.channelId)} />
+          <ActivityInbox threads={activityThreads} mentions={activityMentions} failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
+            onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)} />
         </main>
         {workspace?.canManageMembers && membersOpen && <ManageMembers workspaceName={workspace.name} onClose={closeMembers} onSessionExpired={onSignOut} />}
         {renderCreateChannel()}
@@ -825,7 +853,8 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     const scope = `${sharedLink ? "shared" : "local"}:${channelId}:${parent ?? ""}`;
     return <Composer key={scope} label={label} placeholder={placeholder} draft={drafts[scope] ?? EMPTY_DRAFT}
       reply={parent !== null} allowAttachments={allowAttachments} onSend={() => void send(scope, parent)}
-      onChange={(text) => updateDraft(scope, (previous) => ({ ...previous, text, error: undefined }))}
+      channelId={selectedLocalId} onSessionExpired={onSignOut}
+      onChange={(text, references) => updateDraft(scope, (previous) => ({ ...previous, text, references, error: undefined }))}
       onAdd={(files) => { if (allowAttachments) addAttachments(scope, channelId, files); }}
       onRemove={(id) => removeAttachment(scope, channelId, id)}
       onRetry={(id) => { if (allowAttachments) retryAttachment(scope, channelId, id); }} />;
@@ -914,7 +943,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           emptyLabel={shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
           pending={pendingMessages.filter((entry) => entry.threadId === null)}
           markingRead={actionsInFlight.includes("read:" + channel.id)} onRead={() => markRead(channel.id, null, roots.at(-1)?.sequence)}
-          renderControls={renderMessageControls} onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}
+          renderControls={renderMessageControls} onSaveEdit={selectedLocalId ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
           renderActions={(message) => {
             const entries = replies.get(message.id) ?? [];
             const unread = sharedLink ? 0 : entries.filter((reply) => reply.author.id !== user.id && reply.sequence > (readPositions[message.id] ?? 0)).length;
@@ -954,13 +983,14 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             {status === "offline" && <div className="connection mobile-only" role="status">{offlineNotice}</div>}
             {actionError && <p className="connection mobile-only" role="alert">{actionError}</p>}
             <div className="thread-parent"><Message key={parentMessage.id} message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
-              controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)} onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}>
+              controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)} onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}
+              onOpenChannel={selectChannel}>
               {renderReactions(parentMessage)}</Message></div>
             <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
               pending={pendingMessages.filter((entry) => entry.threadId === parentMessage.id)}
               firstUnread={firstUnread(activeReplies, parentMessage.id)?.id} markingRead={actionsInFlight.includes("read:" + parentMessage.id)}
               renderControls={(message, onEdit) => renderMessageControls(message, onEdit, true)} renderActions={renderReactions}
-              onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}
+              onSaveEdit={selectedLocalId ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
               onRead={() => markRead(parentMessage.id, parentMessage.id, activeReplies.at(-1)?.sequence)} />
             {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
           </section>

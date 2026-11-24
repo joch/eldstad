@@ -7,9 +7,8 @@ export function useChannelDirectory(onSessionExpired: () => void) {
   return { directory, failed, refresh };
 }
 
-export function useThreadActivity(onSessionExpired: () => void) {
-  const { data, failed, refresh } = useVisibleQuery(api.activity, onSessionExpired);
-  return { threads: data?.threads, failed, refresh };
+export function useActivity(onSessionExpired: () => void) {
+  return useVisibleQuery(api.activity, onSessionExpired);
 }
 
 function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>, onSessionExpired: () => void) {

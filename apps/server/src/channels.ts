@@ -47,6 +47,10 @@ export function registerChannelRoutes(
     const user = await requireUser(request);
     return store.getChannelMembers(user.id, request.params.id.toLowerCase());
   });
+  app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/references", { schema: { params: channelParams } }, async (request) => {
+    const user = await requireUser(request);
+    return store.messageReferenceChoices(user.id, request.params.id.toLowerCase());
+  });
   app.route<{ Params: MemberParams }>({
     method: ["PUT", "DELETE"], url: "/api/chat/channels/:id/members/:memberId", schema: { params: memberParams },
     handler: async (request, reply) => {

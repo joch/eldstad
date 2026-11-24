@@ -165,6 +165,41 @@ export interface ChatAttachment {
   preview: boolean;
 }
 
+export const messageReferenceLimit = 20;
+
+export interface MessageReference {
+  kind: "user" | "channel";
+  id: string;
+  /** UTF-16 offsets into the message body, with an exclusive end. */
+  start: number;
+  end: number;
+}
+
+export interface MessageReferenceChoices {
+  users: { id: string; name: string }[];
+  channels: { id: string; name: string }[];
+}
+
+/** Retain references in unchanged text on either side of a single edit. */
+export function carryMessageReferences(
+  before: string, after: string, references: readonly MessageReference[],
+): MessageReference[] {
+  if (!references.length || before === after) return [...references];
+  const comparableLength = Math.min(before.length, after.length);
+  let prefix = 0;
+  while (prefix < comparableLength && before[prefix] === after[prefix]) prefix += 1;
+  let suffix = 0;
+  while (suffix < comparableLength - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) {
+    suffix += 1;
+  }
+  const shift = after.length - before.length;
+  return references.flatMap((reference) => {
+    if (reference.end <= prefix) return [reference];
+    if (reference.start < before.length - suffix) return [];
+    return [{ ...reference, start: reference.start + shift, end: reference.end + shift }];
+  });
+}
+
 export interface ChatMessage {
   id: string;
   author: ChatAuthor;
@@ -178,6 +213,7 @@ export interface ChatMessage {
   handoff?: ChatHandoff;
   reactions?: MessageReaction[];
   attachments?: ChatAttachment[];
+  references?: MessageReference[];
 }
 
 export interface ChatSnapshot {
@@ -202,6 +238,17 @@ export interface ThreadActivityEntry {
   unreadCount: number;
 }
 
+export interface MentionActivityEntry {
+  messageId: string;
+  threadId: string | null;
+  channelId: string;
+  channelName: string;
+  author: ChatAuthor;
+  body: string;
+  createdAt: string;
+  unread: boolean;
+}
+
 export interface ChatSearchResult {
   messageId: string;
   channelId: string;
@@ -224,6 +271,7 @@ export interface SendMessageInput {
   body: string;
   threadId: string | null;
   attachmentIds?: string[];
+  references?: MessageReference[];
 }
 
 export interface EditMessageInput {

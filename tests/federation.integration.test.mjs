@@ -228,7 +228,16 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   assert.deepEqual(initialShared.messages, [], "history starts when the invite is accepted");
   assert.deepEqual(initialShared.pending, []);
   const { message: hiddenReply } = await postLocal(home, hosting.owner, shared.id, messageInput("A new reply to earlier local history.", earlyRoot.id));
-  const { message: homeRoot } = await postLocal(home, hosting.owner, shared.id, messageInput("A new shared topic from home."));
+  const { user: localRecipient } = await snapshot(home, hosting.member, shared.id);
+  const topicStart = "A new shared topic from home. ";
+  const label = "@" + localRecipient.name;
+  const reference = { kind: "user", id: localRecipient.id, start: topicStart.length, end: topicStart.length + label.length };
+  const { message: homeRoot } = await postLocal(home, hosting.owner, shared.id, {
+    ...messageInput(topicStart + label), references: [reference],
+  });
+  assert.deepEqual(homeRoot.references, [reference]);
+  const homeActivity = await home.json(localChat + "/activity", { cookie: hosting.member });
+  assert.ok(homeActivity.mentions.some(({ messageId, unread }) => messageId === homeRoot.id && unread));
   const { webhook, url: hookUrl } = await home.json(channelScope(`${localChat}/webhooks`, shared.id), {
     method: "POST", cookie: hosting.owner, body: { name: "Local deploy test" },
   }, 201);
@@ -247,6 +256,8 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   }
   assert.equal(peerHistory[0].author.name, localHome.user.name);
   assert.ok(!("email" in peerHistory[0].author));
+  assert.equal(peerHistory[0].body, homeRoot.body);
+  assert.ok(!("references" in peerHistory[0]), "federation keeps readable text and does not export local reference identifiers");
   const searchPath = localChat + "/search?q=shared+topic";
   const homeSearch = await home.json(searchPath, { cookie: hosting.member });
   assert.deepEqual(homeSearch.results.map(({ messageId }) => messageId), [homeRoot.id]);

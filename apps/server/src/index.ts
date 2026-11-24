@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { attachmentMaxPerMessage, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
+import { attachmentMaxPerMessage, messageReferenceLimit, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
 import fastifyStatic from "@fastify/static";
 import { betterAuth } from "better-auth";
 import { fromNodeHeaders } from "better-auth/node";
@@ -83,6 +83,17 @@ const sendSchema = {
       idempotencyKey: { type: "string", format: "uuid" }, threadId, body: { type: "string", maxLength: 8000 },
       attachmentIds: {
         type: "array", maxItems: attachmentMaxPerMessage, uniqueItems: true, items: { type: "string", format: "uuid" },
+      },
+      references: {
+        type: "array", maxItems: messageReferenceLimit, items: {
+          type: "object", additionalProperties: false, required: ["kind", "id", "start", "end"],
+          properties: {
+            kind: { type: "string", enum: ["user", "channel"] },
+            id: { type: "string", minLength: 1, maxLength: 128 },
+            start: { type: "integer", minimum: 0, maximum: 16000 },
+            end: { type: "integer", minimum: 1, maximum: 16000 },
+          },
+        },
       },
     },
   },
@@ -212,6 +223,7 @@ async function serve(config: Config): Promise<void> {
     }
     const message = await store.post(user, {
       body, idempotencyKey: request.body.idempotencyKey.toLowerCase(), threadId: request.body.threadId?.toLowerCase() ?? null, attachmentIds,
+      references: request.body.references,
     }, selectedChannel(request));
     return { message };
   });
