@@ -173,6 +173,11 @@ export const api = {
   openDirectMessage: (recipient: string | string[], signal: AbortSignal) =>
     post<{ channel: ChatChannel }>("/api/chat/direct-messages",
       typeof recipient === "string" ? { userId: recipient } : { userIds: recipient }, signal),
+  setDirectMessageSidebarClosed: async (id: string, closed: boolean, signal?: AbortSignal) => {
+    await requestResponse(`/api/chat/direct-messages/${encodeURIComponent(id)}/sidebar`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ closed }), signal,
+    });
+  },
   searchMessages: (query: string, channelId: string, signal: AbortSignal) => {
     const params = new URLSearchParams({ q: query });
     if (channelId) params.set("channelId", channelId);
@@ -184,6 +189,15 @@ export const api = {
     request<{ channel: ChatChannel }>(channelPath(channelId), {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
     }),
+  setChannelArchived: (channelId: string, archived: boolean, signal: AbortSignal) =>
+    request<{ channel: ChatChannel }>(`${channelPath(channelId)}/archive`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archived }), signal,
+    }),
+  deleteChannel: async (channelId: string, name: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(channelPath(channelId), {
+      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }), signal,
+    });
+  },
   channelMembers: (id: string, signal: AbortSignal) =>
     request<{ members: ChannelMemberChoice[] }>(`${channelPath(id)}/members`, { signal }),
   messageReferenceChoices: (id: string, signal: AbortSignal) =>

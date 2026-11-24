@@ -140,7 +140,7 @@ export function ManageWebhooks({ channel, onSessionExpired, onPendingChange }: {
   }
 
   return (
-    <div className="channel-settings-stack" onKeyDown={(event) => {
+    <div className="settings-panel-stack" onKeyDown={(event) => {
       if (event.key !== "Escape" || !deleteConfirmation) return;
       event.preventDefault();
       event.stopPropagation();

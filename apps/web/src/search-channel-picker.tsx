@@ -8,19 +8,32 @@ export function SearchChannelPicker({ channels, channelId, onChange }: {
   channelId: string;
   onChange: (channelId: string) => void;
 }) {
+  const all = channels.some(({ direct }) => direct) ? "All local conversations" : "All local channels";
+  return <OptionPicker label="Messages in" value={channelId} onChange={onChange} options={[
+    { id: "", label: all }, ...channels.map(({ id, name, direct }) => ({ id, label: direct ? name : "#" + name })),
+  ]} />;
+}
+
+export function OptionPicker({ label, options, value, onChange, disabled = false, descriptionId, stacked = false }: {
+  label: string;
+  options: { id: string; label: string }[];
+  value: string;
+  onChange: (id: string) => void;
+  disabled?: boolean;
+  descriptionId?: string;
+  stacked?: boolean;
+}) {
   const id = useId();
   const picker = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
-  const includesDirectMessages = channels.some(({ direct }) => direct);
-  const all = includesDirectMessages ? "All local conversations" : "All local channels";
-  const options = [{ id: "", label: all }, ...channels.map(({ id, name, direct }) => ({ id, label: direct ? name : "#" + name }))];
-  const label = options.find((option) => option.id === channelId)?.label ?? all;
+  const selection = options.find((option) => option.id === value)?.label ?? "Choose a channel";
 
   useLayoutEffect(() => {
-    if (open) list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: false });
-  }, [open, channelId]);
+    if (open) (list.current?.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?? list.current?.querySelector<HTMLElement>('[role="option"]'))?.focus({ preventScroll: false });
+  }, [open, value]);
 
   useEffect(() => {
     if (!open) return;
@@ -38,7 +51,7 @@ export function SearchChannelPicker({ channels, channelId, onChange }: {
 
   function choose(id: string) {
     close();
-    if (id !== channelId) onChange(id);
+    if (id !== value) onChange(id);
   }
 
   function navigate(event: KeyboardEvent<HTMLUListElement>) {
@@ -63,7 +76,7 @@ export function SearchChannelPicker({ channels, channelId, onChange }: {
     entries[next]?.focus();
   }
 
-  return <div className="search-scope" ref={picker} onBlur={(event) => {
+  return <div className={stacked ? "search-scope settings-picker" : "search-scope"} ref={picker} onBlur={(event) => {
     if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
   }} onKeyDown={(event) => {
     if (open && event.key === "Escape" && !event.nativeEvent.isComposing) {
@@ -72,10 +85,11 @@ export function SearchChannelPicker({ channels, channelId, onChange }: {
       close();
     }
   }}>
-    <span id={id + "-label"}>Messages in</span>
+    <span id={id + "-label"}>{label}</span>
     <div className="search-scope-picker">
       <button className="search-scope-trigger" ref={trigger} type="button" aria-haspopup="listbox" aria-expanded={open}
-        aria-controls={id + "-options"} aria-labelledby={`${id}-label ${id}-value`}
+        aria-controls={id + "-options"} aria-labelledby={`${id}-label ${id}-value`} aria-describedby={descriptionId}
+        disabled={disabled || !options.length}
         onClick={() => setOpen((previous) => !previous)} onKeyDown={(event) => {
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
@@ -83,15 +97,15 @@ export function SearchChannelPicker({ channels, channelId, onChange }: {
             else setOpen(true);
           }
         }}>
-        <span id={id + "-value"}>{label}</span>
+        <span id={id + "-value"}>{selection}</span>
         <ChatIcon name="chevronDown" />
       </button>
       <ul className="search-scope-options" id={id + "-options"} ref={list} role="listbox" aria-labelledby={id + "-label"}
         hidden={!open} onKeyDown={navigate}>
-        {options.map((option) => <li key={option.id} role="option" tabIndex={-1} aria-selected={option.id === channelId}
+        {options.map((option) => <li key={option.id} role="option" tabIndex={-1} aria-selected={option.id === value}
           onClick={() => choose(option.id)}>
           <span>{option.label}</span>
-          {option.id === channelId && <ChatIcon name="check" />}
+          {option.id === value && <ChatIcon name="check" />}
         </li>)}
       </ul>
     </div>

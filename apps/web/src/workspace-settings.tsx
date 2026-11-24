@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import type { WorkspaceSettings as SettingsData, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { WorkspacePeople } from "./manage-members";
+import { OptionPicker } from "./search-channel-picker";
 import { SettingsDialog } from "./settings-dialog";
 import type { SettingsSection } from "./settings-dialog";
 
@@ -95,12 +96,9 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
     <label htmlFor={`${id}-name`}>Workspace name</label>
     <input id={`${id}-name`} type="text" maxLength={80} required value={name} readOnly={pending}
       onChange={(event) => edit({ name: event.currentTarget.value })} />
-    <label htmlFor={`${id}-channel`}>Default channel</label>
-    <select id={`${id}-channel`} aria-describedby={`${id}-channel-hint`} disabled={pending} required value={defaultChannelId}
-      onChange={(event) => edit({ defaultChannelId: event.currentTarget.value })}>
-      <option value="" disabled>Choose a channel</option>
-      {settings.channels.map(({ id, name }) => <option key={id} value={id}>#{name}</option>)}
-    </select>
+    <OptionPicker label="Default channel" descriptionId={`${id}-channel-hint`} disabled={pending} value={defaultChannelId} stacked
+      options={settings.channels.map(({ id, name }) => ({ id, label: `#${name}` }))}
+      onChange={(defaultChannelId) => edit({ defaultChannelId })} />
     <p id={`${id}-channel-hint`} className="input-hint">Members land here when they open the workspace without a conversation link.</p>
     {error && <p className="form-error" role="alert">{error}</p>}
     {saved && <p className="members-notice" role="status">Workspace settings saved.</p>}

@@ -1,7 +1,7 @@
 import type { ChatPerson } from "@eldstad/protocol";
 
 export type SearchDestination =
-  | { kind: "channel" | "shared" | "group"; id: string; name: string; detail?: string }
+  | { kind: "channel" | "shared" | "group"; id: string; name: string; detail?: string; federated?: boolean }
   | (ChatPerson & { kind: "person"; conversationId?: string });
 
 export function destinationKey({ kind, id }: SearchDestination) {

@@ -77,12 +77,27 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
     layer.scrollLeft = input.scrollLeft;
   }
 
-  useLayoutEffect(syncPreview, [text, showPreview]);
+  function fitInput() {
+    const input = field.current;
+    if (input && !CSS.supports("field-sizing", "content")) {
+      input.style.height = "0px";
+      input.style.height = input.scrollHeight + "px";
+    }
+  }
+
+  useLayoutEffect(() => { fitInput(); syncPreview(); }, [text, showPreview]);
 
   useLayoutEffect(() => {
     const input = field.current;
     if (!input) return;
-    const observer = new ResizeObserver(syncPreview);
+    let width = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (input.clientWidth !== width) {
+        fitInput();
+        width = input.clientWidth;
+      }
+      syncPreview();
+    });
     observer.observe(input);
     return () => observer.disconnect();
   }, []);

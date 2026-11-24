@@ -2,15 +2,35 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { AgentConnection, AgentCredentials } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { OptionPicker } from "./search-channel-picker";
 
 type Change = { kind: "create"; name: string } | { kind: "rotate" | "revoke"; agent: AgentConnection };
 
-export function ManageAgents({ channel, onClose, onSessionExpired }: {
-  channel: { id: string; name: string };
-  onClose: () => void;
+export function AgentsPreference({ channels, preferredChannelId, pending, onPendingChange, onSessionExpired }: {
+  channels: { id: string; name: string }[];
+  preferredChannelId?: string;
+  pending: boolean;
+  onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [selection, setSelection] = useState(preferredChannelId);
+  const channel = channels.find(({ id }) => id === selection) ?? channels[0];
+  if (!channel) return <p className="input-hint">Join a channel to connect an agent.</p>;
+
+  return <div className="settings-panel-stack">
+    <OptionPicker label="Channel access" value={channel.id} onChange={setSelection} disabled={pending} stacked
+      options={channels.map(({ id, name }) => ({ id, label: `#${name}` }))} />
+    <p className="input-hint">Connect an agent you already use. Each connection grants access to the channel selected here.</p>
+    <ManageAgents key={channel.id} channel={channel} onPendingChange={onPendingChange} onSessionExpired={onSessionExpired} />
+  </div>;
+}
+
+function ManageAgents({ channel, onPendingChange, onSessionExpired }: {
+  channel: { id: string; name: string };
+  onPendingChange: (pending: boolean) => void;
+  onSessionExpired: () => void;
+}) {
+  const formArea = useRef<HTMLDivElement>(null);
   const lifetime = useRef<AbortController | null>(null);
   const mutationInFlight = useRef(false);
   const revokeButton = useRef<HTMLButtonElement>(null);
@@ -28,15 +48,13 @@ export function ManageAgents({ channel, onClose, onSessionExpired }: {
   const [revokeTarget, setRevokeTarget] = useState<AgentConnection>();
 
   useEffect(() => {
-    const element = dialog.current;
     const controller = new AbortController();
     lifetime.current = controller;
-    element?.showModal();
     return () => {
       controller.abort();
-      element?.close();
+      if (mutationInFlight.current) onPendingChange(false);
     };
-  }, []);
+  }, [onPendingChange]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -59,6 +77,7 @@ export function ManageAgents({ channel, onClose, onSessionExpired }: {
     if (!signal || mutationInFlight.current) return;
     mutationInFlight.current = true;
     setPending(true);
+    onPendingChange(true);
     setError("");
     setCopyStatus("");
     setAnnouncement("");
@@ -91,7 +110,10 @@ export function ManageAgents({ channel, onClose, onSessionExpired }: {
       else setError(messageForError(cause, "Could not update this connection. Try again."));
     } finally {
       mutationInFlight.current = false;
-      if (!signal.aborted) setPending(false);
+      if (!signal.aborted) {
+        setPending(false);
+        onPendingChange(false);
+      }
     }
   }
 
@@ -113,7 +135,7 @@ export function ManageAgents({ channel, onClose, onSessionExpired }: {
       if (!signal?.aborted) setCopyStatus(`Copied ${label}.`);
     } catch {
       if (signal?.aborted) return;
-      const field = dialog.current?.querySelector<HTMLInputElement>(`#${fieldId}`);
+      const field = formArea.current?.querySelector<HTMLInputElement>(`#${fieldId}`);
       field?.focus();
       field?.select();
       setCopyStatus(`Copy the selected ${label} manually.`);
@@ -121,17 +143,12 @@ export function ManageAgents({ channel, onClose, onSessionExpired }: {
   }
 
   return (
-    <dialog className="agent-dialog" aria-labelledby="agent-dialog-title" ref={dialog} onCancel={(event) => {
+    <div className="settings-panel-stack" ref={formArea} onKeyDown={(event) => {
+      if (event.key !== "Escape" || !revokeTarget) return;
       event.preventDefault();
-      if (revokeTarget) {
-        if (!pending) cancelRevoke();
-      } else onClose();
-    }} onKeyDown={(event) => event.stopPropagation()}>
-      <div className="agent-dialog-content">
-        <header className="agent-dialog-header">
-          <div><h2 id="agent-dialog-title">Your agents</h2><p>Connect an agent you already use to #{channel.name}.</p></div>
-          <button type="button" className="icon-button" aria-label="Close agents" onClick={onClose}>×</button>
-        </header>
+      event.stopPropagation();
+      if (!pending) cancelRevoke();
+    }}>
         {loadError ? (
           <div className="agent-list-error">
             <p role="alert" className="form-error">{loadError}</p>
@@ -196,7 +213,6 @@ export function ManageAgents({ channel, onClose, onSessionExpired }: {
             {agents.some((agent) => !agent.revokedAt) && <p className="agent-empty">Rotating a token disables the current token.</p>}
           </>
         ) : <p role="status">Loading your agents…</p>}
-      </div>
-    </dialog>
+    </div>
   );
 }

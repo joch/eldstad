@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ChannelMemberChoice, ChannelVisibility, ChatChannel } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { ChannelLifecyclePanel } from "./channel-lifecycle";
 import { ChannelSharing } from "./channel-sharing";
 import { ManageWebhooks } from "./manage-webhooks";
 import { SettingsDialog } from "./settings-dialog";
@@ -12,8 +13,11 @@ type DialogCallbacks = { onClose: () => void; onSessionExpired: () => void };
 type ChannelSettingsPage = "general" | "members" | "webhooks" | "sharing";
 type ChannelPanelProps = { channel: ChatChannel; onSessionExpired: () => void; onPendingChange: (pending: boolean) => void };
 
-export function ChannelSettings({ channel, onClose, onSaved, onSessionExpired }: DialogCallbacks & {
-  channel: ChatChannel; onSaved: () => void;
+export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecycleChanged, onSessionExpired }: DialogCallbacks & {
+  channel: ChatChannel;
+  isDefault: boolean;
+  onSaved: () => void;
+  onLifecycleChanged: (action: "archived" | "restored" | "deleted") => void;
 }) {
   const lifetime = useRef<AbortController>(null);
   const sending = useRef(false);
@@ -51,7 +55,8 @@ export function ChannelSettings({ channel, onClose, onSaved, onSessionExpired }:
     }
   }
 
-  const general = <form className="channel-form" onSubmit={(event) => void submit(event)}>
+  const general = <>
+    {!channel.archivedAt && <form className="channel-form" onSubmit={(event) => void submit(event)}>
     <label htmlFor="channel-settings-name">Channel name</label>
     <input id="channel-settings-name" name="name" defaultValue={channel.name} maxLength={60} readOnly={pending}
       autoComplete="off" spellCheck={false} pattern="[a-z0-9]+(?:-+[a-z0-9]+)*" aria-describedby="channel-settings-name-hint" required />
@@ -60,7 +65,12 @@ export function ChannelSettings({ channel, onClose, onSaved, onSessionExpired }:
     <textarea id="channel-settings-description" name="description" defaultValue={channel.description} rows={2} maxLength={240} readOnly={pending} />
     {error && <p className="form-error" role="alert">{error}</p>}
     <button type="submit" className="primary" disabled={pending}>{pending ? "Saving…" : "Save changes"}</button>
-  </form>;
+    </form>}
+    <div className={channel.archivedAt ? undefined : "channel-lifecycle"}>
+      <ChannelLifecyclePanel channel={channel} isDefault={isDefault} onPendingChange={setPending}
+        onChanged={onLifecycleChanged} onSessionExpired={onSessionExpired} />
+    </div>
+  </>;
 
   const sections: SettingsSection<ChannelSettingsPage>[] = [{ id: "general", label: "General", icon: "settings", panel: general }];
   const panelProps = { channel, onSessionExpired, onPendingChange: setPending };
@@ -228,7 +238,7 @@ function ManageChannelMembers({ channel, onSessionExpired, onPendingChange }: Ch
   }
 
   return (
-    <div className="channel-settings-stack" onKeyDown={(event) => {
+    <div className="settings-panel-stack" onKeyDown={(event) => {
       if (event.key !== "Escape" || !removeTarget) return;
       event.preventDefault();
       event.stopPropagation();

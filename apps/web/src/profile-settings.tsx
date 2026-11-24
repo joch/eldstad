@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { ChatUser } from "@eldstad/protocol";
+import type { ChatChannel, ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { setAppearance, useAppearance } from "./appearance";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
+import { AgentsPreference } from "./manage-agents";
 import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
 import { SettingsDialog } from "./settings-dialog";
 
@@ -44,7 +45,7 @@ async function prepareAvatar(file: File, signal: AbortSignal): Promise<Blob> {
 }
 
 type Change = "name" | "upload" | "remove";
-type ProfileSection = "profile" | "appearance" | "notifications";
+type ProfileSection = "profile" | "appearance" | "notifications" | "agents";
 
 const statusText: Record<Change, { saving: string; saved: string; error: string }> = {
   name: { saving: "Saving…", saved: "Display name saved.", error: "Could not save your display name. Try again." },
@@ -52,8 +53,10 @@ const statusText: Record<Change, { saving: string; saved: string; error: string 
   remove: { saving: "Removing…", saved: "Profile photo removed.", error: "Could not remove your profile photo. Try again." },
 };
 
-export function ProfileSettings({ user, onClose, onUpdated, onSignedOut }: {
+export function ProfileSettings({ user, channels, preferredChannelId, onClose, onUpdated, onSignedOut }: {
   user: ChatUser;
+  channels: ChatChannel[];
+  preferredChannelId?: string;
   onClose: () => void;
   onUpdated: (user: ChatUser) => void;
   onSignedOut: () => void;
@@ -70,12 +73,14 @@ export function ProfileSettings({ user, onClose, onUpdated, onSignedOut }: {
   const appearanceHint = useId();
   const appearance = useAppearance();
   const [section, setSection] = useState<ProfileSection>("profile");
+  const [agentsVisited, setAgentsVisited] = useState(false);
+  const [agentPending, setAgentPending] = useState(false);
   const [nameDraft, setNameDraft] = useState<string>();
   const [pending, setPending] = useState<Change | "sign-out">();
   const [feedback, setFeedback] = useState<{ change: Change; error: boolean; text: string }>();
   const [signOutError, setSignOutError] = useState("");
   const name = nameDraft ?? user.name;
-  const disabled = Boolean(pending);
+  const disabled = Boolean(pending) || agentPending;
   const signingOut = pending === "sign-out";
 
   useEffect(() => {
@@ -206,8 +211,11 @@ export function ProfileSettings({ user, onClose, onUpdated, onSignedOut }: {
       { id: "appearance", label: "Appearance", icon: "settings", panel: appearancePanel },
       { id: "notifications", label: "Notifications", icon: "bell",
         panel: <MentionNotifications userId={user.id} signingOut={signingOut} onSessionExpired={onSignedOut} /> },
+      { id: "agents", label: "Agents", icon: "link", panel: agentsVisited && <AgentsPreference channels={channels}
+        preferredChannelId={preferredChannelId} pending={agentPending} onPendingChange={setAgentPending} onSessionExpired={onSignedOut} /> },
     ]}
-    active={section} onSelect={setSection} pending={disabled} onClose={() => { if (!changing.current) onClose(); }}
+    active={section} onSelect={(next) => { setSection(next); if (next === "agents") setAgentsVisited(true); }}
+    pending={disabled} onClose={() => { if (!changing.current) onClose(); }}
     footer={<>
       <button type="button" className="secondary" ref={signOutButton} disabled={disabled} onClick={() => void signOut()}>
         <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}

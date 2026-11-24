@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
+import { maxDirectMessageRecipients } from "@eldstad/protocol";
 import type { ChatChannel, ChatPerson, ChatSearchResponse, ChatSearchResult } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { Avatar } from "./avatar";
@@ -17,10 +18,11 @@ type SearchOption = { key: string } & ({ destination: SearchDestination; message
   | { destination?: never; message: ChatSearchResult });
 type SearchGroup = { label: string; entries: SearchOption[] };
 
-export function Search({ channels, targets, recentKeys, onClose, onOpenConversation, onOpenMessage, onSessionExpired }: {
+export function Search({ channels, targets, recentKeys, initialRecipients, onClose, onOpenConversation, onOpenMessage, onSessionExpired }: {
   channels: ChatChannel[];
   targets: SearchDestination[];
   recentKeys: readonly string[];
+  initialRecipients?: readonly string[];
   onClose: () => void;
   onOpenConversation: (kind: "channels" | "shared", id: string) => void;
   onOpenMessage: (messageId: string) => void;
@@ -36,19 +38,23 @@ export function Search({ channels, targets, recentKeys, onClose, onOpenConversat
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<SearchState>();
   const [people, setPeople] = useState<ChatPerson[]>([]);
+  const [selectedRecipients, setSelectedRecipients] = useState<readonly string[]>(initialRecipients ?? []);
   const [peopleError, setPeopleError] = useState("");
   const [peopleAttempt, setPeopleAttempt] = useState(0);
   const [selectedKey, setSelectedKey] = useState<string>();
   const [openError, setOpenError] = useState("");
   const [opening, setOpening] = useState(false);
   const query = text.trim();
+  const directMode = initialRecipients !== undefined;
+  const recipients = people.filter(({ id }) => selectedRecipients.includes(id));
   const visibleIds = new Set(channels.map(({ id }) => id));
   const channelId = visibleIds.has(scope) ? scope : "";
   const key = JSON.stringify([query, channelId, [...visibleIds].sort(), revision]);
   const current = state?.key === key ? state : undefined;
   const messages = current?.response?.results.filter((result) => visibleIds.has(result.channelId)) ?? [];
-  const groups: SearchGroup[] = findDestinations(targets, people, recentKeys, query).map(({ label, entries }) => ({
-    label, entries: entries.map((destination) => ({ key: destinationKey(destination), destination })),
+  const groups: SearchGroup[] = findDestinations(directMode ? [] : targets, people, recentKeys, directMode ? "@" + query.replace(/^@/, "") : query)
+    .map(({ label, entries }) => ({
+    label: directMode ? "Teammates" : label, entries: entries.map((destination) => ({ key: destinationKey(destination), destination })),
   }));
   if (messages.length) groups.push({
     label: "Messages and files", entries: messages.map((message) => ({ key: "message:" + message.messageId, message })),
@@ -77,7 +83,10 @@ export function Search({ channels, targets, recentKeys, onClose, onOpenConversat
   useEffect(() => {
     const controller = new AbortController();
     api.directMessagePeople(controller.signal).then(({ people: next }) => {
-      if (!controller.signal.aborted) setPeople(next);
+      if (!controller.signal.aborted) {
+        setPeople(next);
+        setSelectedRecipients((current) => current.filter((id) => next.some((person) => person.id === id)));
+      }
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
       if (error instanceof ApiError && error.status === 401) onSessionExpired();
@@ -87,7 +96,7 @@ export function Search({ channels, targets, recentKeys, onClose, onOpenConversat
   }, [peopleAttempt, onSessionExpired]);
 
   useEffect(() => {
-    if (query.length < 2) return;
+    if (directMode || query.length < 2) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       api.searchMessages(query, channelId, controller.signal).then((response) => {
@@ -102,7 +111,7 @@ export function Search({ channels, targets, recentKeys, onClose, onOpenConversat
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, channelId, key, onSessionExpired]);
+  }, [directMode, query, channelId, key, onSessionExpired]);
 
   async function open(option: SearchOption) {
     if (pendingOpen.current) return;
@@ -115,16 +124,34 @@ export function Search({ channels, targets, recentKeys, onClose, onOpenConversat
       onOpenConversation(target.kind === "shared" ? "shared" : "channels", target.id);
       return;
     }
+    if (directMode) {
+      toggleRecipient(target.id);
+      return;
+    }
     if (target.conversationId) {
       onOpenConversation("channels", target.conversationId);
       return;
     }
+    await openDirect([target.id]);
+  }
+
+  function toggleRecipient(id: string) {
+    setOpenError("");
+    setSelectedRecipients((current) => current.includes(id) ? current.filter((key) => key !== id)
+      : current.length < maxDirectMessageRecipients ? [...current, id] : current);
+    setText("");
+    setSelectedKey(undefined);
+    input.current?.focus({ preventScroll: true });
+  }
+
+  async function openDirect(ids: readonly string[]) {
+    if (!ids.length || pendingOpen.current) return;
     const controller = new AbortController();
     pendingOpen.current = controller;
     setOpening(true);
     setOpenError("");
     try {
-      const { channel } = await api.openDirectMessage(target.id, controller.signal);
+      const { channel } = await api.openDirectMessage(ids.length === 1 ? ids[0] : [...ids], controller.signal);
       if (!controller.signal.aborted) onOpenConversation("channels", channel.id);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -144,11 +171,12 @@ export function Search({ channels, targets, recentKeys, onClose, onOpenConversat
       onClose();
       return;
     }
-    if (event.target !== input.current || opening || !active || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.target !== input.current || opening || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === "Enter") {
       event.preventDefault();
-      void open(active);
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (directMode && !query && recipients.length) void openDirect(recipients.map(({ id }) => id));
+      else if (active) void open(active);
+    } else if (active && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
       const index = (options.indexOf(active) + step + options.length) % options.length;
@@ -169,14 +197,14 @@ export function Search({ channels, targets, recentKeys, onClose, onOpenConversat
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="search-controls">
         <header className="search-header">
-          <h2 id={id + "-title"}>Search</h2>
+          <h2 id={id + "-title"}>{directMode ? "New direct message" : "Search"}</h2>
           <button type="button" className="icon-button" aria-label="Close search" onClick={onClose}><ChatIcon name="close" /></button>
         </header>
         <div className="search-input-row">
           <ChatIcon name="search" />
-          <input ref={input} type="search" role="combobox" aria-label="Search people, channels, messages and files"
+          <input ref={input} type="search" role="combobox" aria-label={directMode ? "Find teammates" : "Search people, channels, messages and files"}
             aria-autocomplete="list" aria-controls={id + "-results"} aria-expanded={options.length > 0}
-            aria-activedescendant={activeId} placeholder="People, channels, messages, files"
+            aria-activedescendant={activeId} placeholder={directMode ? "Find teammates" : "People, channels, messages, files"}
             autoComplete="off" maxLength={200} value={text} readOnly={opening} onChange={(event) => {
               const value = event.currentTarget.value;
               if (value.trim() !== query) {
@@ -186,37 +214,47 @@ export function Search({ channels, targets, recentKeys, onClose, onOpenConversat
               setText(value);
             }} />
         </div>
-        <SearchChannelPicker channels={channels} channelId={channelId} onChange={(next) => {
+        {directMode && recipients.length > 0 && <ul className="dm-picker-selected" aria-label="Selected teammates">
+          {recipients.map(({ id, name }) => <li key={id}>
+            <button type="button" disabled={opening} aria-label={`Remove ${name}`} onClick={() => toggleRecipient(id)}>
+              <span>{name}</span><ChatIcon name="close" />
+            </button>
+          </li>)}
+        </ul>}
+        {!directMode && <SearchChannelPicker channels={channels} channelId={channelId} onChange={(next) => {
           if (next === channelId) return;
           setScope(next);
           setRevision((previous) => previous + 1);
           resetSelection();
           input.current?.focus({ preventScroll: true });
-        }} />
+        }} />}
       </div>
       <div className="search-results" ref={scrollArea}>
-        <div id={id + "-results"} role="listbox" aria-label="Search results" hidden={!options.length}>
+        <div id={id + "-results"} role="listbox" aria-label="Search results" aria-multiselectable={directMode || undefined} hidden={!options.length}>
           {groups.map(({ label, entries }) => entries.length > 0 && <div className="search-group" role="group" aria-label={label} key={label}>
             <p className="search-group-label" aria-hidden="true">{label}</p>
             {entries.map((option) => option.destination
               ? <button key={option.key} type="button" className="search-destination" id={optionId(option)} role="option"
-                aria-selected={option === active} tabIndex={-1} disabled={opening} onClick={() => void open(option)}>
+                aria-selected={directMode ? selectedRecipients.includes(option.destination.id) : option === active}
+                data-active={directMode && option === active || undefined}
+                tabIndex={-1} disabled={opening || (directMode && selectedRecipients.length >= maxDirectMessageRecipients
+                  && !selectedRecipients.includes(option.destination.id))} onClick={() => void open(option)}>
                 <Destination result={option.destination} />
               </button>
               : <SearchResult key={option.key} id={optionId(option)} result={option.message} active={option === active}
                 onOpen={() => void open(option)} />)}
           </div>)}
         </div>
-        {query.length >= 2 && (current?.error ? <div className="search-error">
+        {!directMode && query.length >= 2 && (current?.error ? <div className="search-error">
           <p role="alert">{current.error}</p>
           <button type="button" className="text-button" onClick={() => setRevision((previous) => previous + 1)}>Try again</button>
         </div> : !current ? <p className="search-status" role="status">Searching messages and files…</p>
           : !messages.length ? <p className="search-status" role="status">No matching messages or files.</p>
           : current.response?.hasMore && <p className="search-status" role="status">Narrow the search to see more message matches.</p>)}
-        {!options.length && query.length < 2 && <p className="search-status" role="status">
-          {query ? "Keep typing to search messages and files." : "No recent conversations yet."}
+        {!options.length && (directMode || query.length < 2) && !peopleError && <p className="search-status" role="status">
+          {directMode ? "No matching teammates." : query ? "Keep typing to search messages and files." : "No recent conversations yet."}
         </p>}
-        {peopleError && query && !query.startsWith("#") && <div className="search-error">
+        {peopleError && (directMode || query && !query.startsWith("#")) && <div className="search-error">
           <p role="alert">{peopleError}</p>
           <button type="button" className="text-button" onClick={() => {
             setPeopleError("");
@@ -226,6 +264,11 @@ export function Search({ channels, targets, recentKeys, onClose, onOpenConversat
         {opening && <p className="sr-only" role="status">Opening conversation…</p>}
         {openError && <p className="search-error" role="alert">{openError}</p>}
       </div>
+      {directMode && <footer className="dm-picker-footer">
+        {Boolean(initialRecipients?.length) && <p>Changing the participants opens a separate conversation.</p>}
+        <button type="button" className="primary" disabled={opening || !recipients.length}
+          onClick={() => void openDirect(recipients.map(({ id }) => id))}>{opening ? "Opening…" : "Open direct message"}</button>
+      </footer>}
     </dialog>
   );
 }
@@ -235,7 +278,7 @@ function Destination({ result }: { result: SearchDestination }) {
   return <>
     {result.kind === "person" ? <Avatar name={result.name} avatarId={result.avatarId} />
       : result.kind === "group" ? <GroupAvatar />
-      : <span className="search-destination-icon" aria-hidden="true">{result.kind === "shared" ? <ChatIcon name="link" /> : "#"}</span>}
+      : <span className="search-destination-icon" aria-hidden="true">{result.kind === "shared" || result.federated ? <ChatIcon name="link" /> : "#"}</span>}
     <span className="search-destination-name">{result.name}</span>
     {detail && <span className="search-destination-detail">{detail}</span>}
   </>;

@@ -12,7 +12,7 @@ docker compose up --build
 
 Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` and `nora@example.test` in two separate browser profiles, using `eldstad-demo-password` for either account. The `#releases` channel is seeded on startup. Use a second browser profile or a private window for a second sign-in. Set `ELDSTAD_PORT` if port 4178 is in use.
 
-The supplied Compose configuration is a loopback-only development demo with known credentials. Start a thread from a channel message's reply button. Desktop opens a side thread. On a phone, the channel list opens from the menu and a thread uses the conversation area. Each view has a separate Mark read action.
+The supplied Compose configuration is a loopback-only development demo with known credentials. Start a thread from a channel message's reply button. Desktop opens a side thread. On a phone, the channel list opens from the menu and a thread uses the conversation area. The open channel or thread marks itself read when you reach the bottom. Each view also keeps a separate Mark read action.
 
 Stop the demo with `docker compose down`. The database volume retains messages and sessions for the next startup.
 
@@ -68,11 +68,15 @@ Workspace owners can create channels from the channel list. Workspace channels i
 
 Open the **…** menu in the channel header to copy a link that works for people who already have access. Channel owners can open **Channel settings** to edit channel details in **General** and manage **Webhooks** and **Sharing**. In private channels, use **Members** to add or remove a teammate.
 
+Use **Organize channels** next to the channel list heading to create collapsible groups. You can group local and shared channels. Your groups are saved in this browser.
+
+From **Channel settings → General**, the channel owner can archive, restore, or permanently delete a channel. Archive keeps its history available in **Archived channels** and ends federation sharing. Choose a new default channel before archiving or deleting the current default.
+
 Switch channels from the sidebar or the channel list button on mobile. Messages, thread links, and unread positions belong to their channels. Webhooks and agent connections use the channel where you create them. Removing a private-channel member closes their access to that channel and revokes their agent credentials for it.
 
 ## Direct messages
 
-Use **+** beside **Direct messages** to select one or more teammates in your workspace. Eldstad opens the conversation for that exact group of people. A new DM appears in the sidebar after the first message. You can reply in threads, attach files, and find past messages through Search. Only participants can open or search the conversation through Eldstad.
+Use **+** beside **Direct messages** to open Search in teammate selection mode. Eldstad opens the conversation for the exact group of people you select. A new DM appears in the sidebar after the first message. Use **Close direct message** beside a conversation to hide it. Search can reopen it with its history, and a new message brings it back to the sidebar.
 
 Group DMs support up to eight people, including you. To include a new teammate, start a DM with the new set of people. Each conversation keeps its own history.
 
@@ -182,7 +186,7 @@ Senders that control retries can set `Idempotency-Key` to a stable delivery ID o
 
 ## Agent handoffs
 
-In a channel, open **Agents** and create a connection for the agent you already use. Copy the MCP URL and save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
+Open **Profile & preferences → Agents**, choose a channel, and create a connection for the agent you already use. Copy the MCP URL and save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
 
 For Codex, set `ELDSTAD_AGENT_TOKEN` in the environment that starts your session and add this entry to the Codex configuration. Use the URL shown in Eldstad.
 

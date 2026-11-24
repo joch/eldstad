@@ -164,7 +164,7 @@ export function ChannelSharing({ channel, active, onSessionExpired, onPendingCha
   }
 
   return (
-    <div className="channel-settings-stack">
+    <div className="settings-panel-stack">
       {loadError ? <p className="form-error" role="alert">{loadError}</p> : share === undefined
         ? <p role="status">Loading sharing settings…</p>
         : share === null ? <div className="channel-form">
