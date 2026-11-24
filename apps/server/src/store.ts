@@ -2170,9 +2170,9 @@ export class ChatStore {
     });
   }
 
-  async postWebhook(webhookId: string, secret: string, input: WebhookPost): Promise<void> {
+  async postWebhook(webhookId: string, secret: string, input: WebhookPost): Promise<string> {
     const digest = digestSecret(secret);
-    await this.db.transaction().execute(async (transaction) => {
+    return this.db.transaction().execute(async (transaction) => {
       const webhook = await transaction.selectFrom("channel_webhooks").select(["channel_id", "secret_digest"])
         .where("id", "=", webhookId).where("deleted_at", "is", null).executeTakeFirst();
       if (!webhook?.secret_digest || !timingSafeEqual(Buffer.from(webhook.secret_digest, "hex"), Buffer.from(digest, "hex"))) {
@@ -2186,13 +2186,13 @@ export class ChatStore {
       if (!current) throw new RequestError(403, "invalid_token");
 
       if (input.deliveryKey !== null) {
-        const previous = await transaction.selectFrom("messages").select(["body", "slack_content"])
+        const previous = await transaction.selectFrom("messages").select(["id", "body", "slack_content"])
           .where("webhook_id", "=", webhookId).where("webhook_delivery_key", "=", input.deliveryKey).executeTakeFirst();
         if (previous) {
           if (previous.body !== input.body || !isDeepStrictEqual(previous.slack_content, input.content)) {
             throw new RequestError(409, "idempotency_conflict");
           }
-          return;
+          return previous.id;
         }
       }
 
@@ -2202,6 +2202,7 @@ export class ChatStore {
         slack_content: input.content, webhook_delivery_key: input.deliveryKey, idempotency_key: randomUUID(), thread_id: null, sequence,
       }).returning("id").executeTakeFirstOrThrow();
       await this.recordPost(transaction, webhook.channel_id, sequence, message.id);
+      return message.id;
     });
   }
 

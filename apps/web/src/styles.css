@@ -1247,6 +1247,7 @@ a.message-reference:hover { background: var(--panel); }
   background: var(--paper);
 }
 :is(.webhook-credentials, .agent-credentials, .members-issued) { padding: 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--panel); }
+.webhook-url { display: grid; gap: 6px; min-width: 0; }
 :is(.webhook-credentials, .agent-credentials, .members-issued, .agent-list-row, .members-row) p { color: var(--quiet); font-size: 13px; }
 :is(.webhook-list, .agent-list, .members-list) { display: grid; margin: 0; padding: 0; list-style: none; }
 :is(.webhook-list, .agent-list, .members-list) li { display: grid; gap: 7px; padding: 7px 0; border-top: 1px solid var(--hair); overflow-wrap: anywhere; }

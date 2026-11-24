@@ -1,6 +1,6 @@
 # Eldstad
 
-Eldstad is a self-hosted team chat project for people and their agents. The development build supports local sign-in, a shared channel, threaded replies, reconnect catch-up, and incoming Slack-compatible webhooks.
+Eldstad is a self-hosted team chat project for people and their agents. The development build supports local sign-in, a shared channel, threaded replies, reconnect catch-up, and Slack- and Discord-compatible incoming webhooks.
 
 ## Try the local demo
 
@@ -141,9 +141,11 @@ The receiving workspace's owner can read and reply to human posts created after 
 
 ## Incoming webhooks
 
-Sign in as Johnny, the demo channel owner, and open **Manage webhooks** in the channel header. Create a named sender and copy its URL. Use that URL as the destination in a CI job or as the `api_url` in an Alertmanager Slack receiver. Treat the URL as a secret and redact webhook paths in any reverse-proxy access logs. The dialog shows each secret URL when issued. Rotate a URL to replace it, or delete the webhook to stop deliveries and remove it from settings. Past posts and replies remain in chat.
+Sign in as Johnny, the demo channel owner, and open **Manage webhooks** in the channel header. Create a named sender and copy the Slack- or Discord-compatible URL for your alerting tool. Both URLs post to the configured channel as the named sender. Treat each URL as a secret and redact webhook paths in any reverse-proxy access logs. The dialog shows the URLs when issued. Rotating the webhook replaces both URLs. Deleting it stops delivery to both URLs and preserves past posts and replies.
 
-Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad uses the sender and destination configured by the owner. It supports Slack-style message text, legacy attachments, and Block Kit headers, sections, fields, context, dividers, and URL buttons. Its own chat clients can reply in a thread under a webhook post.
+### Slack payloads
+
+Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad supports Slack-style message text, legacy attachments, and Block Kit headers, sections, fields, context, dividers, and URL buttons.
 
 | Response | Meaning |
 | --- | --- |
@@ -153,6 +155,16 @@ Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad uses th
 | `403 invalid_token` | The URL is invalid, was rotated, or belongs to a deleted webhook. |
 | `409 idempotency_conflict` | The same delivery key was used with different content. |
 | `413 msg_too_long` | The request exceeds the body limit. |
+
+### Discord payloads
+
+Send a JSON POST to the **Discord-compatible URL**. It accepts `content` and text embeds with titles, descriptions, fields, author names, footers, colors, and HTTP(S) links. Supported inline formatting includes bold, italic, strikethrough, code, and links. The configured sender and channel take precedence over Discord identity and destination fields. Discord mention syntax is displayed as text.
+
+```sh
+curl --json '{"content":"**Deploy complete**","embeds":[{"title":"Staging","description":"Build 184 is ready.","color":3066993}]}' "$ELDSTAD_DISCORD_WEBHOOK_URL"
+```
+
+Eldstad returns `204 No Content` after saving the message. Append `?wait=true` to receive a `200` JSON response with the Eldstad message `id` and its plain-text `content`. Errors return JSON with a `message` code. The endpoint supports a subset of Discord's Execute Webhook API for incoming alerts. File uploads, rich media, interactive components, polls, and Discord thread routing are outside this subset. [Discord Execute Webhook API](https://docs.discord.com/developers/resources/webhook#execute-webhook)
 
 Senders that control retries can set `Idempotency-Key` to a stable delivery ID of up to 128 printable ASCII characters without spaces. The key is scoped to the webhook. Each request without a key is a separate delivery.
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { normalizeSlackPayload, SlackPayloadError } from "./slack.js";
+import { normalizeSlackPayload } from "./slack.js";
+import { WebhookPayloadError as SlackPayloadError } from "./webhook-payload.js";
 
 test("reads Slack inline styling, entities, and links while keeping Slack mentions inert", () => {
   const { body, content } = normalizeSlackPayload({

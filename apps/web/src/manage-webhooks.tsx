@@ -77,7 +77,7 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
       if (signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
       else if (cause instanceof ApiError && cause.status === 403) setError("Only the channel owner can manage webhooks.");
-      else setError(operation === "create" ? "Could not create the webhook. Try again." : "Could not rotate the webhook URL. Try again.");
+      else setError(operation === "create" ? "Could not create the webhook. Try again." : "Could not rotate the webhook URLs. Try again.");
     } finally {
       mutationInFlight.current = false;
       if (!signal.aborted) setPending(false);
@@ -125,14 +125,14 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
     }
   }
 
-  async function copyUrl(url: string) {
+  async function copyUrl(url: string, format: string) {
     const attempt = ++clipboardAttempt.current;
     const signal = lifetime.current?.signal;
-    let status = "Copied URL.";
+    let status = `Copied ${format} URL.`;
     try {
       await navigator.clipboard.writeText(url);
     } catch {
-      status = "Could not copy automatically. Select the URL and copy it manually.";
+      status = `Could not copy the ${format} URL automatically. Select the URL and copy it manually.`;
     }
     if (!signal?.aborted && attempt === clipboardAttempt.current) setCopyStatus(status);
   }
@@ -171,12 +171,20 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
             <p className="sr-only" role="status">{announcement}</p>
             {credentials && (
               <section className="webhook-credentials" aria-label="New webhook credentials">
-                <label htmlFor="new-webhook-url">Webhook URL</label>
-                <div className="webhook-input-row">
-                  <input id="new-webhook-url" type="text" readOnly value={credentials.url} spellCheck={false} autoComplete="off" />
-                  <button className="secondary" type="button" onClick={() => void copyUrl(credentials.url)}>Copy URL</button>
-                </div>
-                <p role="status">{copyStatus || "Save this URL now. Eldstad shows it only when you create or rotate the webhook."}</p>
+                {[
+                  { id: "slack-webhook-url", format: "Slack", url: credentials.url },
+                  { id: "discord-webhook-url", format: "Discord", url: credentials.discordUrl },
+                ].map(({ id, format, url }) => (
+                  <div className="webhook-url" key={id}>
+                    <label htmlFor={id}>{format}-compatible URL</label>
+                    <div className="webhook-input-row">
+                      <input id={id} type="text" readOnly value={url} spellCheck={false} autoComplete="off" />
+                      <button className="secondary" type="button" aria-label={`Copy ${format}-compatible URL`}
+                        onClick={() => void copyUrl(url, format)}>Copy URL</button>
+                    </div>
+                  </div>
+                ))}
+                <p role="status">{copyStatus || "Save the URLs you’ll use. Eldstad shows them only when you create or rotate the webhook."}</p>
               </section>
             )}
             {list.length ? (
@@ -199,7 +207,7 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
                     </div>
                     {deleteConfirmation === webhook.id && (
                       <div className="webhook-delete-confirmation" role="group" aria-label={`Confirm deletion of ${webhook.name}`}>
-                        <p>Delete <strong>{webhook.name}</strong> to stop new posts to its URL. Existing messages stay in this channel.</p>
+                        <p>Delete <strong>{webhook.name}</strong> to stop new posts to its URLs. Existing messages stay in this channel.</p>
                         {error && <p className="form-error" role="alert">{error}</p>}
                         <div className="webhook-row-actions">
                           <button className="secondary" type="button" ref={cancelDeleteButton} disabled={pending} onClick={cancelDelete}>Cancel</button>
@@ -211,7 +219,7 @@ export function ManageWebhooks({ channel, onClose, onSessionExpired }: {
                 ))}
               </ul>
             ) : <p className="webhook-empty">No webhooks yet.</p>}
-            {list.length > 0 && <p className="webhook-empty">Rotating a URL invalidates the old one.</p>}
+            {list.length > 0 && <p className="webhook-empty">Rotating a webhook replaces both URLs.</p>}
           </>
         ) : <p role="status">Loading webhooks…</p>}
       </div>

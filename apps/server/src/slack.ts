@@ -1,7 +1,7 @@
 import type { SlackCard, SlackMessageContent, SlackPart, SlackSpan } from "@eldstad/protocol";
+import { record, safeUrl, validText, WebhookPayloadError as SlackPayloadError } from "./webhook-payload.js";
 
 type RecordValue = Record<string, unknown>;
-type PayloadErrorCode = "invalid_payload" | "no_text";
 
 const MAX_TEXT_LENGTH = 8_000;
 const MAX_RICH_TEXT_LENGTH = 16_000;
@@ -11,19 +11,6 @@ const MAX_FIELDS = 10;
 const MAX_ACTIONS = 25;
 const MAX_SPANS = 512;
 
-export class SlackPayloadError extends Error {
-  constructor(readonly code: PayloadErrorCode) {
-    super(code);
-    this.name = "SlackPayloadError";
-  }
-}
-
-function record(value: unknown): RecordValue | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as RecordValue
-    : undefined;
-}
-
 function members(value: unknown, limit: number): unknown[] {
   if (!Array.isArray(value)) return [];
   if (value.length > limit) throw new SlackPayloadError("invalid_payload");
@@ -32,10 +19,7 @@ function members(value: unknown, limit: number): unknown[] {
 
 function sourceText(value: unknown): string {
   if (typeof value !== "string") return "";
-  // These strings are stored in PostgreSQL text and jsonb.
-  if (value.length > MAX_TEXT_LENGTH || /[\u0000\uD800-\uDFFF]/u.test(value)) {
-    throw new SlackPayloadError("invalid_payload");
-  }
+  if (!validText(value, MAX_TEXT_LENGTH)) throw new SlackPayloadError("invalid_payload");
   return value;
 }
 
@@ -43,14 +27,6 @@ const entities = { "&amp;": "&", "&lt;": "<", "&gt;": ">" } as const;
 
 function decodeText(text: string): string {
   return text.replace(/&(?:amp|lt|gt);/g, (entity) => entities[entity as keyof typeof entities]);
-}
-
-function safeUrl(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length > 2048 || !/^https?:\/\//i.test(value) || /[\s\\\u0000-\u001f\u007f]/u.test(value)) {
-    return undefined;
-  }
-  const url = URL.parse(value);
-  return url && !url.username && !url.password ? url.href : undefined;
 }
 
 function angleSpan(value: string): SlackSpan {
