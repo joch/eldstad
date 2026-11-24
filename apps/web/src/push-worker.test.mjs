@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
+import { MessageChannel } from "node:worker_threads";
 
 const origin = "https://eldstad.example";
 const messagePath = "/messages/f0b20685-d019-4062-9d36-bc0d2a87b5ed";
 const script = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 
-function worker({ windows = [] } = {}) {
+function worker({ windows = [], openWindow } = {}) {
   const handlers = new Map();
   const notifications = [];
   const opened = [];
@@ -19,10 +20,10 @@ function worker({ windows = [] } = {}) {
     },
     clients: {
       matchAll: async () => windows,
-      openWindow: async (url) => { opened.push(url); },
+      openWindow: async (url) => { opened.push(url); return openWindow?.(url); },
     },
   };
-  runInNewContext(script, { self, URL });
+  runInNewContext(script, { self, URL, MessageChannel, setTimeout, clearTimeout });
   const dispatch = async (type, event) => {
     let completion;
     handlers.get(type)({ ...event, waitUntil: (promise) => { completion = promise; } });
@@ -37,6 +38,7 @@ test("a direct mention shows a generic notification and uses a stable message ta
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].title, "Eldstad");
   assert.equal(notifications[0].body, "You were mentioned.");
+  assert.equal(notifications[0].navigate, origin + messagePath);
   assert.equal(notifications[0].data.url, messagePath);
   assert.ok(notifications[0].tag.includes(messagePath));
 });
@@ -80,21 +82,73 @@ test("the service worker ignores absent, malformed and non-message push destinat
   assert.deepEqual(notifications, []);
 });
 
-test("tapping a mention focuses the exact open message or opens that message", async () => {
+const notice = (url, close = () => {}) => ({ data: { url }, close });
+
+test("tapping an alert routes inside an open chat without reloading its drafts", async () => {
   let focused = false;
-  let closed = 0;
-  const notice = (url) => ({ data: { url }, close: () => { closed += 1; } });
+  let routed;
+  const resumed = {
+    url: origin + "/activity",
+    focus: async () => { focused = true; return resumed; },
+    postMessage: (data, [port]) => { routed = { ...data }; port.postMessage(true); },
+    navigate: async () => assert.fail("An open chat can route without reloading"),
+  };
   const existing = worker({ windows: [
-    { url: origin + "/", focus: async () => assert.fail("A different open view should keep its draft") },
-    { url: origin + messagePath, focus: async () => { focused = true; return {}; } },
+    { url: origin + "/reset-password", focus: async () => assert.fail("Do not replace a recovery flow") },
+    resumed,
   ] });
   await existing.dispatch("notificationclick", { notification: notice(messagePath) });
   assert.equal(focused, true);
+  assert.deepEqual(routed, { type: "open-notification-message", path: messagePath });
   assert.deepEqual(existing.opened, []);
+});
 
+test("an open chat still receives the route when the browser refuses to focus it", async () => {
+  let received;
+  const resumed = {
+    url: origin + "/activity",
+    focus: async () => { throw new Error("No focus activation"); },
+    postMessage: (data, [port]) => { received = data.path; port.postMessage(true); },
+    navigate: async () => assert.fail("An open chat can route without reloading"),
+  };
+  const existing = worker({ windows: [resumed] });
+  await existing.dispatch("notificationclick", { notification: notice(messagePath) });
+  assert.equal(received, messagePath);
+  assert.deepEqual(existing.opened, []);
+});
+
+test("an older page without the notification receiver navigates to the exact message", async () => {
+  const navigated = [];
+  const oldPage = {
+    url: origin + "/",
+    focus: async () => oldPage,
+    navigate: async (url) => { navigated.push(url); return oldPage; },
+  };
+  const existing = worker({ windows: [oldPage] });
+  await existing.dispatch("notificationclick", { notification: notice(messagePath) });
+  assert.deepEqual(navigated, [origin + messagePath]);
+  assert.deepEqual(existing.opened, []);
+});
+
+test("a launch restored to the wrong route is redirected when the browser gives the worker a client", async () => {
+  const navigated = [];
+  const restored = {
+    url: origin + "/",
+    focus: async () => restored,
+    navigate: async (url) => { navigated.push(url); return restored; },
+  };
+  const launch = worker({ openWindow: () => restored });
+  await launch.dispatch("notificationclick", { notification: notice(messagePath) });
+  assert.deepEqual(launch.opened, [origin + messagePath]);
+  assert.deepEqual(navigated, [origin + messagePath]);
+});
+
+test("a cold notification opens its exact message and rejects cross-origin links", async () => {
+  let closed = 0;
+  const close = () => { closed += 1; };
   const closedApp = worker();
-  await closedApp.dispatch("notificationclick", { notification: notice(messagePath) });
-  await closedApp.dispatch("notificationclick", { notification: notice("https://other.example" + messagePath) });
+  await closedApp.dispatch("notificationclick", { notification: notice(messagePath, close) });
+  await closedApp.dispatch("notificationclick", { notification: notice("https://other.example" + messagePath, close) });
   assert.deepEqual(closedApp.opened, [origin + messagePath]);
-  assert.equal(closed, 3);
+  assert.equal(closed, 2);
 });

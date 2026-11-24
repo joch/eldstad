@@ -481,7 +481,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     return () => controller.abort();
   }, [route, linkAttempt, onSignOut]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const updateLink = () => {
       setRoute({ link: currentLink() });
       setMobileNav(false);
@@ -510,7 +510,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     if (!threadId) return;
     if (window.matchMedia("(max-width: 680px)").matches) backButton.current?.focus({ preventScroll: true });
     else threadHeading.current?.focus({ preventScroll: true });
-  }, [focusId, threadId]);
+  }, [focusId, threadId, route]);
 
   useEffect(() => {
     if (mobileNav) (activeChannel.current ?? directMessageButton.current)?.focus({ preventScroll: true });

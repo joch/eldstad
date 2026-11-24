@@ -8,6 +8,12 @@ import { RequestError, type ChatStore, type PushOutcome } from "./store.js";
 type VapidDetails = { publicKey: string; privateKey: string; subject: string };
 type PushTransport = (subscription: ChatPushSubscription, payload: string, topic: string, signal: AbortSignal) => Promise<PushOutcome>;
 
+const pushBodies = {
+  direct: "You have a new direct message.",
+  mention: "You were mentioned.",
+  thread: "New reply in a thread you follow.",
+};
+
 const endpointPaths = new Map([
   ["web.push.apple.com", /^\/[\w=-]+$/],
   ["updates.push.services.mozilla.com", /^\/wpush\/v[12]\/[\w=-]+$/],
@@ -143,13 +149,27 @@ function webPushTransport(config: VapidDetails): PushTransport {
   };
 }
 
-export async function deliverNextPush(store: ChatStore, transport: PushTransport, signal: AbortSignal): Promise<boolean> {
+export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "authorizedPush" | "finishPush">,
+  transport: PushTransport, origin: string, signal: AbortSignal): Promise<boolean> {
   const job = await store.claimPush();
   if (!job) return false;
   const delivery = await store.authorizedPush(job);
   let outcome: PushOutcome = "done";
   if (delivery) {
-    const payload = JSON.stringify({ url: "/messages/" + job.message_id, ...(delivery.kind !== "mention" && { kind: delivery.kind }) });
+    const url = "/messages/" + job.message_id;
+    const payload = JSON.stringify({
+      // Workers that predate Declarative Web Push still use these fields.
+      url,
+      ...(delivery.kind !== "mention" && { kind: delivery.kind }),
+      web_push: 8030,
+      notification: {
+        title: "Eldstad",
+        body: pushBodies[delivery.kind],
+        navigate: new URL(url, origin).href,
+        icon: new URL("/icons/icon-192.png", origin).href,
+        tag: "message:" + url,
+      },
+    });
     const topic = job.id.replaceAll("-", "");
     try {
       outcome = await transport(delivery.subscription, payload, topic, signal);
@@ -161,12 +181,12 @@ export async function deliverNextPush(store: ChatStore, transport: PushTransport
   return true;
 }
 
-export async function runPushWorker(store: ChatStore, config: VapidDetails, signal: AbortSignal, onFailure: () => void) {
+export async function runPushWorker(store: ChatStore, config: VapidDetails, origin: string, signal: AbortSignal, onFailure: () => void) {
   const transport = webPushTransport(config);
   while (!signal.aborted) {
     let didWork = false;
     try {
-      didWork = await deliverNextPush(store, transport, signal);
+      didWork = await deliverNextPush(store, transport, origin, signal);
     } catch {
       if (!signal.aborted) onFailure();
     }

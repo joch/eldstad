@@ -22,6 +22,20 @@ function currentInvite(): string | null | undefined {
   return /^[a-z\d_-]{1,256}$/i.test(token) ? token : null;
 }
 
+function openNotificationMessage(event: MessageEvent<{ type?: unknown; path?: unknown } | null>) {
+  const { data, source } = event;
+  if (!source || !("scriptURL" in source) || source.scriptURL !== new URL("/sw.js", window.location.origin).href
+    || data?.type !== "open-notification-message" || typeof data.path !== "string"
+    || !/^\/messages\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(data.path)) return;
+
+  const path = data.path.toLowerCase();
+  if (window.location.pathname + window.location.search + window.location.hash !== path) {
+    window.history.pushState(null, "", path);
+  }
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  event.ports[0]?.postMessage(true);
+}
+
 function SharedChannelInvite() {
   const url = new URL(window.location.href);
   const valid = /^#[a-z\d_-]{43}$/i.test(url.hash);
@@ -172,6 +186,9 @@ if (/^\/reset-password\/?$/.test(path)) {
 }
 
 if ("serviceWorker" in navigator) {
+  if (!/^\/(?:reset-password|join|share)\/?$/.test(path)) {
+    navigator.serviceWorker.addEventListener("message", openNotificationMessage);
+  }
   void navigator.serviceWorker.register("/sw.js").catch(() => {
     // The web app still works in browsers that block service worker registration.
   });

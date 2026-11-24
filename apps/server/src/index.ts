@@ -370,7 +370,8 @@ async function serve(config: Config): Promise<void> {
     await app.listen({ host: config.host, port: config.port });
     startAttachmentCleanup();
     if (config.push) {
-      pushWorker = runPushWorker(store, config.push, pushShutdown.signal, () => app.log.warn("Could not process pending push notifications"));
+      pushWorker = runPushWorker(store, config.push, config.origin, pushShutdown.signal,
+        () => app.log.warn("Could not process pending push notifications"));
     }
   } catch (error) {
     await app.close();

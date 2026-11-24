@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { generateVAPIDKeys } from "web-push";
-import { readPushConfig, validatePushEndpoint } from "./web-push.js";
+import { deliverNextPush, readPushConfig, validatePushEndpoint } from "./web-push.js";
 
 test("Web Push accepts only supported browser provider endpoints", () => {
   const allowed = [
@@ -39,4 +39,36 @@ test("Web Push is disabled by default and requires a matching VAPID key pair", (
   assert.throws(() => readPushConfig({ ELDSTAD_PUSH_PUBLIC_KEY: publicKey }), /Set all three/);
   assert.throws(() => readPushConfig({ ...configured, ELDSTAD_PUSH_PRIVATE_KEY: generateVAPIDKeys().privateKey }), /matching/);
   assert.throws(() => readPushConfig({ ...configured, ELDSTAD_PUSH_SUBJECT: "https://localhost" }), /public HTTPS/);
+});
+
+test("Web Push gives the browser an exact destination and keeps the legacy payload readable", async () => {
+  const origin = "https://eldstad.example";
+  const job = {
+    id: "41cf32c4-834b-42b4-9391-ca5981168c9f", message_id: "fd9e5554-7b1e-4e17-bd88-9ede8277a702",
+    subscription_id: "subscription", binding_id: "binding", attempts: 1,
+  };
+  const path = "/messages/" + job.message_id;
+  const subscription = { endpoint: "https://web.push.apple.com/test", keys: { p256dh: "key", auth: "auth" } };
+  for (const [kind, body] of [
+    ["mention", "You were mentioned."],
+    ["direct", "You have a new direct message."],
+    ["thread", "New reply in a thread you follow."],
+  ] as const) {
+    let payload: unknown;
+    const delivered = await deliverNextPush({
+      claimPush: async () => job,
+      authorizedPush: async () => ({ subscription, kind }),
+      finishPush: async () => {},
+    }, async (_subscription, data) => {
+      payload = JSON.parse(data);
+      return "done";
+    }, origin, new AbortController().signal);
+    assert.equal(delivered, true);
+    assert.deepEqual(payload, {
+      url: path,
+      ...(kind !== "mention" && { kind }),
+      web_push: 8030,
+      notification: { title: "Eldstad", body, navigate: origin + path, icon: origin + "/icons/icon-192.png", tag: "message:" + path },
+    });
+  }
 });

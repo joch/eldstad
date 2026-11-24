@@ -5,6 +5,15 @@ import { connect, migrate } from "../apps/server/dist/store.js";
 import { deliverNextPush } from "../apps/server/dist/web-push.js";
 
 const databaseUrl = process.env.ELDSTAD_PUSH_TEST_DATABASE_URL;
+const publicOrigin = "https://eldstad.example";
+
+function assertDestination(payload, messageId, expectedKind) {
+  const { url, kind, web_push, notification } = JSON.parse(payload);
+  assert.equal(url, "/messages/" + messageId);
+  assert.equal(kind, expectedKind);
+  assert.equal(web_push, 8030);
+  assert.equal(notification.navigate, publicOrigin + url);
+}
 
 function device() {
   const ecdh = createECDH("prime256v1");
@@ -52,7 +61,7 @@ test("mention push queues authorized recipients once and respects read, enrollme
   const deliver = (outcome = "done") => deliverNextPush(store, async (subscription, payload, topic) => {
     attempts.push({ subscription, payload, topic });
     return outcome;
-  }, new AbortController().signal);
+  }, publicOrigin, new AbortController().signal);
 
   const early = await store.post(johnny, draft(), defaultChannelId);
   assert.equal(await countJobs(), 0, "no opt-in, no queue");
@@ -71,7 +80,7 @@ test("mention push queues authorized recipients once and respects read, enrollme
   assert.deepEqual(new Set(await Promise.all([deliver(), deliver()])), new Set([true, false]));
   assert.equal(attempts.length, 1);
   assert.deepEqual(attempts[0].subscription, optedIn);
-  assert.deepEqual(JSON.parse(attempts[0].payload), { url: "/messages/" + current.id });
+  assertDestination(attempts[0].payload, current.id);
   assert.match(attempts[0].topic, /^[a-z0-9]{32}$/);
   assert.notEqual(attempts[0].topic, current.id.replaceAll("-", ""));
   assert.equal(await countJobs(), 0);
@@ -133,7 +142,7 @@ test("mention push queues authorized recipients once and respects read, enrollme
   assert.equal(await countJobs(), 1, "a DM without a mention notifies only the recipient once");
   assert.equal(await deliver(), true);
   assert.deepEqual(attempts[3].subscription, secondDevice);
-  assert.deepEqual(JSON.parse(attempts[3].payload), { url: "/messages/" + dm.id, kind: "direct" });
+  assertDestination(attempts[3].payload, dm.id, "direct");
 
   const reply = await store.post(nora, {
     idempotencyKey: randomUUID(), threadId: dm.id, body: "@Johnny it worked",
@@ -167,7 +176,7 @@ test("mention push queues authorized recipients once and respects read, enrollme
     assert.equal(await countJobs(), 1, "the author follows their thread by default");
     assert.equal(await deliver(), true);
     assert.deepEqual(attempts[0].subscription, secondDevice);
-    assert.deepEqual(JSON.parse(attempts[0].payload), { url: "/messages/" + implicit.id, kind: "thread" });
+    assertDestination(attempts[0].payload, implicit.id, "thread");
 
     await send(nora, anotherRoot.id);
     await send(johnny, anotherRoot.id);
@@ -183,7 +192,7 @@ test("mention push queues authorized recipients once and respects read, enrollme
     const duplicate = await store.post(johnny, draft(root.id), defaultChannelId);
     assert.equal(await countJobs(), 1, "following and being mentioned create one job");
     assert.equal(await deliver(), true);
-    assert.deepEqual(JSON.parse(attempts[3].payload), { url: "/messages/" + duplicate.id });
+    assertDestination(attempts[3].payload, duplicate.id);
 
     await send(johnny, root.id);
     await store.setThreadFollow(nora.id, root.id, false);
@@ -204,7 +213,7 @@ test("mention push queues authorized recipients once and respects read, enrollme
     assert.equal(attempts.length, 4, "turning off followed replies before dispatch suppresses their push");
     const mentionOnly = await store.post(johnny, draft(root.id), defaultChannelId);
     assert.equal(await deliver(), true);
-    assert.deepEqual(JSON.parse(attempts[4].payload), { url: "/messages/" + mentionOnly.id });
+    assertDestination(attempts[4].payload, mentionOnly.id);
 
     const earlierMention = await store.post(johnny, draft(root.id), defaultChannelId);
     await store.setPushPreferences(nora.id, { followedThreads: true });
@@ -222,7 +231,7 @@ test("mention push queues authorized recipients once and respects read, enrollme
     const dmReply = await store.post(johnny, draft(dm.id), direct.id);
     assert.equal(await countJobs(), 1, "a DM thread reply with a mention creates one job");
     assert.equal(await deliver(), true);
-    assert.deepEqual(JSON.parse(attempts[5].payload), { url: "/messages/" + dmReply.id, kind: "direct" });
+    assertDestination(attempts[5].payload, dmReply.id, "direct");
     assert.equal(await deliver(), false);
   });
 });
