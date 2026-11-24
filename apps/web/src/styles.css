@@ -344,6 +344,21 @@ button:disabled { cursor: default; opacity: .6; }
   overflow-y: auto;
   scrollbar-color: var(--hair) transparent;
 }
+.mention-notifications {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.mention-notifications h2 { font-size: 14px; }
+.mention-notifications p { color: var(--quiet); font-size: 13px; }
+.mention-notifications .form-error { color: var(--accent); }
+.mention-notifications button { flex: none; background: var(--paper); }
 .activity-error { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; color: var(--quiet); font-size: 13px; }
 .activity-group h2 { padding-block-end: 8px; border-bottom: 1px solid var(--hair); color: var(--quiet); font-size: 12px; font-weight: 650; }
 .activity-group .empty { padding: 13px 10px; font-size: 13px; }

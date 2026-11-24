@@ -1,6 +1,6 @@
 import type {
   AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
-  ChatAttachment, ChatMessage, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
+  ChatAttachment, ChatMessage, ChatPushConfig, ChatPushSubscription, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, MarkReadInput, SendMessageInput,
   MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
@@ -111,6 +111,17 @@ export const api = {
   session: (signal?: AbortSignal) => request<{ user: ChatUser | null; demo: boolean; setupRequired: boolean }>("/api/session", { signal }),
   signIn: (email: string, password: string) => post("/api/auth/sign-in/email", { email, password }),
   signOut: () => post("/api/auth/sign-out", {}),
+  pushConfig: (signal: AbortSignal) => request<ChatPushConfig>("/api/push/config", { signal }),
+  addPushSubscription: async (input: ChatPushSubscription, signal: AbortSignal) => {
+    await requestResponse("/api/push/subscriptions", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
+    });
+  },
+  removePushSubscription: async (endpoint: string, signal: AbortSignal) => {
+    await requestResponse("/api/push/subscriptions", {
+      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint }), signal,
+    });
+  },
   setupWorkspace: (input: NewAccount & { workspaceName: string }) => post<{ created: true }>("/api/workspace/setup", input),
   joinWorkspace: (input: NewAccount) => post<{ created: true }>("/api/workspace/join", input),
   workspaceMembers: (signal: AbortSignal) => request<{ members: WorkspaceMember[]; invites: WorkspaceInvite[] }>("/api/workspace/members", { signal }),

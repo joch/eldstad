@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
 import type { FormEvent } from "react";
+import type { ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { Brand } from "./chat";
+import { clearMentionPushOnSignOut } from "./mention-notifications";
 
 type OnboardingMode = { kind: "setup" } | { kind: "join"; token: string };
 
@@ -78,10 +80,11 @@ export function WorkspaceOnboarding({ mode, onCreated }: {
   );
 }
 
-export function InvitationGate({ signedInEmail, onSignOut }: {
-  signedInEmail?: string;
+export function InvitationGate({ user, onSignOut }: {
+  user?: Pick<ChatUser, "id" | "email">;
   onSignOut: () => void;
 }) {
+  const signedInEmail = user?.email;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
@@ -90,6 +93,7 @@ export function InvitationGate({ signedInEmail, onSignOut }: {
     setPending(true);
     setError("");
     try {
+      if (user) await clearMentionPushOnSignOut(user.id);
       await api.signOut();
       onSignOut();
     } catch (cause) {

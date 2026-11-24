@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { generateVAPIDKeys } from "web-push";
+import { readPushConfig, validatePushEndpoint } from "./web-push.js";
+
+test("Web Push accepts only supported browser provider endpoints", () => {
+  const allowed = [
+    "https://web.push.apple.com/QJ_public-test-subscription",
+    "https://updates.push.services.mozilla.com/wpush/v2/public-test-subscription",
+    "https://fcm.googleapis.com/wp/public:test-subscription",
+    "https://fcm.googleapis.com/fcm/send/public:test-subscription",
+  ];
+  for (const endpoint of allowed) assert.equal(validatePushEndpoint(endpoint), endpoint);
+
+  for (const endpoint of [
+    "https://example.test/wp/public-subscription",
+    "http://fcm.googleapis.com/wp/public-subscription",
+    "https://127.0.0.1/wp/public-subscription",
+    "https://fcm.googleapis.com.example.test/wp/public-subscription",
+    "https://fcm.googleapis.com:8000/wp/public-subscription",
+    "https://fcm.googleapis.com/wp/public-subscription?x=1",
+    "https://fcm.googleapis.com/wp/public-subscription#fragment",
+    "https://fcm.googleapis.com/wp/public-subscription/extra",
+    "https://fcm.googleapis.com/api/other",
+    "https://person@fcm.googleapis.com/wp/public-subscription",
+    "https://fcm.googleapis.com/wp/",
+  ]) assert.equal(validatePushEndpoint(endpoint), undefined);
+});
+
+test("Web Push is disabled by default and requires a matching VAPID key pair", () => {
+  const { publicKey, privateKey } = generateVAPIDKeys();
+  assert.equal(readPushConfig({}), undefined);
+  const configured = {
+    ELDSTAD_PUSH_PUBLIC_KEY: publicKey,
+    ELDSTAD_PUSH_PRIVATE_KEY: privateKey,
+    ELDSTAD_PUSH_SUBJECT: "mailto:admin@example.test",
+  };
+  assert.deepEqual(readPushConfig(configured), { publicKey, privateKey, subject: configured.ELDSTAD_PUSH_SUBJECT });
+  assert.throws(() => readPushConfig({ ELDSTAD_PUSH_PUBLIC_KEY: publicKey }), /Set all three/);
+  assert.throws(() => readPushConfig({ ...configured, ELDSTAD_PUSH_PRIVATE_KEY: generateVAPIDKeys().privateKey }), /matching/);
+  assert.throws(() => readPushConfig({ ...configured, ELDSTAD_PUSH_SUBJECT: "https://localhost" }), /public HTTPS/);
+});

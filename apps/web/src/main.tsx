@@ -143,7 +143,7 @@ function App() {
   }
   if (invite === null) return <InvitationGate onSignOut={signedOut} />;
   if (invite) {
-    if (user) return <InvitationGate signedInEmail={user.email} onSignOut={signedOut} />;
+    if (user) return <InvitationGate user={user} onSignOut={signedOut} />;
     return <WorkspaceOnboarding mode={{ kind: "join", token: invite }} onCreated={accountCreated} />;
   }
   if (user) return <Chat key={user.id} user={user} onSignOut={signedOut} />;

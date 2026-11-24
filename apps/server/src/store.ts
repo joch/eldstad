@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences } from "@eldstad/protocol";
 import type {
-  AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel,
+  AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatPushSubscription,
   ChatHandoff, ChatMessage, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
   ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
@@ -149,6 +149,24 @@ interface Tables {
   messages: MessageRow;
   message_attachments: AttachmentRow;
   message_references: MessageReferenceRow;
+  push_subscriptions: {
+    id: Generated<string>;
+    binding_id: Generated<string>;
+    user_id: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+  };
+  mention_push_jobs: {
+    id: Generated<string>;
+    subscription_id: string;
+    binding_id: string;
+    channel_id: string;
+    message_id: string;
+    run_after: Generated<Date>;
+    expires_at: Generated<Date>;
+    attempts: Generated<number>;
+  };
   message_reactions: { channel_id: string; message_id: string; user_id: string; emoji: MessageReactionEmoji };
   read_positions: { channel_id: string; user_id: string; topic_id: string; through_sequence: Sequence };
   thread_follows: { channel_id: string; user_id: string; thread_id: string; following: boolean };
@@ -210,7 +228,19 @@ export class RequestError extends Error {
   }
 }
 
+export interface MentionPushJob {
+  id: string;
+  subscription_id: string;
+  binding_id: string;
+  message_id: string;
+  attempts: number;
+}
+
+export type MentionPushOutcome = "done" | "gone" | "retry";
+
 const REPLAY_LIMIT = 256;
+const PUSH_RETRY_SECONDS = [5, 30, 120, 300];
+const PUSH_SUBSCRIPTION_LIMIT = 16;
 const DEFAULT_ATTACHMENT_QUOTA_BYTES = 1024 ** 3;
 const PENDING_ATTACHMENTS_PER_USER = 25;
 const AGENT_PAGE_SIZE = 50;
@@ -422,10 +452,10 @@ async function projectMessages(database: Database, channelId: string, rows: Attr
   return rows.map((row) => messageOf(row, savedAuthor(row), byMessage.get(row.id)));
 }
 
-export function connect(connectionString: string, attachmentQuota?: number): { pool: Pool; store: ChatStore } {
+export function connect(connectionString: string, attachmentQuota?: number, pushEnabled = false): { pool: Pool; store: ChatStore } {
   const pool = new Pool({ connectionString, connectionTimeoutMillis: 5_000, max: 12 });
   const database = new Kysely<Tables>({ dialect: new PostgresDialect({ pool }) });
-  return { pool, store: new ChatStore(database, attachmentQuota) };
+  return { pool, store: new ChatStore(database, attachmentQuota, pushEnabled) };
 }
 
 export async function migrate(pool: Pool): Promise<void> {
@@ -456,6 +486,7 @@ export class ChatStore {
   constructor(
     private readonly db: Database,
     private readonly attachmentQuota = DEFAULT_ATTACHMENT_QUOTA_BYTES,
+    private readonly pushEnabled = false,
   ) {}
 
   async ready(): Promise<void> {
@@ -1077,6 +1108,102 @@ export class ChatStore {
     }));
   }
 
+  async subscribePush(userId: string, { endpoint, keys }: ChatPushSubscription): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      await transaction.selectFrom("user").select("id").where("id", "=", userId).forNoKeyUpdate().executeTakeFirstOrThrow();
+      const membership = await transaction.selectFrom("workspace_members").select("workspace_id")
+        .where("user_id", "=", userId).where("revoked_at", "is", null).forShare().executeTakeFirst();
+      if (!membership) throw unavailable();
+      const devices = await transaction.selectFrom("push_subscriptions").select("endpoint").where("user_id", "=", userId).execute();
+      if (devices.length >= PUSH_SUBSCRIPTION_LIMIT && !devices.some((device) => device.endpoint === endpoint)) {
+        throw new RequestError(422, "Disable notifications on another device before adding this one.");
+      }
+      const saved = await transaction.insertInto("push_subscriptions").values({
+        user_id: userId, endpoint, p256dh: keys.p256dh, auth: keys.auth,
+      }).onConflict((conflict) => conflict.column("endpoint").doUpdateSet({
+        user_id: userId, p256dh: keys.p256dh, auth: keys.auth,
+        binding_id: sql<string>`case
+          when push_subscriptions.user_id = ${userId} and push_subscriptions.p256dh = ${keys.p256dh}
+            and push_subscriptions.auth = ${keys.auth} then push_subscriptions.binding_id
+          else gen_random_uuid() end`,
+      }).where((filter) => filter.or([
+        filter("push_subscriptions.user_id", "=", userId),
+        filter.and([
+          filter("push_subscriptions.p256dh", "=", keys.p256dh),
+          filter("push_subscriptions.auth", "=", keys.auth),
+        ]),
+      ]))).returning("id").executeTakeFirst();
+      if (!saved) throw new RequestError(409, "Create a new notification subscription on this device.");
+    });
+  }
+
+  async unsubscribePush(userId: string, endpoint: string): Promise<void> {
+    await this.db.deleteFrom("push_subscriptions").where("user_id", "=", userId).where("endpoint", "=", endpoint).execute();
+  }
+
+  async claimMentionPush(): Promise<MentionPushJob | undefined> {
+    await this.db.deleteFrom("mention_push_jobs").where((filter) => filter.or([
+      filter("expires_at", "<=", sql<Date>`clock_timestamp()`),
+      filter.and([filter("attempts", "=", PUSH_RETRY_SECONDS.length + 1), filter("run_after", "<=", sql<Date>`clock_timestamp()`)]),
+    ])).execute();
+
+    return this.db.transaction().execute(async (transaction) => {
+      const due = await transaction.selectFrom("mention_push_jobs").select("id")
+        .where("run_after", "<=", sql<Date>`clock_timestamp()`).where("expires_at", ">", sql<Date>`clock_timestamp()`)
+        .where("attempts", "<", PUSH_RETRY_SECONDS.length + 1).orderBy("run_after").orderBy("id")
+        .limit(1).forUpdate().skipLocked().executeTakeFirst();
+      if (!due) return undefined;
+      return transaction.updateTable("mention_push_jobs").set({
+        attempts: sql<number>`attempts + 1`,
+        run_after: sql<Date>`clock_timestamp() + interval '30 seconds'`,
+      }).where("id", "=", due.id).returning(["id", "subscription_id", "binding_id", "message_id", "attempts"]).executeTakeFirstOrThrow();
+    });
+  }
+
+  async authorizedMentionPush(job: MentionPushJob): Promise<ChatPushSubscription | undefined> {
+    const row = await this.db.selectFrom("mention_push_jobs as job")
+      .innerJoin("push_subscriptions as device", (join) => join.onRef("device.id", "=", "job.subscription_id")
+        .onRef("device.binding_id", "=", "job.binding_id"))
+      .innerJoin("messages as message", (join) => join.onRef("message.channel_id", "=", "job.channel_id")
+        .onRef("message.id", "=", "job.message_id"))
+      .innerJoin("channels as channel", "channel.id", "job.channel_id")
+      .innerJoin("channel_members as member", (join) => join.onRef("member.channel_id", "=", "channel.id")
+        .onRef("member.user_id", "=", "device.user_id"))
+      .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.workspace_id", "=", "channel.workspace_id")
+        .onRef("workspace_member.user_id", "=", "device.user_id"))
+      .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "channel.id")
+        .onRef("position.user_id", "=", "device.user_id")
+        .onRef("position.topic_id", "=", sql<string>`coalesce(message.thread_id, message.channel_id)`))
+      .where("job.id", "=", job.id).where("job.attempts", "=", job.attempts)
+      .where("job.expires_at", ">", sql<Date>`clock_timestamp()`).where("workspace_member.revoked_at", "is", null)
+      .where(sql<boolean>`message.sequence > coalesce(position.through_sequence, 0)`)
+      .where((filter) => filter.exists(filter.selectFrom("message_references as mention").select("mention.message_id")
+        .whereRef("mention.channel_id", "=", "job.channel_id").whereRef("mention.message_id", "=", "job.message_id")
+        .whereRef("mention.user_id", "=", "device.user_id")))
+      .select(["device.endpoint", "device.p256dh", "device.auth"]).executeTakeFirst();
+    return row && { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } };
+  }
+
+  async finishMentionPush(job: MentionPushJob, outcome: MentionPushOutcome): Promise<void> {
+    const retryDelay = PUSH_RETRY_SECONDS[job.attempts - 1];
+    if (outcome === "retry" && retryDelay !== undefined) {
+      await this.db.updateTable("mention_push_jobs")
+        .set({ run_after: sql<Date>`clock_timestamp() + ${retryDelay} * interval '1 second'` })
+        .where("id", "=", job.id).where("attempts", "=", job.attempts).execute();
+      return;
+    }
+    await this.db.transaction().execute(async (transaction) => {
+      if (outcome === "gone") {
+        // A stale delivery must not remove a subscription rebound to another user or already claimed again.
+        await transaction.deleteFrom("push_subscriptions").where("id", "=", job.subscription_id)
+          .where("binding_id", "=", job.binding_id)
+          .where((filter) => filter.exists(filter.selectFrom("mention_push_jobs").select("id")
+            .where("id", "=", job.id).where("attempts", "=", job.attempts))).execute();
+      }
+      await transaction.deleteFrom("mention_push_jobs").where("id", "=", job.id).where("attempts", "=", job.attempts).execute();
+    });
+  }
+
   async setThreadFollow(userId: string, threadId: string, following: boolean): Promise<void> {
     const channelId = await this.findChannelForLink(userId, "threads", threadId);
     await this.db.transaction().execute(async (transaction) => {
@@ -1194,6 +1321,17 @@ export class ChatStore {
       user_id: reference.kind === "user" ? reference.id : null,
       target_channel_id: reference.kind === "channel" ? reference.id : null,
     }))).execute();
+  }
+
+  private async queueMentionPush(database: Database, channelId: string, messageId: string, references: MessageReference[]) {
+    const recipients = [...new Set(references.filter(({ kind }) => kind === "user").map(({ id }) => id))];
+    if (!recipients.length) return;
+    const devices = await database.selectFrom("push_subscriptions").select(["id as subscription_id", "binding_id"])
+      .where("user_id", "in", recipients).forKeyShare().execute();
+    if (!devices.length) return;
+    await database.insertInto("mention_push_jobs").values(devices.map((device) => ({
+      ...device, channel_id: channelId, message_id: messageId,
+    }))).onConflict((conflict) => conflict.columns(["subscription_id", "message_id"]).doNothing()).execute();
   }
 
   private async uploadChannel(database: Database, userId: string, channelId: string) {
@@ -1375,6 +1513,7 @@ export class ChatStore {
         }).where("channel_id", "=", channelId).where("id", "=", attachment.id).execute();
       }
       await this.saveReferences(transaction, channelId, message.id, references);
+      if (this.pushEnabled) await this.queueMentionPush(transaction, channelId, message.id, references);
       await this.recordPost(transaction, channelId, sequence, message.id);
       return withMessageDetails(messageOf(message, { id: user.id, name: user.name }), attachments, references);
     });

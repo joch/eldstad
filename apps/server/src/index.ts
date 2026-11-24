@@ -17,6 +17,7 @@ import { parseFederationPeers, registerFederationPeer } from "./federation-peer.
 import { registerMessageActions } from "./message-actions.js";
 import { registerSearchRoutes } from "./search.js";
 import { connect, migrate, RequestError } from "./store.js";
+import { readPushConfig, registerPushRoutes, runMentionPushWorker } from "./web-push.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
 
@@ -55,6 +56,7 @@ function getConfig() {
     connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
     secure: base.protocol === "https:", demo, host, port, uploadQuota, setupToken: ELDSTAD_SETUP_TOKEN,
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, loopback.has(base.hostname)),
+    push: readPushConfig(process.env),
   };
 }
 
@@ -131,7 +133,7 @@ function parseCursor(value: unknown): number {
 
 async function serve(config: Config): Promise<void> {
   const attachmentStorage = createAttachmentStorage(process.env);
-  const { pool, store } = connect(config.connection, config.uploadQuota);
+  const { pool, store } = connect(config.connection, config.uploadQuota, Boolean(config.push));
   const app = Fastify({
     // Bearer webhook URLs must never be serialized into request logs, even for unmatched routes.
     logger: { serializers: { req: (request: { method: string }) => ({ method: request.method }) } },
@@ -140,10 +142,14 @@ async function serve(config: Config): Promise<void> {
   });
   const auth = makeAuth(pool, config, false, config.demo ? undefined : (userId) => store.hasActiveWorkspaceMembership(userId));
   const streams = new Set<AbortController>();
+  const pushShutdown = new AbortController();
+  let pushWorker: Promise<void> | undefined;
   pool.on("error", (error) => app.log.error(error, "Idle PostgreSQL connection failed"));
 
   app.addHook("preClose", async () => {
     for (const stream of streams) stream.abort();
+    pushShutdown.abort();
+    await pushWorker;
   });
   app.addHook("onClose", () => store.close());
   app.addHook("onRequest", async (request, reply) => {
@@ -264,6 +270,7 @@ async function serve(config: Config): Promise<void> {
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
+  registerPushRoutes(app, store, config.push, requireUser);
   registerSearchRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser);
   registerFederationHome(app, store, config.origin, requireUser);
@@ -334,6 +341,9 @@ async function serve(config: Config): Promise<void> {
     }
     await app.listen({ host: config.host, port: config.port });
     startAttachmentCleanup();
+    if (config.push) {
+      pushWorker = runMentionPushWorker(store, config.push, pushShutdown.signal, () => app.log.warn("Could not process pending mention notifications"));
+    }
   } catch (error) {
     await app.close();
     throw error;

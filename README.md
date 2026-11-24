@@ -60,6 +60,20 @@ On iPhone, open your workspace in Safari, use **Share → Add to Home Screen**, 
 
 Eldstad connects to the workspace when you open it. A saved message or thread link keeps its destination through the sign-in screen.
 
+### Mention notifications
+
+On a workspace with push configured, open **Activity → Mention notifications** and choose **Turn on** for this device. On iPhone or iPad, do this from the installed Home Screen app. A notification says you were mentioned and opens the exact message through the usual sign-in and channel access checks. Choose **Turn off** in Activity to stop notifications on this device.
+
+To enable push on a self-hosted HTTPS workspace, generate a VAPID key pair once with `pnpm --filter @eldstad/server exec web-push generate-vapid-keys`. Add these settings to the workspace's Compose environment file.
+
+| Setting | Use |
+| --- | --- |
+| `ELDSTAD_PUSH_PUBLIC_KEY` | VAPID public key |
+| `ELDSTAD_PUSH_PRIVATE_KEY` | VAPID private key |
+| `ELDSTAD_PUSH_SUBJECT` | Public HTTPS operator contact URL or `mailto:` address |
+
+Keep the keys with the workspace's configuration backup so existing devices can stay subscribed across upgrades. The server sends through the browser's push service and checks workspace and channel access before delivery.
+
 ## Find messages
 
 Open **Search** to find words in posts, thread replies, and attached filenames across channels you can access on this workspace. Use the channel picker to narrow the results. Open a result to jump to the original post or reply.

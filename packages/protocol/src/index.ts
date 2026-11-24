@@ -249,6 +249,15 @@ export interface MentionActivityEntry {
   unread: boolean;
 }
 
+export interface ChatPushConfig {
+  publicKey: string | null;
+}
+
+export interface ChatPushSubscription {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
 export interface ChatSearchResult {
   messageId: string;
   channelId: string;

@@ -17,6 +17,7 @@ import { HandoffCard } from "./handoff-card";
 import { ManageAgents } from "./manage-agents";
 import { ManageMembers } from "./manage-members";
 import { ManageWebhooks } from "./manage-webhooks";
+import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
 import { MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageSearch } from "./message-search";
@@ -210,9 +211,10 @@ function Timeline({
   );
 }
 
-function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId }: {
+function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId, children }: {
   threads: ThreadActivityEntry[] | undefined; mentions: MentionActivityEntry[] | undefined; failed: boolean; onRetry: () => void;
   onOpen: (kind: "threads" | "messages", id: string, channelId: string) => void; ownId: string;
+  children?: ReactNode;
 }) {
   const entries = [
     ...(threads ?? []).map(({ threadId, channelId, channelName, subject, latestReply, unreadCount }) => ({
@@ -254,6 +256,7 @@ function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId }: {
   }
 
   return <div className="activity-inbox">
+    {children}
     {failed && <div className="activity-error" role="status">Could not refresh Activity. <button type="button" className="text-button" onClick={onRetry}>Try again</button></div>}
     {threads ? <>
       {renderGroup("Unread", entries.filter(({ unread }) => unread), "You’re all caught up.")}
@@ -527,6 +530,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     setSignOutError("");
     setSigningOut(true);
     try {
+      await clearMentionPushOnSignOut(user.id);
       await api.signOut();
       onSignOut();
     } catch (error) {
@@ -777,7 +781,9 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             {renderSearchButton()}
           </header>
           <ActivityInbox threads={activityThreads} mentions={activityMentions} failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
-            onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)} />
+            onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)}>
+            <MentionNotifications userId={user.id} signingOut={signingOut} onSessionExpired={onSignOut} />
+          </ActivityInbox>
         </main>
         {workspace?.canManageMembers && membersOpen && <ManageMembers workspaceName={workspace.name} onClose={closeMembers} onSessionExpired={onSignOut} />}
         {renderCreateChannel()}
