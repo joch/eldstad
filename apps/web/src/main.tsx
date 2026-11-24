@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import type { ChatUser } from "@eldstad/protocol";
 import { api, messageForError } from "./api";
+import { initializeAppearance } from "./appearance";
 import { Brand, Chat } from "./chat";
 import { ShareInviteLink } from "./channel-sharing";
 import { PasswordRecovery } from "./password-recovery";
@@ -167,6 +168,7 @@ function App() {
   return <SignIn demo={demo} notice={notice} onSuccess={setUser} />;
 }
 
+initializeAppearance();
 const root = createRoot(document.getElementById("root")!);
 const path = window.location.pathname;
 if (/^\/reset-password\/?$/.test(path)) {

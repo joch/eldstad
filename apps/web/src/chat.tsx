@@ -20,7 +20,6 @@ import { DirectMessagePicker } from "./direct-message-picker";
 import { HandoffCard } from "./handoff-card";
 import { ManageAgents } from "./manage-agents";
 import { ManageWebhooks } from "./manage-webhooks";
-import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
@@ -472,8 +471,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
   const [actionsInFlight, setActionsInFlight] = useState<string[]>([]);
-  const [signOutError, setSignOutError] = useState("");
-  const [signingOut, setSigningOut] = useState(false);
   const outgoing = useRef(new Set<string>());
   const actionRequests = useRef(new Set<string>());
   const backButton = useRef<HTMLButtonElement>(null);
@@ -520,7 +517,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
 
   const directoryReady = Boolean(directory);
   useEffect(() => {
-    if (!directoryReady || signingOut) return;
+    if (!directoryReady) return;
     function handleShortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey
         || (!event.metaKey && !event.ctrlKey) || event.key.toLowerCase() !== "k") return;
@@ -531,7 +528,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     }
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [directoryReady, signingOut, searchOpen, openSearch, closeSearch]);
+  }, [directoryReady, searchOpen, openSearch, closeSearch]);
 
   useEffect(() => {
     refreshActivity();
@@ -732,21 +729,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     requestAnimationFrame(() => channelMenuButton.current?.focus({ preventScroll: true }));
   }
 
-  async function signOut() {
-    setSignOutError("");
-    setSigningOut(true);
-    try {
-      await clearMentionPushOnSignOut(user.id);
-      await api.signOut();
-      onSignOut();
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onSignOut();
-      else setSignOutError(messageForError(error, "Could not sign out. Try again."));
-    } finally {
-      setSigningOut(false);
-    }
-  }
-
   async function send(scope: string, parent: string | null) {
     if (!selectedChannelId) return;
     const draft = getDraft(scope);
@@ -933,24 +915,18 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           })}
         </nav>}
         <div className="account">
-          {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
-          {signingOut && <p className="sr-only" role="status">Signing out…</p>}
           <ActionMenu kind="account" openerRef={accountButton} trigger={<>
             <Avatar name={user.name} avatarId={user.avatarId} own /><strong title={user.name}>{user.name}</strong>
             <ChatIcon name="chevronDown" />
           </>}>{(close) => <>
-            <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
+            <button type="button" aria-haspopup="dialog" onClick={() => {
               close();
               setAccountPanel("profile");
             }}><ChatIcon name="edit" /> Profile &amp; preferences</button>
-            {workspace?.canManageMembers && <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
+            {workspace?.canManageMembers && <button type="button" aria-haspopup="dialog" onClick={() => {
               close();
               setAccountPanel("workspace");
             }}><ChatIcon name="settings" /> Workspace settings</button>}
-            <button type="button" disabled={signingOut} onClick={() => {
-              close();
-              void signOut();
-            }}><ChatIcon name="signOut" /> Sign out</button>
           </>}</ActionMenu>
         </div>
       </aside>
@@ -966,7 +942,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       }} />;
     }
     if (accountPanel !== "profile") return null;
-    return <ProfileSettings user={user} signingOut={signingOut} onSessionExpired={onSignOut} onClose={closeAccountPanel} onUpdated={(profile) => {
+    return <ProfileSettings user={user} onSignedOut={onSignOut} onClose={closeAccountPanel} onUpdated={(profile) => {
       profileEdits.current += 1;
       onProfileUpdated(profile);
       local.refresh();

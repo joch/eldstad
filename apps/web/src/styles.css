@@ -19,6 +19,9 @@
   color: var(--ink);
 }
 
+:root[data-appearance="light"] { color-scheme: light; }
+:root[data-appearance="dark"] { color-scheme: dark; }
+
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
 h1, h2, p, form { margin: 0; }
@@ -1303,6 +1306,36 @@ a.message-reference:hover { background: var(--panel); }
 .profile-avatar-controls h3 { font-size: 14px; }
 .profile-avatar-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-block-start: 3px; }
 .profile-name-form { padding-block-start: 15px; border-block-start: 1px solid var(--hair); }
+.profile-appearance { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.profile-appearance legend { padding: 0; margin-block-end: 7px; font-size: 13px; font-weight: 650; }
+.appearance-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.appearance-options label { position: relative; cursor: pointer; }
+.appearance-options span {
+  display: grid;
+  place-items: center;
+  min-height: 34px;
+  padding: 2px 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--quiet);
+  font-size: 13px;
+}
+.appearance-options label:hover span { color: var(--ink); }
+.appearance-options input:checked + span { border-color: var(--accent); background: var(--paper); color: var(--accent); font-weight: 650; }
+.appearance-options input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (forced-colors: active) {
+  .appearance-options input:checked + span { border-color: Highlight; }
+}
+.profile-settings-footer { display: grid; justify-items: start; gap: 8px; padding-block-start: 15px; border-block-start: 1px solid var(--hair); }
+.profile-settings-footer button { display: inline-flex; align-items: center; gap: 6px; }
 .share-invite { width: min(100%, 480px); }
 .message-workspace { color: var(--quiet); font-size: 12px; }
 .queued-message { padding-inline-start: 42px; }
@@ -1371,7 +1404,8 @@ a.message-reference:hover { background: var(--panel); }
   .sign-in input { font-size: 16px; }
   .account-name { min-height: 44px; }
   .workspace-settings-tabs button { min-height: 44px; }
-  :is(.profile-avatar-buttons, .profile-name-form) button { min-height: 44px; }
+  :is(.profile-avatar-buttons, .profile-name-form, .profile-settings-footer) button { min-height: 44px; }
+  .appearance-options span { min-height: 44px; }
   :is(.message-action, .reaction-chip, .reaction-options button, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button, .queued-message-status .text-button) { min-height: 44px; min-width: 44px; }
   :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
   .message-editor textarea { font-size: 16px; }

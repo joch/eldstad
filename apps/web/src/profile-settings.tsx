@@ -2,13 +2,15 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { setAppearance, useAppearance } from "./appearance";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
-import { MentionNotifications } from "./mention-notifications";
+import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
 
 const avatarTypes = ["image/png", "image/jpeg", "image/webp"];
 const avatarSize = 192;
 const avatarSourceMaxBytes = 20 * 1024 * 1024;
+const appearanceOptions = { system: "System", light: "Light", dark: "Dark" } as const;
 
 class AvatarPreparationError extends Error {}
 
@@ -48,12 +50,11 @@ const statusText: Record<Change, { saving: string; saved: string; error: string 
   remove: { saving: "Removing…", saved: "Profile photo removed.", error: "Could not remove your profile photo. Try again." },
 };
 
-export function ProfileSettings({ user, signingOut, onClose, onUpdated, onSessionExpired }: {
+export function ProfileSettings({ user, onClose, onUpdated, onSignedOut }: {
   user: ChatUser;
-  signingOut: boolean;
   onClose: () => void;
   onUpdated: (user: ChatUser) => void;
-  onSessionExpired: () => void;
+  onSignedOut: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const lifetime = useRef<AbortController>(null);
@@ -61,14 +62,20 @@ export function ProfileSettings({ user, signingOut, onClose, onUpdated, onSessio
   const avatarInput = useRef<HTMLInputElement>(null);
   const avatarButton = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  const signOutButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const avatarTitleId = useId();
   const nameId = useId();
+  const appearanceName = useId();
+  const appearanceHint = useId();
+  const appearance = useAppearance();
   const [nameDraft, setNameDraft] = useState<string>();
-  const [pending, setPending] = useState<Change>();
+  const [pending, setPending] = useState<Change | "sign-out">();
   const [feedback, setFeedback] = useState<{ change: Change; error: boolean; text: string }>();
+  const [signOutError, setSignOutError] = useState("");
   const name = nameDraft ?? user.name;
-  const disabled = Boolean(pending) || signingOut;
+  const disabled = Boolean(pending);
+  const signingOut = pending === "sign-out";
 
   useEffect(() => {
     const element = dialog.current;
@@ -83,7 +90,7 @@ export function ProfileSettings({ user, signingOut, onClose, onUpdated, onSessio
 
   async function changeProfile(change: Change, update: (signal: AbortSignal) => Promise<{ user: ChatUser }>) {
     const signal = lifetime.current?.signal;
-    if (!signal || changing.current || signingOut) return;
+    if (!signal || changing.current) return;
     changing.current = true;
     setPending(change);
     setFeedback(undefined);
@@ -95,7 +102,7 @@ export function ProfileSettings({ user, signingOut, onClose, onUpdated, onSessio
       setFeedback({ change, error: false, text: statusText[change].saved });
     } catch (error) {
       if (signal.aborted) return;
-      if (error instanceof ApiError && error.status === 401) onSessionExpired();
+      if (error instanceof ApiError && error.status === 401) onSignedOut();
       else setFeedback({ change, error: true, text: error instanceof AvatarPreparationError
         ? error.message : messageForError(error, statusText[change].error) });
     } finally {
@@ -111,6 +118,27 @@ export function ProfileSettings({ user, signingOut, onClose, onUpdated, onSessio
     event.preventDefault();
     if (!name.trim() || name.trim() === user.name) return;
     void changeProfile("name", (signal) => api.updateProfileName(name.trim(), signal));
+  }
+
+  async function signOut() {
+    if (changing.current) return;
+    changing.current = true;
+    setPending("sign-out");
+    setSignOutError("");
+    try {
+      await clearMentionPushOnSignOut(user.id);
+      await api.signOut();
+      onSignedOut();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onSignedOut();
+      else {
+        setSignOutError(messageForError(error, "Could not sign out. Try again."));
+        requestAnimationFrame(() => signOutButton.current?.focus());
+      }
+    } finally {
+      changing.current = false;
+      setPending(undefined);
+    }
   }
 
   function renderFeedback(change: "name" | "avatar") {
@@ -169,7 +197,27 @@ export function ProfileSettings({ user, signingOut, onClose, onUpdated, onSessio
             {pending === "name" ? statusText.name.saving : "Save display name"}
           </button>
         </form>
-        <MentionNotifications userId={user.id} signingOut={signingOut} onSessionExpired={onSessionExpired} />
+        <fieldset className="profile-appearance" aria-describedby={appearanceHint}>
+          <legend>Appearance</legend>
+          <div className="appearance-options">
+            {(Object.keys(appearanceOptions) as Array<keyof typeof appearanceOptions>).map((option) => (
+              <label key={option}>
+                <input className="sr-only" type="radio" name={appearanceName} value={option}
+                  checked={appearance === option} onChange={() => setAppearance(option)} />
+                <span>{appearanceOptions[option]}</span>
+              </label>
+            ))}
+          </div>
+          <p id={appearanceHint} className="input-hint">Saved in this browser.</p>
+        </fieldset>
+        <MentionNotifications userId={user.id} signingOut={signingOut} onSessionExpired={onSignedOut} />
+        <footer className="profile-settings-footer">
+          {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
+          {signingOut && <span className="sr-only" role="status">Signing out…</span>}
+          <button type="button" className="secondary" ref={signOutButton} disabled={disabled} onClick={() => void signOut()}>
+            <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
+          </button>
+        </footer>
       </div>
     </dialog>
   );

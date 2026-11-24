@@ -4,8 +4,15 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
-    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-    <meta name="theme-color" content="#161617" media="(prefers-color-scheme: dark)">
+    <meta name="theme-color" content="#ffffff" data-appearance-color="light" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#161617" data-appearance-color="dark" media="(prefers-color-scheme: dark)">
+    <script>
+      // Apply a saved override before the stylesheet renders the page.
+      try {
+        const appearance = localStorage.getItem("eldstad.appearance");
+        if (appearance === "light" || appearance === "dark") document.documentElement.dataset.appearance = appearance;
+      } catch {}
+    </script>
     <link rel="icon" type="image/png" href="/favicon.png">
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
     <link rel="manifest" href="/manifest.webmanifest">
