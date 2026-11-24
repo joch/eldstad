@@ -15,6 +15,7 @@ import { ManageAgents } from "./manage-agents";
 import { ManageMembers } from "./manage-members";
 import { ManageWebhooks } from "./manage-webhooks";
 import { MessageControls, ReactionList } from "./message-actions";
+import { MessageText } from "./message-text";
 import { ResizableSidebar } from "./resizable-sidebar";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { SlackMessage } from "./slack-message";
@@ -89,7 +90,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
         {agent && owner && <p className="agent-owner">{owner.name}’s agent</p>}
         {message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
           : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
-          : message.body ? <p className="message-text">{message.body}</p> : null}
+          : message.body ? <MessageText body={message.body} /> : null}
         {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments} channelId={attachmentChannelId} />}
         {children}
       </div>
@@ -163,7 +164,7 @@ function Timeline({
       {pending.map((entry) => (
         <article className="message queued-message" key={entry.idempotencyKey}>
           <div className="message-content">
-            <p className="message-text">{entry.body}</p>
+            <MessageText body={entry.body} />
             <p className={entry.status === "rejected" ? "form-error" : "input-hint"} role="status">
               {entry.status === "rejected" ? entry.error ?? "This message was rejected." : "Queued until the other workspace is reachable."}
             </p>

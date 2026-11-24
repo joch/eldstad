@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "pnpm -r build",
-    "test": "pnpm build && node --test apps/server/dist/*.test.js",
+    "test": "pnpm build && node --test apps/server/dist/*.test.js apps/web/src/*.test.mjs",
     "test:integration": "node --test --test-isolation=none tests/*.integration.test.mjs"
   },
   "devDependencies": {

@@ -445,6 +445,25 @@ button:disabled { cursor: default; opacity: .6; }
 .message-byline strong { font-size: 14px; }
 .message-byline time { color: var(--quiet); font-size: 11px; font-variant-numeric: tabular-nums; }
 .message-text { max-inline-size: 80ch; margin-top: 3px; white-space: pre-wrap; }
+.message-copy code {
+  padding: .1em .28em;
+  border-radius: 4px;
+  background: var(--panel);
+  font: .92em ui-monospace, monospace;
+}
+.message-code-block {
+  max-inline-size: 100%;
+  margin: 7px 0;
+  padding: 9px 11px;
+  overflow-x: auto;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--panel);
+  white-space: pre;
+  overflow-wrap: normal;
+  font: 13px/1.5 ui-monospace, monospace;
+}
+.message-code-block code { font: inherit; }
 
 .message-controls { display: flex; align-items: start; flex: none; gap: 2px; margin-block: -3px -4px; }
 .message-action {
