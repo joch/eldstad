@@ -1230,7 +1230,7 @@ a.message-reference:hover { background: var(--panel); }
 .send span { font-size: 20px; font-weight: 450; line-height: 1; }
 .send:disabled { opacity: 1; background: var(--panel); color: var(--quiet); }
 
-:is(.webhook-dialog, .agent-dialog, .members-dialog) {
+:is(.agent-dialog, .members-dialog) {
   width: min(calc(100vw - 28px), 520px);
   max-height: calc(100dvh - 28px);
   padding: 0;
@@ -1239,11 +1239,11 @@ a.message-reference:hover { background: var(--panel); }
   color: var(--ink);
   background: var(--paper);
 }
-:is(.webhook-dialog, .agent-dialog, .members-dialog)::backdrop { background: rgb(31 24 20 / .55); }
-:is(.webhook-dialog-content, .agent-dialog-content, .members-dialog-content) { display: grid; gap: 16px; padding: clamp(16px, 4vw, 24px); }
-:is(.webhook-dialog-header, .agent-dialog-header, .members-dialog-header) { display: flex; align-items: flex-start; justify-content: space-between; gap: 9px; }
-:is(.webhook-dialog-header, .agent-dialog-header, .members-dialog-header) h2 { font-size: 19px; line-height: 1.3; }
-:is(.webhook-dialog-header, .agent-dialog-header, .members-dialog-header) p, .webhook-empty, .agent-empty, .members-notice { color: var(--quiet); font-size: 13px; }
+:is(.agent-dialog, .members-dialog)::backdrop { background: rgb(31 24 20 / .55); }
+:is(.agent-dialog-content, .members-dialog-content) { display: grid; gap: 16px; padding: clamp(16px, 4vw, 24px); }
+:is(.agent-dialog-header, .members-dialog-header) { display: flex; align-items: flex-start; justify-content: space-between; gap: 9px; }
+:is(.agent-dialog-header, .members-dialog-header) h2 { font-size: 19px; line-height: 1.3; }
+:is(.agent-dialog-header, .members-dialog-header) p, .webhook-empty, .agent-empty, .members-notice { color: var(--quiet); font-size: 13px; }
 :is(.webhook-form, .webhook-credentials, .webhook-list-error, .agent-form, .agent-credentials, .agent-list-error, .agent-credential, .members-form, .members-list-error, .members-issued, .members-group) {
   display: grid;
   gap: 7px;
@@ -1294,7 +1294,7 @@ a.message-reference:hover { background: var(--panel); }
 }
 .channel-form textarea { resize: vertical; }
 .channel-form .primary { justify-self: start; margin-top: 3px; }
-.channel-settings-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-block-start: 10px; border-block-start: 1px solid var(--hair); }
+.channel-settings-stack { display: grid; gap: 16px; min-width: 0; }
 .members-dialog.settings-dialog {
   width: min(700px, calc(100vw - 28px));
   height: min(510px, calc(100dvh - 28px));
@@ -1481,7 +1481,7 @@ a.message-reference:hover { background: var(--panel); }
   .composer { margin-bottom: max(12px, env(safe-area-inset-bottom)); }
   .composer :is(textarea, .reference-preview) { font-size: 16px; }
   .send { min-width: 44px; height: 44px; }
-  .agent-manager, .channel-settings-actions button { min-height: 44px; }
+  .agent-manager { min-height: 44px; }
   :is(.webhook-input-row, .agent-input-row, .members-input-row, .message-menu-items) input, .handoff-prompt textarea { font-size: 16px; }
   .channel-form :is(input, textarea, select) { font-size: 16px; }
   :is(.webhook-list, .agent-list, .members-list) button, .handoff-prompt .text-button { min-height: 43px; }
@@ -1503,6 +1503,8 @@ a.message-reference:hover { background: var(--panel); }
 }
 
 @media (max-width: 380px) {
+  .settings-tabs { padding-inline: 7px; }
+  .settings-tabs button { min-width: max-content; padding-inline: 2px; }
   :is(.webhook-input-row, .agent-input-row, .members-input-row) { grid-template-columns: minmax(0, 1fr); }
   :is(.webhook-input-row, .agent-input-row, .members-input-row) button { justify-self: start; }
   :is(.agent-list-row, .members-row) { flex-wrap: wrap; }

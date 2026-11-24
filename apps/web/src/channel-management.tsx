@@ -2,32 +2,30 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ChannelMemberChoice, ChannelVisibility, ChatChannel } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { ChannelSharing } from "./channel-sharing";
+import { ManageWebhooks } from "./manage-webhooks";
+import { SettingsDialog } from "./settings-dialog";
+import type { SettingsSection } from "./settings-dialog";
 
 type DialogCallbacks = { onClose: () => void; onSessionExpired: () => void };
 
-export type ChannelSettingsPage = "members" | "webhooks" | "sharing";
+type ChannelSettingsPage = "general" | "members" | "webhooks" | "sharing";
+type ChannelPanelProps = { channel: ChatChannel; onSessionExpired: () => void; onPendingChange: (pending: boolean) => void };
 
-export function ChannelSettings({ channel, onClose, onSaved, onManage, returnFrom, onSessionExpired }: DialogCallbacks & {
-  channel: ChatChannel; onSaved: () => void; onManage: (page: ChannelSettingsPage) => void;
-  returnFrom?: ChannelSettingsPage;
+export function ChannelSettings({ channel, onClose, onSaved, onSessionExpired }: DialogCallbacks & {
+  channel: ChatChannel; onSaved: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const lifetime = useRef<AbortController>(null);
   const sending = useRef(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const initialFocus = useRef(returnFrom);
+  const [page, setPage] = useState<ChannelSettingsPage>("general");
+  const [visited, setVisited] = useState<ReadonlySet<ChannelSettingsPage>>(() => new Set(["general"]));
 
   useEffect(() => {
-    const element = dialog.current;
     const controller = new AbortController();
     lifetime.current = controller;
-    element?.showModal();
-    if (initialFocus.current) element?.querySelector<HTMLButtonElement>(`[data-channel-settings-page="${initialFocus.current}"]`)?.focus();
-    return () => {
-      controller.abort();
-      element?.close();
-    };
+    return () => controller.abort();
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -53,37 +51,32 @@ export function ChannelSettings({ channel, onClose, onSaved, onManage, returnFro
     }
   }
 
-  return (
-    <dialog className="members-dialog" ref={dialog} aria-labelledby="channel-settings-title"
-      onCancel={(event) => { event.preventDefault(); if (!sending.current) onClose(); }}
-      onKeyDown={(event) => event.stopPropagation()}>
-      <div className="members-dialog-content">
-        <header className="members-dialog-header">
-          <div><h2 id="channel-settings-title">Channel settings</h2><p>#{channel.name}</p></div>
-          <button type="button" className="icon-button" aria-label="Close channel settings" disabled={pending} onClick={onClose}>×</button>
-        </header>
-        <form className="channel-form" onSubmit={(event) => void submit(event)}>
-          <label htmlFor="channel-settings-name">Channel name</label>
-          <input autoFocus id="channel-settings-name" name="name" defaultValue={channel.name} maxLength={60} readOnly={pending}
-            autoComplete="off" spellCheck={false} pattern="[a-z0-9]+(?:-+[a-z0-9]+)*" aria-describedby="channel-settings-name-hint" required />
-          <p className="input-hint" id="channel-settings-name-hint">Use lowercase letters, numbers, or hyphens between words.</p>
-          <label htmlFor="channel-settings-description">Description</label>
-          <textarea id="channel-settings-description" name="description" defaultValue={channel.description} rows={2} maxLength={240}
-            readOnly={pending} />
-          {error && <p className="form-error" role="alert">{error}</p>}
-          <button type="submit" className="primary" disabled={pending}>{pending ? "Saving…" : "Save changes"}</button>
-        </form>
-        <div className="channel-settings-actions">
-          {channel.canManageMembers && <button type="button" className="secondary" data-channel-settings-page="members"
-            aria-haspopup="dialog" disabled={pending} onClick={() => onManage("members")}>Channel members</button>}
-          {channel.canManageWebhooks && <button type="button" className="secondary" data-channel-settings-page="webhooks"
-            aria-haspopup="dialog" disabled={pending} onClick={() => onManage("webhooks")}>Webhooks</button>}
-          {channel.canShare && <button type="button" className="secondary" data-channel-settings-page="sharing"
-            aria-haspopup="dialog" disabled={pending} onClick={() => onManage("sharing")}>Share with another workspace</button>}
-        </div>
-      </div>
-    </dialog>
-  );
+  const general = <form className="channel-form" onSubmit={(event) => void submit(event)}>
+    <label htmlFor="channel-settings-name">Channel name</label>
+    <input id="channel-settings-name" name="name" defaultValue={channel.name} maxLength={60} readOnly={pending}
+      autoComplete="off" spellCheck={false} pattern="[a-z0-9]+(?:-+[a-z0-9]+)*" aria-describedby="channel-settings-name-hint" required />
+    <p className="input-hint" id="channel-settings-name-hint">Use lowercase letters, numbers, or hyphens between words.</p>
+    <label htmlFor="channel-settings-description">Description</label>
+    <textarea id="channel-settings-description" name="description" defaultValue={channel.description} rows={2} maxLength={240} readOnly={pending} />
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <button type="submit" className="primary" disabled={pending}>{pending ? "Saving…" : "Save changes"}</button>
+  </form>;
+
+  const sections: SettingsSection<ChannelSettingsPage>[] = [{ id: "general", label: "General", icon: "settings", panel: general }];
+  const panelProps = { channel, onSessionExpired, onPendingChange: setPending };
+  if (channel.canManageMembers) sections.push({ id: "members", label: "Members", icon: "people",
+    panel: visited.has("members") && <ManageChannelMembers {...panelProps} /> });
+  if (channel.canManageWebhooks) sections.push({ id: "webhooks", label: "Webhooks", icon: "inbox",
+    panel: visited.has("webhooks") && <ManageWebhooks {...panelProps} /> });
+  if (channel.canShare) sections.push({ id: "sharing", label: "Sharing", icon: "link",
+    panel: visited.has("sharing") && <ChannelSharing {...panelProps} active={page === "sharing"} /> });
+
+  const active = sections.some(({ id }) => id === page) ? page : "general";
+  return <SettingsDialog title="Channel settings" subtitle={`#${channel.name}`} closeLabel="Close channel settings"
+    sections={sections} active={active} pending={pending} onClose={onClose} onSelect={(next) => {
+      setPage(next);
+      if (!visited.has(next)) setVisited(new Set([...visited, next]));
+    }} />;
 }
 
 export function CreateChannel({ onClose, onCreated, onSessionExpired }: DialogCallbacks & {
@@ -164,8 +157,7 @@ export function CreateChannel({ onClose, onCreated, onSessionExpired }: DialogCa
   );
 }
 
-export function ManageChannelMembers({ channel, onClose, onSessionExpired }: DialogCallbacks & { channel: ChatChannel }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+function ManageChannelMembers({ channel, onSessionExpired, onPendingChange }: ChannelPanelProps) {
   const lifetime = useRef<AbortController>(null);
   const removeButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
@@ -190,15 +182,10 @@ export function ManageChannelMembers({ channel, onClose, onSessionExpired }: Dia
   }
 
   useEffect(() => {
-    const element = dialog.current;
     const controller = new AbortController();
     lifetime.current = controller;
-    element?.showModal();
     void load(controller.signal);
-    return () => {
-      controller.abort();
-      element?.close();
-    };
+    return () => controller.abort();
   }, [channel.id, onSessionExpired]);
 
   useEffect(() => {
@@ -216,6 +203,7 @@ export function ManageChannelMembers({ channel, onClose, onSessionExpired }: Dia
     if (!signal || sending.current) return;
     sending.current = true;
     setPending(true);
+    onPendingChange(true);
     setError("");
     setNotice("");
     try {
@@ -232,56 +220,53 @@ export function ManageChannelMembers({ channel, onClose, onSessionExpired }: Dia
       else setError(messageForError(cause, "Could not update channel access. Try again."));
     } finally {
       sending.current = false;
-      if (!signal.aborted) setPending(false);
+      if (!signal.aborted) {
+        setPending(false);
+        onPendingChange(false);
+      }
     }
   }
 
   return (
-    <dialog className="members-dialog" ref={dialog} aria-labelledby="channel-members-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!removeTarget) onClose();
-        else if (!pending) cancelRemoval();
-      }} onKeyDown={(event) => event.stopPropagation()}>
-      <div className="members-dialog-content">
-        <header className="members-dialog-header">
-          <div><h2 id="channel-members-title">Channel members</h2><p>#{channel.name} · Private channel</p></div>
-          <button type="button" className="icon-button" aria-label="Close channel members" onClick={onClose}>×</button>
-        </header>
-        {notice && <p className="members-notice" role="status">{notice}</p>}
-        {!removeTarget && error && <p className="form-error" role="alert">{error}</p>}
-        {loadError ? <div className="members-list-error">
-          <p className="form-error" role="alert">{loadError}</p>
-          <button type="button" className="secondary" onClick={() => {
-            const signal = lifetime.current?.signal;
-            if (signal) void load(signal);
-          }}>Try again</button>
-        </div> : members ? <ul className="members-list" aria-label="Workspace people">
-          {members.map((member) => <li key={member.id}>
-            <div className="members-row">
-              <div><strong>{member.name}</strong><p>{member.role === "owner" ? "Channel owner" : member.role ? "Has access" : "No access"}</p></div>
-              {member.role !== "owner" && <button type="button" className="secondary" id={`channel-member-action-${member.id}`}
-                aria-label={`${member.role ? "Remove" : "Add"} ${member.name}`} disabled={pending || Boolean(removeTarget)}
-                onClick={(event) => {
-                  if (!member.role) void update(member, true);
-                  else {
-                    removeButton.current = event.currentTarget;
-                    setRemoveTarget(member);
-                    setError("");
-                  }
-                }}>{member.role ? "Remove" : "Add"}</button>}
+    <div className="channel-settings-stack" onKeyDown={(event) => {
+      if (event.key !== "Escape" || !removeTarget) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!pending) cancelRemoval();
+    }}>
+      {notice && <p className="members-notice" role="status">{notice}</p>}
+      {!removeTarget && error && <p className="form-error" role="alert">{error}</p>}
+      {loadError ? <div className="members-list-error">
+        <p className="form-error" role="alert">{loadError}</p>
+        <button type="button" className="secondary" onClick={() => {
+          const signal = lifetime.current?.signal;
+          if (signal) void load(signal);
+        }}>Try again</button>
+      </div> : members ? <ul className="members-list" aria-label="Workspace people">
+        {members.map((member) => <li key={member.id}>
+          <div className="members-row">
+            <div><strong>{member.name}</strong><p>{member.role === "owner" ? "Channel owner" : member.role ? "Has access" : "No access"}</p></div>
+            {member.role !== "owner" && <button type="button" className="secondary" id={`channel-member-action-${member.id}`}
+              aria-label={`${member.role ? "Remove" : "Add"} ${member.name}`} disabled={pending || Boolean(removeTarget)}
+              onClick={(event) => {
+                if (!member.role) void update(member, true);
+                else {
+                  removeButton.current = event.currentTarget;
+                  setRemoveTarget(member);
+                  setError("");
+                }
+              }}>{member.role ? "Remove" : "Add"}</button>}
+          </div>
+          {removeTarget?.id === member.id && <div className="member-confirmation" role="group" aria-label={`Confirm removing ${member.name}`}>
+            <p>Remove {member.name}’s access to #{channel.name}, including their agents.</p>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            <div className="members-row-actions">
+              <button type="button" ref={cancelButton} className="secondary" disabled={pending} onClick={cancelRemoval}>Cancel</button>
+              <button type="button" className="primary" disabled={pending} onClick={() => void update(member, false)}>Remove access</button>
             </div>
-            {removeTarget?.id === member.id && <div className="member-confirmation" role="group" aria-label={`Confirm removing ${member.name}`}>
-              <p>Remove {member.name}’s access to #{channel.name}, including their agents.</p>
-              {error && <p className="form-error" role="alert">{error}</p>}
-              <div className="members-row-actions">
-                <button type="button" ref={cancelButton} className="secondary" disabled={pending} onClick={cancelRemoval}>Cancel</button>
-                <button type="button" className="primary" disabled={pending} onClick={() => void update(member, false)}>Remove access</button>
-              </div>
-            </div>}
-          </li>)}
-        </ul> : <p role="status">Loading channel members…</p>}
-      </div>
-    </dialog>
+          </div>}
+        </li>)}
+      </ul> : <p role="status">Loading channel members…</p>}
+    </div>
   );
 }

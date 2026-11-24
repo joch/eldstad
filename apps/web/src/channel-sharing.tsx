@@ -5,9 +5,8 @@ import { api, ApiError, messageForError } from "./api";
 
 type DialogCallbacks = { onClose: () => void; onSessionExpired: () => void };
 
-function SharingDialog({ title, subtitle, dialog, onClose, children }: {
+function SharingDialog({ title, dialog, onClose, children }: {
   title: string;
-  subtitle?: string;
   dialog: RefObject<HTMLDialogElement | null>;
   onClose: () => void;
   children: ReactNode;
@@ -17,7 +16,7 @@ function SharingDialog({ title, subtitle, dialog, onClose, children }: {
       onCancel={(event) => { event.preventDefault(); onClose(); }} onKeyDown={(event) => event.stopPropagation()}>
       <div className="members-dialog-content">
         <header className="members-dialog-header">
-          <div><h2 id="channel-sharing-title">{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
+          <h2 id="channel-sharing-title">{title}</h2>
           <button type="button" className="icon-button" aria-label="Close dialog" onClick={onClose}>×</button>
         </header>
         {children}
@@ -71,8 +70,13 @@ export function ShareInviteLink({ url }: { url: string }) {
   );
 }
 
-export function ShareChannel({ channel, onClose, onSessionExpired }: DialogCallbacks & { channel: ChatChannel }) {
-  const { dialog, lifetime } = useSharingDialog();
+export function ChannelSharing({ channel, active, onSessionExpired, onPendingChange }: {
+  channel: ChatChannel;
+  active: boolean;
+  onSessionExpired: () => void;
+  onPendingChange: (pending: boolean) => void;
+}) {
+  const lifetime = useRef<AbortController>(null);
   const [share, setShare] = useState<FederationShare | null>();
   const [issuedInvite, setIssuedInvite] = useState<{ id: string; url: string }>();
   const [pending, setPending] = useState(false);
@@ -83,15 +87,22 @@ export function ShareChannel({ channel, onClose, onSessionExpired }: DialogCallb
   const revision = useRef(0);
 
   useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
     setConfirmRevoke(false);
   }, [share?.id, share?.state]);
 
   useEffect(() => {
-    const signal = lifetime.current?.signal;
-    if (!signal) return;
+    if (!active) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     let refreshing = false;
     async function load() {
-      if (!signal || signal.aborted || sending.current || refreshing) return;
+      if (signal.aborted || sending.current || refreshing) return;
       refreshing = true;
       const current = revision.current;
       try {
@@ -112,8 +123,11 @@ export function ShareChannel({ channel, onClose, onSessionExpired }: DialogCallb
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void load();
     }, 3_000);
-    return () => window.clearInterval(timer);
-  }, [channel.id, lifetime, onSessionExpired]);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [active, channel.id, onSessionExpired]);
 
   async function update(action: "create" | "revoke") {
     const signal = lifetime.current?.signal;
@@ -121,6 +135,7 @@ export function ShareChannel({ channel, onClose, onSessionExpired }: DialogCallb
     revision.current += 1;
     sending.current = true;
     setPending(true);
+    onPendingChange(true);
     setError("");
     try {
       if (action === "create") {
@@ -141,12 +156,15 @@ export function ShareChannel({ channel, onClose, onSessionExpired }: DialogCallb
       else setError(messageForError(cause, "Could not update sharing. Try again."));
     } finally {
       sending.current = false;
-      if (!signal.aborted) setPending(false);
+      if (!signal.aborted) {
+        setPending(false);
+        onPendingChange(false);
+      }
     }
   }
 
   return (
-    <SharingDialog title="Share with another workspace" subtitle={`#${channel.name}`} dialog={dialog} onClose={onClose}>
+    <div className="channel-settings-stack">
       {loadError ? <p className="form-error" role="alert">{loadError}</p> : share === undefined
         ? <p role="status">Loading sharing settings…</p>
         : share === null ? <div className="channel-form">
@@ -177,7 +195,7 @@ export function ShareChannel({ channel, onClose, onSessionExpired }: DialogCallb
           </div>}
         </>}
       {error && <p className="form-error" role="alert">{error}</p>}
-    </SharingDialog>
+    </div>
   );
 }
 

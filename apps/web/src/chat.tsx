@@ -9,9 +9,8 @@ import type { ConversationLinkKind } from "./api";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attachments";
 import { Avatar } from "./avatar";
-import { ChannelSettings, CreateChannel, ManageChannelMembers } from "./channel-management";
-import type { ChannelSettingsPage } from "./channel-management";
-import { JoinSharedChannel, ShareChannel } from "./channel-sharing";
+import { ChannelSettings, CreateChannel } from "./channel-management";
+import { JoinSharedChannel } from "./channel-sharing";
 import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
@@ -19,7 +18,6 @@ import type { Draft } from "./composer-attachments";
 import { DirectMessagePicker } from "./direct-message-picker";
 import { HandoffCard } from "./handoff-card";
 import { ManageAgents } from "./manage-agents";
-import { ManageWebhooks } from "./manage-webhooks";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
@@ -464,7 +462,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [accountPanel, setAccountPanel] = useState<"profile" | "workspace">();
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
-  const [channelSettings, setChannelSettings] = useState<{ page?: ChannelSettingsPage; returnFrom?: ChannelSettingsPage }>();
+  const [channelSettingsOpen, setChannelSettingsOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment } = useComposerDrafts(onSignOut);
@@ -610,7 +608,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       setDirectMessagePicker(undefined);
       setAgentsOpen(false);
       setAccountPanel(undefined);
-      setChannelSettings(undefined);
+      setChannelSettingsOpen(false);
       setJoinOpen(false);
       setDeleteTarget(undefined);
       setActionError("");
@@ -681,7 +679,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     setDirectMessagePicker(undefined);
     setAgentsOpen(false);
     setAccountPanel(undefined);
-    setChannelSettings(undefined);
+    setChannelSettingsOpen(false);
     setDeleteTarget(undefined);
     setActionError("");
     setActionNotice("");
@@ -725,7 +723,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   }
 
   function closeChannelSettings() {
-    setChannelSettings(undefined);
+    setChannelSettingsOpen(false);
     requestAnimationFrame(() => channelMenuButton.current?.focus({ preventScroll: true }));
   }
 
@@ -1272,7 +1270,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
               <CopyLinkAction url={channelUrl} target="channel" />
               {channel.canManageSettings && <button type="button" aria-haspopup="dialog" onClick={() => {
                 close();
-                setChannelSettings({});
+                setChannelSettingsOpen(true);
               }}><ChatIcon name="edit" /> Channel settings</button>}
             </>}</ActionMenu>
           </div>}
@@ -1348,20 +1346,13 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         </ResizableColumn>
       )}
       {!sharedLink && !direct && agentsOpen && <ManageAgents key={channel.id} channel={channel} onClose={closeAgents} onSessionExpired={onSignOut} />}
-      {channel.canManageSettings && channelSettings && !channelSettings.page && <ChannelSettings key={channel.id}
-        channel={channel} returnFrom={channelSettings.returnFrom} onClose={closeChannelSettings} onSessionExpired={onSignOut}
-        onManage={(page) => setChannelSettings({ page })} onSaved={() => {
+      {channel.canManageSettings && channelSettingsOpen && <ChannelSettings key={channel.id}
+        channel={channel} onClose={closeChannelSettings} onSessionExpired={onSignOut} onSaved={() => {
           local.refresh();
           refreshDirectory();
           setActionNotice("Channel settings saved.");
           closeChannelSettings();
         }} />}
-      {channel.canManageWebhooks && channelSettings?.page === "webhooks" && <ManageWebhooks key={channel.id} channel={channel}
-        onClose={() => setChannelSettings({ returnFrom: "webhooks" })} onSessionExpired={onSignOut} />}
-      {channel.canManageMembers && channelSettings?.page === "members" && <ManageChannelMembers key={channel.id} channel={channel}
-        onClose={() => setChannelSettings({ returnFrom: "members" })} onSessionExpired={onSignOut} />}
-      {channel.canShare && channelSettings?.page === "sharing" && <ShareChannel key={channel.id} channel={channel}
-        onClose={() => setChannelSettings({ returnFrom: "sharing" })} onSessionExpired={onSignOut} />}
       {renderCreateChannel()}
       {renderDirectMessagePicker()}
       {renderJoinChannel()}
