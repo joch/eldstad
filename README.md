@@ -112,11 +112,11 @@ To enable push on a self-hosted HTTPS workspace, generate a VAPID key pair once 
 
 Keep the keys with the workspace's configuration backup so existing devices can stay subscribed across upgrades. The server sends through the browser's push service and checks workspace and channel access before delivery.
 
-## Find messages
+## Search
 
-Open **Search** to find words in posts, thread replies, and attached filenames across channels you can access on this workspace. Use the channel picker to narrow the results. Open a result to jump to the original post or reply.
+Open **Search** in the sidebar, or press **Cmd+K** on macOS or **Ctrl+K**. Search starts with recent conversations and matches people, channels, posts, thread replies, and filenames as you type. Use the arrow keys and Enter to open a result. Choosing a teammate opens their DM or starts a draft.
 
-Use **Jump to…** in the sidebar, **Cmd+K** on macOS, or **Ctrl+K** to switch conversations. Recent conversations appear first. Type a channel or teammate name, then use the arrow keys and Enter to open a result. Selecting a teammate opens their DM or a draft.
+Use **Messages in** to narrow message and file matches to a local conversation. Select a message or file result to open the original post or reply.
 
 ## Images and files
 

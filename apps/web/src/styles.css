@@ -583,7 +583,7 @@ button:disabled { cursor: default; opacity: .6; }
 }
 .dm-picker-footer .primary { margin-inline-start: auto; }
 .dm-picker-footer p { color: var(--quiet); font-size: 13px; }
-.quick-switch-shortcut {
+.search-shortcut {
   margin-inline-start: auto;
   padding: 1px 5px;
   border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
@@ -593,12 +593,9 @@ button:disabled { cursor: default; opacity: .6; }
   font-size: 11px;
   white-space: nowrap;
 }
-.quick-switch-dialog { width: min(calc(100% - 28px), 500px); overflow: hidden; }
-.quick-switch-results { min-height: 0; padding: 0 12px 14px; overflow-y: auto; overscroll-behavior: contain; }
-.quick-switch-list { margin: 0; padding: 0; list-style: none; }
-.quick-switch-group { padding: 6px 9px 4px; color: var(--quiet); font-size: 12px; }
-.quick-switch-group:not(:first-child) { margin-top: 6px; }
-.quick-switch-option {
+.search-group + .search-group { margin-block-start: 8px; padding-block-start: 5px; border-block-start: 1px solid var(--hair); }
+.search-group-label { padding: 4px 9px; color: var(--quiet); font-size: 12px; }
+.search-destination {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -610,11 +607,12 @@ button:disabled { cursor: default; opacity: .6; }
   background: transparent;
   text-align: start;
 }
-.quick-switch-option[aria-selected="true"], .quick-switch-option:hover { background: var(--panel); }
-.quick-switch-option .avatar, .quick-switch-icon { width: 28px; height: 28px; }
-.quick-switch-icon { display: grid; flex: none; place-items: center; color: var(--quiet); }
-.quick-switch-name, .quick-switch-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.quick-switch-detail { max-width: 42%; margin-inline-start: auto; color: var(--quiet); font-size: 12px; }
+.search-destination:hover, .search-result:hover { background: var(--panel); }
+:is(.search-destination, .search-result)[aria-selected="true"] { background: var(--heat-wash); }
+.search-destination .avatar, .search-destination-icon { width: 28px; height: 28px; }
+.search-destination-icon { display: grid; flex: none; place-items: center; color: var(--quiet); }
+.search-destination-name, .search-destination-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-destination-detail { max-width: 42%; margin-inline-start: auto; color: var(--quiet); font-size: 12px; }
 .search-scope { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; color: var(--quiet); font-size: 13px; }
 .search-scope > span { display: flex; align-items: center; min-height: 34px; }
 .search-scope-picker { position: relative; min-width: 0; width: min(100%, 260px); }
@@ -675,7 +673,6 @@ button:disabled { cursor: default; opacity: .6; }
 .search-results { min-height: 0; padding: 9px 12px 14px; overflow: auto; overscroll-behavior: contain; border-top: 1px solid var(--hair); }
 .search-status, .search-error { margin: 2px 6px 6px; color: var(--quiet); font-size: 13px; }
 .search-error { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
-.search-result-list { display: grid; gap: 3px; padding: 0; margin: 0; list-style: none; }
 .search-result {
   display: grid;
   gap: 4px;
@@ -685,7 +682,6 @@ button:disabled { cursor: default; opacity: .6; }
   text-decoration: none;
   overflow-wrap: anywhere;
 }
-.search-result:hover { background: var(--panel); }
 .search-result:focus-visible { background: var(--heat-wash); outline-offset: -2px; }
 .search-result-context { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; color: var(--quiet); font-size: 12px; }
 .search-result-context strong { color: var(--ink); font-size: 13px; }
@@ -1347,7 +1343,7 @@ a.message-reference:hover { background: var(--panel); }
   .activity-row { grid-template-columns: auto minmax(0, 1fr); gap: 4px 9px; }
   .activity-meta { grid-column: 2; display: flex; flex-wrap: wrap; gap: 4px 9px; align-items: baseline; }
   .search-dialog { top: max(12px, env(safe-area-inset-top)); max-height: 75dvh; }
-  .quick-switch-shortcut { display: none; }
+  .search-shortcut { display: none; }
   .dm-picker {
     inset: 0;
     width: 100%;

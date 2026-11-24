@@ -72,7 +72,7 @@ export function SearchChannelPicker({ channels, channelId, onChange }: {
       close();
     }
   }}>
-    <span id={id + "-label"}>{includesDirectMessages ? "Conversation" : "Channel"}</span>
+    <span id={id + "-label"}>Messages in</span>
     <div className="search-scope-picker">
       <button className="search-scope-trigger" ref={trigger} type="button" aria-haspopup="listbox" aria-expanded={open}
         aria-controls={id + "-options"} aria-labelledby={`${id}-label ${id}-value`}

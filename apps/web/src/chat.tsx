@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent, MouseEvent, ReactNode } from "react";
+import type { FormEvent, ReactNode } from "react";
 import type {
   ChatMessage, ChatPerson, ChatSnapshot, ChatUser, FederationPending, MentionActivityEntry, MessageReactionEmoji,
   MessageReference, SendMessageInput, ThreadActivityEntry,
@@ -24,14 +24,13 @@ import { ManageWebhooks } from "./manage-webhooks";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
-import { MessageSearch } from "./message-search";
 import { MessageText } from "./message-text";
 import { ProfileSettings } from "./profile-settings";
-import { QuickSwitcher } from "./quick-switcher";
-import type { QuickSwitchTarget } from "./quick-switcher";
 import { useRecentConversations } from "./recent-conversations";
 import { ReferenceTextarea } from "./reference-textarea";
 import { ResizableColumn } from "./resizable-column";
+import { Search } from "./search";
+import type { SearchDestination } from "./search-destinations";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { SlackMessage } from "./slack-message";
 
@@ -462,7 +461,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const recentKeys = useRecentConversations(user.id, recentKey);
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const [directMessagePicker, setDirectMessagePicker] = useState<{ recipients: string[]; opener: HTMLButtonElement | null }>();
   const directMessageOpen = directMessagePicker !== undefined;
   const [agentsOpen, setAgentsOpen] = useState(false);
@@ -484,8 +482,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const threadHeading = useRef<HTMLHeadingElement>(null);
   const channelListButton = useRef<HTMLButtonElement>(null);
   const activeChannel = useRef<HTMLButtonElement>(null);
-  const searchOpener = useRef<HTMLButtonElement>(null);
-  const quickSwitchOpener = useRef<HTMLElement>(null);
+  const searchOpener = useRef<HTMLElement>(null);
   const directMessageButton = useRef<HTMLButtonElement>(null);
   const conversationHeading = useRef<HTMLHeadingElement>(null);
   const focusConversation = useRef<ConversationTarget>(undefined);
@@ -513,14 +510,14 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     : linkedMessage && (messageLink?.kind === "handoffs" ? `handoff-${messageLink.id}`
       : messageLink?.kind === "messages" ? messageAnchor(threadId ? "thread" : "channel", linkedMessage.id) : null);
 
-  const openQuickSwitcher = useCallback((opener = document.activeElement) => {
-    quickSwitchOpener.current = opener instanceof HTMLElement ? opener : null;
-    setQuickSwitchOpen(true);
+  const openSearch = useCallback((opener = document.activeElement) => {
+    searchOpener.current = opener instanceof HTMLElement ? opener : null;
+    setSearchOpen(true);
   }, []);
 
-  const closeQuickSwitcher = useCallback(() => {
-    const opener = quickSwitchOpener.current;
-    setQuickSwitchOpen(false);
+  const closeSearch = useCallback(() => {
+    const opener = searchOpener.current;
+    setSearchOpen(false);
     requestAnimationFrame(() => opener?.focus({ preventScroll: true }));
   }, []);
 
@@ -530,14 +527,14 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     function handleShortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey
         || (!event.metaKey && !event.ctrlKey) || event.key.toLowerCase() !== "k") return;
-      if (!quickSwitchOpen && document.querySelector("dialog[open]")) return;
+      if (!searchOpen && document.querySelector("dialog[open]")) return;
       event.preventDefault();
-      if (quickSwitchOpen) closeQuickSwitcher();
-      else openQuickSwitcher();
+      if (searchOpen) closeSearch();
+      else openSearch();
     }
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [directoryReady, signingOut, quickSwitchOpen, openQuickSwitcher, closeQuickSwitcher]);
+  }, [directoryReady, signingOut, searchOpen, openSearch, closeSearch]);
 
   useEffect(() => {
     refreshActivity();
@@ -576,10 +573,10 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     const target = focusConversation.current;
     const visibleId = target?.kind === "shared" ? shared.snapshot?.channel.id : loadedChannelId;
     const heading = conversationHeading.current;
-    if (!target || target.id !== visibleId || !heading || activityOpen || mobileNav || quickSwitchOpen || directMessageOpen) return;
+    if (!target || target.id !== visibleId || !heading || activityOpen || mobileNav || searchOpen || directMessageOpen) return;
     focusConversation.current = undefined;
     heading.focus({ preventScroll: true });
-  }, [loadedChannelId, shared.snapshot?.channel.id, activityOpen, mobileNav, quickSwitchOpen, directMessageOpen]);
+  }, [loadedChannelId, shared.snapshot?.channel.id, activityOpen, mobileNav, searchOpen, directMessageOpen]);
 
   useEffect(() => {
     const next = local.snapshot?.workspace;
@@ -607,7 +604,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       setRoute({ link: currentLink() });
       setMobileNav(false);
       setSearchOpen(false);
-      setQuickSwitchOpen(false);
       setDirectMessagePicker(undefined);
       setAgentsOpen(false);
       setChannelSettings(undefined);
@@ -677,7 +673,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     if (window.location.pathname + window.location.search === path) return;
     window.history.pushState(null, "", path);
     setRoute({ link: next, knownChannelId: channelId });
-    setQuickSwitchOpen(false);
+    setSearchOpen(false);
     setDirectMessagePicker(undefined);
     setAgentsOpen(false);
     setChannelSettings(undefined);
@@ -837,31 +833,11 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     </button>;
   }
 
-  function showSearch(event: MouseEvent<HTMLButtonElement>) {
-    searchOpener.current = event.currentTarget;
-    setSearchOpen(true);
-  }
-
   function renderSearchButton() {
-    return <button type="button" className="icon-button mobile-only" aria-label="Search messages" aria-haspopup="dialog" onClick={showSearch}>
+    return <button type="button" className="icon-button mobile-only" aria-label="Search" aria-haspopup="dialog"
+      onClick={(event) => openSearch(event.currentTarget)}>
       <ChatIcon name="search" />
     </button>;
-  }
-
-  function renderSearch() {
-    if (!searchOpen || !directory) return null;
-    const channels = [...directory.channels, ...directMessages].filter(({ id }) => local.status !== "unavailable" || id !== selectedLocalId);
-    return <MessageSearch key="message-search" channels={channels} onSessionExpired={onSignOut} onClose={() => {
-      setSearchOpen(false);
-      requestAnimationFrame(() => searchOpener.current?.focus({ preventScroll: true }));
-    }} onOpen={(id) => {
-      setSearchOpen(false);
-      setMobileNav(false);
-      const destination = { kind: "messages" as const, id };
-      // Resolve again even at the same permalink, since channel access may have changed.
-      if (window.location.pathname + window.location.search === chatPath(destination)) setRoute({ link: destination });
-      else openLink(destination);
-    }} />;
   }
 
   function renderRail(workspace?: ChatSnapshot["workspace"], unreadChannel = false) {
@@ -877,12 +853,9 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         </div>
         <div className="rail-tools">
           <button type="button" className="channel-entry" aria-haspopup="dialog"
-            aria-keyshortcuts="Meta+K Control+K" onClick={(event) => openQuickSwitcher(event.currentTarget)}>
-            <ChatIcon name="jump" /><span>Jump to…</span>
-            <kbd className="quick-switch-shortcut" aria-hidden="true">{/Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd>
-          </button>
-          <button type="button" className="channel-entry" aria-haspopup="dialog" onClick={showSearch}>
+            aria-keyshortcuts="Meta+K Control+K" onClick={(event) => openSearch(event.currentTarget)}>
             <ChatIcon name="search" /><span>Search</span>
+            <kbd className="search-shortcut" aria-hidden="true">{/Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <button type="button" className="channel-entry" aria-current={activityOpen ? "page" : undefined}
             aria-label={unreadActivityCount ? "Activity, " + activityBadgeLabel : "Activity"} ref={activityOpen ? activeChannel : undefined}
@@ -1005,9 +978,10 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     }} />;
   }
 
-  function renderQuickSwitcher() {
-    if (!quickSwitchOpen || !directory) return null;
-    const targets: QuickSwitchTarget[] = [];
+  function renderSearch() {
+    if (!searchOpen || !directory) return null;
+    const channels = [...directory.channels, ...directMessages].filter(({ id }) => local.status !== "unavailable" || id !== selectedLocalId);
+    const targets: SearchDestination[] = [];
     for (const room of directory.channels) {
       if (status === "unavailable" && room.id === selectedLocalId) continue;
       const detail = room.sharedWith ? "Shared with " + room.sharedWith : room.visibility === "private" ? "Private channel" : undefined;
@@ -1024,12 +998,19 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       });
       else targets.push({ kind: "group", id: room.id, name: room.name, detail: "Group DM" });
     }
-    return <QuickSwitcher targets={targets} recentKeys={recentKeys} onClose={closeQuickSwitcher} onSessionExpired={onSignOut}
-      onOpen={(kind, id) => {
+    return <Search channels={channels} targets={targets} recentKeys={recentKeys} onClose={closeSearch} onSessionExpired={onSignOut}
+      onOpenConversation={(kind, id) => {
         focusConversation.current = { kind, id };
-        setQuickSwitchOpen(false);
+        setSearchOpen(false);
         setMobileNav(false);
         openLink(kind === "channels" && id === directory.defaultChannelId ? null : { kind, id });
+      }} onOpenMessage={(id) => {
+        setSearchOpen(false);
+        setMobileNav(false);
+        const destination = { kind: "messages" as const, id };
+        // Resolve again even at the same permalink, since channel access may have changed.
+        if (window.location.pathname + window.location.search === chatPath(destination)) setRoute({ link: destination });
+        else openLink(destination);
       }} />;
   }
 
@@ -1080,7 +1061,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         {renderCreateChannel()}
         {renderDirectMessagePicker()}
         {renderJoinChannel()}
-        {renderQuickSwitcher()}
         {renderSearch()}
         {renderProfile()}
       </div>
@@ -1117,7 +1097,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         {renderCreateChannel()}
         {renderDirectMessagePicker()}
         {renderJoinChannel()}
-        {renderQuickSwitcher()}
         {renderSearch()}
         {renderProfile()}
       </div>
@@ -1393,7 +1372,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       {renderCreateChannel()}
       {renderDirectMessagePicker()}
       {renderJoinChannel()}
-      {renderQuickSwitcher()}
       {renderSearch()}
       {renderProfile()}
       {deleteTarget && <DeleteMessageDialog
