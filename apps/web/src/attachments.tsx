@@ -113,7 +113,8 @@ export function DraftAttachments({ attachments, disabled, allowRetry, onRetry, o
               const restoreFocus = document.activeElement === button;
               onRemove(entry.id);
               if (restoreFocus) requestAnimationFrame(() => {
-                composer?.querySelector<HTMLElement>(".attachment-toggle, textarea")?.focus({ preventScroll: true });
+                const target = composer?.querySelector<HTMLElement>(".attachment-toggle") ?? composer?.querySelector("textarea");
+                target?.focus({ preventScroll: true });
               });
             }}><ChatIcon name="close" /></button>
         </li>

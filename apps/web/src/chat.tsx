@@ -17,7 +17,7 @@ import { ManageWebhooks } from "./manage-webhooks";
 import { MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
-import { ResizableSidebar } from "./resizable-sidebar";
+import { ResizableColumn } from "./resizable-column";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { SlackMessage } from "./slack-message";
 
@@ -269,10 +269,9 @@ function Composer({ label, placeholder, draft, allowAttachments, onChange, onSen
   return (
     <form className="composer" ref={form} onSubmit={submit}>
       {error && <p className="composer-error" role="alert">{error}</p>}
-      <div className={`composer-box${allowAttachments ? " with-attachment-picker" : ""}`}>
+      <div className="composer-box">
         <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
           onRemove={onRemove} onRetry={onRetry} />
-        {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
         <textarea aria-label={label} rows={1} value={draft.text} placeholder={placeholder} maxLength={4000}
           readOnly={Boolean(draft.attempt)} onChange={(event) => onChange(event.currentTarget.value)}
           onKeyDown={(event) => {
@@ -281,10 +280,13 @@ function Composer({ label, placeholder, draft, allowAttachments, onChange, onSen
               form.current?.requestSubmit();
             }
           }} />
-        <button type="submit" className="send" disabled={!ready}
-          aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
-          {draft.sending ? "…" : draft.attempt ? "Retry" : <span aria-hidden="true">↑</span>}
-        </button>
+        <div className="composer-actions">
+          {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
+          <button type="submit" className="send" disabled={!ready}
+            aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
+            {draft.sending ? "…" : draft.attempt ? "Retry" : <span aria-hidden="true">↑</span>}
+          </button>
+        </div>
       </div>
     </form>
   );
@@ -700,7 +702,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       <div className={`workspace${mobileNav ? " show-channels" : ""}`} onKeyDown={(event) => {
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
-        <ResizableSidebar>{renderRail(workspace)}</ResizableSidebar>
+        <ResizableColumn pane="sidebar">{renderRail(workspace)}</ResizableColumn>
         <main className="activity" aria-labelledby="activity-title">
           <header className="section-header activity-header">
             {renderChannelListButton()}
@@ -728,7 +730,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       <div className={`workspace${mobileNav ? " show-channels" : ""}`} onKeyDown={(event) => {
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
-        <ResizableSidebar>{renderRail(workspace)}</ResizableSidebar>
+        <ResizableColumn pane="sidebar">{renderRail(workspace)}</ResizableColumn>
         <main className="channel">
           <header className="section-header">
             {renderChannelListButton()}
@@ -844,7 +846,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         if (mobileNav) closeChannels();
         else if (threadId) closeThread();
       }}>
-      <ResizableSidebar>{renderRail(workspace, Boolean(unreadChannel))}</ResizableSidebar>
+      <ResizableColumn pane="sidebar">{renderRail(workspace, Boolean(unreadChannel))}</ResizableColumn>
       <main className={`channel${channel.canShare ? " channel-with-owner-actions" : ""}`}>
         <header className="section-header">
           {renderChannelListButton()}
@@ -890,35 +892,37 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         {composer(null, "Message to channel", `Message #${channel.name}`)}
       </main>
       {parentMessage && (
-        <section className="thread" id="thread-view" aria-labelledby="thread-title">
-          <header className="section-header thread-header">
-            <button type="button" className="text-button mobile-only" ref={backButton} onClick={closeThread}>← Back to #{channel.name}</button>
-            <div className="section-title">
-              <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>
-              <p>In #{channel.name}</p>
-            </div>
-            <div className="thread-tools">
-              {selectedLocalId && <button type="button" className="follow-thread" aria-pressed={followed}
-                disabled={actionsInFlight.includes("follow:" + parentMessage.id)} onClick={() => void runChatAction("follow:" + parentMessage.id,
-                  () => api.followThread(parentMessage.id, !followed), { error: "Could not update this thread. Try again.", activity: true })}>
-                <ChatIcon name="bell" /> {followed ? "Following" : "Follow"}
-              </button>}
-              <button type="button" className="icon-button desktop-only" aria-label="Close thread" onClick={closeThread}>×</button>
-            </div>
-          </header>
-          {status === "offline" && <div className="connection mobile-only" role="status">{offlineNotice}</div>}
-          {actionError && <p className="connection mobile-only" role="alert">{actionError}</p>}
-          <div className="thread-parent"><Message key={parentMessage.id} message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
-            controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)} onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}>
-            {renderReactions(parentMessage)}</Message></div>
-          <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
-            pending={pendingMessages.filter((entry) => entry.threadId === parentMessage.id)}
-            firstUnread={firstUnread(activeReplies, parentMessage.id)?.id} markingRead={actionsInFlight.includes("read:" + parentMessage.id)}
-            renderControls={(message, onEdit) => renderMessageControls(message, onEdit, true)} renderActions={renderReactions}
-            onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}
-            onRead={() => markRead(parentMessage.id, parentMessage.id, activeReplies.at(-1)?.sequence)} />
-          {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
-        </section>
+        <ResizableColumn pane="thread">
+          <section className="thread" id="thread-view" aria-labelledby="thread-title">
+            <header className="section-header thread-header">
+              <button type="button" className="text-button mobile-only" ref={backButton} onClick={closeThread}>← Back to #{channel.name}</button>
+              <div className="section-title">
+                <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>
+                <p>In #{channel.name}</p>
+              </div>
+              <div className="thread-tools">
+                {selectedLocalId && <button type="button" className="follow-thread" aria-pressed={followed}
+                  disabled={actionsInFlight.includes("follow:" + parentMessage.id)} onClick={() => void runChatAction("follow:" + parentMessage.id,
+                    () => api.followThread(parentMessage.id, !followed), { error: "Could not update this thread. Try again.", activity: true })}>
+                  <ChatIcon name="bell" /> {followed ? "Following" : "Follow"}
+                </button>}
+                <button type="button" className="icon-button desktop-only" aria-label="Close thread" onClick={closeThread}>×</button>
+              </div>
+            </header>
+            {status === "offline" && <div className="connection mobile-only" role="status">{offlineNotice}</div>}
+            {actionError && <p className="connection mobile-only" role="alert">{actionError}</p>}
+            <div className="thread-parent"><Message key={parentMessage.id} message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
+              controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)} onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}>
+              {renderReactions(parentMessage)}</Message></div>
+            <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
+              pending={pendingMessages.filter((entry) => entry.threadId === parentMessage.id)}
+              firstUnread={firstUnread(activeReplies, parentMessage.id)?.id} markingRead={actionsInFlight.includes("read:" + parentMessage.id)}
+              renderControls={(message, onEdit) => renderMessageControls(message, onEdit, true)} renderActions={renderReactions}
+              onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}
+              onRead={() => markRead(parentMessage.id, parentMessage.id, activeReplies.at(-1)?.sequence)} />
+            {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
+          </section>
+        </ResizableColumn>
       )}
       {!sharedLink && agentsOpen && <ManageAgents key={channel.id} channel={channel} onClose={closeAgents} onSessionExpired={onSignOut} />}
       {workspace?.canManageMembers && membersOpen && <ManageMembers workspaceName={workspace.name} onClose={closeMembers} onSessionExpired={onSignOut} />}
