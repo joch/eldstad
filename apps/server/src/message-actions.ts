@@ -1,16 +1,28 @@
-import { reactionEmojis, type ChatUser, type MarkUnreadInput, type SetReactionInput } from "@eldstad/protocol";
+import { toUSVString } from "node:util";
+import { reactionEmojis, type ChatUser, type EditMessageInput, type MarkUnreadInput, type SetReactionInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { ChatStore } from "./store.js";
+import { RequestError, type ChatStore } from "./store.js";
 
 type ChannelParams = { channelId: string };
 type MessageParams = ChannelParams & { messageId: string };
 
 const uuid = { type: "string", format: "uuid" };
-const reactionSchema = {
-  params: {
-    type: "object", required: ["channelId", "messageId"],
-    properties: { channelId: uuid, messageId: uuid },
+const messageParams = {
+  type: "object", required: ["channelId", "messageId"],
+  properties: { channelId: uuid, messageId: uuid },
+};
+const editSchema = {
+  params: messageParams,
+  body: {
+    type: "object", additionalProperties: false, required: ["body", "expectedVersion"],
+    properties: {
+      body: { type: "string", maxLength: 8000 },
+      expectedVersion: { type: "integer", minimum: 0, maximum: 2_147_483_647 },
+    },
   },
+};
+const reactionSchema = {
+  params: messageParams,
   body: {
     type: "object", additionalProperties: false, required: ["emoji", "reacted"],
     properties: { emoji: { type: "string", enum: reactionEmojis }, reacted: { type: "boolean" } },
@@ -28,6 +40,18 @@ export function registerMessageActions(
   store: ChatStore,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
 ) {
+  app.patch<{ Params: MessageParams; Body: EditMessageInput }>(
+    "/api/chat/channels/:channelId/messages/:messageId", { schema: editSchema }, async (request) => {
+      const user = await requireUser(request);
+      const { channelId, messageId } = request.params;
+      const body = toUSVString(request.body.body.trim());
+      if (body.includes("\u0000")) throw new RequestError(400, "Enter a valid message.");
+      const message = await store.editMessage(user, channelId.toLowerCase(), messageId.toLowerCase(), {
+        body, expectedVersion: request.body.expectedVersion,
+      });
+      return { message };
+    },
+  );
   app.post<{ Params: MessageParams; Body: SetReactionInput }>(
     "/api/chat/channels/:channelId/messages/:messageId/reactions", { schema: reactionSchema }, async (request) => {
       const { id: userId } = await requireUser(request);

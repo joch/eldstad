@@ -8,6 +8,7 @@ const shapes = {
   link: <><path d="m10 13 4-4M8 16l-1 1a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0" transform="translate(2 2)" /><path d="m14 6 1-1a3.5 3.5 0 0 1 5 5l-4 4a3.5 3.5 0 0 1-5 0" /></>,
   unread: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
   reply: <path d="M9 14 3 8l6-6M3 8h12a6 6 0 0 1 6 6v5" />,
+  edit: <path d="m16 4 4 4M5 19l4-1L20 7a2.8 2.8 0 0 0-4-4L5 14l-1 5z" />,
   plus: <path d="M12 5v14M5 12h14" />,
   close: <path d="m6 6 12 12M18 6 6 18" />,
   photo: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9" r="1.5" /><path d="m3 17 4-4 3 3 5.5-6 5.5 6" /></>,

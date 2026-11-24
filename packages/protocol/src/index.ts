@@ -170,6 +170,8 @@ export interface ChatMessage {
   author: ChatAuthor;
   body: string;
   createdAt: string;
+  editedAt?: string;
+  editVersion?: number;
   sequence: number;
   threadId: string | null;
   slack?: SlackMessageContent;
@@ -205,6 +207,11 @@ export interface SendMessageInput {
   body: string;
   threadId: string | null;
   attachmentIds?: string[];
+}
+
+export interface EditMessageInput {
+  body: string;
+  expectedVersion: number;
 }
 
 export interface MarkReadInput {

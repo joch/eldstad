@@ -91,9 +91,9 @@ export function ReactionList({ reactions, disabled, onReaction }: {
   </div>;
 }
 
-export function MessageControls({ url, reactions, disabled, unreadDisabled, onReaction, onMarkUnread, onReply }: {
+export function MessageControls({ url, reactions, disabled, unreadDisabled, onReaction, onMarkUnread, onReply, onEdit }: {
   url: string; reactions: MessageReaction[]; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
-  onMarkUnread?: () => void; onReply?: () => void;
+  onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void;
 }) {
   const [copyStatus, setCopyStatus] = useState<"copied" | "manual">();
   const copyField = useRef<HTMLInputElement>(null);
@@ -121,6 +121,7 @@ export function MessageControls({ url, reactions, disabled, unreadDisabled, onRe
         }}><span aria-hidden="true">{emoji}</span></button>;
     })}</ActionMenu>}
     <ActionMenu kind="message" onClose={() => setCopyStatus(undefined)}>{(close) => <>
+      {onEdit && <button type="button" onClick={() => { close(); onEdit(); }}><ChatIcon name="edit" /> Edit message</button>}
       {onReply && <button type="button" onClick={() => { close(); onReply(); }}><ChatIcon name="reply" /> Reply in thread</button>}
       <button type="button" onClick={() => void copyLink()}><ChatIcon name="link" /> {copyStatus === "copied" ? "Link copied" : "Copy link"}</button>
       {copyStatus === "copied" && <span className="sr-only" role="status">Message link copied.</span>}

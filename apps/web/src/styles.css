@@ -465,6 +465,21 @@ button:disabled { cursor: default; opacity: .6; }
 }
 .message-code-block code { font: inherit; }
 
+.message-editor { display: grid; gap: 6px; max-inline-size: 80ch; margin-block: 5px; }
+.message-editor textarea {
+  width: 100%;
+  min-width: 0;
+  max-height: 31dvh;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.message-editor-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.message-editor-actions button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+
 .message-controls { display: flex; align-items: start; flex: none; gap: 2px; margin-block: -3px -4px; }
 .message-action {
   display: grid;
@@ -920,6 +935,8 @@ button:disabled { cursor: default; opacity: .6; }
 @media (max-width: 680px), (pointer: coarse) {
   :is(.message-action, .reaction-chip, .reaction-options button, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button) { min-height: 44px; min-width: 44px; }
   :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
+  .message-editor textarea { font-size: 16px; }
+  .message-editor-actions button { min-height: 44px; }
   .reaction-chip::before { inset-block: 9px; }
   .reaction-list { margin-block: 0 -7px; }
 }

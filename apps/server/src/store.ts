@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type {
   AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel,
   ChatHandoff, ChatMessage, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
-  SendMessageInput, SetReactionInput, SlackMessageContent,
+  EditMessageInput, SendMessageInput, SetReactionInput, SlackMessageContent,
   ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 import { type ColumnType, type Generated, Kysely, PostgresDialect, sql } from "kysely";
@@ -19,6 +19,9 @@ type MessageRow = {
   is_handoff: Generated<boolean>;
   body: string;
   created_at: Generated<Date>;
+  edited_at: Generated<Date | null>;
+  edit_version: Generated<number>;
+  original_body_digest: Generated<string | null>;
   sequence: Sequence;
   thread_id: string | null;
   idempotency_key: string;
@@ -141,7 +144,7 @@ interface Tables {
     id: Generated<string>;
     channel_id: string;
     sequence: Sequence;
-    kind: "message.created" | "read.updated" | "handoff.updated" | "share.updated" | "follow.updated" | "reaction.updated";
+    kind: "message.created" | "message.updated" | "read.updated" | "handoff.updated" | "share.updated" | "follow.updated" | "reaction.updated";
     subject_id: string;
     viewer_id: string | null;
   };
@@ -152,6 +155,8 @@ type MessageRecord = {
   id: string;
   body: string;
   created_at: Date;
+  edited_at: Date | null;
+  edit_version: number;
   sequence: string;
   thread_id: string | null;
   slack_content: SlackMessageContent | null;
@@ -212,6 +217,7 @@ function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: ChatHandoff
     author,
     body: row.body,
     createdAt: row.created_at.toISOString(),
+    ...(row.edited_at && { editedAt: row.edited_at.toISOString(), editVersion: row.edit_version }),
     sequence: cursorOf(row.sequence),
     threadId: row.thread_id,
     ...(row.slack_content && { slack: row.slack_content }),
@@ -253,6 +259,10 @@ function shareOf({ id, expires_at, peer_name }: ChannelShareRecord): FederationS
 
 function digestSecret(secret: string): string {
   return createHash("sha256").update(secret).digest("hex");
+}
+
+function digestMessageBody(body: string): string {
+  return createHash("sha256").update(body).digest("hex");
 }
 
 function workspaceInviteOf(row: InviteRecord): WorkspaceInvite {
@@ -1156,7 +1166,10 @@ export class ChatStore {
       if (existing) {
         const attachments = (await this.publishedAttachments(transaction, channelId)
           .where("message_id", "=", existing.id).execute()).map(attachmentOf);
-        if (existing.body !== input.body || existing.thread_id !== input.threadId
+        const sameBody = existing.original_body_digest === null
+          ? existing.body === input.body
+          : existing.original_body_digest === digestMessageBody(input.body);
+        if (!sameBody || existing.thread_id !== input.threadId
           || !isDeepStrictEqual(attachments.map(({ id }) => id), attachmentIds)) {
           throw new RequestError(409, "This send ID is already associated with another message.");
         }
@@ -1193,6 +1206,45 @@ export class ChatStore {
       }
       await this.recordPost(transaction, channelId, sequence, message.id);
       return withAttachments(messageOf(message, { id: user.id, name: user.name }), attachments);
+    });
+  }
+
+  async editMessage(user: ChatUser, selectedChannelId: string, messageId: string, input: EditMessageInput): Promise<ChatMessage> {
+    return this.db.transaction().execute(async (transaction) => {
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
+      let message = await transaction.selectFrom("messages").selectAll()
+        .where("channel_id", "=", channelId).where("id", "=", messageId).where("author_id", "=", user.id)
+        .executeTakeFirst();
+      if (!message) throw unavailable();
+
+      const changed = message.body !== input.body;
+      if (changed && message.edit_version !== input.expectedVersion) {
+        throw new RequestError(409, "This message has changed. Reopen it to edit the latest version.");
+      }
+      const attachments = (await this.publishedAttachments(transaction, channelId)
+        .where("message_id", "=", messageId).execute()).map(attachmentOf);
+      if (!input.body && attachments.length === 0) throw new RequestError(400, "Enter a message or add an attachment.");
+
+      if (changed) {
+        message = await transaction.updateTable("messages").set({
+          body: input.body,
+          edited_at: sql<Date>`clock_timestamp()`,
+          edit_version: message.edit_version + 1,
+          // Retries of the original send must still match its original body.
+          original_body_digest: message.original_body_digest ?? digestMessageBody(message.body),
+        }).where("channel_id", "=", channelId).where("id", "=", messageId).returningAll().executeTakeFirstOrThrow();
+        const sequence = await this.nextSequence(transaction, channelId);
+        await transaction.insertInto("channel_events").values({
+          channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
+        }).execute();
+      }
+
+      const reactions = (await selectReactions(transaction, channelId, user.id)
+        .where("message_id", "=", messageId).execute()).map(({ emoji, count, reacted }) => ({ emoji, count, reacted }));
+      return {
+        ...withAttachments(messageOf(message, { id: user.id, name: user.name }), attachments),
+        ...(reactions.length > 0 && { reactions }),
+      };
     });
   }
 

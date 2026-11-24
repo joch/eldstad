@@ -15,6 +15,7 @@ import { ManageAgents } from "./manage-agents";
 import { ManageMembers } from "./manage-members";
 import { ManageWebhooks } from "./manage-webhooks";
 import { MessageControls, ReactionList } from "./message-actions";
+import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
 import { ResizableSidebar } from "./resizable-sidebar";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
@@ -22,6 +23,8 @@ import { SlackMessage } from "./slack-message";
 
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+const EDITED_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+type SaveMessageEdit = (messageId: string, body: string, expectedVersion: number) => Promise<ChatMessage>;
 type ChatLink = { kind: "activity" }
   | { kind: "channels" | ConversationLinkKind; id: string }
   | { kind: "shared"; id: string; threadId?: string; messageId?: string };
@@ -65,16 +68,28 @@ function Avatar({ name, own = false, kind }: { name: string; own?: boolean; kind
   return <span className={`avatar${variation}`} aria-hidden="true">{kind === "agent" ? "✳" : Array.from(name.trim())[0]?.toUpperCase()}</span>;
 }
 
-function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, controls, children }: {
+function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, controls, onSaveEdit, children }: {
   message: ChatMessage; ownId: string; publicOrigin: string; attachmentChannelId?: string;
-  anchor?: string; controls?: ReactNode; children?: ReactNode;
+  anchor?: string; controls?: (onEdit?: () => void) => ReactNode; onSaveEdit?: SaveMessageEdit; children?: ReactNode;
 }) {
+  const article = useRef<HTMLElement>(null);
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState<ChatMessage>();
+  const content = saved && (saved.editVersion ?? 0) > (message.editVersion ?? 0) ? saved : message;
   const integration = message.author.kind === "integration";
   const agent = message.author.kind === "agent";
   const owner = message.author.owner;
   const own = agent ? owner?.id === ownId : message.author.id === ownId;
+  const canEdit = onSaveEdit && own && !integration && !agent && !message.handoff && !message.slack && !message.author.workspaceName;
+  const editedLabel = content.editedAt && EDITED_FORMAT.format(new Date(content.editedAt));
+
+  function closeEditor() {
+    setEditing(false);
+    article.current?.querySelector<HTMLElement>(".message-menu > summary")?.focus({ preventScroll: true });
+  }
+
   return (
-    <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined}>
+    <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined} ref={article}>
       <Avatar name={message.author.name} own={own} kind={message.author.kind} />
       <div className="message-content">
         <div className="message-header">
@@ -84,13 +99,22 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
             {agent && <span className="integration-label agent-label">Agent</span>}
             {message.author.workspaceName && <span className="message-workspace">{message.author.workspaceName}</span>}
             <time dateTime={message.createdAt}>{TIME_FORMAT.format(new Date(message.createdAt))}</time>
+            {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
+              Edited<span className="sr-only"> {editedLabel}</span>
+            </time>}
           </div>
-          {controls}
+          {controls?.(canEdit && !editing ? () => setEditing(true) : undefined)}
         </div>
         {agent && owner && <p className="agent-owner">{owner.name}’s agent</p>}
-        {message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
+        {editing && canEdit ? <MessageEditor body={content.body} version={content.editVersion ?? 0}
+          allowEmpty={Boolean(message.attachments?.length)} onCancel={closeEditor}
+          onSave={async (body, expectedVersion) => {
+            setSaved(await onSaveEdit(message.id, body, expectedVersion));
+            closeEditor();
+          }} />
+          : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
           : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
-          : message.body ? <MessageText body={message.body} /> : null}
+          : content.body ? <MessageText body={content.body} /> : null}
         {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments} channelId={attachmentChannelId} />}
         {children}
       </div>
@@ -99,7 +123,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
 }
 
 function Timeline({
-  scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls, pending = [],
+  scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls, onSaveEdit, pending = [],
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
@@ -111,7 +135,8 @@ function Timeline({
   markingRead: boolean;
   emptyLabel: string;
   renderActions?: (message: ChatMessage) => ReactNode;
-  renderControls?: (message: ChatMessage) => ReactNode;
+  renderControls?: (message: ChatMessage, onEdit?: () => void) => ReactNode;
+  onSaveEdit?: SaveMessageEdit;
   pending?: FederationPending[];
 }) {
   const list = useRef<HTMLDivElement>(null);
@@ -157,7 +182,7 @@ function Timeline({
               </div>
             )}
             <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
-              controls={renderControls?.(message)}>{renderActions?.(message)}</Message>
+              controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit}>{renderActions?.(message)}</Message>
           </Fragment>
         );
       })}
@@ -776,7 +801,22 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       { error: "Could not update the reaction. Try again." });
   }
 
-  function renderMessageControls(message: ChatMessage, inThread = false) {
+  async function saveMessageEdit(messageId: string, body: string, expectedVersion: number) {
+    if (!selectedLocalId) throw new Error("This message cannot be edited here.");
+    try {
+      const { message } = await api.editMessage(selectedLocalId, messageId, { body, expectedVersion });
+      local.refresh();
+      return message;
+    } catch (error) {
+      if (error instanceof ApiError) {
+        if (error.status === 401) onSignOut();
+        else if ([403, 404, 409].includes(error.status)) local.refresh();
+      }
+      throw error;
+    }
+  }
+
+  function renderMessageControls(message: ChatMessage, onEdit?: () => void, inThread = false) {
     const permalink = sharedLink
       ? chatPath({ kind: "shared", id: sharedLink.id, threadId: message.threadId ?? undefined, messageId: message.id })
       : "/messages/" + encodeURIComponent(message.id);
@@ -789,7 +829,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} reactions={message.reactions ?? []}
       disabled={actionsInFlight.includes("react:" + message.id)} unreadDisabled={actionsInFlight.includes(scope)}
       onReaction={selectedLocalId ? (emoji, reacted) => reactTo(message, emoji, reacted) : undefined}
-      onMarkUnread={markUnread} onReply={inThread ? undefined : () => openThread(message.id)} />;
+      onMarkUnread={markUnread} onReply={inThread ? undefined : () => openThread(message.id)} onEdit={onEdit} />;
   }
 
   function renderReactions(message: ChatMessage) {
@@ -831,7 +871,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           emptyLabel={shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
           pending={pendingMessages.filter((entry) => entry.threadId === null)}
           markingRead={actionsInFlight.includes("read:" + channel.id)} onRead={() => markRead(channel.id, null, roots.at(-1)?.sequence)}
-          renderControls={(message) => renderMessageControls(message)}
+          renderControls={renderMessageControls} onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}
           renderActions={(message) => {
             const entries = replies.get(message.id) ?? [];
             const unread = sharedLink ? 0 : entries.filter((reply) => reply.author.id !== user.id && reply.sequence > (readPositions[message.id] ?? 0)).length;
@@ -868,12 +908,14 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           </header>
           {status === "offline" && <div className="connection mobile-only" role="status">{offlineNotice}</div>}
           {actionError && <p className="connection mobile-only" role="alert">{actionError}</p>}
-          <div className="thread-parent"><Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
-            controls={renderMessageControls(parentMessage, true)}>{renderReactions(parentMessage)}</Message></div>
+          <div className="thread-parent"><Message key={parentMessage.id} message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
+            controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)} onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}>
+            {renderReactions(parentMessage)}</Message></div>
           <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
             pending={pendingMessages.filter((entry) => entry.threadId === parentMessage.id)}
             firstUnread={firstUnread(activeReplies, parentMessage.id)?.id} markingRead={actionsInFlight.includes("read:" + parentMessage.id)}
-            renderControls={(message) => renderMessageControls(message, true)} renderActions={renderReactions}
+            renderControls={(message, onEdit) => renderMessageControls(message, onEdit, true)} renderActions={renderReactions}
+            onSaveEdit={selectedLocalId ? saveMessageEdit : undefined}
             onRead={() => markRead(parentMessage.id, parentMessage.id, activeReplies.at(-1)?.sequence)} />
           {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
         </section>

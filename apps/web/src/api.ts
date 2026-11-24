@@ -1,6 +1,6 @@
 import type {
   AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
-  ChatAttachment, ChatMessage, ChatSnapshot, ChatUser, FederationChannel, FederationPending, FederationShare, MarkReadInput, SendMessageInput,
+  ChatAttachment, ChatMessage, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, FederationShare, MarkReadInput, SendMessageInput,
   MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 
@@ -147,6 +147,10 @@ export const api = {
     request<{ channelId: string }>(`/api/chat/resolve/${kind}/${encodeURIComponent(id)}`, { signal }),
   snapshot: (channelId: string, signal: AbortSignal) => request<ChatSnapshot>(inChannel("/api/chat", channelId), { signal }),
   send: (channelId: string, input: SendMessageInput) => post<{ message: ChatMessage }>(inChannel("/api/chat/messages", channelId), input),
+  editMessage: (channelId: string, messageId: string, input: EditMessageInput) =>
+    request<{ message: ChatMessage }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+    }),
   uploadAttachment,
   discardAttachment: async (channelId: string, attachmentId: string): Promise<void> => {
     await requestResponse(attachmentUrl(channelId, attachmentId), { method: "DELETE" });

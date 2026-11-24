@@ -248,6 +248,17 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   assert.equal(peerHistory[0].author.name, localHome.user.name);
   assert.ok(!("email" in peerHistory[0].author));
 
+  const editAtHome = (messageId, body) => home.json(`${localChannels}/${shared.id}/messages/${messageId}`, {
+    method: "PATCH", cookie: hosting.owner, body: { body, expectedVersion: 0 },
+  });
+  const { message: changed } = await editAtHome(homeRoot.id, "The home topic was corrected.");
+  await editAtHome(earlyRoot.id, "An edit to earlier local history.");
+  const afterEdit = (await getShared()).messages;
+  assert.deepEqual(afterEdit.map(({ id }) => id), [homeRoot.id], "edits cannot expose earlier history");
+  assert.equal(afterEdit[0].body, changed.body);
+  assert.equal(afterEdit[0].editedAt, changed.editedAt);
+  assert.equal(afterEdit[0].sequence, homeRoot.sequence);
+
   const rejected = [earlyRoot, unrelated, webhookRoot].map(({ id }) => messageInput("This should never be posted.", id));
   for (const input of rejected) assert.deepEqual(await (await sendShared(input, 202)).json(), { pending: true });
   await eventually(getShared,

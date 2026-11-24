@@ -48,6 +48,8 @@ Switch channels from the sidebar or the channel list button on mobile. Messages,
 
 **Activity** shows unread replies in followed threads and keeps read threads under **Earlier**. You follow threads you start or reply to by default. Use **Follow** or **Following** in a thread to change that. In a message’s menu, use **Copy link** to jump back to it or **Mark unread** to return to a received message later. Reactions, follows, and read positions are available when you open a channel on its home workspace.
 
+Use **Edit message** in the menu of a post or reply you sent from this workspace. Readers see **Edited** next to the original time after you save.
+
 ## Images and files
 
 Use **+** in a local workspace or private channel to add a photo or file to a message or thread reply. A message can include up to five files of 20 MiB each. Eldstad checks channel membership on every preview and download. While a channel share is active, both workspaces can send text and replies.
