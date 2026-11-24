@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatChannelDirectory, ChatSnapshot } from "@eldstad/protocol";
+import type { ChatSnapshot } from "@eldstad/protocol";
 import { api, ApiError, channelEventsUrl } from "./api";
 
 export function useChannelDirectory(onSessionExpired: () => void) {
-  const [directory, setDirectory] = useState<ChatChannelDirectory>();
+  const { data: directory, failed, refresh } = useVisibleQuery(api.listChannels, onSessionExpired);
+  return { directory, failed, refresh };
+}
+
+export function useThreadActivity(onSessionExpired: () => void) {
+  const { data, failed, refresh } = useVisibleQuery(api.activity, onSessionExpired);
+  return { threads: data?.threads, failed, refresh };
+}
+
+function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>, onSessionExpired: () => void) {
+  const [data, setData] = useState<Result>();
   const [failed, setFailed] = useState(false);
   const refreshRef = useRef<() => void>(() => {});
   const refresh = useCallback(() => refreshRef.current(), []);
@@ -21,14 +31,17 @@ export function useChannelDirectory(onSessionExpired: () => void) {
         while (queued && !controller.signal.aborted) {
           queued = false;
           try {
-            const next = await api.listChannels(controller.signal);
+            const next = await load(controller.signal);
             if (controller.signal.aborted) return;
-            setDirectory(next);
+            setData(next);
             setFailed(false);
           } catch (error) {
             if (controller.signal.aborted) return;
             if (error instanceof ApiError && error.status === 401) onSessionExpired();
-            else setFailed(true);
+            else {
+              if (error instanceof ApiError && error.status === 403) setData(undefined);
+              setFailed(true);
+            }
           }
         }
       } finally {
@@ -50,9 +63,9 @@ export function useChannelDirectory(onSessionExpired: () => void) {
       window.removeEventListener("focus", reload);
       window.removeEventListener("online", reload);
     };
-  }, [onSessionExpired]);
+  }, [load, onSessionExpired]);
 
-  return { directory, failed, refresh };
+  return { data, failed, refresh };
 }
 
 type ChannelState = { channelId: string; status: "connecting" | "online" | "offline" | "unavailable"; snapshot?: ChatSnapshot };

@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { json, request, signInDemo } from "./demo-api.mjs";
+
+const chat = "/api/chat";
+const channelPath = (channelId) => `${chat}/channels/${channelId}`;
+const scoped = (path, channelId) => `${chat}${path}?channelId=${channelId}`;
+const snapshot = (cookie, channelId) => json(scoped("", channelId), { cookie });
+
+async function send(cookie, channelId, body, threadId = null) {
+  const response = await json(scoped("/messages", channelId), {
+    method: "POST", cookie, body: { body, threadId, idempotencyKey: randomUUID() },
+  });
+  return response.message;
+}
+
+async function createChannel(owner, visibility) {
+  const result = await json(`${chat}/channels`, {
+    method: "POST", cookie: owner, body: { name: `actions-${randomUUID().slice(0, 12)}`, visibility },
+  }, 201);
+  return result.channel;
+}
+
+test("quick reactions are shared with channel members and capture only the viewer's selection", async () => {
+  const [owner, member] = await signInDemo();
+  const channel = await createChannel(owner, "private");
+  const mainChannel = await json(chat, { cookie: member });
+  const root = await send(owner, channel.id, "Can we check the release on a phone?");
+  const reply = await send(owner, channel.id, "The iPhone checks passed.", root.id);
+  const url = (channelId, messageId) => `${channelPath(channelId)}/messages/${messageId}/reactions`;
+  const endpoint = url(channel.id, reply.id);
+  const body = { emoji: "👍", reacted: true };
+
+  assert.equal((await request(endpoint, { method: "POST", body })).status, 401);
+  assert.equal((await request(endpoint, { method: "POST", cookie: member, body })).status, 404);
+  assert.equal((await request(url(mainChannel.channel.id, reply.id), { method: "POST", cookie: owner, body })).status, 404);
+  assert.equal((await request(endpoint, {
+    method: "POST", cookie: owner, body: { emoji: "x", reacted: true },
+  })).status, 400);
+
+  const memberUrl = `${channelPath(channel.id)}/members/${mainChannel.user.id}`;
+  assert.equal((await request(memberUrl, { method: "PUT", cookie: owner })).status, 204);
+  const react = (cookie, reacted = true) => json(endpoint, { method: "POST", cookie, body: { ...body, reacted } });
+  assert.deepEqual(await react(owner), { reactions: [{ emoji: "👍", count: 1, reacted: true }] });
+  const otherView = await snapshot(member, channel.id);
+  assert.deepEqual(otherView.messages.find(({ id }) => id === reply.id).reactions, [{ emoji: "👍", count: 1, reacted: false }]);
+  assert.equal(otherView.messages.find(({ id }) => id === root.id).reactions, undefined);
+  await Promise.all([react(member), react(member)]);
+  const bothView = await snapshot(owner, channel.id);
+  assert.deepEqual(bothView.messages.find(({ id }) => id === reply.id).reactions, [{ emoji: "👍", count: 2, reacted: true }]);
+  await react(member);
+  assert.equal((await snapshot(owner, channel.id)).cursor, bothView.cursor, "duplicate operations need no new event");
+  assert.deepEqual(await react(member, false), { reactions: [{ emoji: "👍", count: 1, reacted: false }] });
+  assert.deepEqual(await react(owner, false), { reactions: [] });
+  assert.equal((await snapshot(owner, channel.id)).messages.find(({ id }) => id === reply.id).reactions, undefined);
+
+  assert.equal((await request(memberUrl, { method: "DELETE", cookie: owner })).status, 204);
+  assert.equal((await request(endpoint, { method: "POST", cookie: member, body })).status, 404);
+});
+
+test("Mark unread rewinds only the selected conversation for the active user", async () => {
+  const [owner, member] = await signInDemo();
+  const channel = await createChannel(owner, "workspace");
+  const root = await send(owner, channel.id, "First channel message");
+  const nextRoot = await send(owner, channel.id, "Second channel message");
+  const first = await send(owner, channel.id, "First reply", root.id);
+  const next = await send(owner, channel.id, "Second reply", root.id);
+  const markRead = (cookie, threadId, through) => json(scoped("/read", channel.id), {
+    method: "POST", cookie, body: { threadId, through },
+  });
+  const change = (cookie, messageId, status = 200) => json(`${channelPath(channel.id)}/unread`, {
+    method: "POST", cookie, body: { messageId },
+  }, status);
+
+  await markRead(member, null, nextRoot.sequence);
+  await markRead(member, root.id, next.sequence);
+  await markRead(owner, root.id, next.sequence);
+  assert.deepEqual(await change(member, next.id), { scopeId: root.id, through: first.sequence });
+  const threadUnread = await snapshot(member, channel.id);
+  assert.equal(threadUnread.readPositions[root.id], first.sequence);
+  assert.equal(threadUnread.readPositions[channel.id], nextRoot.sequence);
+  assert.equal((await snapshot(owner, channel.id)).readPositions[root.id], next.sequence);
+  await change(member, next.id);
+  assert.equal((await snapshot(member, channel.id)).cursor, threadUnread.cursor);
+  assert.deepEqual(await change(member, first.id), { scopeId: root.id, through: 0 });
+  assert.deepEqual(await change(member, next.id), { scopeId: root.id, through: 0 }, "keeps an older unread reply unread");
+  assert.deepEqual(await change(member, nextRoot.id), { scopeId: channel.id, through: root.sequence });
+  assert.deepEqual(await change(member, root.id), { scopeId: channel.id, through: 0 });
+  const initialUnread = await snapshot(member, channel.id);
+  assert.equal(initialUnread.readPositions[root.id], undefined);
+  assert.equal(initialUnread.readPositions[channel.id], undefined);
+
+  await change(undefined, root.id, 401);
+  await change(member, randomUUID(), 404);
+});

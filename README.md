@@ -44,6 +44,10 @@ Workspace owners can create channels from the channel list. Workspace channels i
 
 Switch channels from the sidebar or the channel list button on mobile. Messages, thread links, and unread positions belong to their channels. Webhooks and agent connections use the channel where you create them. Removing a private-channel member closes their access to that channel and revokes their agent credentials for it.
 
+## Catch up on threads
+
+**Activity** shows unread replies in followed threads and keeps read threads under **Earlier**. You follow threads you start or reply to by default. Use **Follow** or **Following** in a thread to change that. In a message’s menu, use **Copy link** to jump back to it or **Mark unread** to return to a received message later. Reactions, follows, and read positions are available when you open a channel on its home workspace.
+
 ## Share a channel with another workspace
 
 The receiving operator sets `ELDSTAD_FEDERATION_PEERS` to a comma-separated list of Eldstad HTTPS origins the instance can contact. Loopback HTTP is available when both instances run locally. Keep the receiving instance's session secret stable across restarts because it also derives the credentials used to contact the channel's home.

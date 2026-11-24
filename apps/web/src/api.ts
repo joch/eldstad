@@ -1,7 +1,7 @@
 import type {
   AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
   ChatMessage, ChatSnapshot, ChatUser, FederationChannel, FederationPending, FederationShare, MarkReadInput, SendMessageInput,
-  WebhookCredentials, WorkspaceInvite, WorkspaceMember,
+  MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
@@ -102,6 +102,13 @@ export const api = {
   snapshot: (channelId: string, signal: AbortSignal) => request<ChatSnapshot>(inChannel("/api/chat", channelId), { signal }),
   send: (channelId: string, input: SendMessageInput) => post<{ message: ChatMessage }>(inChannel("/api/chat/messages", channelId), input),
   markRead: (channelId: string, input: MarkReadInput) => post<{ through: number }>(inChannel("/api/chat/read", channelId), input),
+  activity: (signal: AbortSignal) => request<{ threads: ThreadActivityEntry[] }>("/api/chat/activity", { signal }),
+  followThread: (threadId: string, following: boolean) =>
+    post<{ following: boolean }>(`/api/chat/threads/${encodeURIComponent(threadId)}/follow`, { following }),
+  react: (channelId: string, messageId: string, emoji: MessageReactionEmoji, reacted: boolean) =>
+    post<{ reactions: MessageReaction[] }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`, { emoji, reacted }),
+  markUnread: (channelId: string, messageId: string) =>
+    post<{ scopeId: string; through: number }>(`${channelPath(channelId)}/unread`, { messageId }),
   webhooks: (channelId: string, signal: AbortSignal) => request<{ webhooks: ChannelWebhook[] }>(inChannel("/api/chat/webhooks", channelId), { signal }),
   createWebhook: (channelId: string, name: string, signal: AbortSignal) =>
     post<WebhookCredentials>(inChannel("/api/chat/webhooks", channelId), { name }, signal),

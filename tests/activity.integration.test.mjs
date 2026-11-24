@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { json, request, signInDemo } from "./demo-api.mjs";
+
+const chat = "/api/chat";
+const activity = (cookie) => json(`${chat}/activity`, { cookie });
+const follow = (cookie, threadId, following, status) =>
+  json(`${chat}/threads/${threadId}/follow`, { method: "POST", cookie, body: { following } }, status);
+const snapshot = (cookie, channelId) => json(`${chat}?channelId=${channelId}`, { cookie });
+
+async function createChannel(cookie, visibility) {
+  const { channel } = await json(`${chat}/channels`, {
+    method: "POST", cookie, body: { name: `activity-${randomUUID().slice(0, 12)}`, visibility },
+  }, 201);
+  return channel;
+}
+
+async function send(cookie, channelId, body, threadId = null) {
+  const { message } = await json(`${chat}/messages?channelId=${channelId}`, {
+    method: "POST", cookie, body: { idempotencyKey: randomUUID(), body, threadId },
+  });
+  return message;
+}
+
+function markRead(cookie, channelId, threadId, through) {
+  return json(`${chat}/read?channelId=${channelId}`, { method: "POST", cookie, body: { threadId, through } });
+}
+
+test("Activity surfaces followed replies and keeps read threads available", async () => {
+  const [owner, member] = await signInDemo();
+  const channel = await createChannel(owner, "workspace");
+  assert.equal((await request(`${chat}/activity`)).status, 401);
+
+  const root = await send(owner, channel.id, "Followed root");
+  assert.deepEqual((await snapshot(owner, channel.id)).followedThreadIds, [root.id]);
+  assert.deepEqual((await snapshot(member, channel.id)).followedThreadIds, []);
+  assert.ok(!(await activity(owner)).threads.some(({ threadId }) => threadId === root.id));
+
+  const reply = await send(member, channel.id, "A reply from another member", root.id);
+  const ownerEntry = (await activity(owner)).threads.find(({ threadId }) => threadId === root.id);
+  assert.deepEqual(ownerEntry, {
+    threadId: root.id, channelId: channel.id, channelName: channel.name, subject: root.body,
+    latestReply: { author: reply.author, body: reply.body, createdAt: reply.createdAt }, unreadCount: 1,
+  });
+  assert.equal((await activity(member)).threads.find(({ threadId }) => threadId === root.id).unreadCount, 0);
+  assert.deepEqual((await snapshot(member, channel.id)).followedThreadIds, [root.id]);
+
+  await markRead(owner, channel.id, null, root.sequence);
+  assert.equal((await activity(owner)).threads.find(({ threadId }) => threadId === root.id).unreadCount, 1);
+  await markRead(owner, channel.id, root.id, reply.sequence);
+  assert.equal((await activity(owner)).threads.find(({ threadId }) => threadId === root.id).unreadCount, 0);
+  await json(`${chat}/channels/${channel.id}/unread`, { method: "POST", cookie: owner, body: { messageId: reply.id } });
+  assert.equal((await activity(owner)).threads.find(({ threadId }) => threadId === root.id).unreadCount, 1);
+  await markRead(owner, channel.id, root.id, reply.sequence);
+  const newReply = await send(member, channel.id, "Another reply", root.id);
+  const entry = (await activity(owner)).threads.find(({ threadId }) => threadId === root.id);
+  assert.equal(entry.unreadCount, 1);
+  assert.equal(entry.latestReply.body, newReply.body);
+
+  const before = await snapshot(owner, channel.id);
+  assert.deepEqual(await follow(owner, root.id, false), { following: false });
+  const after = await snapshot(owner, channel.id);
+  assert.ok(after.cursor > before.cursor);
+  assert.deepEqual(after.followedThreadIds, []);
+  assert.deepEqual(await follow(owner, root.id, false), { following: false });
+  assert.equal((await snapshot(owner, channel.id)).cursor, after.cursor, "retrying the same follow choice is a no-op");
+  await send(owner, channel.id, "I chose to keep this thread unfollowed", root.id);
+  assert.ok(!(await activity(owner)).threads.some(({ threadId }) => threadId === root.id));
+  assert.deepEqual(await follow(owner, root.id, true), { following: true });
+  assert.equal((await activity(owner)).threads.find(({ threadId }) => threadId === root.id).unreadCount, 1);
+  assert.equal((await request(`${chat}/threads/${newReply.id}/follow`, {
+    method: "POST", cookie: owner, body: { following: true },
+  })).status, 404);
+});
+
+test("Activity and follow changes respect private channel access", async () => {
+  const [owner, member] = await signInDemo();
+  const channel = await createChannel(owner, "private");
+  const root = await send(owner, channel.id, "Only in the private channel");
+  const reply = await send(owner, channel.id, "Private follow-up", root.id);
+  const { user: teammate } = await json(chat, { cookie: member });
+  const grant = `${chat}/channels/${channel.id}/members/${teammate.id}`;
+  assert.deepEqual(await follow(member, root.id, true, 404), await follow(member, randomUUID(), true, 404));
+  assert.equal((await request(grant, { method: "PUT", cookie: owner })).status, 204);
+
+  assert.ok(!(await activity(member)).threads.some(({ threadId }) => threadId === root.id));
+  assert.deepEqual(await follow(member, root.id, true), { following: true });
+  assert.deepEqual((await snapshot(member, channel.id)).followedThreadIds, [root.id]);
+  const visible = (await activity(member)).threads.find(({ threadId }) => threadId === root.id);
+  assert.equal(visible.latestReply.body, reply.body);
+  assert.equal(visible.unreadCount, 1);
+
+  assert.equal((await request(grant, { method: "DELETE", cookie: owner })).status, 204);
+  assert.ok(!(await activity(member)).threads.some(({ threadId }) => threadId === root.id));
+  await follow(member, root.id, false, 404);
+});

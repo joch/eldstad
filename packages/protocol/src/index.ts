@@ -140,6 +140,20 @@ export interface WebhookCredentials {
   url: string;
 }
 
+export const reactionEmojis = ["👍", "👀", "✅"] as const;
+export type MessageReactionEmoji = typeof reactionEmojis[number];
+
+export interface MessageReaction {
+  emoji: MessageReactionEmoji;
+  count: number;
+  reacted: boolean;
+}
+
+export interface SetReactionInput {
+  emoji: MessageReactionEmoji;
+  reacted: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   author: ChatAuthor;
@@ -149,6 +163,7 @@ export interface ChatMessage {
   threadId: string | null;
   slack?: SlackMessageContent;
   handoff?: ChatHandoff;
+  reactions?: MessageReaction[];
 }
 
 export interface ChatSnapshot {
@@ -158,8 +173,19 @@ export interface ChatSnapshot {
   messages: ChatMessage[];
   /** Channel ID for the channel timeline, root message ID for a thread. */
   readPositions: Record<string, number>;
+  /** Root message IDs followed by this viewer in a local channel. */
+  followedThreadIds?: string[];
   cursor: number;
   publicOrigin?: string;
+}
+
+export interface ThreadActivityEntry {
+  threadId: string;
+  channelId: string;
+  channelName: string;
+  subject: string;
+  latestReply: { author: ChatAuthor; body: string; createdAt: string };
+  unreadCount: number;
 }
 
 export interface SendMessageInput {
@@ -171,4 +197,8 @@ export interface SendMessageInput {
 export interface MarkReadInput {
   threadId: string | null;
   through: number;
+}
+
+export interface MarkUnreadInput {
+  messageId: string;
 }

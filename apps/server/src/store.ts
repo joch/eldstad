@@ -3,8 +3,9 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
   AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAuthor, ChatChannel,
-  ChatHandoff, ChatMessage, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, SendMessageInput, SlackMessageContent,
-  WorkspaceInvite, WorkspaceMember,
+  ChatHandoff, ChatMessage, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
+  SendMessageInput, SetReactionInput, SlackMessageContent,
+  ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 import { type ColumnType, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { Pool } from "pg";
@@ -116,12 +117,14 @@ interface Tables {
     reply_message_id: string | null;
   };
   messages: MessageRow;
+  message_reactions: { channel_id: string; message_id: string; user_id: string; emoji: MessageReactionEmoji };
   read_positions: { channel_id: string; user_id: string; topic_id: string; through_sequence: Sequence };
+  thread_follows: { channel_id: string; user_id: string; thread_id: string; following: boolean };
   channel_events: {
     id: Generated<string>;
     channel_id: string;
     sequence: Sequence;
-    kind: "message.created" | "read.updated" | "handoff.updated" | "share.updated";
+    kind: "message.created" | "read.updated" | "handoff.updated" | "share.updated" | "follow.updated" | "reaction.updated";
     subject_id: string;
     viewer_id: string | null;
   };
@@ -273,6 +276,12 @@ function selectMessages(database: Database) {
     ]);
 }
 
+function selectReactions(database: Database, channelId: string, userId: string) {
+  return database.selectFrom("message_reactions").where("channel_id", "=", channelId)
+    .select(["message_id", "emoji", sql<number>`count(*)::int`.as("count"), sql<boolean>`bool_or(user_id = ${userId})`.as("reacted")])
+    .groupBy(["message_id", "emoji"]).orderBy("emoji");
+}
+
 function selectHandoffs(database: Database) {
   return database.selectFrom("agent_handoffs as handoff")
     .innerJoin("user as recipient", "recipient.id", "handoff.recipient_id")
@@ -318,6 +327,11 @@ function savedAuthor(row: AttributedMessage): ChatAuthor {
     return federatedAuthor(row.peer_id, row.peer_name, { id: row.federated_author_id, name: row.federated_author_name });
   }
   throw new Error("A message is missing its author.");
+}
+
+function activityPreview(body: string, limit: number): string {
+  const characters = Array.from(body.replace(/\s+/gu, " ").trim());
+  return characters.length > limit ? `${characters.slice(0, limit - 1).join("").trimEnd()}…` : characters.join("");
 }
 
 function federatedAuthor(peerId: string, peerName: string, author: { id: string; name: string }): ChatAuthor {
@@ -842,19 +856,99 @@ export class ChatStore {
     return channel.id;
   }
 
+  private followedThreads(database: Database, userId: string) {
+    return database.selectFrom("messages as root")
+      .leftJoin("thread_follows as follow", (join) => join.onRef("follow.channel_id", "=", "root.channel_id")
+        .onRef("follow.thread_id", "=", "root.id").on("follow.user_id", "=", userId))
+      .where("root.thread_id", "is", null)
+      .where((filter) => filter.or([
+        filter("follow.following", "=", true),
+        filter.and([
+          filter("follow.following", "is", null),
+          filter.or([
+            filter("root.author_id", "=", userId),
+            filter.exists(filter.selectFrom("messages as participation").select("participation.id")
+              .whereRef("participation.channel_id", "=", "root.channel_id")
+              .whereRef("participation.thread_id", "=", "root.id")
+              .where("participation.author_id", "=", userId)),
+          ]),
+        ]),
+      ]));
+  }
+
+  async threadActivity(userId: string): Promise<ThreadActivityEntry[]> {
+    const visible = this.visibleChannels(this.db, userId).clearSelect().select("channel.id");
+    const followed = this.followedThreads(this.db, userId).where("root.channel_id", "in", visible)
+      .innerJoin("channels as activity_channel", "activity_channel.id", "root.channel_id")
+      .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "root.channel_id")
+        .onRef("position.topic_id", "=", "root.id").on("position.user_id", "=", userId))
+      .innerJoinLateral((query) => query.selectFrom("messages as reply").select("reply.id")
+        .whereRef("reply.channel_id", "=", "root.channel_id").whereRef("reply.thread_id", "=", "root.id")
+        .orderBy("reply.sequence", "desc").limit(1).as("latest"), (join) => join.onTrue())
+      .select(["root.id as root_id", "root.body as root_body", "activity_channel.name as channel_name", "latest.id as reply_id"])
+      .select(sql<string>`(
+        select count(*) from messages as unread
+        where unread.channel_id = root.channel_id and unread.thread_id = root.id
+          and unread.sequence > coalesce(position.through_sequence, 0)
+          and unread.author_id is distinct from ${userId}
+      )`.as("unread_count"));
+    const rows = await selectMessages(this.db).innerJoin(followed.as("activity"), "activity.reply_id", "messages.id")
+      .select(["activity.root_id", "activity.root_body", "activity.channel_name", "activity.unread_count"])
+      .orderBy("messages.created_at", "desc").orderBy("messages.id").execute();
+    return rows.map((row) => ({
+      threadId: row.root_id,
+      channelId: row.channel_id,
+      channelName: row.channel_name,
+      subject: activityPreview(row.root_body, 160),
+      latestReply: { author: savedAuthor(row), body: activityPreview(row.body, 240), createdAt: row.created_at.toISOString() },
+      unreadCount: cursorOf(row.unread_count),
+    }));
+  }
+
+  async setThreadFollow(userId: string, threadId: string, following: boolean): Promise<void> {
+    const channelId = await this.findChannelForLink(userId, "threads", threadId);
+    await this.db.transaction().execute(async (transaction) => {
+      await this.lockMemberChannel(transaction, userId, channelId);
+      await this.checkThread(transaction, channelId, threadId);
+      const changed = await transaction.insertInto("thread_follows").values({
+        channel_id: channelId, user_id: userId, thread_id: threadId, following,
+      }).onConflict((conflict) => conflict.columns(["channel_id", "user_id", "thread_id"])
+        .doUpdateSet({ following }).where("thread_follows.following", "!=", following))
+        .returning("thread_id").executeTakeFirst();
+      if (!changed) return;
+      const sequence = await this.nextSequence(transaction, channelId);
+      await transaction.insertInto("channel_events").values({
+        channel_id: channelId, sequence, kind: "follow.updated", subject_id: threadId, viewer_id: userId,
+      }).execute();
+    });
+  }
+
   async snapshot(user: ChatUser, channelId?: string): Promise<ChatSnapshot> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, user.id, channelId);
       const messages = await selectMessages(transaction)
         .where("messages.channel_id", "=", channel.id).orderBy("messages.sequence").execute();
+      const reactionsByMessage = new Map<string, MessageReaction[]>();
+      for (const { message_id, ...reaction } of await selectReactions(transaction, channel.id, user.id).execute()) {
+        const existing = reactionsByMessage.get(message_id);
+        if (existing) existing.push(reaction);
+        else reactionsByMessage.set(message_id, [reaction]);
+      }
+      const projectedMessages = await projectMessages(transaction, channel.id, messages);
       const positions = await transaction.selectFrom("read_positions").select(["topic_id", "through_sequence"])
         .where("channel_id", "=", channel.id).where("user_id", "=", user.id).execute();
+      const followed = await this.followedThreads(transaction, user.id).where("root.channel_id", "=", channel.id)
+        .select("root.id").orderBy("root.sequence").execute();
       return {
         user,
         workspace: { id: channel.workspace_id, name: channel.workspace_name, canManageMembers: !channel.demo && channel.workspace_role === "owner" },
         channel: channelOf(channel),
-        messages: await projectMessages(transaction, channel.id, messages),
+        messages: projectedMessages.map((message) => {
+          const reactions = reactionsByMessage.get(message.id);
+          return reactions ? { ...message, reactions } : message;
+        }),
         readPositions: Object.fromEntries(positions.map((row) => [row.topic_id, cursorOf(row.through_sequence)])),
+        followedThreadIds: followed.map((row) => row.id),
         cursor: cursorOf(channel.event_sequence),
       };
     });
@@ -1236,14 +1330,81 @@ export class ChatStore {
     });
   }
 
+  async setReaction(userId: string, selectedChannelId: string, messageId: string, input: SetReactionInput): Promise<MessageReaction[]> {
+    return this.db.transaction().execute(async (transaction) => {
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
+      const message = await transaction.selectFrom("messages").select("id")
+        .where("channel_id", "=", channelId).where("id", "=", messageId).executeTakeFirst();
+      if (!message) throw unavailable();
+
+      const changed = input.reacted
+        ? await transaction.insertInto("message_reactions")
+          .values({ channel_id: channelId, message_id: messageId, user_id: userId, emoji: input.emoji })
+          .onConflict((conflict) => conflict.columns(["channel_id", "message_id", "emoji", "user_id"]).doNothing())
+          .returning("message_id").executeTakeFirst()
+        : await transaction.deleteFrom("message_reactions").where("channel_id", "=", channelId)
+          .where("message_id", "=", messageId).where("user_id", "=", userId).where("emoji", "=", input.emoji)
+          .returning("message_id").executeTakeFirst();
+      if (changed) {
+        const sequence = await this.nextSequence(transaction, channelId);
+        await transaction.insertInto("channel_events").values({
+          channel_id: channelId, sequence, kind: "reaction.updated", subject_id: messageId, viewer_id: null,
+        }).execute();
+      }
+
+      const reactions = await selectReactions(transaction, channelId, userId).where("message_id", "=", messageId).execute();
+      return reactions.map(({ emoji, count, reacted }) => ({ emoji, count, reacted }));
+    });
+  }
+
+  private async readPosition(database: Database, channelId: string, userId: string, topicId: string): Promise<number> {
+    const position = await database.selectFrom("read_positions").select("through_sequence")
+      .where("channel_id", "=", channelId).where("user_id", "=", userId).where("topic_id", "=", topicId).executeTakeFirst();
+    return position ? cursorOf(position.through_sequence) : 0;
+  }
+
+  private async writeReadPosition(database: Database, channelId: string, userId: string, topicId: string, through: number): Promise<void> {
+    if (through === 0) {
+      await database.deleteFrom("read_positions")
+        .where("channel_id", "=", channelId).where("user_id", "=", userId).where("topic_id", "=", topicId).execute();
+    } else {
+      await database.insertInto("read_positions").values({
+        channel_id: channelId, user_id: userId, topic_id: topicId, through_sequence: through,
+      }).onConflict((conflict) => conflict.columns(["channel_id", "user_id", "topic_id"])
+        .doUpdateSet({ through_sequence: through })).execute();
+    }
+    const sequence = await this.nextSequence(database, channelId);
+    await database.insertInto("channel_events").values({
+      channel_id: channelId, sequence, kind: "read.updated", subject_id: topicId, viewer_id: userId,
+    }).execute();
+  }
+
+  async markUnread(userId: string, selectedChannelId: string, messageId: string): Promise<{ scopeId: string; through: number }> {
+    return this.db.transaction().execute(async (transaction) => {
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
+      const message = await transaction.selectFrom("messages").select(["thread_id", "sequence"])
+        .where("channel_id", "=", channelId).where("id", "=", messageId).executeTakeFirst();
+      if (!message) throw unavailable();
+      const scopeId = message.thread_id ?? channelId;
+      const current = await this.readPosition(transaction, channelId, userId, scopeId);
+      if (cursorOf(message.sequence) > current) return { scopeId, through: current };
+
+      const previous = await transaction.selectFrom("messages").select("sequence")
+        .where("channel_id", "=", channelId).where("sequence", "<", message.sequence)
+        .where("thread_id", message.thread_id === null ? "is" : "=", message.thread_id)
+        .orderBy("sequence", "desc").executeTakeFirst();
+      const through = previous ? cursorOf(previous.sequence) : 0;
+      await this.writeReadPosition(transaction, channelId, userId, scopeId, through);
+      return { scopeId, through };
+    });
+  }
+
   async markRead(user: ChatUser, input: MarkReadInput, selectedChannelId?: string): Promise<number> {
     return this.db.transaction().execute(async (transaction) => {
       const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       await this.checkThread(transaction, channelId, input.threadId);
       const topicId = input.threadId ?? channelId;
-      const existing = await transaction.selectFrom("read_positions").select("through_sequence")
-        .where("channel_id", "=", channelId).where("user_id", "=", user.id).where("topic_id", "=", topicId).executeTakeFirst();
-      const current = existing ? cursorOf(existing.through_sequence) : 0;
+      const current = await this.readPosition(transaction, channelId, user.id, topicId);
       if (input.through <= current) return current;
 
       const message = await transaction.selectFrom("messages").select("id")
@@ -1251,14 +1412,7 @@ export class ChatStore {
         .where("thread_id", input.threadId === null ? "is" : "=", input.threadId).executeTakeFirst();
       if (!message) throw new RequestError(400, "That read position is outside this conversation.");
 
-      await transaction.insertInto("read_positions").values({
-        channel_id: channelId, user_id: user.id, topic_id: topicId, through_sequence: input.through,
-      }).onConflict((conflict) => conflict.columns(["channel_id", "user_id", "topic_id"])
-        .doUpdateSet({ through_sequence: input.through })).execute();
-      const sequence = await this.nextSequence(transaction, channelId);
-      await transaction.insertInto("channel_events").values({
-        channel_id: channelId, sequence, kind: "read.updated", subject_id: topicId, viewer_id: user.id,
-      }).execute();
+      await this.writeReadPosition(transaction, channelId, user.id, topicId, input.through);
       return input.through;
     });
   }
