@@ -92,9 +92,13 @@ On iPhone, open your workspace in Safari, use **Share → Add to Home Screen**, 
 
 Eldstad connects to the workspace when you open it. A saved message or thread link keeps its destination through the sign-in screen.
 
+### Profile & preferences
+
+Select your name in the sidebar to change your display name or upload, replace, or remove your profile photo. Eldstad crops PNG, JPEG, and WebP photos to a square and shows initials when a photo is unavailable.
+
 ### Message notifications
 
-On a workspace with push configured, open **Activity → Message notifications** and choose **Turn on** for this device. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages. Choose **Turn off** in Activity to stop notifications on this device.
+On a workspace with push configured, open **Profile & preferences** and use **Message notifications** to turn push on or off for this device. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages.
 
 Enable **Replies in followed threads** to also receive push for new replies in local channel threads you follow. This account setting starts off and applies to every device where you have turned on Eldstad notifications. A reply that also mentions you sends one notification. Notification previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
 

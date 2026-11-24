@@ -18,6 +18,7 @@ import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
 import { registerMessageActions } from "./message-actions.js";
 import { createPasswordResetMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
+import { registerProfileRoutes } from "./profile.js";
 import { isLoopback, readPublicOrigin } from "./public-origin.js";
 import { registerSearchRoutes } from "./search.js";
 import { connect, migrate, RequestError } from "./store.js";
@@ -189,10 +190,7 @@ async function serve(config: Config): Promise<void> {
 
   async function currentUser(request: FastifyRequest): Promise<ChatUser | null> {
     const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers), query: { disableRefresh: true } });
-    if (!session) return null;
-    const { id, name, email } = session.user;
-    if (!config.demo && !await store.hasActiveWorkspaceMembership(id)) return null;
-    return { id, name, email };
+    return session ? store.profile(session.user.id) : null;
   }
 
   async function requireUser(request: FastifyRequest): Promise<ChatUser> {
@@ -298,6 +296,7 @@ async function serve(config: Config): Promise<void> {
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
+  registerProfileRoutes(app, store, requireUser);
   registerPushRoutes(app, store, config.push, requireUser);
   registerSearchRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser, passwordResetMailer?.enqueue);

@@ -265,7 +265,21 @@ button:disabled { cursor: default; opacity: .6; }
   border-top: 1px solid var(--hair);
 }
 
-.account-name { display: flex; align-items: center; gap: 9px; min-width: 0; overflow-wrap: anywhere; }
+.account-name {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: start;
+}
+.account-name:hover { background: var(--panel); }
+.account-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-name .chat-icon { flex: none; margin-inline-start: auto; color: var(--quiet); }
 .account .text-button { justify-self: start; }
 
 .channel, .thread, .activity { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -730,6 +744,7 @@ button:disabled { cursor: default; opacity: .6; }
 .deleted-message p { color: var(--quiet); font-size: 13px; font-style: italic; }
 
 .avatar {
+  position: relative;
   display: grid;
   place-items: center;
   flex: none;
@@ -742,6 +757,7 @@ button:disabled { cursor: default; opacity: .6; }
   font-weight: 700;
 }
 
+.avatar-photo { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; background: inherit; object-fit: cover; }
 .avatar.avatar-own { background: var(--avatar-own); color: var(--avatar-own-text); }
 .avatar.avatar-integration { background: var(--panel); color: var(--accent); border: 1px solid var(--hair); }
 .avatar.avatar-agent { border-radius: 50%; }
@@ -1117,7 +1133,8 @@ a.message-reference:hover { background: var(--panel); }
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.reference-options li > span { color: var(--quiet); }
+.reference-options li > span:not(.avatar) { color: var(--quiet); }
+.reference-options .avatar { width: 23px; height: 23px; border-radius: 6px; font-size: 11px; }
 .reference-options li[aria-selected="true"], .reference-options li:hover { background: var(--panel); }
 @media (max-width: 680px), (pointer: coarse) { .reference-options li { min-height: 44px; } }
 .composer-actions { display: flex; align-items: center; gap: 6px; }
@@ -1283,6 +1300,13 @@ a.message-reference:hover { background: var(--panel); }
 .channel-form textarea { resize: vertical; }
 .channel-form .primary { justify-self: start; margin-top: 3px; }
 .channel-settings-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-block-start: 10px; border-block-start: 1px solid var(--hair); }
+.members-dialog.profile-settings-dialog { width: min(calc(100vw - 28px), 460px); }
+.profile-avatar-section { display: flex; align-items: flex-start; gap: 14px; }
+.profile-avatar-section > .avatar { width: 62px; height: 62px; border-radius: 14px; font-size: 23px; }
+.profile-avatar-controls { display: grid; gap: 4px; min-width: 0; }
+.profile-avatar-controls h3 { font-size: 14px; }
+.profile-avatar-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-block-start: 3px; }
+.profile-name-form { padding-block-start: 15px; border-block-start: 1px solid var(--hair); }
 .share-invite { width: min(100%, 480px); }
 .message-workspace { color: var(--quiet); font-size: 12px; }
 .queued-message { padding-inline-start: 42px; }
@@ -1349,6 +1373,8 @@ a.message-reference:hover { background: var(--panel); }
   :is(html, body):has(.workspace) { overflow: hidden; overscroll-behavior: none; }
   :is(.rail, .timeline, .activity-inbox) { overflow-x: hidden; overscroll-behavior: none; }
   .sign-in input { font-size: 16px; }
+  .account-name { min-height: 44px; }
+  :is(.profile-avatar-buttons, .profile-name-form) button { min-height: 44px; }
   :is(.message-action, .reaction-chip, .reaction-options button, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button, .queued-message-status .text-button) { min-height: 44px; min-width: 44px; }
   :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
   .message-editor textarea { font-size: 16px; }

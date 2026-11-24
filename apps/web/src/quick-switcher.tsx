@@ -1,11 +1,13 @@
+import type { ChatPerson } from "@eldstad/protocol";
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { api, ApiError, messageForError } from "./api";
+import { Avatar } from "./avatar";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 
 export type QuickSwitchTarget =
   | { kind: "channel" | "shared" | "group"; id: string; name: string; detail?: string }
-  | { kind: "person"; id: string; name: string; conversationId?: string };
+  | (ChatPerson & { kind: "person"; conversationId?: string });
 
 export function quickSwitchKey({ kind, id }: QuickSwitchTarget) {
   return `${kind}:${id}`;
@@ -50,7 +52,7 @@ export function QuickSwitcher({ targets, recentKeys, onClose, onOpen, onSessionE
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const pendingOpen = useRef<AbortController>(null);
-  const [people, setPeople] = useState<{ id: string; name: string }[]>();
+  const [people, setPeople] = useState<ChatPerson[]>();
   const [query, setQuery] = useState("");
   const [selectedKey, setSelectedKey] = useState<string>();
   const [loadError, setLoadError] = useState("");
@@ -187,7 +189,7 @@ export function QuickSwitcher({ targets, recentKeys, onClose, onOpen, onSessionE
                   <button type="button" className="quick-switch-option" id={optionId(target)} role="option"
                     aria-selected={target === active} tabIndex={-1} disabled={opening} onClick={() => void open(target)}>
                     {target.kind === "person"
-                      ? <span className="avatar" aria-hidden="true">{Array.from(target.name.trim())[0]?.toUpperCase()}</span>
+                      ? <Avatar name={target.name} avatarId={target.avatarId} />
                       : target.kind === "group" ? <GroupAvatar />
                       : <span className="quick-switch-icon" aria-hidden="true">{target.kind === "shared" ? <ChatIcon name="link" /> : "#"}</span>}
                     <span className="quick-switch-name">{target.name}</span>

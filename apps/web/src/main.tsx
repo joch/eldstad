@@ -162,7 +162,7 @@ function App() {
     if (user) return <InvitationGate user={user} onSignOut={signedOut} />;
     return <WorkspaceOnboarding mode={{ kind: "join", token: invite }} onCreated={accountCreated} />;
   }
-  if (user) return <Chat key={user.id} user={user} onSignOut={signedOut} />;
+  if (user) return <Chat key={user.id} user={user} onProfileUpdated={setUser} onSignOut={signedOut} />;
   if (setupRequired) return <WorkspaceOnboarding mode={{ kind: "setup" }} onCreated={accountCreated} />;
   return <SignIn demo={demo} notice={notice} onSuccess={setUser} />;
 }

@@ -1,13 +1,13 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { carryMessageReferences, messageReferenceLimit } from "@eldstad/protocol";
-import type { MessageReference, MessageReferenceChoices } from "@eldstad/protocol";
+import type { ChatPerson, MessageReference, MessageReferenceChoices } from "@eldstad/protocol";
 import { api, ApiError } from "./api";
+import { Avatar } from "./avatar";
 import { isCodeAtEnd } from "./message-code";
 
 type Caret = { start: number; end: number };
 type Token = { kind: MessageReference["kind"]; start: number; end: number; query: string };
-type Choice = { id: string; name: string };
 const MAX_DRAFT_LENGTH = 4000;
 const EMPTY_REFERENCES: MessageReference[] = [];
 const QUERY = /(^|[\s([{])([@#])([\p{L}\p{M}\p{N}_-]*)$/u;
@@ -60,7 +60,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   const token = channelId && !readOnly && !composing ? tokenAt(text, caret, references) : undefined;
   const tokenKey = token && String(token.start) + ":" + token.kind + ":" + token.query;
   const opened = Boolean(tokenKey && tokenKey !== dismissed);
-  const options = opened && token && choices?.channelId === channelId
+  const options: ChatPerson[] = opened && token && choices?.channelId === channelId
     ? (token.kind === "user" ? choices?.values?.users : choices?.values?.channels)
       ?.filter(({ name }) => name.toLocaleLowerCase().includes(token.query.toLocaleLowerCase())).slice(0, 8) ?? [] : [];
   const active = Math.min(Math.max(0, options.length - 1), highlight?.key === tokenKey ? highlight?.index ?? 0 : 0);
@@ -118,7 +118,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
     setCaret((previous) => previous?.start === start && previous.end === end ? previous : { start, end });
   }
 
-  function choose(choice: Choice) {
+  function choose(choice: ChatPerson) {
     if (!token) return;
     const referenceText = indicator + choice.name;
     const suffix = text.slice(token.end);
@@ -179,7 +179,8 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       aria-label={token?.kind === "user" ? "People to mention" : "Channels to link"}>
       {options.map((choice, index) => <li key={choice.id} id={id + "-" + index} role="option"
         aria-selected={index === active} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(choice)}>
-        <span aria-hidden="true">{indicator}</span>{choice.name}
+        {token?.kind === "user" ? <Avatar name={choice.name} avatarId={choice.avatarId} /> : <span aria-hidden="true">{indicator}</span>}
+        {choice.name}
       </li>)}
     </ul>}
   </div>;

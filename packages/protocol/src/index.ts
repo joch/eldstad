@@ -1,6 +1,10 @@
-export interface ChatUser {
+export interface ChatPerson {
   id: string;
   name: string;
+  avatarId?: string;
+}
+
+export interface ChatUser extends ChatPerson {
   email: string;
 }
 
@@ -34,7 +38,7 @@ export interface ChatChannel {
   canManageMembers: boolean;
   canShare: boolean;
   sharedWith?: string;
-  direct?: { peerId: string; unread: boolean } | { participants: { id: string; name: string }[]; unread: boolean };
+  direct?: { peerId: string; avatarId?: string; unread: boolean } | { participants: ChatPerson[]; unread: boolean };
 }
 
 export interface ChatChannelDirectory {
@@ -42,6 +46,7 @@ export interface ChatChannelDirectory {
   directMessages?: ChatChannel[];
   defaultChannelId: string;
   canCreateChannel: boolean;
+  profileVersion: string;
 }
 
 export interface ChannelMemberChoice {
@@ -74,9 +79,7 @@ export interface FederationPending {
   error?: string;
 }
 
-export interface ChatAuthor {
-  id: string;
-  name: string;
+export interface ChatAuthor extends ChatPerson {
   kind?: "person" | "integration" | "agent";
   owner?: { id: string; name: string };
   workspaceName?: string;
@@ -182,7 +185,7 @@ export interface MessageReference {
 }
 
 export interface MessageReferenceChoices {
-  users: { id: string; name: string }[];
+  users: ChatPerson[];
   channels: { id: string; name: string }[];
 }
 

@@ -1,0 +1,176 @@
+import { useEffect, useId, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import type { ChatUser } from "@eldstad/protocol";
+import { api, ApiError, messageForError } from "./api";
+import { Avatar } from "./avatar";
+import { ChatIcon } from "./chat-icons";
+import { MentionNotifications } from "./mention-notifications";
+
+const avatarTypes = ["image/png", "image/jpeg", "image/webp"];
+const avatarSize = 192;
+const avatarSourceMaxBytes = 20 * 1024 * 1024;
+
+class AvatarPreparationError extends Error {}
+
+async function prepareAvatar(file: File, signal: AbortSignal): Promise<Blob> {
+  const supported = file.type ? avatarTypes.includes(file.type) : /\.(png|jpe?g|webp)$/i.test(file.name);
+  if (!supported || file.size === 0) throw new AvatarPreparationError("Choose a PNG, JPEG, or WebP image.");
+  if (file.size > avatarSourceMaxBytes) throw new AvatarPreparationError("Choose an image under 20 MB.");
+
+  const image = new Image();
+  const source = URL.createObjectURL(file);
+  image.src = source;
+  try {
+    await image.decode().catch(() => { throw new AvatarPreparationError("Could not read this image. Try another file."); });
+    signal.throwIfAborted();
+    const side = Math.min(image.naturalWidth, image.naturalHeight);
+    if (side === 0) throw new AvatarPreparationError("Could not read this image. Try another file.");
+    const canvas = document.createElement("canvas");
+    canvas.width = avatarSize;
+    canvas.height = avatarSize;
+    const context = canvas.getContext("2d");
+    if (!context) throw new AvatarPreparationError("Could not prepare this image. Try another file.");
+    context.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2,
+      side, side, 0, 0, avatarSize, avatarSize);
+    const output = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!output) throw new AvatarPreparationError("Could not prepare this image. Try another file.");
+    return output;
+  } finally {
+    URL.revokeObjectURL(source);
+  }
+}
+
+type Change = "name" | "upload" | "remove";
+
+const statusText: Record<Change, { saving: string; saved: string; error: string }> = {
+  name: { saving: "Saving…", saved: "Display name saved.", error: "Could not save your display name. Try again." },
+  upload: { saving: "Uploading…", saved: "Profile photo updated.", error: "Could not upload your profile photo. Try again." },
+  remove: { saving: "Removing…", saved: "Profile photo removed.", error: "Could not remove your profile photo. Try again." },
+};
+
+export function ProfileSettings({ user, signingOut, onClose, onUpdated, onSessionExpired }: {
+  user: ChatUser;
+  signingOut: boolean;
+  onClose: () => void;
+  onUpdated: (user: ChatUser) => void;
+  onSessionExpired: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const lifetime = useRef<AbortController>(null);
+  const changing = useRef(false);
+  const avatarInput = useRef<HTMLInputElement>(null);
+  const avatarButton = useRef<HTMLButtonElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const titleId = useId();
+  const avatarTitleId = useId();
+  const nameId = useId();
+  const [nameDraft, setNameDraft] = useState<string>();
+  const [pending, setPending] = useState<Change>();
+  const [feedback, setFeedback] = useState<{ change: Change; error: boolean; text: string }>();
+  const name = nameDraft ?? user.name;
+  const disabled = Boolean(pending) || signingOut;
+
+  useEffect(() => {
+    const element = dialog.current;
+    const controller = new AbortController();
+    lifetime.current = controller;
+    element?.showModal();
+    return () => {
+      controller.abort();
+      element?.close();
+    };
+  }, []);
+
+  async function changeProfile(change: Change, update: (signal: AbortSignal) => Promise<{ user: ChatUser }>) {
+    const signal = lifetime.current?.signal;
+    if (!signal || changing.current || signingOut) return;
+    changing.current = true;
+    setPending(change);
+    setFeedback(undefined);
+    try {
+      const { user: updatedUser } = await update(signal);
+      if (signal.aborted) return;
+      onUpdated(updatedUser);
+      if (change === "name") setNameDraft(undefined);
+      setFeedback({ change, error: false, text: statusText[change].saved });
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) onSessionExpired();
+      else setFeedback({ change, error: true, text: error instanceof AvatarPreparationError
+        ? error.message : messageForError(error, statusText[change].error) });
+    } finally {
+      changing.current = false;
+      if (!signal.aborted) {
+        setPending(undefined);
+        requestAnimationFrame(() => (change === "name" ? nameInput : avatarButton).current?.focus());
+      }
+    }
+  }
+
+  function saveName(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!name.trim() || name.trim() === user.name) return;
+    void changeProfile("name", (signal) => api.updateProfileName(name.trim(), signal));
+  }
+
+  function renderFeedback(change: "name" | "avatar") {
+    if (!feedback || (feedback.change === "name") !== (change === "name")) return null;
+    return <p className={feedback.error ? "form-error" : "members-notice"} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>;
+  }
+
+  return (
+    <dialog ref={dialog} className="members-dialog profile-settings-dialog" aria-labelledby={titleId}
+      onCancel={(event) => { event.preventDefault(); if (!changing.current) onClose(); }}
+      onKeyDown={(event) => event.stopPropagation()}>
+      <div className="members-dialog-content">
+        <header className="members-dialog-header">
+          <h2 id={titleId}>Profile &amp; preferences</h2>
+          <button type="button" className="icon-button" aria-label="Close profile and preferences" autoFocus
+            disabled={disabled} onClick={onClose}><ChatIcon name="close" /></button>
+        </header>
+        <section className="profile-avatar-section" aria-labelledby={avatarTitleId}>
+          <Avatar name={user.name} avatarId={user.avatarId} own />
+          <div className="profile-avatar-controls">
+            <h3 id={avatarTitleId}>Profile photo</h3>
+            <p className="input-hint">PNG, JPEG, or WebP.</p>
+            <input type="file" hidden ref={avatarInput} accept={avatarTypes.join(",")} aria-label="Profile photo file"
+              disabled={disabled} onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (!file) return;
+                void changeProfile("upload", async (signal) => {
+                  const image = await prepareAvatar(file, signal);
+                  signal.throwIfAborted();
+                  return api.uploadProfileAvatar(image, signal);
+                });
+              }} />
+            <div className="profile-avatar-buttons">
+              <button type="button" className="secondary" ref={avatarButton} disabled={disabled}
+                onClick={() => avatarInput.current?.click()}>
+                {pending === "upload" ? statusText.upload.saving : user.avatarId ? "Change photo" : "Upload photo"}
+              </button>
+              {user.avatarId && <button type="button" className="text-button" disabled={disabled}
+                onClick={() => void changeProfile("remove", api.removeProfileAvatar)}>
+                {pending === "remove" ? statusText.remove.saving : "Remove photo"}
+              </button>}
+            </div>
+            {renderFeedback("avatar")}
+          </div>
+        </section>
+        <form className="channel-form profile-name-form" onSubmit={saveName}>
+          <label htmlFor={nameId}>Display name</label>
+          <input id={nameId} ref={nameInput} name="name" value={name} type="text" autoComplete="name" maxLength={80}
+            required readOnly={disabled} onChange={(event) => {
+              setNameDraft(event.currentTarget.value);
+              if (feedback?.change === "name") setFeedback(undefined);
+            }} />
+          {renderFeedback("name")}
+          <button type="submit" className="primary" disabled={disabled || !name.trim() || name.trim() === user.name}>
+            {pending === "name" ? statusText.name.saving : "Save display name"}
+          </button>
+        </form>
+        <MentionNotifications userId={user.id} signingOut={signingOut} onSessionExpired={onSessionExpired} />
+      </div>
+    </dialog>
+  );
+}

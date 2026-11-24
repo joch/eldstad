@@ -1,6 +1,6 @@
 import type {
   AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
-  ChatAttachment, ChatMessage, ChatPushConfig, ChatPushSubscription, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
+  ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, MarkReadInput, SendMessageInput,
   MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
@@ -113,6 +113,13 @@ export const api = {
   }>("/api/session", { signal }),
   signIn: (email: string, password: string) => post("/api/auth/sign-in/email", { email, password }),
   signOut: () => post("/api/auth/sign-out", {}),
+  updateProfileName: (name: string, signal: AbortSignal) => request<{ user: ChatUser }>("/api/profile", {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }), signal,
+  }),
+  uploadProfileAvatar: (avatar: Blob, signal: AbortSignal) => request<{ user: ChatUser }>("/api/profile/avatar", {
+    method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: avatar, signal,
+  }),
+  removeProfileAvatar: (signal: AbortSignal) => request<{ user: ChatUser }>("/api/profile/avatar", { method: "DELETE", signal }),
   requestPasswordReset: async (email: string): Promise<void> => {
     await requestResponse("/api/workspace/password-reset/request", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }),
@@ -153,7 +160,7 @@ export const api = {
   },
   listChannels: (signal: AbortSignal) => request<ChatChannelDirectory>("/api/chat/channels", { signal }),
   directMessagePeople: (signal: AbortSignal) =>
-    request<{ people: { id: string; name: string }[] }>("/api/chat/direct-messages/people", { signal }),
+    request<{ people: ChatPerson[] }>("/api/chat/direct-messages/people", { signal }),
   openDirectMessage: (recipient: string | string[], signal: AbortSignal) =>
     post<{ channel: ChatChannel }>("/api/chat/direct-messages",
       typeof recipient === "string" ? { userId: recipient } : { userIds: recipient }, signal),

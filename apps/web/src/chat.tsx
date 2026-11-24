@@ -1,13 +1,14 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent, ReactNode } from "react";
 import type {
-  ChatMessage, ChatSnapshot, ChatUser, FederationPending, MentionActivityEntry, MessageReactionEmoji,
+  ChatMessage, ChatPerson, ChatSnapshot, ChatUser, FederationPending, MentionActivityEntry, MessageReactionEmoji,
   MessageReference, SendMessageInput, ThreadActivityEntry,
 } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { ConversationLinkKind } from "./api";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attachments";
+import { Avatar } from "./avatar";
 import { ChannelSettings, CreateChannel, ManageChannelMembers } from "./channel-management";
 import type { ChannelSettingsPage } from "./channel-management";
 import { JoinSharedChannel, ShareChannel } from "./channel-sharing";
@@ -20,11 +21,12 @@ import { HandoffCard } from "./handoff-card";
 import { ManageAgents } from "./manage-agents";
 import { ManageMembers } from "./manage-members";
 import { ManageWebhooks } from "./manage-webhooks";
-import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
+import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageSearch } from "./message-search";
 import { MessageText } from "./message-text";
+import { ProfileSettings } from "./profile-settings";
 import { QuickSwitcher } from "./quick-switcher";
 import type { QuickSwitchTarget } from "./quick-switcher";
 import { useRecentConversations } from "./recent-conversations";
@@ -77,13 +79,8 @@ export function Brand() {
   return <div className="brand"><span className="brand-mark" aria-hidden="true" />Eldstad</div>;
 }
 
-function Avatar({ name, own = false, kind }: { name: string; own?: boolean; kind?: ChatMessage["author"]["kind"] }) {
-  const variation = kind === "integration" ? " avatar-integration" : kind === "agent" ? ` avatar-agent${own ? " avatar-own" : ""}` : own ? " avatar-own" : "";
-  return <span className={`avatar${variation}`} aria-hidden="true">{kind === "agent" ? "✳" : Array.from(name.trim())[0]?.toUpperCase()}</span>;
-}
-
 function GroupParticipants({ participants, ownId, onAddPeople }: {
-  participants: { id: string; name: string }[];
+  participants: ChatPerson[];
   ownId: string;
   onAddPeople: (recipients: string[], opener: HTMLButtonElement | null) => void;
 }) {
@@ -103,8 +100,8 @@ function GroupParticipants({ participants, ownId, onAddPeople }: {
             onClick={() => dialog.current?.close()}><ChatIcon name="close" /></button>
         </header>
         <ul aria-label="Participants">
-          {participants.map(({ id, name }) => <li key={id}>
-            <Avatar name={name} own={id === ownId} /><span>{name}{id === ownId && " (you)"}</span>
+          {participants.map(({ id, name, avatarId }) => <li key={id}>
+            <Avatar name={name} avatarId={avatarId} own={id === ownId} /><span>{name}{id === ownId && " (you)"}</span>
           </li>)}
         </ul>
         <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => {
@@ -151,7 +148,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
 
   return (
     <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined} ref={article}>
-      <Avatar name={message.author.name} own={own} kind={message.author.kind} />
+      <Avatar name={message.author.name} avatarId={message.author.avatarId} own={own} kind={message.author.kind} />
       <div className="message-content">
         <div className="message-header">
           <div className="message-byline">
@@ -309,10 +306,9 @@ function Timeline({
   );
 }
 
-function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId, children }: {
+function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId }: {
   threads: ThreadActivityEntry[] | undefined; mentions: MentionActivityEntry[] | undefined; failed: boolean; onRetry: () => void;
   onOpen: (kind: "threads" | "messages", id: string, channelId: string) => void; ownId: string;
-  children?: ReactNode;
 }) {
   const entries = [
     ...(threads ?? []).map(({ threadId, channelId, channelName, direct, subject, latestReply, unreadCount }) => ({
@@ -336,7 +332,7 @@ function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId, chil
           return (
             <button type="button" className="activity-row" data-unread={unread}
               key={kind + ":" + id} onClick={() => onOpen(kind, id, channelId)}>
-              <Avatar name={author.name} own={(author.owner?.id ?? author.id) === ownId} kind={author.kind} />
+              <Avatar name={author.name} avatarId={author.avatarId} own={(author.owner?.id ?? author.id) === ownId} kind={author.kind} />
               <span className="activity-content">
                 <span className="activity-context">{direct ? channelName : "#" + channelName}
                   {(!direct || channelName !== author.name) && <> · {author.name}</>}</span>
@@ -355,7 +351,6 @@ function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId, chil
   }
 
   return <div className="activity-inbox">
-    {children}
     {failed && <div className="activity-error" role="status">Could not refresh Activity. <button type="button" className="text-button" onClick={onRetry}>Try again</button></div>}
     {threads ? <>
       {renderGroup("Unread", entries.filter(({ unread }) => unread), "You’re all caught up.")}
@@ -412,7 +407,9 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
   );
 }
 
-export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => void }) {
+export function Chat({ user, onProfileUpdated, onSignOut }: {
+  user: ChatUser; onProfileUpdated: (user: ChatUser) => void; onSignOut: () => void;
+}) {
   const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
   const [route, setRoute] = useState<ChatRoute>(() => ({ link: currentLink() }));
@@ -447,6 +444,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   } : local.snapshot?.channel;
   const direct = sharedLink ? undefined : local.snapshot?.channel.direct;
   const groupParticipants = direct && "participants" in direct ? direct.participants : undefined;
+  const directAvatarId = direct && "peerId" in direct ? direct.avatarId : undefined;
   const messages = sharedLink ? shared.snapshot?.messages : local.snapshot?.messages;
   const status = sharedLink ? shared.status : local.status;
   const refresh = sharedLink ? shared.refresh : local.refresh;
@@ -469,6 +467,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const directMessageOpen = directMessagePicker !== undefined;
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [channelSettings, setChannelSettings] = useState<{ page?: ChannelSettingsPage; returnFrom?: ChannelSettingsPage }>();
   const [joinOpen, setJoinOpen] = useState(false);
@@ -493,10 +492,13 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const activityHeading = useRef<HTMLHeadingElement>(null);
   const agentsButton = useRef<HTMLButtonElement>(null);
   const membersButton = useRef<HTMLButtonElement>(null);
+  const profileButton = useRef<HTMLButtonElement>(null);
   const createChannelButton = useRef<HTMLButtonElement>(null);
   const channelMenuButton = useRef<HTMLElement>(null);
   const joinButton = useRef<HTMLButtonElement>(null);
   const focusAfterDelete = useRef<{ target: DeleteTarget; route: ChatRoute }>(undefined);
+  const profileVersion = useRef<string>(undefined);
+  const profileEdits = useRef(0);
   const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity" ? link : null;
   const linkedMessage = messageLink && messages?.find((message) => messageLink.kind === "handoffs"
     ? message.handoff?.id === messageLink.id : message.id === messageLink.id);
@@ -539,7 +541,22 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
 
   useEffect(() => {
     refreshActivity();
-  }, [activityOpen, selectedLocalId, local.snapshot?.cursor, refreshActivity]);
+  }, [activityOpen, selectedLocalId, local.snapshot?.cursor, directory?.profileVersion, refreshActivity]);
+
+  useEffect(() => {
+    const next = directory?.profileVersion;
+    if (next === undefined || next === profileVersion.current) return;
+    const firstLoad = profileVersion.current === undefined;
+    profileVersion.current = next;
+    if (firstLoad) return;
+    local.refresh();
+    const controller = new AbortController();
+    const edits = profileEdits.current;
+    void api.session(controller.signal).then(({ user: updated }) => {
+      if (!controller.signal.aborted && edits === profileEdits.current && updated?.id === user.id) onProfileUpdated(updated);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [directory?.profileVersion, local.refresh, onProfileUpdated, user.id]);
 
   useEffect(() => {
     if (activityOpen && directory) activityHeading.current?.focus({ preventScroll: true });
@@ -927,7 +944,8 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             return <button type="button" className="channel-entry direct-message-entry" key={entry.id}
               aria-current={selected ? "page" : undefined} data-unread={entry.direct?.unread}
               ref={selected ? activeChannel : undefined} onClick={() => selectChannel(entry.id)}>
-              {entry.direct && "participants" in entry.direct ? <GroupAvatar /> : <Avatar name={entry.name} />}
+              {entry.direct && "participants" in entry.direct ? <GroupAvatar />
+                : <Avatar name={entry.name} avatarId={entry.direct?.avatarId} />}
               <span className="channel-label" title={entry.name}>{entry.name}</span>
               {entry.direct?.unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
             </button>;
@@ -940,11 +958,28 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         </nav>}
         <div className="account">
           {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
-          <div className="account-name"><Avatar name={user.name} own /><strong>{user.name}</strong></div>
+          <button type="button" className="account-name" ref={profileButton} aria-label="Profile & preferences" aria-haspopup="dialog"
+            disabled={signingOut} onClick={() => setProfileOpen(true)}>
+            <Avatar name={user.name} avatarId={user.avatarId} own /><strong title={user.name}>{user.name}</strong>
+            <ChatIcon name="settings" />
+          </button>
           <button type="button" className="text-button" disabled={signingOut} onClick={() => void signOut()}>{signingOut ? "Signing out…" : "Sign out"}</button>
         </div>
       </aside>
     );
+  }
+
+  function renderProfile() {
+    if (!profileOpen) return null;
+    return <ProfileSettings user={user} signingOut={signingOut} onSessionExpired={onSignOut} onClose={() => {
+      setProfileOpen(false);
+      requestAnimationFrame(() => profileButton.current?.focus({ preventScroll: true }));
+    }} onUpdated={(profile) => {
+      profileEdits.current += 1;
+      onProfileUpdated(profile);
+      local.refresh();
+      refreshDirectory();
+    }} />;
   }
 
   function renderCreateChannel() {
@@ -984,7 +1019,9 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     }
     for (const room of directMessages) {
       if (!room.direct || (status === "unavailable" && room.id === selectedLocalId)) continue;
-      if ("peerId" in room.direct) targets.push({ kind: "person", id: room.direct.peerId, name: room.name, conversationId: room.id });
+      if ("peerId" in room.direct) targets.push({
+        kind: "person", id: room.direct.peerId, name: room.name, avatarId: room.direct.avatarId, conversationId: room.id,
+      });
       else targets.push({ kind: "group", id: room.id, name: room.name, detail: "Group DM" });
     }
     return <QuickSwitcher targets={targets} recentKeys={recentKeys} onClose={closeQuickSwitcher} onSessionExpired={onSignOut}
@@ -1037,9 +1074,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             {renderSearchButton()}
           </header>
           <ActivityInbox threads={activityThreads} mentions={activityMentions} failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
-            onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)}>
-            <MentionNotifications userId={user.id} signingOut={signingOut} onSessionExpired={onSignOut} />
-          </ActivityInbox>
+            onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)} />
         </main>
         {workspace?.canManageMembers && membersOpen && <ManageMembers workspaceName={workspace.name} onClose={closeMembers} onSessionExpired={onSignOut} />}
         {renderCreateChannel()}
@@ -1047,6 +1082,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         {renderJoinChannel()}
         {renderQuickSwitcher()}
         {renderSearch()}
+        {renderProfile()}
       </div>
     );
   }
@@ -1083,6 +1119,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         {renderJoinChannel()}
         {renderQuickSwitcher()}
         {renderSearch()}
+        {renderProfile()}
       </div>
     );
   }
@@ -1243,7 +1280,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           <div className="section-title">
             <h1 className={direct || privateChannel ? "conversation-title" : undefined} title={direct ? undefined : channel.name}
               tabIndex={-1} ref={conversationHeading}>
-              {groupParticipants ? <GroupAvatar /> : direct ? <Avatar name={channel.name} /> : privateChannel ? <>
+              {groupParticipants ? <GroupAvatar /> : direct ? <Avatar name={channel.name} avatarId={directAvatarId} /> : privateChannel ? <>
                 <span className="private-lock" aria-hidden="true" title="Private channel" />
                 <span className="sr-only">Private channel </span>
               </> : <span className="hash"># </span>}
@@ -1358,6 +1395,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       {renderJoinChannel()}
       {renderQuickSwitcher()}
       {renderSearch()}
+      {renderProfile()}
       {deleteTarget && <DeleteMessageDialog
         hasReplies={Boolean(replies.get(deleteTarget.messageId)?.length)} onConfirm={() => deleteMessage(deleteTarget)}
         onCancel={() => {

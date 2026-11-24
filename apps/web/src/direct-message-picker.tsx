@@ -1,10 +1,9 @@
-import { maxDirectMessageRecipients } from "@eldstad/protocol";
+import { maxDirectMessageRecipients, type ChatPerson } from "@eldstad/protocol";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { api, ApiError, messageForError } from "./api";
+import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
-
-type Person = { id: string; name: string };
 
 export function DirectMessagePicker({ initialRecipients, onClose, onOpen, onSessionExpired }: {
   initialRecipients: readonly string[];
@@ -16,8 +15,8 @@ export function DirectMessagePicker({ initialRecipients, onClose, onOpen, onSess
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const request = useRef<AbortController>(null);
-  const [people, setPeople] = useState<Person[]>();
-  const [selected, setSelected] = useState<Person[]>([]);
+  const [people, setPeople] = useState<ChatPerson[]>();
+  const [selected, setSelected] = useState<ChatPerson[]>([]);
   const [query, setQuery] = useState("");
   const [loadError, setLoadError] = useState("");
   const [openError, setOpenError] = useState("");
@@ -52,7 +51,7 @@ export function DirectMessagePicker({ initialRecipients, onClose, onOpen, onSess
     return () => controller.abort();
   }, [attempt, initialRecipients, onSessionExpired]);
 
-  function toggle(person: Person) {
+  function toggle(person: ChatPerson) {
     setOpenError("");
     setSelected((previous) => {
       if (previous.some(({ id }) => id === person.id)) return previous.filter(({ id }) => id !== person.id);
@@ -157,7 +156,7 @@ export function DirectMessagePicker({ initialRecipients, onClose, onOpen, onSess
             {results.map((person) => <li key={person.id}>
               <button type="button" className="dm-picker-person" aria-pressed={selectedIds.has(person.id)}
                 disabled={opening || (selectionFull && !selectedIds.has(person.id))} onClick={() => toggle(person)}>
-                <span className="avatar" aria-hidden="true">{Array.from(person.name.trim())[0]?.toUpperCase()}</span>
+                <Avatar name={person.name} avatarId={person.avatarId} />
                 <span>{person.name}</span>
                 {selectedIds.has(person.id) && <ChatIcon name="check" />}
               </button>

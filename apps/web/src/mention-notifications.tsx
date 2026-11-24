@@ -205,9 +205,10 @@ export function MentionNotifications({ userId, signingOut, onSessionExpired }: {
     }
   }
 
-  if (state.kind === "loading" || state.kind === "disabled") return null;
   const enabled = state.kind === "ready" && state.enabled && !blocked;
-  const description = state.kind === "unsupported" ? "Push unavailable here. On iPhone or iPad, open Eldstad from the Home Screen."
+  const description = state.kind === "loading" ? "Checking notification settings…"
+    : state.kind === "disabled" ? "Push notifications are disabled in this workspace."
+    : state.kind === "unsupported" ? "Push unavailable here. On iPhone or iPad, open Eldstad from the Home Screen."
     : state.kind === "failed" ? "Could not check notification settings."
     : blocked ? "Allow notifications for Eldstad in your device or browser settings."
     : enabled ? "Mentions and direct messages are on for this device."

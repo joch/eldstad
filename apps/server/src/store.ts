@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
   AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
-  ChatHandoff, ChatMessage, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
+  ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
   ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
@@ -65,7 +65,8 @@ type MessageReferenceRow = {
 
 interface Tables {
   installation: { id: Generated<string> };
-  user: { id: string; name: string; email: string };
+  user: { id: string; name: string; email: string; updatedAt: Generated<Date> };
+  user_avatars: { user_id: string; id: string; content_type: string; bytes: Buffer };
   account: { id: string; userId: string; accountId: string; providerId: string; password: string | null; updatedAt: Generated<Date> };
   session: { userId: string; token: string };
   password_resets: { user_id: string; source: PasswordResetSource; secret_digest: string; issued_at: Date; expires_at: Date };
@@ -76,6 +77,7 @@ interface Tables {
     name: string;
     demo: Generated<boolean>;
     default_channel_id: string | null;
+    profile_version: Generated<string>;
   };
   workspace_members: {
     workspace_id: string;
@@ -217,11 +219,13 @@ type AgentReplyInput = { threadId: string; body: string; idempotencyKey: string;
 type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: number | null };
 type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
 type WorkspaceAccount = { name: string; email: string; passwordHash: string };
+type AvatarImage = { contentType: string; bytes: Buffer };
+type ProfileChange = { name: string } | { avatar: AvatarImage | null };
 type InviteRecord = { id: string; email: string; created_at: Date; expires_at: Date };
 type ChannelRecord = {
   id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member";
-  shared_with?: string | null; is_direct?: boolean; direct_peer_id?: string | null; direct_unread?: boolean;
-  direct_group_participants?: { id: string; name: string }[] | null;
+  shared_with?: string | null; is_direct?: boolean; direct_peer_id?: string | null; direct_peer_avatar_id?: string | null; direct_unread?: boolean;
+  direct_group_participants?: ChatPerson[] | null;
 };
 type ChannelLinkKind = "threads" | "messages" | "handoffs";
 type ChannelShareRecord = { id: string; expires_at: Date; peer_name: string | null };
@@ -356,11 +360,11 @@ function ownsRoom({ role, is_direct }: Pick<ChannelRecord, "role" | "is_direct">
   return role === "owner" && !is_direct;
 }
 
-function channelOf({ id, name, description, visibility, role, shared_with, is_direct, direct_peer_id,
+function channelOf({ id, name, description, visibility, role, shared_with, is_direct, direct_peer_id, direct_peer_avatar_id,
   direct_group_participants, direct_unread }: ChannelRecord): ChatChannel {
   const isOwner = ownsRoom({ role, is_direct });
   const unread = direct_unread ?? false;
-  const direct = direct_peer_id ? { peerId: direct_peer_id, unread }
+  const direct = direct_peer_id ? { peerId: direct_peer_id, unread, ...(direct_peer_avatar_id && { avatarId: direct_peer_avatar_id }) }
     : direct_group_participants ? { participants: direct_group_participants, unread } : undefined;
   return {
     id, name, description, visibility,
@@ -437,7 +441,7 @@ function agentAuthor(id: string, name: string, ownerId: string, ownerName: strin
   return { id, name, kind: "agent", owner: { id: ownerId, name: ownerName } };
 }
 
-function selectMessages(database: Database) {
+function selectMessages(database: Database, includeAvatars = true) {
   return database.selectFrom("messages")
     .leftJoin("user", "user.id", "messages.author_id")
     .leftJoin("channel_webhooks", "channel_webhooks.id", "messages.webhook_id")
@@ -448,7 +452,14 @@ function selectMessages(database: Database) {
       "user.name as author_name", "channel_webhooks.name as webhook_name", "agent.name as agent_name",
       "agent_owner.id as agent_owner_id", "agent_owner.name as agent_owner_name",
       "share.peer_id", "share.peer_name",
-    ]);
+    ]).$if(includeAvatars, (query) => query
+      .leftJoin("user_avatars as author_avatar", (join) => join.onRef("author_avatar.user_id", "=", "messages.author_id")
+        .on((filter) => filter.exists(filter.selectFrom("channels as author_channel")
+          .innerJoin("workspace_members as author_membership", "author_membership.workspace_id", "author_channel.workspace_id")
+          .whereRef("author_channel.id", "=", "messages.channel_id")
+          .whereRef("author_membership.user_id", "=", "author_avatar.user_id")
+          .where("author_membership.revoked_at", "is", null).select("author_membership.user_id"))))
+      .select("author_avatar.id as author_avatar_id"));
 }
 
 function selectReactions(database: Database, channelId: string, userId: string) {
@@ -492,9 +503,13 @@ function handoffOf(row: HandoffRecord): ChatHandoff {
   };
 }
 
+function chatPerson(id: string, name: string, avatarId?: string | null): ChatPerson {
+  return { id, name, ...(avatarId && { avatarId }) };
+}
+
 function savedAuthor(row: AttributedMessage): ChatAuthor {
   if (row.webhook_id && row.webhook_name) return { id: row.webhook_id, name: row.webhook_name, kind: "integration" };
-  if (row.author_id && row.author_name !== null) return { id: row.author_id, name: row.author_name };
+  if (row.author_id && row.author_name !== null) return chatPerson(row.author_id, row.author_name, row.author_avatar_id);
   if (row.agent_id && row.agent_name !== null && row.agent_owner_id && row.agent_owner_name !== null) {
     return agentAuthor(row.agent_id, row.agent_name, row.agent_owner_id, row.agent_owner_name);
   }
@@ -611,6 +626,79 @@ export class ChatStore {
     const membership = await this.db.selectFrom("workspace_members").select("user_id")
       .where("user_id", "=", userId).where("revoked_at", "is", null).executeTakeFirst();
     return Boolean(membership);
+  }
+
+  private async activeProfile(database: Database, userId: string): Promise<ChatUser | null> {
+    const person = await database.selectFrom("user as person")
+      .leftJoin("user_avatars as avatar", "avatar.user_id", "person.id")
+      .select(["person.id", "person.name", "person.email", "avatar.id as avatarId"])
+      .where("person.id", "=", userId)
+      .where((filter) => filter.exists(filter.selectFrom("workspace_members")
+        .select("workspace_id").where("user_id", "=", userId).where("revoked_at", "is", null)))
+      .executeTakeFirst();
+    if (!person) return null;
+    const { id, name, email, avatarId } = person;
+    return { id, name, email, ...(avatarId && { avatarId }) };
+  }
+
+  profile(userId: string): Promise<ChatUser | null> {
+    return this.activeProfile(this.db, userId);
+  }
+
+  async updateProfile(userId: string, change: ProfileChange): Promise<ChatUser> {
+    return this.db.transaction().execute(async (transaction) => {
+      // Follow membership writers' workspace-first order, then recheck membership after waiting.
+      const workspaces = await transaction.selectFrom("workspaces as workspace")
+        .innerJoin("workspace_members as membership", "membership.workspace_id", "workspace.id")
+        .select("workspace.id").where("membership.user_id", "=", userId).where("membership.revoked_at", "is", null)
+        .orderBy("workspace.id").forUpdate("workspace").execute();
+      if (!workspaces.length) throw new RequestError(401, "Sign in to continue.");
+      const activeWorkspaces = transaction.selectFrom("workspace_members").select("workspace_id")
+        .where("user_id", "=", userId).where("revoked_at", "is", null)
+        .where("workspace_id", "in", workspaces.map(({ id }) => id));
+      if (!await activeWorkspaces.executeTakeFirst()) throw new RequestError(401, "Sign in to continue.");
+      const current = await this.activeProfile(transaction, userId);
+      if (!current) throw new RequestError(401, "Sign in to continue.");
+
+      let updated: ChatUser;
+      if ("name" in change) {
+        if (current.name === change.name) return current;
+        await transaction.updateTable("user").set({ name: change.name, updatedAt: sql<Date>`clock_timestamp()` })
+          .where("id", "=", userId).execute();
+        updated = { ...current, name: change.name };
+      } else if (change.avatar) {
+        const { contentType, bytes } = change.avatar;
+        const previous = await transaction.selectFrom("user_avatars").select(["content_type", "bytes"])
+          .where("user_id", "=", userId).executeTakeFirst();
+        if (previous?.content_type === contentType && previous.bytes.equals(bytes)) return current;
+        const avatarId = randomUUID();
+        const image = { id: avatarId, content_type: contentType, bytes };
+        await transaction.insertInto("user_avatars").values({ user_id: userId, ...image })
+          .onConflict((conflict) => conflict.column("user_id").doUpdateSet(image)).execute();
+        updated = { ...current, avatarId };
+      } else {
+        const { id, name, email, avatarId } = current;
+        if (!avatarId) return current;
+        await transaction.deleteFrom("user_avatars").where("user_id", "=", userId).execute();
+        updated = { id, name, email };
+      }
+
+      await transaction.updateTable("workspaces").set({ profile_version: sql<string>`profile_version + 1` })
+        .where("id", "in", activeWorkspaces).execute();
+      return updated;
+    });
+  }
+
+  async profileAvatar(viewerId: string, avatarId: string): Promise<AvatarImage> {
+    const avatar = await this.db.selectFrom("user_avatars as avatar")
+      .select(["avatar.content_type", "avatar.bytes"]).where("avatar.id", "=", avatarId)
+      .where((filter) => filter.exists(filter.selectFrom("workspace_members as viewer")
+        .innerJoin("workspace_members as author", "author.workspace_id", "viewer.workspace_id")
+        .select("viewer.workspace_id").where("viewer.user_id", "=", viewerId).where("viewer.revoked_at", "is", null)
+        .whereRef("author.user_id", "=", "avatar.user_id").where("author.revoked_at", "is", null)))
+      .executeTakeFirst();
+    if (!avatar) throw unavailable();
+    return { contentType: avatar.content_type, bytes: avatar.bytes };
   }
 
   async issuePasswordReset(email: string, source: PasswordResetSource): Promise<string | undefined> {
@@ -837,20 +925,31 @@ export class ChatStore {
       .leftJoin("user as direct_peer", (join) => join.on(sql<boolean>`
         direct_peer.id = case when channel.direct_user_low = ${userId} then channel.direct_user_high else channel.direct_user_low end
       `))
+      .leftJoin("workspace_members as direct_peer_membership", (join) => join
+        .onRef("direct_peer_membership.user_id", "=", "direct_peer.id")
+        .onRef("direct_peer_membership.workspace_id", "=", "channel.workspace_id")
+        .on("direct_peer_membership.revoked_at", "is", null))
+      .leftJoin("user_avatars as direct_peer_avatar", "direct_peer_avatar.user_id", "direct_peer_membership.user_id")
       .leftJoinLateral((query) => query.selectFrom("user as person")
+        .leftJoin("workspace_members as direct_group_membership", (join) => join
+          .onRef("direct_group_membership.user_id", "=", "person.id")
+          .onRef("direct_group_membership.workspace_id", "=", "channel.workspace_id")
+          .on("direct_group_membership.revoked_at", "is", null))
+        .leftJoin("user_avatars as direct_group_avatar", "direct_group_avatar.user_id", "direct_group_membership.user_id")
         .where(sql<boolean>`person.id = any(channel.direct_group_ids)`)
         .select([
           sql<string | null>`string_agg(person.name, ', ' order by person.name collate "C", person.id collate "C")
             filter (where person.id <> ${userId})`.as("name"),
-          sql<{ id: string; name: string }[] | null>`jsonb_agg(jsonb_build_object('id', person.id, 'name', person.name)
+          sql<ChatPerson[] | null>`jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+            'id', person.id, 'name', person.name, 'avatarId', direct_group_avatar.id))
             order by person.name collate "C", person.id collate "C")`.as("participants"),
         ]).as("direct_group"), (join) => join.onTrue())
       .leftJoin("channel_shares as share", (join) => join.onRef("share.channel_id", "=", "channel.id")
         .on("share.revoked_at", "is", null).on("share.peer_id", "is not", null))
       .select(["channel.id", "channel.description", "channel.visibility", "channel.event_sequence", "direct_peer.id as direct_peer_id",
-        "channel.direct_group_ids", "direct_group.participants as direct_group_participants",
+        "channel.direct_group_ids", "direct_peer_avatar.id as direct_peer_avatar_id", "direct_group.participants as direct_group_participants",
         "workspace.id as workspace_id", "workspace.name as workspace_name", "workspace.demo", "workspace.default_channel_id",
-        "workspace_membership.role as workspace_role", "membership.role", "share.peer_name as shared_with"])
+        "workspace.profile_version", "workspace_membership.role as workspace_role", "membership.role", "share.peer_name as shared_with"])
       .select([conversationName.as("name"), isDirectChannel.as("is_direct")])
       .where("membership.user_id", "=", userId).where("workspace_membership.revoked_at", "is", null)
       .where((filter) => filter.or([filter("channel.direct_user_low", "is", null),
@@ -884,7 +983,7 @@ export class ChatStore {
       .orderBy("recent.created_at", "desc").orderBy("recent.id", "desc").execute();
     return {
       channels: channels.map(channelOf), defaultChannelId: first.id, canCreateChannel: first.workspace_role === "owner",
-      directMessages: directMessages.map(channelOf),
+      directMessages: directMessages.map(channelOf), profileVersion: first.profile_version,
     };
   }
 
@@ -894,13 +993,14 @@ export class ChatStore {
       .where("member.workspace_id", "=", workspaceId).where("member.revoked_at", "is", null);
   }
 
-  async listDirectMessagePeople(userId: string): Promise<{ people: { id: string; name: string }[] }> {
+  async listDirectMessagePeople(userId: string): Promise<{ people: ChatPerson[] }> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const { workspace_id } = await this.memberChannel(transaction, userId);
       const people = await this.activeWorkspaceMembers(transaction, workspace_id)
-        .select(["person.id", "person.name"]).where("person.id", "!=", userId)
+        .leftJoin("user_avatars as avatar", "avatar.user_id", "person.id")
+        .select(["person.id", "person.name", "avatar.id as avatar_id"]).where("person.id", "!=", userId)
         .orderBy("person.name").orderBy("person.id").execute();
-      return { people };
+      return { people: people.map(({ id, name, avatar_id }) => chatPerson(id, name, avatar_id)) };
     });
   }
 
@@ -945,7 +1045,8 @@ export class ChatStore {
         .onRef("workspace_member.user_id", "=", "membership.user_id")
         .on("workspace_member.workspace_id", "=", channel.workspace_id))
       .innerJoin("user as person", "person.id", "membership.user_id")
-      .select(["person.id", "person.name"])
+      .leftJoin("user_avatars as avatar", "avatar.user_id", "person.id")
+      .select(["person.id", "person.name", "avatar.id as avatar_id"])
       .where("membership.channel_id", "=", channel.id)
       .where("membership.user_id", "!=", userId).where("workspace_member.revoked_at", "is", null)
       .orderBy("person.name").orderBy("person.id").execute();
@@ -955,7 +1056,7 @@ export class ChatStore {
       .where(isRoomChannel)
       .where((filter) => filter.or([filter("channel.id", "=", channel.id), filter("channel.visibility", "=", "workspace")]))
       .orderBy("channel.name").orderBy("channel.id").execute();
-    return { users, channels };
+    return { users: users.map(({ id, name, avatar_id }) => chatPerson(id, name, avatar_id)), channels };
   }
 
   async messageReferenceChoices(userId: string, channelId: string): Promise<MessageReferenceChoices> {
@@ -1128,7 +1229,7 @@ export class ChatStore {
   async readSharedChannel(channelId: string, accessToken: string) {
     return this.db.transaction().execute(async (transaction) => {
       const grant = await this.sharedChannel(transaction, channelId, digestSecret(accessToken), true);
-      const rows = await selectMessages(transaction).where("messages.channel_id", "=", channelId)
+      const rows = await selectMessages(transaction, false).where("messages.channel_id", "=", channelId)
         .where("messages.sequence", ">", grant.start_sequence)
         .where((filter) => filter.or([filter("messages.author_id", "is not", null), filter("messages.channel_share_id", "=", grant.id)]))
         .where(visibleMessage("messages", grant))
@@ -1256,7 +1357,7 @@ export class ChatStore {
     const matched = this.db.selectFrom("messages").select("id").where("channel_id", "in", visibleIds).where(bodyMatches)
       .union(matchingFiles.select("message_id as id").where("channel_id", "in", visibleIds).$narrowType<{ id: string }>());
 
-    const rows = await selectMessages(this.db)
+    const rows = await selectMessages(this.db, false)
       .innerJoin(visible.as("search_channel"), "search_channel.id", "messages.channel_id")
       .where("messages.id", "in", matched).where("messages.deleted_at", "is", null)
       .select(["search_channel.name as channel_name", "search_channel.is_direct"])
@@ -1778,7 +1879,7 @@ export class ChatStore {
         }
         const saved = (await this.messageReferences(transaction, channelId)
           .where("message_id", "=", existing.id).execute()).map(referenceOf);
-        return withMessageDetails(messageOf(existing, { id: user.id, name: user.name }), attachments, saved);
+        return withMessageDetails(messageOf(existing, chatPerson(user.id, user.name, user.avatarId)), attachments, saved);
       }
 
       if (directPeerId && !await this.activeWorkspaceMembers(transaction, workspaceId)
@@ -1841,7 +1942,7 @@ export class ChatStore {
         await this.queuePush(transaction, channelId, message.id, new Set(recipients), new Set(threadRecipients.map(({ user_id }) => user_id)));
       }
       await this.recordPost(transaction, channelId, sequence, message.id);
-      return withMessageDetails(messageOf(message, { id: user.id, name: user.name }), attachments, references);
+      return withMessageDetails(messageOf(message, chatPerson(user.id, user.name, user.avatarId)), attachments, references);
     });
   }
 
@@ -1886,7 +1987,7 @@ export class ChatStore {
       const reactions = (await selectReactions(transaction, channelId, user.id)
         .where("message_id", "=", messageId).execute()).map(({ emoji, count, reacted }) => ({ emoji, count, reacted }));
       return {
-        ...withMessageDetails(messageOf(message, { id: user.id, name: user.name }), attachments, references),
+        ...withMessageDetails(messageOf(message, chatPerson(user.id, user.name, user.avatarId)), attachments, references),
         ...(reactions.length > 0 && { reactions }),
       };
     });
@@ -2033,8 +2134,8 @@ export class ChatStore {
   async readAgentThread(agent: AgentPrincipal, threadId: string, after = 0): Promise<AgentThread> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const { channelId } = await this.agentThread(transaction, agent, threadId, "threads:read");
-      const root = await selectMessages(transaction).where("messages.id", "=", threadId).executeTakeFirstOrThrow();
-      const rows = await selectMessages(transaction).where("messages.channel_id", "=", channelId)
+      const root = await selectMessages(transaction, false).where("messages.id", "=", threadId).executeTakeFirstOrThrow();
+      const rows = await selectMessages(transaction, false).where("messages.channel_id", "=", channelId)
         .where("messages.thread_id", "=", threadId).where("messages.sequence", ">", String(after))
         .where("messages.deleted_at", "is", null)
         .orderBy("messages.sequence").limit(AGENT_PAGE_SIZE + 1).execute();
