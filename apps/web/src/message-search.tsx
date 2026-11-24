@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import type { ChatChannel, ChatSearchResponse, ChatSearchResult } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ChatIcon } from "./chat-icons";
+import { SearchChannelPicker } from "./search-channel-picker";
 
 const RESULT_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -17,6 +19,7 @@ export function MessageSearch({ channels, onClose, onOpen, onSessionExpired }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const resultList = useRef<HTMLUListElement>(null);
   const [text, setText] = useState("");
   const [scope, setScope] = useState("");
   const [revision, setRevision] = useState(0);
@@ -53,15 +56,41 @@ export function MessageSearch({ channels, onClose, onOpen, onSessionExpired }: {
     };
   }, [query, channelId, key, onSessionExpired]);
 
+  function handleKeys(event: KeyboardEvent<HTMLDialogElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      event.preventDefault();
+      onClose();
+      return;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !results?.length) return;
+    const fromInput = event.target === input.current;
+    if (fromInput && event.key === "Enter") {
+      event.preventDefault();
+      onOpen(results[0].messageId);
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+
+    const links = Array.from(resultList.current?.querySelectorAll("a") ?? []);
+    const focused = links.findIndex((link) => link === event.target);
+    if (!fromInput && focused < 0) return;
+    event.preventDefault();
+    if (event.key === "ArrowUp" && focused === 0) {
+      input.current?.focus();
+      return;
+    }
+    const next = event.key === "ArrowDown" ? links[Math.min(focused + 1, links.length - 1)]
+      : fromInput ? links.at(-1) : links[focused - 1];
+    next?.focus({ preventScroll: true });
+    next?.scrollIntoView({ block: "nearest" });
+  }
+
   return (
     <dialog className="search-dialog" ref={dialog} aria-labelledby="message-search-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
-        event.stopPropagation();
-        event.preventDefault();
-        onClose();
-      }}
+      onKeyDown={handleKeys}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="search-controls">
         <header className="search-header">
@@ -77,16 +106,11 @@ export function MessageSearch({ channels, onClose, onOpen, onSessionExpired }: {
               setText(value);
             }} />
         </div>
-        <label className="search-scope">
-          <span>Channel</span>
-          <select value={channelId} onChange={(event) => {
-            setScope(event.currentTarget.value);
-            setRevision((previous) => previous + 1);
-          }}>
-            <option value="">All local channels</option>
-            {channels.map((channel) => <option key={channel.id} value={channel.id}>#{channel.name}</option>)}
-          </select>
-        </label>
+        <SearchChannelPicker channels={channels} channelId={channelId} onChange={(id) => {
+          if (id === channelId) return;
+          setScope(id);
+          setRevision((previous) => previous + 1);
+        }} />
       </div>
       {query.length > 0 && <div className="search-results">
         {query.length < 2 ? <p className="search-status">Enter at least two characters.</p>
@@ -99,7 +123,7 @@ export function MessageSearch({ channels, onClose, onOpen, onSessionExpired }: {
             <p className="search-status" role="status">{current.response?.hasMore
               ? `Showing ${results.length} matches. Narrow your search for other results.`
               : results.length === 1 ? "1 match" : `${results.length} matches`}</p>
-            <ul className="search-result-list">{results.map((result) => <li key={result.messageId}>
+            <ul className="search-result-list" ref={resultList}>{results.map((result) => <li key={result.messageId}>
               <SearchResult result={result} onOpen={onOpen} />
             </li>)}</ul>
           </> : <p className="search-status" role="status">No messages found.</p>}
