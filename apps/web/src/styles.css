@@ -468,6 +468,38 @@ button:disabled { cursor: default; opacity: .6; }
 .dm-picker-person .avatar { width: 29px; height: 29px; }
 .dm-picker-person:hover, .dm-picker-person:focus-visible { background: var(--panel); }
 .dm-picker-person:focus-visible { outline-offset: -2px; }
+.quick-switch-shortcut {
+  margin-inline-start: auto;
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 5px;
+  color: var(--quiet);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.quick-switch-dialog { width: min(calc(100% - 28px), 500px); overflow: hidden; }
+.quick-switch-results { min-height: 0; padding: 0 12px 14px; overflow-y: auto; overscroll-behavior: contain; }
+.quick-switch-list { margin: 0; padding: 0; list-style: none; }
+.quick-switch-group { padding: 6px 9px 4px; color: var(--quiet); font-size: 12px; }
+.quick-switch-group:not(:first-child) { margin-top: 6px; }
+.quick-switch-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  text-align: start;
+}
+.quick-switch-option[aria-selected="true"], .quick-switch-option:hover { background: var(--panel); }
+.quick-switch-option .avatar, .quick-switch-icon { width: 28px; height: 28px; }
+.quick-switch-icon { display: grid; flex: none; place-items: center; color: var(--quiet); }
+.quick-switch-name, .quick-switch-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-switch-detail { max-width: 42%; margin-inline-start: auto; color: var(--quiet); font-size: 12px; }
 .search-scope { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; color: var(--quiet); font-size: 13px; }
 .search-scope > span { display: flex; align-items: center; min-height: 34px; }
 .search-scope-picker { position: relative; min-width: 0; width: min(100%, 260px); }
@@ -1157,6 +1189,7 @@ a.message-reference:hover { background: var(--panel); }
   .activity-row { grid-template-columns: auto minmax(0, 1fr); gap: 4px 9px; }
   .activity-meta { grid-column: 2; display: flex; flex-wrap: wrap; gap: 4px 9px; align-items: baseline; }
   .search-dialog { top: max(12px, env(safe-area-inset-top)); max-height: 75dvh; }
+  .quick-switch-shortcut { display: none; }
   .dm-picker {
     inset: 0;
     width: 100%;

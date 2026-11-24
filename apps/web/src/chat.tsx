@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent, ReactNode } from "react";
 import type {
   ChatMessage, ChatSnapshot, ChatUser, FederationPending, MentionActivityEntry, MessageReactionEmoji,
@@ -23,6 +23,9 @@ import { MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageSearch } from "./message-search";
 import { MessageText } from "./message-text";
+import { QuickSwitcher } from "./quick-switcher";
+import type { QuickSwitchTarget } from "./quick-switcher";
+import { useRecentConversations } from "./recent-conversations";
 import { ReferenceTextarea } from "./reference-textarea";
 import { ResizableColumn } from "./resizable-column";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
@@ -37,6 +40,7 @@ type ChatLink = { kind: "activity" }
   | { kind: "shared"; id: string; threadId?: string; messageId?: string };
 type ChatRoute = { link: ChatLink | null; knownChannelId?: string };
 type LinkResolution = { route: ChatRoute; channelId?: string; error?: "unavailable" | "offline" };
+type ConversationTarget = { kind: "channels" | "shared"; id: string };
 
 function currentLink(): ChatLink | null {
   if (/^\/activity\/?$/.test(window.location.pathname)) return { kind: "activity" };
@@ -354,8 +358,14 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const loadedChannelId = local.snapshot?.channel.id;
   const listedChannel = loadedChannelId && visibleChannelIds.has(loadedChannelId);
   const emptyDirectMessage = Boolean(local.snapshot?.channel.direct && !local.snapshot.messages.length);
+  const recentKey = !activityOpen && channel && status !== "unavailable"
+    ? sharedLink ? "shared:" + sharedLink.id
+      : listedChannel ? direct ? "person:" + direct.peerId : "channel:" + channel.id : undefined
+    : undefined;
+  const recentKeys = useRecentConversations(user.id, recentKey);
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const [directMessageOpen, setDirectMessageOpen] = useState(false);
   const [webhooksOpen, setWebhooksOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
@@ -377,9 +387,10 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const channelListButton = useRef<HTMLButtonElement>(null);
   const activeChannel = useRef<HTMLButtonElement>(null);
   const searchOpener = useRef<HTMLButtonElement>(null);
+  const quickSwitchOpener = useRef<HTMLElement>(null);
   const directMessageButton = useRef<HTMLButtonElement>(null);
   const conversationHeading = useRef<HTMLHeadingElement>(null);
-  const focusDirectChannel = useRef<string>(undefined);
+  const focusConversation = useRef<ConversationTarget>(undefined);
   const activityHeading = useRef<HTMLHeadingElement>(null);
   const webhooksButton = useRef<HTMLButtonElement>(null);
   const agentsButton = useRef<HTMLButtonElement>(null);
@@ -402,6 +413,32 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     : linkedMessage && (messageLink?.kind === "handoffs" ? `handoff-${messageLink.id}`
       : messageLink?.kind === "messages" ? messageAnchor(threadId ? "thread" : "channel", linkedMessage.id) : null);
 
+  const openQuickSwitcher = useCallback((opener = document.activeElement) => {
+    quickSwitchOpener.current = opener instanceof HTMLElement ? opener : null;
+    setQuickSwitchOpen(true);
+  }, []);
+
+  const closeQuickSwitcher = useCallback(() => {
+    const opener = quickSwitchOpener.current;
+    setQuickSwitchOpen(false);
+    requestAnimationFrame(() => opener?.focus({ preventScroll: true }));
+  }, []);
+
+  const directoryReady = Boolean(directory);
+  useEffect(() => {
+    if (!directoryReady || signingOut) return;
+    function handleShortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey
+        || (!event.metaKey && !event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+      if (!quickSwitchOpen && document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      if (quickSwitchOpen) closeQuickSwitcher();
+      else openQuickSwitcher();
+    }
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [directoryReady, signingOut, quickSwitchOpen, openQuickSwitcher, closeQuickSwitcher]);
+
   useEffect(() => {
     refreshActivity();
   }, [activityOpen, selectedLocalId, local.snapshot?.cursor, refreshActivity]);
@@ -415,11 +452,13 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   }, [directory, loadedChannelId, listedChannel, emptyDirectMessage, local.refresh]);
 
   useEffect(() => {
-    if (loadedChannelId && focusDirectChannel.current === loadedChannelId && !directMessageOpen) {
-      focusDirectChannel.current = undefined;
-      conversationHeading.current?.focus({ preventScroll: true });
-    }
-  }, [loadedChannelId, directMessageOpen]);
+    const target = focusConversation.current;
+    const visibleId = target?.kind === "shared" ? shared.snapshot?.channel.id : loadedChannelId;
+    const heading = conversationHeading.current;
+    if (!target || target.id !== visibleId || !heading || activityOpen || mobileNav || quickSwitchOpen || directMessageOpen) return;
+    focusConversation.current = undefined;
+    heading.focus({ preventScroll: true });
+  }, [loadedChannelId, shared.snapshot?.channel.id, activityOpen, mobileNav, quickSwitchOpen, directMessageOpen]);
 
   useEffect(() => {
     const next = local.snapshot?.workspace;
@@ -447,6 +486,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       setRoute({ link: currentLink() });
       setMobileNav(false);
       setSearchOpen(false);
+      setQuickSwitchOpen(false);
       setDirectMessageOpen(false);
       setWebhooksOpen(false);
       setAgentsOpen(false);
@@ -490,6 +530,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     if (window.location.pathname + window.location.search === path) return;
     window.history.pushState(null, "", path);
     setRoute({ link: next, knownChannelId: channelId });
+    setQuickSwitchOpen(false);
     setDirectMessageOpen(false);
     setWebhooksOpen(false);
     setAgentsOpen(false);
@@ -694,6 +735,11 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           <button type="button" className="icon-button mobile-only" aria-label="Close channel list" onClick={closeChannels}>×</button>
         </div>
         <div className="rail-tools">
+          <button type="button" className="channel-entry" aria-haspopup="dialog"
+            aria-keyshortcuts="Meta+K Control+K" onClick={(event) => openQuickSwitcher(event.currentTarget)}>
+            <ChatIcon name="jump" /><span>Jump to…</span>
+            <kbd className="quick-switch-shortcut" aria-hidden="true">{/Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd>
+          </button>
           <button type="button" className="channel-entry" aria-haspopup="dialog" onClick={showSearch}>
             <ChatIcon name="search" /><span>Search</span>
           </button>
@@ -792,11 +838,36 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       setDirectMessageOpen(false);
       requestAnimationFrame(() => directMessageButton.current?.focus({ preventScroll: true }));
     }} onOpen={(channelId) => {
-      focusDirectChannel.current = channelId;
+      focusConversation.current = { kind: "channels", id: channelId };
       setDirectMessageOpen(false);
       setMobileNav(false);
       openLink({ kind: "channels", id: channelId });
     }} />;
+  }
+
+  function renderQuickSwitcher() {
+    if (!quickSwitchOpen || !directory) return null;
+    const targets: QuickSwitchTarget[] = [];
+    for (const room of directory.channels) {
+      if (status === "unavailable" && room.id === selectedLocalId) continue;
+      const detail = room.sharedWith ? "Shared with " + room.sharedWith : room.visibility === "private" ? "Private channel" : undefined;
+      targets.push({ kind: "channel", id: room.id, name: room.name, detail });
+    }
+    for (const room of sharedDirectory?.channels ?? []) {
+      if (status === "unavailable" && room.id === sharedLink?.id) continue;
+      targets.push({ kind: "shared", id: room.id, name: room.name, detail: room.workspaceName });
+    }
+    for (const room of directMessages) {
+      if (!room.direct || (status === "unavailable" && room.id === selectedLocalId)) continue;
+      targets.push({ kind: "person", id: room.direct.peerId, name: room.name, conversationId: room.id });
+    }
+    return <QuickSwitcher targets={targets} recentKeys={recentKeys} onClose={closeQuickSwitcher} onSessionExpired={onSignOut}
+      onOpen={(kind, id) => {
+        focusConversation.current = { kind, id };
+        setQuickSwitchOpen(false);
+        setMobileNav(false);
+        openLink(kind === "channels" && id === directory.defaultChannelId ? null : { kind, id });
+      }} />;
   }
 
   function renderJoinChannel() {
@@ -848,6 +919,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         {renderCreateChannel()}
         {renderDirectMessagePicker()}
         {renderJoinChannel()}
+        {renderQuickSwitcher()}
         {renderSearch()}
       </div>
     );
@@ -883,6 +955,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         {renderCreateChannel()}
         {renderDirectMessagePicker()}
         {renderJoinChannel()}
+        {renderQuickSwitcher()}
         {renderSearch()}
       </div>
     );
@@ -989,7 +1062,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           {renderChannelListButton()}
           <div className="section-title">
             <h1 className={direct || privateChannel ? "conversation-title" : undefined}
-              tabIndex={direct ? -1 : undefined} ref={conversationHeading}>
+              tabIndex={-1} ref={conversationHeading}>
               {direct ? <Avatar name={channel.name} /> : privateChannel ? <>
                 <span className="private-lock" aria-hidden="true" title="Private channel" />
                 <span className="sr-only">Private channel </span>
@@ -1083,6 +1156,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       {renderCreateChannel()}
       {renderDirectMessagePicker()}
       {renderJoinChannel()}
+      {renderQuickSwitcher()}
       {renderSearch()}
       <div className="sr-only" role="status">{actionNotice}</div>
     </div>

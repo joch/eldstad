@@ -104,6 +104,8 @@ Keep the keys with the workspace's configuration backup so existing devices can 
 
 Open **Search** to find words in posts, thread replies, and attached filenames across channels you can access on this workspace. Use the channel picker to narrow the results. Open a result to jump to the original post or reply.
 
+Use **Jump to…** in the sidebar, **Cmd+K** on macOS, or **Ctrl+K** to switch conversations. Recent conversations appear first. Type a channel or teammate name, then use the arrow keys and Enter to open a result. Selecting a teammate opens their DM or a draft.
+
 ## Images and files
 
 Use **+** in a local workspace or private channel to add a photo or file to a message or thread reply. A message can include up to five files of 20 MiB each. Eldstad checks channel membership on every preview and download. While a channel share is active, both workspaces can send text and replies.

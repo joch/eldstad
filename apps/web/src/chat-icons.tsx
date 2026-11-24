@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 const shapes = {
   search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></>,
+  jump: <path d="M5 19 19 5M9 5h10v10" />,
   chevronDown: <path d="m6 9 6 6 6-6" />,
   check: <path d="m5 12 4 4 10-10" />,
   inbox: <><path d="m4 4-2 9v5a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5l-2-9Z" /><path d="M2 13h6l2 3h4l2-3h6" /></>,
