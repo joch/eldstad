@@ -30,7 +30,7 @@ function SharedChannelInvite() {
         <Brand />
         <h1>Shared channel invite</h1>
         {valid ? <>
-          <p className="input-hint">Copy this link. Open your own Eldstad workspace and paste it under <strong>Join a shared channel</strong>.</p>
+          <p className="input-hint">Copy this link. Open your own Eldstad workspace and use the <strong>+</strong> beside <strong>Shared channels</strong> to paste it.</p>
           <ShareInviteLink url={`${url.origin}/share${url.hash}`} />
         </> : <p role="alert">Ask the channel owner for a new invite link.</p>}
       </div>

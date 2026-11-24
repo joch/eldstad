@@ -158,7 +158,7 @@ export function ShareChannel({ channel, onClose, onSessionExpired }: DialogCallb
           {share.state === "active" ? <p role="status">Shared with <strong>{share.peerName ?? "another workspace"}</strong>.</p>
             : <div className="channel-form">
               <p role="status">Waiting for the other workspace to join.</p>
-              <p className="input-hint">Send the link to the workspace owner. They can paste it under <strong>Join a shared channel</strong>.</p>
+              <p className="input-hint">Send the link to the workspace owner. They can paste it using the <strong>+</strong> beside <strong>Shared channels</strong>.</p>
               {issuedInvite?.id === share.id && <ShareInviteLink url={issuedInvite.url} />}
               <p className="input-hint">This invite expires {new Date(share.expiresAt).toLocaleString()}.</p>
             </div>}

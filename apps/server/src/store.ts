@@ -205,6 +205,7 @@ function channelOf({ id, name, description, visibility, role, shared_with }: Cha
     id, name, description, visibility,
     canManageWebhooks: role === "owner",
     canManageMembers: role === "owner" && visibility === "private",
+    canShare: role === "owner",
     ...(shared_with && { sharedWith: shared_with }),
   };
 }
@@ -663,9 +664,9 @@ export class ChatStore {
     });
   }
 
-  private requireShareOwner(channel: Pick<ChannelRecord, "role" | "visibility">): void {
-    if (channel.visibility !== "private" || channel.role !== "owner") {
-      throw new RequestError(403, "Only the owner of a private channel can share it.");
+  private requireShareOwner({ role }: Pick<ChannelRecord, "role">): void {
+    if (role !== "owner") {
+      throw new RequestError(403, "Only the channel owner can share this channel.");
     }
   }
 
@@ -693,7 +694,7 @@ export class ChatStore {
           "workspace.name as workspace_name", "workspace.installation_id"])
         .where("share.channel_id", "=", invitation.channel_id).where("share.invite_digest", "=", inviteDigest)
         .where("share.revoked_at", "is", null).where("share.expires_at", ">", sql<Date>`clock_timestamp()`)
-        .where("channel.visibility", "=", "private").executeTakeFirst();
+        .executeTakeFirst();
       if (!grant || grant.installation_id === input.peerId) throw unavailable();
       if (grant.peer_id === null) {
         await transaction.updateTable("channel_shares").set({
@@ -721,7 +722,7 @@ export class ChatStore {
       .select(["share.id", "share.peer_id", "share.peer_name", "share.start_sequence",
         "channel.name", "channel.description", "workspace.name as workspace_name", "workspace.installation_id"])
       .where("share.channel_id", "=", channelId).where("share.access_digest", "=", accessDigest)
-      .where("share.revoked_at", "is", null).where("channel.visibility", "=", "private");
+      .where("share.revoked_at", "is", null);
     const grant = await (lock ? query.forShare("share") : query).executeTakeFirst();
     if (!grant || grant.peer_id === null || grant.peer_name === null || grant.start_sequence === null) throw unavailable();
     return { ...grant, peer_id: grant.peer_id, peer_name: grant.peer_name, start_sequence: grant.start_sequence };

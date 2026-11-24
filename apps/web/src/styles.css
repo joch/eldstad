@@ -530,8 +530,8 @@ button:disabled { cursor: default; opacity: .6; }
   .composer textarea { font-size: 16px; }
   .send { min-width: 42px; height: 42px; }
   :is(.webhook-manager, .agent-manager, .channel-members-manager, .channel-share-manager) { min-height: 43px; }
-  .channel-with-members .section-header { display: grid; grid-template-columns: auto minmax(0, 1fr); }
-  .channel-with-members .channel-actions { grid-column: 1 / -1; flex-wrap: wrap; margin-left: 0; }
+  .channel-with-owner-actions .section-header { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .channel-with-owner-actions .channel-actions { grid-column: 1 / -1; flex-wrap: wrap; margin-left: 0; }
   :is(.webhook-input-row, .agent-input-row, .members-input-row) input, .handoff-prompt textarea { font-size: 16px; }
   .channel-form :is(input, textarea, select) { font-size: 16px; }
   :is(.webhook-list, .agent-list, .members-list) button, .handoff-prompt .text-button { min-height: 43px; }

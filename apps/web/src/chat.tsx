@@ -202,7 +202,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const [lastWorkspace, setLastWorkspace] = useState<ChatSnapshot["workspace"]>();
   const workspace = local.snapshot?.workspace ?? lastWorkspace;
   const channel = sharedLink ? shared.snapshot && {
-    ...shared.snapshot.channel, visibility: "private" as const, canManageWebhooks: false, canManageMembers: false,
+    ...shared.snapshot.channel, visibility: "private" as const, canManageWebhooks: false, canManageMembers: false, canShare: false,
   } : local.snapshot?.channel;
   const messages = sharedLink ? shared.snapshot?.messages : local.snapshot?.messages;
   const status = sharedLink ? shared.status : local.status;
@@ -458,7 +458,11 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           })}
         </nav>
         {(sharedDirectory?.canJoin || Boolean(sharedDirectory?.channels.length)) && <nav aria-label="Shared channels" className="channel-nav">
-          <h2>Shared channels</h2>
+          <div className="channel-nav-heading">
+            <h2>Shared channels</h2>
+            {sharedDirectory?.canJoin && <button type="button" className="text-button add-channel" aria-label="Join a shared channel"
+              title="Join a shared channel" aria-haspopup="dialog" ref={joinButton} onClick={() => setJoinOpen(true)}>+</button>}
+          </div>
           {sharedDirectory?.channels.filter(({ id }) => status !== "unavailable" || id !== sharedLink?.id).map((entry) => {
             const selected = entry.id === sharedLink?.id;
             return (
@@ -472,8 +476,6 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
               </button>
             );
           })}
-          {sharedDirectory?.canJoin && <button type="button" className="workspace-action" aria-haspopup="dialog"
-            ref={joinButton} onClick={() => setJoinOpen(true)}>Join a shared channel</button>}
         </nav>}
         {workspace?.canManageMembers && <nav aria-label="Workspace" className="channel-nav">
           <h2>Workspace</h2>
@@ -595,7 +597,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         else if (threadId) closeThread();
       }}>
       {renderRail(workspace, Boolean(unreadChannel))}
-      <main className={`channel${channel.canManageMembers ? " channel-with-members" : ""}`}>
+      <main className={`channel${channel.canShare ? " channel-with-owner-actions" : ""}`}>
         <header className="section-header">
           <button className="icon-button mobile-only" type="button" aria-label="Open channel list" aria-controls="channel-list"
             aria-expanded={mobileNav} ref={channelListButton} onClick={() => setMobileNav(true)}><span className="menu-icon" aria-hidden="true" /></button>
@@ -610,7 +612,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
               aria-haspopup="dialog" ref={webhooksButton} onClick={() => setWebhooksOpen(true)}>Webhooks</button>}
             {channel.canManageMembers && <button type="button" className="secondary channel-members-manager" aria-label="Manage channel members"
               aria-haspopup="dialog" ref={channelMembersButton} onClick={() => setChannelMembersOpen(true)}>Members</button>}
-            {channel.canManageMembers && <button type="button" className="secondary channel-share-manager" aria-label="Share with another workspace"
+            {channel.canShare && <button type="button" className="secondary channel-share-manager" aria-label="Share with another workspace"
               aria-haspopup="dialog" ref={shareButton} onClick={() => setShareOpen(true)}>Share</button>}
           </div>}
         </header>
@@ -663,7 +665,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       {channel.canManageWebhooks && webhooksOpen && <ManageWebhooks key={channel.id} channel={channel} onClose={closeWebhooks} onSessionExpired={onSignOut} />}
       {channel.canManageMembers && channelMembersOpen && <ManageChannelMembers key={channel.id} channel={channel}
         onClose={closeChannelMembers} onSessionExpired={onSignOut} />}
-      {channel.canManageMembers && shareOpen && <ShareChannel key={channel.id} channel={channel} onSessionExpired={onSignOut}
+      {channel.canShare && shareOpen && <ShareChannel key={channel.id} channel={channel} onSessionExpired={onSignOut}
         onClose={() => {
           setShareOpen(false);
           requestAnimationFrame(() => shareButton.current?.focus({ preventScroll: true }));

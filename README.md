@@ -48,8 +48,8 @@ Switch channels from the sidebar or the channel list button on mobile. Messages,
 
 The receiving operator sets `ELDSTAD_FEDERATION_PEERS` to a comma-separated list of Eldstad HTTPS origins the instance can contact. Loopback HTTP is available when both instances run locally. Keep the receiving instance's session secret stable across restarts because it also derives the credentials used to contact the channel's home.
 
-1. On the home instance, open a private channel as its owner and choose **Share with another workspace**. Create the invite and send it to the other workspace's owner. The invite expires after 48 hours and grants access to one workspace.
-2. In their own workspace, the recipient opens **Join a shared channel** and pastes the link. The same conversation opens in their sidebar.
+1. On the home instance, open a workspace or private channel as its owner and choose **Share with another workspace**. Create the invite and send it to the other workspace's owner. The invite expires after 48 hours and grants access to one workspace.
+2. In their own workspace, the recipient uses the **+** beside **Shared channels** and pastes the link. The same conversation opens in their sidebar.
 3. Post or reply from either workspace. The home instance orders and stores the conversation. The receiving instance queues sends if the home is offline and retries them when it is reachable.
 
 The receiving workspace's owner can read and reply to human posts created after joining, including threads started after joining. The home owner can disconnect the share to stop reads and delivery. This first version reads the shared conversation from its home instance and is intended for small channels.

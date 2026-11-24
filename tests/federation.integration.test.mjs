@@ -114,7 +114,7 @@ async function readLiveChange(response, sequence) {
   }
 }
 
-test("a channel invite shares two-way threads with one workspace and stops delivery after revocation", {
+test("a workspace channel shares two-way threads only after an owner invite and stops delivery after revocation", {
   skip: !homeUrl && !peerUrl ? "Set two loopback federation test origins." : false,
   timeout: 45_000,
 }, async (t) => {
@@ -130,22 +130,26 @@ test("a channel invite shares two-way threads with one workspace and stops deliv
   const [localHome, localPeer] = await Promise.all([snapshot(home, hosting.owner), snapshot(peer, receiving.owner)]);
   assert.notEqual(localHome.workspace.id, localPeer.workspace.id, "the two sessions belong to different databases");
 
-  const createPrivate = (name) => home.json(localChannels, {
-    method: "POST", cookie: hosting.owner, body: { name, description: "Federation test", visibility: "private" },
+  const createChannel = (name, visibility = "private") => home.json(localChannels, {
+    method: "POST", cookie: hosting.owner, body: { name, description: "Federation test", visibility },
   }, 201);
-  const { channel: shared } = await createPrivate(`shared-${suffix}`);
-  const { channel: privateOnly } = await createPrivate(`private-${suffix}`);
+  const { channel: shared } = await createChannel(`shared-${suffix}`, "workspace");
+  const { channel: privateOnly } = await createChannel(`private-${suffix}`);
   const sharePath = `${localChannels}/${shared.id}/share`;
   const homeRemote = (channelId) => `/api/federation/remote/${channelId}`;
   const { message: earlyRoot } = await postLocal(home, hosting.owner, shared.id, messageInput("Before the invitation was accepted."));
   const { message: unrelated } = await postLocal(home, hosting.owner, privateOnly.id, messageInput("A local-only private thread."));
 
-  await home.expectStatus(sharePath, { method: "POST", cookie: hosting.member }, 404);
+  await home.expectStatus(sharePath, { method: "GET", cookie: hosting.member }, 403);
+  await home.expectStatus(sharePath, { method: "POST", cookie: hosting.member }, 403);
   const { url, share } = await home.json(sharePath, { method: "POST", cookie: hosting.owner }, 201);
   let revoked = false;
   t.after(async () => {
     if (!revoked) await home.expectStatus(sharePath, { method: "DELETE", cookie: hosting.owner }, 204);
   });
+  assert.equal((await snapshot(home, hosting.owner, shared.id)).channel.canShare, true);
+  assert.equal((await snapshot(home, hosting.member, shared.id)).channel.canShare, false);
+  await home.expectStatus(sharePath, { method: "DELETE", cookie: hosting.member }, 403);
   assert.equal(share.state, "pending");
   assert.ok(Date.parse(share.expiresAt) > Date.now());
   const invitation = new URL(url);
@@ -176,8 +180,9 @@ test("a channel invite shares two-way threads with one workspace and stops deliv
     body: { token: invitation.hash.slice(1), peerId: randomUUID(), peerName: "A different workspace", accessToken: token() },
   }, 404);
 
-  const { channel: direct } = await createPrivate(`direct-${suffix}`);
+  const { channel: direct } = await createChannel(`direct-${suffix}`);
   const directSharePath = `${localChannels}/${direct.id}/share`;
+  await home.expectStatus(directSharePath, { method: "POST", cookie: hosting.member }, 404);
   const { url: directInvite } = await home.json(directSharePath, { method: "POST", cookie: hosting.owner }, 201);
   t.after(async () => home.expectStatus(directSharePath, { method: "DELETE", cookie: hosting.owner }, 204));
   const directClaim = {
