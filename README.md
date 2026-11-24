@@ -96,7 +96,7 @@ Eldstad connects to the workspace when you open it. A saved message or thread li
 
 ### Profile & preferences
 
-Open the account menu in the sidebar and choose **Profile & preferences** to change your display name or upload, replace, or remove your profile photo. Eldstad crops PNG, JPEG, and WebP photos to a square and shows initials when a photo is unavailable.
+Open **Profile & preferences → Profile** from the account menu to change your display name or profile photo. Eldstad crops PNG, JPEG, and WebP photos to a square and shows initials when a photo is unavailable.
 
 Under **Appearance**, choose **Light**, **Dark**, or **System** to follow your device’s setting. The choice is saved in the current browser.
 
@@ -104,7 +104,7 @@ Use **Sign out** at the bottom of **Profile & preferences** to end your session.
 
 ### Message notifications
 
-On a workspace with push configured, open **Profile & preferences** and use **Message notifications** to turn push on or off for this device. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages.
+On a workspace with push configured, open **Profile & preferences → Notifications** to turn push on or off for this device. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages.
 
 Enable **Replies in followed threads** to also receive push for new replies in local channel threads you follow. This account setting starts off and applies to every device where you have turned on Eldstad notifications. A reply that also mentions you sends one notification. Notification previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
 

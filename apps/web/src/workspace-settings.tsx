@@ -1,18 +1,18 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent } from "react";
+import type { FormEvent } from "react";
 import type { WorkspaceSettings as SettingsData, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
-import { ChatIcon } from "./chat-icons";
 import { WorkspacePeople } from "./manage-members";
+import { SettingsDialog } from "./settings-dialog";
+import type { SettingsSection } from "./settings-dialog";
 
 type SettingsCallbacks = {
   onChanged: () => void;
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 };
-type SettingsSection = "general" | "people";
+type WorkspaceSection = "general" | "people";
 type GeneralFields = { name: string; defaultChannelId: string };
-const sections = [{ id: "general", label: "General" }, { id: "people", label: "People" }] as const;
 
 function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: SettingsCallbacks) {
   const id = useId();
@@ -114,65 +114,25 @@ export function WorkspaceSettings({ workspace, onClose, onChanged, onSessionExpi
   onChanged: () => void;
   onSessionExpired: () => void;
 }) {
-  const id = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [section, setSection] = useState<SettingsSection>("general");
+  const [section, setSection] = useState<WorkspaceSection>("general");
   const [peopleVisited, setPeopleVisited] = useState(false);
   const [pending, setPending] = useState(false);
-  const showTabs = workspace.canManageSettings && workspace.canManageMembers;
-  const active = showTabs ? section : workspace.canManageSettings ? "general" : "people";
-
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
-
-  function showSection(next: SettingsSection) {
-    if (pending) return;
-    setSection(next);
-    if (next === "people") setPeopleVisited(true);
+  const sections: SettingsSection<WorkspaceSection>[] = [];
+  const active = workspace.canManageSettings && workspace.canManageMembers
+    ? section : workspace.canManageSettings ? "general" : "people";
+  if (workspace.canManageSettings) {
+    sections.push({ id: "general", label: "General", icon: "settings",
+      panel: <WorkspaceGeneral onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
+  }
+  if (workspace.canManageMembers) {
+    sections.push({ id: "people", label: "People", icon: "people",
+      panel: (peopleVisited || active === "people") && <WorkspacePeople workspace={workspace} onChanged={onChanged}
+        onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }
 
-  function switchTab(event: KeyboardEvent<HTMLDivElement>) {
-    if (pending) return;
-    let next: SettingsSection;
-    switch (event.key) {
-      case "Home": next = "general"; break;
-      case "End": next = "people"; break;
-      case "ArrowLeft":
-      case "ArrowRight": next = active === "general" ? "people" : "general"; break;
-      default: return;
-    }
-    event.preventDefault();
-    showSection(next);
-    document.getElementById(`${id}-${next}-tab`)?.focus();
-  }
-
-  return <dialog className="members-dialog workspace-settings-dialog" aria-labelledby={`${id}-title`} ref={dialog}
-    onCancel={(event) => { event.preventDefault(); if (!pending) onClose(); }}
-    onKeyDown={(event) => event.stopPropagation()}>
-    <div className="members-dialog-content">
-      <header className="members-dialog-header">
-        <div><h2 id={`${id}-title`}>Workspace settings</h2><p>{workspace.name}</p></div>
-        <button type="button" className="icon-button" aria-label="Close workspace settings" autoFocus disabled={pending} onClick={onClose}>
-          <ChatIcon name="close" />
-        </button>
-      </header>
-      {showTabs && <div className="workspace-settings-tabs" role="tablist" aria-label="Workspace settings sections" onKeyDown={switchTab}>
-        {sections.map(({ id: key, label }) => <button type="button" role="tab" className="secondary" id={`${id}-${key}-tab`} key={key}
-          aria-selected={active === key} aria-controls={`${id}-${key}-panel`} aria-disabled={pending} tabIndex={active === key ? 0 : -1}
-          onClick={() => showSection(key)}>{label}</button>)}
-      </div>}
-      {workspace.canManageSettings && <section id={`${id}-general-panel`} hidden={active !== "general"}
-        role={showTabs ? "tabpanel" : undefined} aria-labelledby={showTabs ? `${id}-general-tab` : undefined}>
-        <WorkspaceGeneral onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} />
-      </section>}
-      {workspace.canManageMembers && <section id={`${id}-people-panel`} hidden={active !== "people"}
-        role={showTabs ? "tabpanel" : undefined} aria-labelledby={showTabs ? `${id}-people-tab` : undefined}>
-        {(peopleVisited || active === "people") && <WorkspacePeople workspace={workspace} onChanged={onChanged}
-          onPendingChange={setPending} onSessionExpired={onSessionExpired} />}
-      </section>}
-    </div>
-  </dialog>;
+  return <SettingsDialog title="Workspace settings" subtitle={workspace.name} closeLabel="Close workspace settings"
+    sections={sections} active={active} pending={pending} onClose={onClose} onSelect={(next) => {
+      setSection(next);
+      if (next === "people") setPeopleVisited(true);
+    }} />;
 }

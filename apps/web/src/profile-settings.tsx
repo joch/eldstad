@@ -6,6 +6,7 @@ import { setAppearance, useAppearance } from "./appearance";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
+import { SettingsDialog } from "./settings-dialog";
 
 const avatarTypes = ["image/png", "image/jpeg", "image/webp"];
 const avatarSize = 192;
@@ -43,6 +44,7 @@ async function prepareAvatar(file: File, signal: AbortSignal): Promise<Blob> {
 }
 
 type Change = "name" | "upload" | "remove";
+type ProfileSection = "profile" | "appearance" | "notifications";
 
 const statusText: Record<Change, { saving: string; saved: string; error: string }> = {
   name: { saving: "Saving…", saved: "Display name saved.", error: "Could not save your display name. Try again." },
@@ -56,19 +58,18 @@ export function ProfileSettings({ user, onClose, onUpdated, onSignedOut }: {
   onUpdated: (user: ChatUser) => void;
   onSignedOut: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const lifetime = useRef<AbortController>(null);
   const changing = useRef(false);
   const avatarInput = useRef<HTMLInputElement>(null);
   const avatarButton = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const signOutButton = useRef<HTMLButtonElement>(null);
-  const titleId = useId();
   const avatarTitleId = useId();
   const nameId = useId();
   const appearanceName = useId();
   const appearanceHint = useId();
   const appearance = useAppearance();
+  const [section, setSection] = useState<ProfileSection>("profile");
   const [nameDraft, setNameDraft] = useState<string>();
   const [pending, setPending] = useState<Change | "sign-out">();
   const [feedback, setFeedback] = useState<{ change: Change; error: boolean; text: string }>();
@@ -78,14 +79,9 @@ export function ProfileSettings({ user, onClose, onUpdated, onSignedOut }: {
   const signingOut = pending === "sign-out";
 
   useEffect(() => {
-    const element = dialog.current;
     const controller = new AbortController();
     lifetime.current = controller;
-    element?.showModal();
-    return () => {
-      controller.abort();
-      element?.close();
-    };
+    return () => controller.abort();
   }, []);
 
   async function changeProfile(change: Change, update: (signal: AbortSignal) => Promise<{ user: ChatUser }>) {
@@ -146,79 +142,77 @@ export function ProfileSettings({ user, onClose, onUpdated, onSignedOut }: {
     return <p className={feedback.error ? "form-error" : "members-notice"} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>;
   }
 
-  return (
-    <dialog ref={dialog} className="members-dialog profile-settings-dialog" aria-labelledby={titleId}
-      onCancel={(event) => { event.preventDefault(); if (!changing.current) onClose(); }}
-      onKeyDown={(event) => event.stopPropagation()}>
-      <div className="members-dialog-content">
-        <header className="members-dialog-header">
-          <h2 id={titleId}>Profile &amp; preferences</h2>
-          <button type="button" className="icon-button" aria-label="Close profile and preferences" autoFocus
-            disabled={disabled} onClick={onClose}><ChatIcon name="close" /></button>
-        </header>
-        <section className="profile-avatar-section" aria-labelledby={avatarTitleId}>
-          <Avatar name={user.name} avatarId={user.avatarId} own />
-          <div className="profile-avatar-controls">
-            <h3 id={avatarTitleId}>Profile photo</h3>
-            <p className="input-hint">PNG, JPEG, or WebP.</p>
-            <input type="file" hidden ref={avatarInput} accept={avatarTypes.join(",")} aria-label="Profile photo file"
-              disabled={disabled} onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                event.currentTarget.value = "";
-                if (!file) return;
-                void changeProfile("upload", async (signal) => {
-                  const image = await prepareAvatar(file, signal);
-                  signal.throwIfAborted();
-                  return api.uploadProfileAvatar(image, signal);
-                });
-              }} />
-            <div className="profile-avatar-buttons">
-              <button type="button" className="secondary" ref={avatarButton} disabled={disabled}
-                onClick={() => avatarInput.current?.click()}>
-                {pending === "upload" ? statusText.upload.saving : user.avatarId ? "Change photo" : "Upload photo"}
-              </button>
-              {user.avatarId && <button type="button" className="text-button" disabled={disabled}
-                onClick={() => void changeProfile("remove", api.removeProfileAvatar)}>
-                {pending === "remove" ? statusText.remove.saving : "Remove photo"}
-              </button>}
-            </div>
-            {renderFeedback("avatar")}
-          </div>
-        </section>
-        <form className="channel-form profile-name-form" onSubmit={saveName}>
-          <label htmlFor={nameId}>Display name</label>
-          <input id={nameId} ref={nameInput} name="name" value={name} type="text" autoComplete="name" maxLength={80}
-            required readOnly={disabled} onChange={(event) => {
-              setNameDraft(event.currentTarget.value);
-              if (feedback?.change === "name") setFeedback(undefined);
-            }} />
-          {renderFeedback("name")}
-          <button type="submit" className="primary" disabled={disabled || !name.trim() || name.trim() === user.name}>
-            {pending === "name" ? statusText.name.saving : "Save display name"}
+  const profilePanel = <>
+    <section className="profile-avatar-section" aria-labelledby={avatarTitleId}>
+      <Avatar name={user.name} avatarId={user.avatarId} own />
+      <div className="profile-avatar-controls">
+        <h3 id={avatarTitleId}>Profile photo</h3>
+        <p className="input-hint">PNG, JPEG, or WebP.</p>
+        <input type="file" hidden ref={avatarInput} accept={avatarTypes.join(",")} aria-label="Profile photo file"
+          disabled={disabled} onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (!file) return;
+            void changeProfile("upload", async (signal) => {
+              const image = await prepareAvatar(file, signal);
+              signal.throwIfAborted();
+              return api.uploadProfileAvatar(image, signal);
+            });
+          }} />
+        <div className="profile-avatar-buttons">
+          <button type="button" className="secondary" ref={avatarButton} disabled={disabled}
+            onClick={() => avatarInput.current?.click()}>
+            {pending === "upload" ? statusText.upload.saving : user.avatarId ? "Change photo" : "Upload photo"}
           </button>
-        </form>
-        <fieldset className="profile-appearance" aria-describedby={appearanceHint}>
-          <legend>Appearance</legend>
-          <div className="appearance-options">
-            {(Object.keys(appearanceOptions) as Array<keyof typeof appearanceOptions>).map((option) => (
-              <label key={option}>
-                <input className="sr-only" type="radio" name={appearanceName} value={option}
-                  checked={appearance === option} onChange={() => setAppearance(option)} />
-                <span>{appearanceOptions[option]}</span>
-              </label>
-            ))}
-          </div>
-          <p id={appearanceHint} className="input-hint">Saved in this browser.</p>
-        </fieldset>
-        <MentionNotifications userId={user.id} signingOut={signingOut} onSessionExpired={onSignedOut} />
-        <footer className="profile-settings-footer">
-          {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
-          {signingOut && <span className="sr-only" role="status">Signing out…</span>}
-          <button type="button" className="secondary" ref={signOutButton} disabled={disabled} onClick={() => void signOut()}>
-            <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
-          </button>
-        </footer>
+          {user.avatarId && <button type="button" className="text-button" disabled={disabled}
+            onClick={() => void changeProfile("remove", api.removeProfileAvatar)}>
+            {pending === "remove" ? statusText.remove.saving : "Remove photo"}
+          </button>}
+        </div>
+        {renderFeedback("avatar")}
       </div>
-    </dialog>
-  );
+    </section>
+    <form className="channel-form profile-name-form" onSubmit={saveName}>
+      <label htmlFor={nameId}>Display name</label>
+      <input id={nameId} ref={nameInput} name="name" value={name} type="text" autoComplete="name" maxLength={80}
+        required readOnly={disabled} onChange={(event) => {
+          setNameDraft(event.currentTarget.value);
+          if (feedback?.change === "name") setFeedback(undefined);
+        }} />
+      {renderFeedback("name")}
+      <button type="submit" className="primary" disabled={disabled || !name.trim() || name.trim() === user.name}>
+        {pending === "name" ? statusText.name.saving : "Save display name"}
+      </button>
+    </form>
+  </>;
+
+  const appearancePanel = <fieldset className="profile-appearance" aria-describedby={appearanceHint}>
+    <legend>Color theme</legend>
+    <div className="appearance-options">
+      {(Object.keys(appearanceOptions) as Array<keyof typeof appearanceOptions>).map((option) => (
+        <label key={option}>
+          <input className="sr-only" type="radio" name={appearanceName} value={option}
+            checked={appearance === option} onChange={() => setAppearance(option)} />
+          <span>{appearanceOptions[option]}</span>
+        </label>
+      ))}
+    </div>
+    <p id={appearanceHint} className="input-hint">Saved in this browser.</p>
+  </fieldset>;
+
+  return <SettingsDialog<ProfileSection> title="Profile & preferences" closeLabel="Close profile and preferences"
+    sections={[
+      { id: "profile", label: "Profile", icon: "edit", panel: profilePanel },
+      { id: "appearance", label: "Appearance", icon: "settings", panel: appearancePanel },
+      { id: "notifications", label: "Notifications", icon: "bell",
+        panel: <MentionNotifications userId={user.id} signingOut={signingOut} onSessionExpired={onSignedOut} /> },
+    ]}
+    active={section} onSelect={setSection} pending={disabled} onClose={() => { if (!changing.current) onClose(); }}
+    footer={<>
+      <button type="button" className="secondary" ref={signOutButton} disabled={disabled} onClick={() => void signOut()}>
+        <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
+      </button>
+      {signingOut && <span className="sr-only" role="status">Signing out…</span>}
+      {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
+    </>} />;
 }
