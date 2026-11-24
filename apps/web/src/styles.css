@@ -84,10 +84,11 @@ button:disabled { cursor: default; opacity: .6; }
 }
 
 .sign-in h1 { font-size: 21px; line-height: 1.2; }
-.sign-in form { display: grid; gap: 7px; }
+.sign-in form { display: grid; min-width: 0; gap: 7px; }
 .sign-in label { font-size: 13px; font-weight: 650; }
 .sign-in input {
   width: 100%;
+  min-width: 0;
   min-height: 43px;
   margin-bottom: 7px;
   padding: 9px 11px;
@@ -1103,7 +1104,10 @@ a.message-reference:hover { background: var(--panel); }
 }
 
 @media (max-width: 680px) {
-  .workspace, .workspace.has-thread { grid-template-columns: minmax(0, 1fr); }
+  .workspace, .workspace.has-thread {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
   .workspace .rail-column, .column-resizer { display: none; }
   .workspace.show-channels .rail-column { display: flex; }
   .workspace.show-channels :is(.channel, .thread-column, .activity), .workspace.has-thread .channel { display: none; }
@@ -1139,6 +1143,9 @@ a.message-reference:hover { background: var(--panel); }
 }
 
 @media (max-width: 680px), (pointer: coarse) {
+  :is(html, body):has(.workspace) { overflow: hidden; overscroll-behavior: none; }
+  :is(.rail, .timeline, .activity-inbox) { overflow-x: hidden; overscroll-behavior: none; }
+  .sign-in input { font-size: 16px; }
   :is(.message-action, .reaction-chip, .reaction-options button, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button) { min-height: 44px; min-width: 44px; }
   :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
   .message-editor textarea { font-size: 16px; }
