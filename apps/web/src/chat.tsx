@@ -3,10 +3,13 @@ import type { FormEvent, ReactNode } from "react";
 import type { ChatMessage, ChatSnapshot, ChatUser, FederationPending, MessageReactionEmoji, SendMessageInput, ThreadActivityEntry } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { ConversationLinkKind } from "./api";
+import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attachments";
 import { CreateChannel, ManageChannelMembers } from "./channel-management";
 import { JoinSharedChannel, ShareChannel } from "./channel-sharing";
 import { useChannelDirectory, useChatData, useThreadActivity } from "./chat-data";
 import { ChatIcon } from "./chat-icons";
+import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
+import type { Draft } from "./composer-attachments";
 import { HandoffCard } from "./handoff-card";
 import { ManageAgents } from "./manage-agents";
 import { ManageMembers } from "./manage-members";
@@ -16,14 +19,6 @@ import { ResizableSidebar } from "./resizable-sidebar";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { SlackMessage } from "./slack-message";
 
-type Draft = {
-  text: string;
-  sending?: boolean;
-  error?: string;
-  attempt?: SendMessageInput;
-};
-
-const EMPTY_DRAFT: Draft = { text: "" };
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 type ChatLink = { kind: "activity" }
@@ -69,8 +64,9 @@ function Avatar({ name, own = false, kind }: { name: string; own?: boolean; kind
   return <span className={`avatar${variation}`} aria-hidden="true">{kind === "agent" ? "✳" : Array.from(name.trim())[0]?.toUpperCase()}</span>;
 }
 
-function Message({ message, ownId, publicOrigin, anchor, controls, children }: {
-  message: ChatMessage; ownId: string; publicOrigin: string; anchor?: string; controls?: ReactNode; children?: ReactNode;
+function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, controls, children }: {
+  message: ChatMessage; ownId: string; publicOrigin: string; attachmentChannelId?: string;
+  anchor?: string; controls?: ReactNode; children?: ReactNode;
 }) {
   const integration = message.author.kind === "integration";
   const agent = message.author.kind === "agent";
@@ -92,7 +88,9 @@ function Message({ message, ownId, publicOrigin, anchor, controls, children }: {
         </div>
         {agent && owner && <p className="agent-owner">{owner.name}’s agent</p>}
         {message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
-          : message.slack ? <SlackMessage content={message.slack} fallback={message.body} /> : <p className="message-text">{message.body}</p>}
+          : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
+          : message.body ? <p className="message-text">{message.body}</p> : null}
+        {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments} channelId={attachmentChannelId} />}
         {children}
       </div>
     </article>
@@ -100,12 +98,13 @@ function Message({ message, ownId, publicOrigin, anchor, controls, children }: {
 }
 
 function Timeline({
-  scope, messages, ownId, publicOrigin, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls, pending = [],
+  scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls, pending = [],
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
   ownId: string;
   publicOrigin: string;
+  attachmentChannelId?: string;
   firstUnread?: string;
   onRead: () => void;
   markingRead: boolean;
@@ -136,6 +135,9 @@ function Timeline({
 
   return (
     <div className="timeline" ref={list} role="log" aria-label={scope === "channel" ? "Channel messages" : "Thread replies"}
+      onLoad={({ currentTarget, target }) => {
+        if (target instanceof HTMLImageElement && stickToEnd.current) currentTarget.scrollTop = currentTarget.scrollHeight;
+      }}
       onScroll={({ currentTarget }) => {
         stickToEnd.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 64;
       }}>
@@ -153,7 +155,7 @@ function Timeline({
                 <button type="button" className="text-button" aria-label={`Mark ${scope} as read`} disabled={markingRead} onClick={onRead}>Mark read</button>
               </div>
             )}
-            <Message message={message} ownId={ownId} publicOrigin={publicOrigin} anchor={messageAnchor(scope, message.id)}
+            <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
               controls={renderControls?.(message)}>{renderActions?.(message)}</Message>
           </Fragment>
         );
@@ -214,26 +216,37 @@ function ActivityInbox({ threads, failed, onRetry, onOpen, ownId }: {
   </div>;
 }
 
-function Composer({ label, placeholder, draft, onChange, onSend, reply = false }: {
+function Composer({ label, placeholder, draft, allowAttachments, onChange, onSend, onAdd, onRemove, onRetry, reply = false }: {
   label: string;
   placeholder: string;
   draft: Draft;
+  allowAttachments: boolean;
   onChange: (text: string) => void;
   onSend: () => void;
+  onAdd: (files: File[]) => void;
+  onRemove: (id: string) => void;
+  onRetry: (id: string) => void;
   reply?: boolean;
 }) {
   const form = useRef<HTMLFormElement>(null);
   const sendLabel = reply ? "Send reply" : "Send message";
+  const locked = Boolean(draft.attempt || draft.sending);
+  const ready = canSendDraft(draft, allowAttachments);
+  const error = draft.error ?? draft.selectionError ??
+    (!allowAttachments && draft.attachments.length && !draft.attempt ? "Attachments aren’t available in shared channels." : undefined);
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (draft.text.trim() && !draft.sending) onSend();
+    if (ready) onSend();
   }
 
   return (
     <form className="composer" ref={form} onSubmit={submit}>
-      {draft.error && <p className="composer-error" role="alert">{draft.error}</p>}
-      <div className="composer-box">
+      {error && <p className="composer-error" role="alert">{error}</p>}
+      <div className={`composer-box${allowAttachments ? " with-attachment-picker" : ""}`}>
+        <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
+          onRemove={onRemove} onRetry={onRetry} />
+        {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
         <textarea aria-label={label} rows={1} value={draft.text} placeholder={placeholder} maxLength={4000}
           readOnly={Boolean(draft.attempt)} onChange={(event) => onChange(event.currentTarget.value)}
           onKeyDown={(event) => {
@@ -242,7 +255,7 @@ function Composer({ label, placeholder, draft, onChange, onSend, reply = false }
               form.current?.requestSubmit();
             }
           }} />
-        <button className="send" disabled={!draft.text.trim() || draft.sending}
+        <button type="submit" className="send" disabled={!ready}
           aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
           {draft.sending ? "…" : draft.attempt ? "Retry" : <span aria-hidden="true">↑</span>}
         </button>
@@ -288,7 +301,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const [channelMembersOpen, setChannelMembersOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment } = useComposerDrafts(onSignOut);
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
   const [actionsInFlight, setActionsInFlight] = useState<string[]>([]);
@@ -472,16 +485,20 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
 
   async function send(scope: string, parent: string | null) {
     if (!selectedChannelId) return;
-    const draft = drafts[scope] ?? EMPTY_DRAFT;
-    const body = draft.text.trim();
-    if (!body || outgoing.current.has(scope)) return;
-    const attempt = draft.attempt ?? { idempotencyKey: crypto.randomUUID(), body, threadId: parent };
+    const draft = getDraft(scope);
+    if (!canSendDraft(draft, Boolean(selectedLocalId && !local.snapshot?.channel.sharedWith)) || outgoing.current.has(scope)) return;
+    const attempt: SendMessageInput = draft.attempt ?? {
+      idempotencyKey: crypto.randomUUID(),
+      body: draft.text.trim(),
+      threadId: parent,
+      ...(draft.attachments.length && { attachmentIds: draft.attachments.map(({ id }) => id) }),
+    };
     outgoing.current.add(scope);
-    setDrafts((previous) => ({ ...previous, [scope]: { text: draft.text, attempt, sending: true } }));
+    updateDraft(scope, (previous) => ({ ...previous, attempt, sending: true, error: undefined }));
     try {
       if (sharedLink) await api.sendSharedMessage(selectedChannelId, attempt);
       else await api.send(selectedChannelId, attempt);
-      setDrafts((previous) => ({ ...previous, [scope]: EMPTY_DRAFT }));
+      clearDraft(scope);
       refresh();
       if (!sharedLink) refreshActivity();
     } catch (error) {
@@ -491,13 +508,11 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       }
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) refresh();
       const unconfirmed = !(error instanceof ApiError) || error.status >= 500 || error.status === 408 || error.status === 429;
-      setDrafts((previous) => ({
+      updateDraft(scope, (previous) => ({
         ...previous,
-        [scope]: {
-          text: draft.text,
-          attempt: unconfirmed ? attempt : undefined,
-          error: unconfirmed ? "Could not confirm delivery. Retry to send safely." : error.message,
-        },
+        attempt: unconfirmed ? attempt : undefined,
+        sending: false,
+        error: unconfirmed ? "Could not confirm delivery. Retry to send safely." : error.message,
       }));
     } finally {
       outgoing.current.delete(scope);
@@ -728,17 +743,24 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     : entries.find((message) => message.author.id !== user.id && message.sequence > (readPositions[scope] ?? 0));
   const unreadChannel = firstUnread(roots, channel.id);
   const sharedWith = local.snapshot?.channel.sharedWith;
+  const attachmentChannelId = selectedLocalId;
+  const allowAttachments = Boolean(attachmentChannelId && !sharedWith);
   const channelDetail = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
     : sharedWith ? `Shared with ${sharedWith}`
     : channel.visibility === "private" ? "Private channel" : "";
   const offlineNotice = shared.snapshot?.offline
     ? "The other workspace is unreachable. New messages will be queued." : "Connection lost. Reconnecting…";
 
-  function composer(scope: string, parent: string | null, label: string, placeholder: string) {
-    return <Composer label={label} placeholder={placeholder} draft={drafts[scope] ?? EMPTY_DRAFT}
-      reply={parent !== null} onSend={() => void send(scope, parent)} onChange={(text) => {
-        setDrafts((previous) => ({ ...previous, [scope]: { text } }));
-      }} />;
+  function composer(parent: string | null, label: string, placeholder: string) {
+    const channelId = channel?.id;
+    if (!channelId) return null;
+    const scope = `${sharedLink ? "shared" : "local"}:${channelId}:${parent ?? ""}`;
+    return <Composer key={scope} label={label} placeholder={placeholder} draft={drafts[scope] ?? EMPTY_DRAFT}
+      reply={parent !== null} allowAttachments={allowAttachments} onSend={() => void send(scope, parent)}
+      onChange={(text) => updateDraft(scope, (previous) => ({ ...previous, text, error: undefined }))}
+      onAdd={(files) => { if (allowAttachments) addAttachments(scope, channelId, files); }}
+      onRemove={(id) => removeAttachment(scope, channelId, id)}
+      onRetry={(id) => { if (allowAttachments) retryAttachment(scope, channelId, id); }} />;
   }
 
   function openThread(rootId: string) {
@@ -804,7 +826,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         {actionError && <p className="connection" role="alert">{actionError}</p>}
         {unavailableLink && (status !== "offline" || !sharedLink) && <div className="connection"><p role="alert">{messageLink?.kind === "handoffs" ? "This handoff is unavailable." : "This conversation link is unavailable."}</p>
           <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
-        <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} firstUnread={unreadChannel?.id}
+        <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
           emptyLabel={shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
           pending={pendingMessages.filter((entry) => entry.threadId === null)}
           markingRead={actionsInFlight.includes("read:" + channel.id)} onRead={() => markRead(channel.id, null, roots.at(-1)?.sequence)}
@@ -824,7 +846,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
               {renderReactions(message)}
             </>;
           }} />
-        {composer(channel.id, null, "Message to channel", `Message #${channel.name}`)}
+        {composer(null, "Message to channel", `Message #${channel.name}`)}
       </main>
       {parentMessage && (
         <section className="thread" id="thread-view" aria-labelledby="thread-title">
@@ -845,14 +867,14 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           </header>
           {status === "offline" && <div className="connection mobile-only" role="status">{offlineNotice}</div>}
           {actionError && <p className="connection mobile-only" role="alert">{actionError}</p>}
-          <div className="thread-parent"><Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin}
+          <div className="thread-parent"><Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
             controls={renderMessageControls(parentMessage, true)}>{renderReactions(parentMessage)}</Message></div>
-          <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} emptyLabel="No replies yet."
+          <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
             pending={pendingMessages.filter((entry) => entry.threadId === parentMessage.id)}
             firstUnread={firstUnread(activeReplies, parentMessage.id)?.id} markingRead={actionsInFlight.includes("read:" + parentMessage.id)}
             renderControls={(message) => renderMessageControls(message, true)} renderActions={renderReactions}
             onRead={() => markRead(parentMessage.id, parentMessage.id, activeReplies.at(-1)?.sequence)} />
-          {composer(parentMessage.id, parentMessage.id, "Reply to thread", "Reply to thread")}
+          {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
         </section>
       )}
       {!sharedLink && agentsOpen && <ManageAgents key={channel.id} channel={channel} onClose={closeAgents} onSessionExpired={onSignOut} />}

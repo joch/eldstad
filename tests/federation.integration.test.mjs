@@ -19,7 +19,7 @@ function client(config) {
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(base.hostname), "use disposable loopback installations");
   assert.ok(base.pathname === "/" && !base.search && !base.hash && !base.username && !base.password);
 
-  function request(path, { method = "GET", cookie, body, bearer } = {}) {
+  function request(path, { method = "GET", cookie, body, bearer, type = "application/json", headers = {} } = {}) {
     const url = new URL(path, base);
     assert.equal(url.origin, base.origin, "test requests stay on the configured installation");
     return fetch(url, {
@@ -30,9 +30,10 @@ function client(config) {
         Origin: base.origin,
         ...(cookie && { Cookie: cookie }),
         ...(bearer && { Authorization: `Bearer ${bearer}` }),
-        ...(body !== undefined && { "Content-Type": "application/json" }),
+        ...(body !== undefined && { "Content-Type": type }),
+        ...headers,
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined || body instanceof Uint8Array ? body : JSON.stringify(body),
     });
   }
 
@@ -137,7 +138,18 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   const { channel: privateOnly } = await createChannel(`private-${suffix}`);
   const sharePath = `${localChannels}/${shared.id}/share`;
   const homeRemote = (channelId) => `/api/federation/remote/${channelId}`;
-  const { message: earlyRoot } = await postLocal(home, hosting.owner, shared.id, messageInput("Before the invitation was accepted."));
+  const attachmentPath = (id) => `${localChannels}/${shared.id}/attachments/${id}`;
+  const draftFile = () => ({
+    method: "PUT", cookie: hosting.owner, type: "application/octet-stream", body: Buffer.from("Before sharing."),
+    headers: { "X-Eldstad-Filename": "local-note.txt" },
+  });
+  const oldAttachment = randomUUID();
+  const pendingAttachment = randomUUID();
+  await home.expectStatus(attachmentPath(oldAttachment), draftFile());
+  await home.expectStatus(attachmentPath(pendingAttachment), draftFile());
+  const { message: earlyRoot } = await postLocal(home, hosting.owner, shared.id, {
+    ...messageInput("Before the invitation was accepted."), attachmentIds: [oldAttachment],
+  });
   const { message: unrelated } = await postLocal(home, hosting.owner, privateOnly.id, messageInput("A local-only private thread."));
 
   await home.expectStatus(sharePath, { method: "GET", cookie: hosting.member }, 403);
@@ -170,6 +182,13 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   const getShared = () => peer.json(mountedPath, { cookie: receiving.owner });
   const sendShared = (body, status) => peer.expectStatus(`${mountedPath}/messages`, { method: "POST", cookie: receiving.owner, body }, status);
   assert.equal((await home.json(sharePath, { cookie: hosting.owner })).share.state, "active");
+  await home.expectStatus(attachmentPath(randomUUID()), draftFile(), 409);
+  await home.expectStatus(channelScope(`${localChat}/messages`, shared.id), {
+    method: "POST", cookie: hosting.owner, body: { ...messageInput("Staged before sharing"), attachmentIds: [pendingAttachment] },
+  }, 409);
+  const earlierFile = await home.expectStatus(attachmentPath(oldAttachment), { cookie: hosting.owner });
+  assert.equal(await earlierFile.text(), "Before sharing.");
+  await home.expectStatus(attachmentPath(oldAttachment), { bearer: new URL(url).hash.slice(1) }, 401);
   const receiverDirectory = await peer.json(peerChannels, { cookie: receiving.owner });
   assert.ok(receiverDirectory.channels.some(({ id }) => id === mounted.id));
   assert.ok(!receiverDirectory.channels.some(({ name }) => name === privateOnly.name));

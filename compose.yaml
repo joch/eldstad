@@ -9,6 +9,18 @@ services:
       BETTER_AUTH_SECRET: ${ELDSTAD_DEMO_AUTH_SECRET:-eldstad-local-demo-secret-change-before-reuse}
       ELDSTAD_DEMO: 'true'
       ELDSTAD_FEDERATION_PEERS: ${ELDSTAD_FEDERATION_PEERS:-}
+      ELDSTAD_UPLOAD_DIR: /var/lib/eldstad/uploads
+      ELDSTAD_UPLOAD_QUOTA_BYTES: ${ELDSTAD_UPLOAD_QUOTA_BYTES:-}
+      ELDSTAD_S3_BUCKET: ${ELDSTAD_S3_BUCKET:-}
+      ELDSTAD_S3_ENDPOINT: ${ELDSTAD_S3_ENDPOINT:-}
+      ELDSTAD_S3_REGION: ${ELDSTAD_S3_REGION:-}
+      ELDSTAD_S3_FORCE_PATH_STYLE: ${ELDSTAD_S3_FORCE_PATH_STYLE:-}
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+    volumes:
+      - uploads:/var/lib/eldstad/uploads
     ports:
       - 127.0.0.1:${ELDSTAD_PORT:-4178}:3000
     depends_on:
@@ -35,3 +47,4 @@ services:
       retries: 15
 volumes:
   pgdata:
+  uploads:

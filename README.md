@@ -48,6 +48,23 @@ Switch channels from the sidebar or the channel list button on mobile. Messages,
 
 **Activity** shows unread replies in followed threads and keeps read threads under **Earlier**. You follow threads you start or reply to by default. Use **Follow** or **Following** in a thread to change that. In a message’s menu, use **Copy link** to jump back to it or **Mark unread** to return to a received message later. Reactions, follows, and read positions are available when you open a channel on its home workspace.
 
+## Images and files
+
+Use **+** in a local workspace or private channel to add a photo or file to a message or thread reply. A message can include up to five files of 20 MiB each. Eldstad checks channel membership on every preview and download. While a channel share is active, both workspaces can send text and replies.
+
+Compose stores files in the `uploads` volume. Back it up alongside PostgreSQL. For direct runs, set `ELDSTAD_UPLOAD_DIR` to a writable persistent directory. The default for direct runs is `./data/uploads`. Set `ELDSTAD_UPLOAD_QUOTA_BYTES` to change the 1 GiB workspace quota. Eldstad clears abandoned uploads after 24 hours.
+
+To use S3-compatible storage, provision a private bucket for this installation and set `ELDSTAD_S3_BUCKET`. Grant Eldstad permission to put, get, and delete objects under `eldstad/attachments/`.
+
+| Setting | Use |
+| --- | --- |
+| `ELDSTAD_S3_BUCKET` | Bucket name. Setting it selects S3 storage. |
+| `ELDSTAD_S3_ENDPOINT` | Optional service URL for an S3-compatible provider. |
+| `ELDSTAD_S3_REGION` | Optional signing region. Defaults to `AWS_REGION`, then `us-east-1`. |
+| `ELDSTAD_S3_FORCE_PATH_STYLE` | Set to `true` or `false` to override addressing. Custom endpoints default to path-style URLs. |
+
+The AWS SDK uses its [standard credential chain](https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html). Compose accepts `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` for deployments that supply credentials through the environment. When switching an existing installation, copy its attachment objects to the new backend before starting it with the new configuration. Preserve each UUID as the filename on disk and as `eldstad/attachments/<uuid>` in S3.
+
 ## Share a channel with another workspace
 
 The receiving operator sets `ELDSTAD_FEDERATION_PEERS` to a comma-separated list of Eldstad HTTPS origins the instance can contact. Loopback HTTP is available when both instances run locally. Keep the receiving instance's session secret stable across restarts because it also derives the credentials used to contact the channel's home.

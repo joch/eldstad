@@ -154,6 +154,17 @@ export interface SetReactionInput {
   reacted: boolean;
 }
 
+export const attachmentMaxBytes = 20 * 1024 * 1024;
+export const attachmentMaxPerMessage = 5;
+
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  size: number;
+  contentType: string;
+  preview: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   author: ChatAuthor;
@@ -164,6 +175,7 @@ export interface ChatMessage {
   slack?: SlackMessageContent;
   handoff?: ChatHandoff;
   reactions?: MessageReaction[];
+  attachments?: ChatAttachment[];
 }
 
 export interface ChatSnapshot {
@@ -192,6 +204,7 @@ export interface SendMessageInput {
   idempotencyKey: string;
   body: string;
   threadId: string | null;
+  attachmentIds?: string[];
 }
 
 export interface MarkReadInput {

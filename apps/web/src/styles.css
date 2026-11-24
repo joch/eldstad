@@ -628,12 +628,50 @@ button:disabled { cursor: default; opacity: .6; }
 .thread-parent .message { margin: 0; }
 .thread-parent .message-text { max-height: 18dvh; overflow: auto; }
 .thread-parent .slack-message { max-height: 28dvh; overflow: auto; }
+.thread-parent .message-attachments { max-height: 30dvh; overflow: auto; padding: 3px; margin-inline: -3px; }
+
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 6px;
+  margin: 7px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.message-attachments li { min-width: 0; max-width: 100%; }
+.message-attachments a {
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  text-decoration: none;
+}
+.message-attachments a:hover { border-color: var(--accent); }
+.message-attachment-image img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: min(40dvh, 320px);
+  margin-inline: auto;
+  object-fit: contain;
+}
+.attachment-download { display: flex; min-height: 44px; align-items: center; gap: 8px; padding: 5px 9px; }
+.message-attachment-image .attachment-download { border-block-start: 1px solid var(--hair); }
+.attachment-download > .chat-icon { color: var(--quiet); }
+.attachment-download-details { display: grid; flex: 1; min-width: 0; font-size: 13px; }
+.attachment-download-details strong, .draft-attachment-details strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-size { color: var(--quiet); font-size: 11px; }
 
 .composer { min-width: 0; margin: 0 clamp(12px, 2.1vw, 20px) 14px; }
 .composer-error { margin-bottom: 6px; }
 
 .composer-box {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: 5px;
   padding: 5px;
@@ -642,11 +680,12 @@ button:disabled { cursor: default; opacity: .6; }
   background: var(--paper);
 }
 
+.composer-box.with-attachment-picker { grid-template-columns: auto minmax(0, 1fr) auto; }
 .composer-box:focus-within { border-color: color-mix(in srgb, var(--accent) 50%, var(--hair)); }
 .composer-box:has(textarea:focus-visible) { border-color: var(--accent); }
 .composer textarea {
-  flex: 1;
   align-self: center;
+  width: 100%;
   min-width: 0;
   min-height: 34px;
   max-height: 126px;
@@ -660,6 +699,88 @@ button:disabled { cursor: default; opacity: .6; }
 
 .composer textarea:focus-visible { outline: none; }
 .composer textarea::placeholder { color: var(--quiet); }
+.attachment-picker { position: relative; }
+.attachment-toggle, .attachment-remove {
+  display: grid;
+  min-width: 34px;
+  min-height: 34px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--quiet);
+  cursor: pointer;
+  list-style: none;
+}
+.attachment-toggle::-webkit-details-marker { display: none; }
+.attachment-toggle[aria-disabled="true"] { opacity: .6; cursor: default; }
+.attachment-toggle:not([aria-disabled="true"]):hover, .attachment-picker[open] .attachment-toggle { background: var(--panel); color: var(--ink); }
+.attachment-menu {
+  position: absolute;
+  z-index: 3;
+  inset-block-end: calc(100% + 7px);
+  inset-inline-start: 0;
+  width: 148px;
+  padding: 4px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .14);
+}
+.attachment-menu button {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  text-align: start;
+}
+.attachment-menu button:hover { background: var(--panel); }
+.composer-attachments {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  max-height: 30dvh;
+  overflow: auto;
+  margin: 0;
+  padding: 3px;
+  list-style: none;
+  scrollbar-width: thin;
+}
+.draft-attachment {
+  position: relative;
+  display: flex;
+  flex: 0 0 172px;
+  align-items: center;
+  gap: 6px;
+  min-height: 54px;
+  padding: 5px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--panel);
+}
+.draft-attachment-icon { display: grid; width: 24px; height: 30px; flex: none; place-items: center; color: var(--quiet); }
+.draft-attachment-icon img { width: 100%; height: 100%; border-radius: 4px; object-fit: cover; }
+.draft-attachment-details { display: grid; flex: 1; gap: 2px; min-width: 0; font-size: 12px; }
+.draft-attachment-details progress { width: 100%; height: 7px; accent-color: var(--accent); }
+.attachment-error { color: var(--accent); font-size: 11px; overflow-wrap: anywhere; }
+.attachment-retry { justify-self: start; padding-inline: 5px; }
+.attachment-remove { flex: none; min-width: 26px; min-height: 26px; }
+.attachment-remove:hover:not(:disabled) { color: var(--ink); background: var(--paper); }
+.draft-attachment[data-compact-photo] { flex-basis: 60px; min-height: 54px; padding: 0; }
+.draft-attachment[data-compact-photo] .draft-attachment-icon { position: absolute; inset: 0; width: 100%; height: 100%; }
+.draft-attachment[data-compact-photo] .draft-attachment-icon img { border-radius: 6px; }
+.draft-attachment[data-compact-photo] .attachment-remove { position: absolute; inset-block-start: 0; inset-inline-end: 0; place-items: start end; padding: 3px; }
+.draft-attachment[data-compact-photo] .attachment-remove:hover:not(:disabled) { background: transparent; }
+.draft-attachment[data-compact-photo] .attachment-remove .chat-icon { width: 17px; height: 17px; padding: 2px; border-radius: 50%; background: var(--paper); color: var(--ink); }
+
 .send {
   display: inline-grid;
   place-items: center;
@@ -779,6 +900,7 @@ button:disabled { cursor: default; opacity: .6; }
 
 @media (max-width: 680px), (pointer: coarse) {
   :is(.message-action, .reaction-chip, .reaction-options button, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button) { min-height: 44px; min-width: 44px; }
+  :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
   .reaction-chip::before { inset-block: 9px; }
   .reaction-list { margin-block: 0 -7px; }
 }

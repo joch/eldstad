@@ -1,6 +1,6 @@
 import type {
   AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
-  ChatMessage, ChatSnapshot, ChatUser, FederationChannel, FederationPending, FederationShare, MarkReadInput, SendMessageInput,
+  ChatAttachment, ChatMessage, ChatSnapshot, ChatUser, FederationChannel, FederationPending, FederationShare, MarkReadInput, SendMessageInput,
   MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 
@@ -14,15 +14,18 @@ export class ApiError extends Error {
   }
 }
 
+function apiErrorMessage(payload: unknown, fallback: string) {
+  return typeof payload === "object" && payload !== null && "message" in payload && typeof payload.message === "string"
+    ? payload.message
+    : fallback;
+}
+
 async function requestResponse(path: string, options?: RequestInit): Promise<Response> {
   const response = await fetch(path, { cache: "no-store", ...options });
   if (response.ok) return response;
 
   const payload: unknown = await response.json().catch(() => undefined);
-  const message = typeof payload === "object" && payload !== null && "message" in payload && typeof payload.message === "string"
-    ? payload.message
-    : "The request could not be completed.";
-  throw new ApiError(response.status, message);
+  throw new ApiError(response.status, apiErrorMessage(payload, "The request could not be completed."));
 }
 
 async function request<Result>(path: string, options?: RequestInit): Promise<Result> {
@@ -58,6 +61,49 @@ function inChannel(path: string, channelId: string) {
 }
 
 export const channelEventsUrl = (channelId: string, cursor: number) => `${inChannel("/api/chat/events", channelId)}&after=${encodeURIComponent(cursor)}`;
+
+export function attachmentUrl(channelId: string, attachmentId: string, preview = false) {
+  return `${channelPath(channelId)}/attachments/${encodeURIComponent(attachmentId)}${preview ? "/preview" : ""}`;
+}
+
+function uploadAttachment(channelId: string, attachmentId: string, file: File, signal: AbortSignal, onProgress: (percent: number) => void) {
+  return new Promise<ChatAttachment>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+
+    const request = new XMLHttpRequest();
+    const abort = () => request.abort();
+    request.open("PUT", attachmentUrl(channelId, attachmentId));
+    request.responseType = "json";
+    request.setRequestHeader("Content-Type", "application/octet-stream");
+    request.setRequestHeader("X-Eldstad-Filename", encodeURIComponent(file.name));
+    request.upload.onprogress = ({ lengthComputable, loaded, total }) => {
+      if (lengthComputable && total > 0) onProgress(Math.min(100, Math.round(100 * loaded / total)));
+    };
+    request.onload = () => {
+      const payload: unknown = request.response;
+      if (request.status >= 200 && request.status < 300) {
+        const { attachment } = (payload ?? {}) as { attachment?: ChatAttachment };
+        if (attachment?.id === attachmentId) resolve(attachment);
+        else reject(new Error("The upload response could not be confirmed."));
+      } else {
+        reject(new ApiError(request.status, apiErrorMessage(payload, "The upload could not be completed.")));
+      }
+    };
+    request.onerror = () => reject(new Error("The upload could not be completed."));
+    request.onabort = () => reject(signal.reason ?? new DOMException("Upload canceled.", "AbortError"));
+    request.onloadend = () => signal.removeEventListener("abort", abort);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      request.send(file);
+    } catch (error) {
+      signal.removeEventListener("abort", abort);
+      reject(error);
+    }
+  });
+}
 
 export const api = {
   session: (signal?: AbortSignal) => request<{ user: ChatUser | null; demo: boolean; setupRequired: boolean }>("/api/session", { signal }),
@@ -101,6 +147,10 @@ export const api = {
     request<{ channelId: string }>(`/api/chat/resolve/${kind}/${encodeURIComponent(id)}`, { signal }),
   snapshot: (channelId: string, signal: AbortSignal) => request<ChatSnapshot>(inChannel("/api/chat", channelId), { signal }),
   send: (channelId: string, input: SendMessageInput) => post<{ message: ChatMessage }>(inChannel("/api/chat/messages", channelId), input),
+  uploadAttachment,
+  discardAttachment: async (channelId: string, attachmentId: string): Promise<void> => {
+    await requestResponse(attachmentUrl(channelId, attachmentId), { method: "DELETE" });
+  },
   markRead: (channelId: string, input: MarkReadInput) => post<{ through: number }>(inChannel("/api/chat/read", channelId), input),
   activity: (signal: AbortSignal) => request<{ threads: ThreadActivityEntry[] }>("/api/chat/activity", { signal }),
   followThread: (threadId: string, following: boolean) =>

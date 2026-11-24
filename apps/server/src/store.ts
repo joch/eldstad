@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
-  AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAuthor, ChatChannel,
+  AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel,
   ChatHandoff, ChatMessage, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   SendMessageInput, SetReactionInput, SlackMessageContent,
   ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
@@ -28,6 +28,22 @@ type MessageRow = {
   channel_share_id: string | null;
   federated_author_id: string | null;
   federated_author_name: string | null;
+};
+
+type AttachmentRow = {
+  channel_id: string;
+  id: string;
+  object_key: Generated<string>;
+  uploader_id: string;
+  file_name: string;
+  size: number;
+  content_type: string;
+  digest: string;
+  uploaded_at: Date | null;
+  expires_at: Generated<Date | null>;
+  cleanup_after: Generated<Date | null>;
+  message_id: string | null;
+  position: number | null;
 };
 
 interface Tables {
@@ -117,6 +133,7 @@ interface Tables {
     reply_message_id: string | null;
   };
   messages: MessageRow;
+  message_attachments: AttachmentRow;
   message_reactions: { channel_id: string; message_id: string; user_id: string; emoji: MessageReactionEmoji };
   read_positions: { channel_id: string; user_id: string; topic_id: string; through_sequence: Sequence };
   thread_follows: { channel_id: string; user_id: string; thread_id: string; following: boolean };
@@ -161,6 +178,7 @@ type ChannelLinkKind = "threads" | "messages" | "handoffs";
 type ChannelShareRecord = { id: string; expires_at: Date; peer_name: string | null };
 type ShareClaim = { token: string; peerId: string; peerName: string; accessToken: string };
 type FederatedPost = SendMessageInput & { author: { id: string; name: string } };
+type AttachmentInput = Pick<AttachmentRow, "id" | "file_name" | "size" | "content_type" | "digest">;
 
 export interface AgentPrincipal {
   id: string;
@@ -176,6 +194,8 @@ export class RequestError extends Error {
 }
 
 const REPLAY_LIMIT = 256;
+const DEFAULT_ATTACHMENT_QUOTA_BYTES = 1024 ** 3;
+const PENDING_ATTACHMENTS_PER_USER = 25;
 const AGENT_PAGE_SIZE = 50;
 const agentTokenPattern = /^eld_agent_[A-Za-z0-9_-]{43}$/;
 const workspaceInvitePattern = /^eld_inv_[A-Za-z0-9_-]{43}$/;
@@ -197,6 +217,17 @@ function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: ChatHandoff
     ...(row.slack_content && { slack: row.slack_content }),
     ...(handoff && { handoff }),
   };
+}
+
+function attachmentOf(row: Pick<AttachmentRow, "id" | "file_name" | "size" | "content_type">): ChatAttachment {
+  return {
+    id: row.id, name: row.file_name, size: row.size, contentType: row.content_type,
+    preview: row.content_type.startsWith("image/"),
+  };
+}
+
+function withAttachments(message: ChatMessage, attachments: ChatAttachment[]): ChatMessage {
+  return attachments.length > 0 ? { ...message, attachments } : message;
 }
 
 function webhookOf(row: StoredWebhook): ChannelWebhook {
@@ -346,10 +377,10 @@ async function projectMessages(database: Database, channelId: string, rows: Attr
   return rows.map((row) => messageOf(row, savedAuthor(row), byMessage.get(row.id)));
 }
 
-export function connect(connectionString: string): { pool: Pool; store: ChatStore } {
+export function connect(connectionString: string, attachmentQuota?: number): { pool: Pool; store: ChatStore } {
   const pool = new Pool({ connectionString, connectionTimeoutMillis: 5_000, max: 12 });
   const database = new Kysely<Tables>({ dialect: new PostgresDialect({ pool }) });
-  return { pool, store: new ChatStore(database) };
+  return { pool, store: new ChatStore(database, attachmentQuota) };
 }
 
 export async function migrate(pool: Pool): Promise<void> {
@@ -377,7 +408,10 @@ export async function migrate(pool: Pool): Promise<void> {
 }
 
 export class ChatStore {
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    private readonly attachmentQuota = DEFAULT_ATTACHMENT_QUOTA_BYTES,
+  ) {}
 
   async ready(): Promise<void> {
     await this.db.selectFrom("installation").select("id").executeTakeFirstOrThrow();
@@ -899,8 +933,8 @@ export class ChatStore {
       threadId: row.root_id,
       channelId: row.channel_id,
       channelName: row.channel_name,
-      subject: activityPreview(row.root_body, 160),
-      latestReply: { author: savedAuthor(row), body: activityPreview(row.body, 240), createdAt: row.created_at.toISOString() },
+      subject: activityPreview(row.root_body, 160) || "Attachment",
+      latestReply: { author: savedAuthor(row), body: activityPreview(row.body, 240) || "Attachment", createdAt: row.created_at.toISOString() },
       unreadCount: cursorOf(row.unread_count),
     }));
   }
@@ -935,6 +969,12 @@ export class ChatStore {
         else reactionsByMessage.set(message_id, [reaction]);
       }
       const projectedMessages = await projectMessages(transaction, channel.id, messages);
+      const attachmentsByMessage = new Map<string, ChatAttachment[]>();
+      for (const item of await this.publishedAttachments(transaction, channel.id).execute()) {
+        const files = attachmentsByMessage.get(item.message_id);
+        if (files) files.push(attachmentOf(item));
+        else attachmentsByMessage.set(item.message_id, [attachmentOf(item)]);
+      }
       const positions = await transaction.selectFrom("read_positions").select(["topic_id", "through_sequence"])
         .where("channel_id", "=", channel.id).where("user_id", "=", user.id).execute();
       const followed = await this.followedThreads(transaction, user.id).where("root.channel_id", "=", channel.id)
@@ -945,7 +985,8 @@ export class ChatStore {
         channel: channelOf(channel),
         messages: projectedMessages.map((message) => {
           const reactions = reactionsByMessage.get(message.id);
-          return reactions ? { ...message, reactions } : message;
+          const attachments = attachmentsByMessage.get(message.id);
+          return { ...message, ...(reactions && { reactions }), ...(attachments && { attachments }) };
         }),
         readPositions: Object.fromEntries(positions.map((row) => [row.topic_id, cursorOf(row.through_sequence)])),
         followedThreadIds: followed.map((row) => row.id),
@@ -986,7 +1027,126 @@ export class ChatStore {
     if (!thread) throw new RequestError(404, "That thread does not exist in this channel.");
   }
 
+  private publishedAttachments(database: Database, channelId: string) {
+    return database.selectFrom("message_attachments").select(["id", "file_name", "size", "content_type", "message_id"])
+      .where("channel_id", "=", channelId).where("message_id", "is not", null).orderBy("position")
+      .$narrowType<{ message_id: string }>();
+  }
+
+  private async uploadChannel(database: Database, userId: string, channelId: string) {
+    const channel = await this.memberChannel(database, userId, channelId);
+    if (channel.shared_with !== null) {
+      throw new RequestError(409, "Attachments are unavailable in shared channels.");
+    }
+    return channel;
+  }
+
+  async checkAttachmentUpload(userId: string, channelId: string): Promise<void> {
+    await this.uploadChannel(this.db, userId, channelId);
+  }
+
+  async uploadAttachment(
+    userId: string, channelId: string, input: AttachmentInput, writeObject: (key: string) => Promise<void>,
+  ): Promise<ChatAttachment> {
+    await this.db.transaction().execute(async (transaction) => {
+      await this.lockMemberChannel(transaction, userId, channelId);
+      const channel = await this.uploadChannel(transaction, userId, channelId);
+      // Serialize space reservations without holding the quota or channel lock during object storage I/O.
+      await sql`select pg_advisory_xact_lock(45081, 2)`.execute(transaction);
+      const previous = await transaction.selectFrom("message_attachments")
+        .select(["uploader_id", "file_name", "size", "digest"])
+        .where("channel_id", "=", channelId).where("id", "=", input.id).executeTakeFirst();
+      if (previous) {
+        if (previous.uploader_id !== userId) throw unavailable();
+        if (previous.file_name !== input.file_name || previous.size !== input.size || previous.digest !== input.digest) {
+          throw new RequestError(409, "This upload ID is already associated with another file.");
+        }
+        return;
+      }
+      const usage = await transaction.selectFrom("message_attachments as attachment")
+        .innerJoin("channels as room", "room.id", "attachment.channel_id")
+        .select([
+          sql<string>`coalesce(sum(attachment.size), 0)`.as("bytes"),
+          sql<string>`count(*) filter (
+            where attachment.uploader_id = ${userId} and attachment.message_id is null
+          )`.as("drafts"),
+        ]).where("room.workspace_id", "=", channel.workspace_id).executeTakeFirstOrThrow();
+      if (BigInt(usage.bytes) + BigInt(input.size) > BigInt(this.attachmentQuota)) {
+        throw new RequestError(413, "This workspace has reached its attachment storage limit.");
+      }
+      if (Number(usage.drafts) >= PENDING_ATTACHMENTS_PER_USER) {
+        throw new RequestError(409, "Too many pending attachments. Send or remove some first.");
+      }
+      await transaction.insertInto("message_attachments").values({
+        ...input, channel_id: channelId, uploader_id: userId, uploaded_at: null, message_id: null, position: null,
+      }).execute();
+    });
+
+    return this.db.transaction().execute(async (transaction) => {
+      const row = await transaction.selectFrom("message_attachments")
+        .select(["id", "object_key", "uploader_id", "file_name", "size", "content_type", "digest", "uploaded_at"])
+        .where("channel_id", "=", channelId).where("id", "=", input.id)
+        .where((filter) => filter.or([filter("expires_at", "is", null), filter("expires_at", ">", sql<Date>`clock_timestamp()`)]))
+        .forUpdate().executeTakeFirst();
+      if (!row || row.uploader_id !== userId || row.digest !== input.digest
+        || row.file_name !== input.file_name || row.size !== input.size) throw unavailable();
+      await this.uploadChannel(transaction, userId, channelId);
+      if (row.uploaded_at === null) {
+        await writeObject(row.object_key);
+        await transaction.updateTable("message_attachments").set({ uploaded_at: sql<Date>`clock_timestamp()` })
+          .where("channel_id", "=", channelId).where("id", "=", input.id).execute();
+      }
+      return attachmentOf(row);
+    });
+  }
+
+  async discardAttachment(userId: string, channelId: string, id: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      await this.memberChannel(transaction, userId, channelId);
+      const row = await transaction.selectFrom("message_attachments").select(["uploader_id", "message_id"])
+        .where("channel_id", "=", channelId).where("id", "=", id).forUpdate().executeTakeFirst();
+      if (!row) return;
+      if (row.uploader_id !== userId) throw unavailable();
+      if (row.message_id !== null) throw new RequestError(409, "This attachment has already been sent.");
+      await transaction.updateTable("message_attachments")
+        .set({ expires_at: sql<Date>`clock_timestamp()`, cleanup_after: sql<Date>`clock_timestamp()` })
+        .where("channel_id", "=", channelId).where("id", "=", id).execute();
+    });
+  }
+
+  async publishedAttachment(userId: string, channelId: string, id: string): Promise<{ attachment: ChatAttachment; key: string }> {
+    const visible = this.visibleChannels(this.db, userId).clearSelect().select("channel.id");
+    const row = await this.db.selectFrom("message_attachments")
+      .select(["id", "object_key", "file_name", "size", "content_type"])
+      .where("channel_id", "=", channelId).where("id", "=", id).where("message_id", "is not", null)
+      .where("channel_id", "in", visible).executeTakeFirst();
+    if (!row) throw unavailable();
+    return { attachment: attachmentOf(row), key: row.object_key };
+  }
+
+  async pruneAttachment(removeObject: (key: string) => Promise<void>): Promise<"removed" | "deferred" | "none"> {
+    return this.db.transaction().execute(async (transaction) => {
+      const row = await transaction.selectFrom("message_attachments").select(["channel_id", "id", "object_key"])
+        .where("message_id", "is", null).where("cleanup_after", "<=", sql<Date>`clock_timestamp()`)
+        .orderBy("cleanup_after").limit(1).forUpdate().skipLocked().executeTakeFirst();
+      if (!row) return "none";
+      try {
+        await removeObject(row.object_key);
+      } catch {
+        await transaction.updateTable("message_attachments").set({
+          cleanup_after: sql<Date>`clock_timestamp() + interval '5 minutes'`,
+        }).where("channel_id", "=", row.channel_id).where("id", "=", row.id).execute();
+        return "deferred";
+      }
+      await transaction.deleteFrom("message_attachments")
+        .where("channel_id", "=", row.channel_id).where("id", "=", row.id).execute();
+      return "removed";
+    });
+  }
+
   async post(user: ChatUser, input: SendMessageInput, selectedChannelId?: string): Promise<ChatMessage> {
+    const attachmentIds = input.attachmentIds ?? [];
+    if (!input.body && attachmentIds.length === 0) throw new RequestError(400, "Enter a message or add an attachment.");
     return this.db.transaction().execute(async (transaction) => {
       const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       const existing = await transaction.selectFrom("messages").selectAll()
@@ -994,13 +1154,29 @@ export class ChatStore {
         .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
 
       if (existing) {
-        if (existing.body !== input.body || existing.thread_id !== input.threadId) {
+        const attachments = (await this.publishedAttachments(transaction, channelId)
+          .where("message_id", "=", existing.id).execute()).map(attachmentOf);
+        if (existing.body !== input.body || existing.thread_id !== input.threadId
+          || !isDeepStrictEqual(attachments.map(({ id }) => id), attachmentIds)) {
           throw new RequestError(409, "This send ID is already associated with another message.");
         }
-        return messageOf(existing, { id: user.id, name: user.name });
+        return withAttachments(messageOf(existing, { id: user.id, name: user.name }), attachments);
       }
 
       await this.checkThread(transaction, channelId, input.threadId);
+      const attachments: ChatAttachment[] = [];
+      if (attachmentIds.length > 0) {
+        await this.uploadChannel(transaction, user.id, channelId);
+        const staged = await transaction.selectFrom("message_attachments")
+          .select(["id", "file_name", "size", "content_type", "uploaded_at"])
+          .where("channel_id", "=", channelId).where("uploader_id", "=", user.id).where("id", "in", attachmentIds)
+          .where("message_id", "is", null).where("expires_at", ">", sql<Date>`clock_timestamp()`)
+          .orderBy("id").forUpdate().skipLocked().execute();
+        if (staged.length !== attachmentIds.length) throw unavailable();
+        if (staged.some(({ uploaded_at }) => uploaded_at === null)) throw new RequestError(422, "Finish uploading the attachments first.");
+        const names = new Map(staged.map((row) => [row.id, attachmentOf(row)]));
+        for (const id of attachmentIds) attachments.push(names.get(id)!);
+      }
       const sequence = await this.nextSequence(transaction, channelId);
       const message = await transaction.insertInto("messages").values({
         channel_id: channelId,
@@ -1010,8 +1186,13 @@ export class ChatStore {
         thread_id: input.threadId,
         sequence,
       }).returningAll().executeTakeFirstOrThrow();
+      for (const [position, attachment] of attachments.entries()) {
+        await transaction.updateTable("message_attachments").set({
+          message_id: message.id, position, expires_at: null, cleanup_after: null,
+        }).where("channel_id", "=", channelId).where("id", "=", attachment.id).execute();
+      }
       await this.recordPost(transaction, channelId, sequence, message.id);
-      return messageOf(message, { id: user.id, name: user.name });
+      return withAttachments(messageOf(message, { id: user.id, name: user.name }), attachments);
     });
   }
 

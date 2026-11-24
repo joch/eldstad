@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 const baseUrl = new URL(process.env.ELDSTAD_TEST_URL ?? "http://localhost:4178");
 assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(baseUrl.hostname));
 
-export function request(path, { method = "GET", body, cookie, type = "application/json", key } = {}) {
+export function request(path, { method = "GET", body, cookie, type = "application/json", key, headers = {} } = {}) {
   const url = new URL(path, baseUrl);
   assert.ok(url.origin === baseUrl.origin, "test destinations must stay on the same demo");
   return fetch(url, {
@@ -14,8 +14,9 @@ export function request(path, { method = "GET", body, cookie, type = "applicatio
       ...(!url.pathname.startsWith("/api/hooks/") && { Origin: baseUrl.origin }),
       ...(cookie && { Cookie: cookie }),
       ...(key && { "Idempotency-Key": key }),
+      ...headers,
     },
-    body: body === undefined || typeof body === "string" ? body : JSON.stringify(body),
+    body: body === undefined || typeof body === "string" || body instanceof Uint8Array ? body : JSON.stringify(body),
   });
 }
 

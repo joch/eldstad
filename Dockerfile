@@ -17,6 +17,8 @@ COPY --from=build --chown=node:node /app/apps/server ./apps/server
 COPY --from=build --chown=node:node /app/apps/web/dist ./apps/web/dist
 COPY --from=build --chown=node:node /app/packages ./packages
 ENV APP_ASSET_DIR=/app/apps/web/dist
+ENV ELDSTAD_UPLOAD_DIR=/var/lib/eldstad/uploads
+RUN install -d -m 0700 -o node -g node /var/lib/eldstad/uploads
 USER node
 EXPOSE 3000
 CMD ["node", "apps/server/dist/index.js"]

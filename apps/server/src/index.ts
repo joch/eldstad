@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import type { ChatUser, MarkReadInput, SendMessageInput } from "@eldstad/protocol";
+import { attachmentMaxPerMessage, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
 import fastifyStatic from "@fastify/static";
 import { betterAuth } from "better-auth";
 import { fromNodeHeaders } from "better-auth/node";
@@ -9,6 +9,8 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { type Pool } from "pg";
 import { registerActivityRoutes } from "./activity.js";
 import { registerAgentRoutes } from "./agents.js";
+import { registerAttachmentRoutes } from "./attachments.js";
+import { createAttachmentStorage } from "./attachment-storage.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
@@ -40,9 +42,17 @@ function getConfig() {
   const host = process.env.HOST ?? "127.0.0.1";
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("PORT must be between 0 and 65535.");
+  const quotaSetting = process.env.ELDSTAD_UPLOAD_QUOTA_BYTES?.trim();
+  let uploadQuota: number | undefined;
+  if (quotaSetting) {
+    uploadQuota = Number(quotaSetting);
+    if (!/^\d+$/.test(quotaSetting) || !Number.isSafeInteger(uploadQuota) || uploadQuota <= 0) {
+      throw new Error("ELDSTAD_UPLOAD_QUOTA_BYTES must be a positive integer.");
+    }
+  }
   return {
     connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
-    secure: base.protocol === "https:", demo, host, port, setupToken: ELDSTAD_SETUP_TOKEN,
+    secure: base.protocol === "https:", demo, host, port, uploadQuota, setupToken: ELDSTAD_SETUP_TOKEN,
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, loopback.has(base.hostname)),
   };
 }
@@ -68,7 +78,12 @@ const threadId = { anyOf: [{ type: "string", format: "uuid" }, { type: "null" }]
 const sendSchema = {
   body: {
     type: "object", additionalProperties: false, required: ["idempotencyKey", "threadId", "body"],
-    properties: { idempotencyKey: { type: "string", format: "uuid" }, threadId, body: { type: "string", minLength: 1, maxLength: 8000 } },
+    properties: {
+      idempotencyKey: { type: "string", format: "uuid" }, threadId, body: { type: "string", maxLength: 8000 },
+      attachmentIds: {
+        type: "array", maxItems: attachmentMaxPerMessage, uniqueItems: true, items: { type: "string", format: "uuid" },
+      },
+    },
   },
 };
 const readSchema = {
@@ -103,7 +118,8 @@ function parseCursor(value: unknown): number {
 }
 
 async function serve(config: Config): Promise<void> {
-  const { pool, store } = connect(config.connection);
+  const attachmentStorage = createAttachmentStorage(process.env);
+  const { pool, store } = connect(config.connection, config.uploadQuota);
   const app = Fastify({
     // Bearer webhook URLs must never be serialized into request logs, even for unmatched routes.
     logger: { serializers: { req: (request: { method: string }) => ({ method: request.method }) } },
@@ -189,9 +205,12 @@ async function serve(config: Config): Promise<void> {
   }, async (request) => {
     const user = await requireUser(request);
     const body = request.body.body.trim();
-    if (!body || body.includes("\u0000")) throw new RequestError(400, "Enter a valid message.");
+    const attachmentIds = request.body.attachmentIds?.map((id) => id.toLowerCase()) ?? [];
+    if ((!body && !attachmentIds.length) || body.includes("\u0000") || new Set(attachmentIds).size !== attachmentIds.length) {
+      throw new RequestError(400, "Enter a valid message or add attachments.");
+    }
     const message = await store.post(user, {
-      body, idempotencyKey: request.body.idempotencyKey.toLowerCase(), threadId: request.body.threadId?.toLowerCase() ?? null,
+      body, idempotencyKey: request.body.idempotencyKey.toLowerCase(), threadId: request.body.threadId?.toLowerCase() ?? null, attachmentIds,
     }, selectedChannel(request));
     return { message };
   });
@@ -229,6 +248,7 @@ async function serve(config: Config): Promise<void> {
   registerIncomingWebhooks(app, store);
   registerActivityRoutes(app, store, requireUser);
   registerAgentRoutes(app, store, config.origin, requireUser);
+  const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser);
@@ -299,6 +319,7 @@ async function serve(config: Config): Promise<void> {
       await store.checkNonDemo();
     }
     await app.listen({ host: config.host, port: config.port });
+    startAttachmentCleanup();
   } catch (error) {
     await app.close();
     throw error;
