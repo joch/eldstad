@@ -41,6 +41,22 @@ test("a direct mention shows a generic notification and uses a stable message ta
   assert.ok(notifications[0].tag.includes(messagePath));
 });
 
+test("a direct message notification keeps its sender and content private and opens the message", async () => {
+  const { dispatch, notifications, opened } = worker();
+  await dispatch("push", { data: { json: () => ({
+    url: messagePath, kind: "direct", author: "Private sender", body: "Private content",
+  }) } });
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, "Eldstad");
+  assert.equal(notifications[0].body, "You have a new direct message.");
+  assert.equal(notifications[0].tag, "direct:" + messagePath);
+  assert.equal(Object.keys(notifications[0].data).join(","), "url");
+  let closed = false;
+  await dispatch("notificationclick", { notification: { ...notifications[0], close: () => { closed = true; } } });
+  assert.equal(closed, true);
+  assert.deepEqual(opened, [origin + messagePath]);
+});
+
 test("the service worker ignores absent, malformed and non-message push destinations", async () => {
   const { dispatch, notifications } = worker();
   await dispatch("push", {});

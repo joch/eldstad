@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences } from "@eldstad/protocol";
 import type {
-  AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatPushSubscription,
+  AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushSubscription,
   ChatHandoff, ChatMessage, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
   ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
@@ -102,6 +102,8 @@ interface Tables {
     description: Generated<string>;
     visibility: Generated<ChannelVisibility>;
     event_sequence: Generated<string>;
+    direct_user_low: Generated<string | null>;
+    direct_user_high: Generated<string | null>;
   };
   channel_members: { channel_id: string; user_id: string; role: Generated<"owner" | "member"> };
   channel_shares: {
@@ -211,7 +213,10 @@ type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: numb
 type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
 type WorkspaceAccount = { name: string; email: string; passwordHash: string };
 type InviteRecord = { id: string; email: string; created_at: Date; expires_at: Date };
-type ChannelRecord = { id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member"; shared_with?: string | null };
+type ChannelRecord = {
+  id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member";
+  shared_with?: string | null; direct_peer_id?: string | null; direct_unread?: boolean;
+};
 type ChannelLinkKind = "threads" | "messages" | "handoffs";
 type ChannelShareRecord = { id: string; expires_at: Date; peer_name: string | null };
 type ShareClaim = { token: string; peerId: string; peerName: string; accessToken: string };
@@ -250,6 +255,18 @@ const AGENT_PAGE_SIZE = 50;
 const SEARCH_RESULT_LIMIT = 30;
 const agentTokenPattern = /^eld_agent_[A-Za-z0-9_-]{43}$/;
 const workspaceInvitePattern = /^eld_inv_[A-Za-z0-9_-]{43}$/;
+const conversationName = sql<string>`coalesce(direct_peer.name, channel.name)`;
+
+function unreadConversation(userId: string) {
+  return sql<boolean>`exists (
+    select 1 from messages as unread
+    left join read_positions as position on position.channel_id = unread.channel_id
+      and position.user_id = ${userId}
+      and position.topic_id = coalesce(unread.thread_id, unread.channel_id)
+    where unread.channel_id = channel.id and unread.author_id is distinct from ${userId}
+      and unread.sequence > coalesce(position.through_sequence, 0)
+  )`;
+}
 
 function cursorOf(sequence: string): number {
   const cursor = Number(sequence);
@@ -308,13 +325,15 @@ function webhookOf(row: StoredWebhook): ChannelWebhook {
   return { id: row.id, name: row.name, createdAt: row.created_at.toISOString(), rotatedAt: row.rotated_at?.toISOString() ?? null };
 }
 
-function channelOf({ id, name, description, visibility, role, shared_with }: ChannelRecord): ChatChannel {
+function channelOf({ id, name, description, visibility, role, shared_with, direct_peer_id, direct_unread }: ChannelRecord): ChatChannel {
+  const isOwner = role === "owner" && !direct_peer_id;
   return {
     id, name, description, visibility,
-    canManageWebhooks: role === "owner",
-    canManageMembers: role === "owner" && visibility === "private",
-    canShare: role === "owner",
+    canManageWebhooks: isOwner,
+    canManageMembers: isOwner && visibility === "private",
+    canShare: isOwner,
     ...(shared_with && { sharedWith: shared_with }),
+    ...(direct_peer_id && { direct: { peerId: direct_peer_id, unread: direct_unread ?? false } }),
   };
 }
 
@@ -779,29 +798,88 @@ export class ChatStore {
       .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
       .innerJoin("workspace_members as workspace_membership", (join) => join
         .onRef("workspace_membership.workspace_id", "=", "workspace.id").onRef("workspace_membership.user_id", "=", "membership.user_id"))
+      .leftJoin("user as direct_peer", (join) => join.on(sql<boolean>`
+        direct_peer.id = case when channel.direct_user_low = ${userId} then channel.direct_user_high else channel.direct_user_low end
+      `))
       .leftJoin("channel_shares as share", (join) => join.onRef("share.channel_id", "=", "channel.id")
         .on("share.revoked_at", "is", null).on("share.peer_id", "is not", null))
-      .select(["channel.id", "channel.name", "channel.description", "channel.visibility", "channel.event_sequence",
+      .select(["channel.id", "channel.description", "channel.visibility", "channel.event_sequence", "direct_peer.id as direct_peer_id",
         "workspace.id as workspace_id", "workspace.name as workspace_name", "workspace.demo", "workspace.default_channel_id",
         "workspace_membership.role as workspace_role", "membership.role", "share.peer_name as shared_with"])
-      .where("membership.user_id", "=", userId).where("workspace_membership.revoked_at", "is", null);
+      .select(conversationName.as("name"))
+      .where("membership.user_id", "=", userId).where("workspace_membership.revoked_at", "is", null)
+      .where((filter) => filter.or([filter("channel.direct_user_low", "is", null),
+        filter("channel.direct_user_low", "=", userId), filter("channel.direct_user_high", "=", userId)]));
   }
 
   private async memberChannel(database: Database, userId: string, channelId?: string) {
-    const visible = this.visibleChannels(database, userId);
+    const visible = this.visibleChannels(database, userId)
+      .select(sql<boolean>`channel.direct_user_low is not null and ${unreadConversation(userId)}`.as("direct_unread"));
     const channel = await (channelId === undefined
-      ? visible.orderBy(sql<boolean>`channel.id = workspace.default_channel_id`, (order) => order.desc().nullsLast())
+      ? visible.where("channel.direct_user_low", "is", null)
+        .orderBy(sql<boolean>`channel.id = workspace.default_channel_id`, (order) => order.desc().nullsLast())
         .orderBy("channel.name").orderBy("channel.id")
       : visible.where("channel.id", "=", channelId)).executeTakeFirst();
     if (!channel) throw channelId === undefined ? new RequestError(403, "You do not have access to a channel.") : unavailable();
     return channel;
   }
 
-  async listChannels(userId: string): Promise<{ channels: ChatChannel[]; defaultChannelId: string; canCreateChannel: boolean }> {
-    const channels = await this.visibleChannels(this.db, userId).orderBy("channel.name").orderBy("channel.id").execute();
+  async listChannels(userId: string): Promise<ChatChannelDirectory> {
+    const visible = this.visibleChannels(this.db, userId);
+    const channels = await visible.where("channel.direct_user_low", "is", null)
+      .orderBy("channel.name").orderBy("channel.id").execute();
     const first = channels.find((channel) => channel.id === channel.default_channel_id) ?? channels[0];
     if (!first) throw new RequestError(403, "You do not have access to a channel.");
-    return { channels: channels.map(channelOf), defaultChannelId: first.id, canCreateChannel: first.workspace_role === "owner" };
+    const directMessages = await visible.where("channel.direct_user_low", "is not", null)
+      .innerJoinLateral((join) => join.selectFrom("messages as recent").select(["recent.created_at", "recent.id"])
+        .whereRef("recent.channel_id", "=", "channel.id").orderBy("recent.sequence", "desc").limit(1).as("recent"), (join) => join.onTrue())
+      .select(unreadConversation(userId).as("direct_unread"))
+      .orderBy("recent.created_at", "desc").orderBy("recent.id", "desc").execute();
+    return {
+      channels: channels.map(channelOf), defaultChannelId: first.id, canCreateChannel: first.workspace_role === "owner",
+      directMessages: directMessages.map(channelOf),
+    };
+  }
+
+  private activeWorkspaceMembers(database: Database, workspaceId: string) {
+    return database.selectFrom("workspace_members as member")
+      .innerJoin("user as person", "person.id", "member.user_id")
+      .where("member.workspace_id", "=", workspaceId).where("member.revoked_at", "is", null);
+  }
+
+  async listDirectMessagePeople(userId: string): Promise<{ people: { id: string; name: string }[] }> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const { workspace_id } = await this.memberChannel(transaction, userId);
+      const people = await this.activeWorkspaceMembers(transaction, workspace_id)
+        .select(["person.id", "person.name"]).where("person.id", "!=", userId)
+        .orderBy("person.name").orderBy("person.id").execute();
+      return { people };
+    });
+  }
+
+  async openDirectMessage(userId: string, peerId: string): Promise<ChatChannel> {
+    if (userId === peerId) throw new RequestError(400, "Choose another workspace member.");
+    return this.db.transaction().execute(async (transaction) => {
+      const { workspace_id: workspaceId } = await this.memberChannel(transaction, userId);
+      // Workspace changes and conversation creation share the lock before any channel locks.
+      await transaction.selectFrom("workspaces").select("id").where("id", "=", workspaceId).forUpdate().executeTakeFirstOrThrow();
+      const participants = await this.activeWorkspaceMembers(transaction, workspaceId)
+        .select("person.id").where("person.id", "in", [userId, peerId])
+        .orderBy(sql`person.id collate "C"`).execute();
+      if (participants.length !== 2) throw unavailable();
+      const [{ id: low }, { id: high }] = participants;
+      let channel = await transaction.selectFrom("channels").select("id").where("workspace_id", "=", workspaceId)
+        .where("direct_user_low", "=", low).where("direct_user_high", "=", high).executeTakeFirst();
+      if (!channel) {
+        channel = await transaction.insertInto("channels").values({
+          workspace_id: workspaceId, name: "dm:" + randomUUID(), visibility: "private", direct_user_low: low, direct_user_high: high,
+        }).returning("id").executeTakeFirstOrThrow();
+        await transaction.insertInto("channel_members").values([
+          { channel_id: channel.id, user_id: low }, { channel_id: channel.id, user_id: high },
+        ]).execute();
+      }
+      return channelOf(await this.memberChannel(transaction, userId, channel.id));
+    });
   }
 
   private async referenceChoices(
@@ -819,6 +897,7 @@ export class ChatStore {
     const channels = await this.visibleChannels(database, userId)
       .clearSelect().select(["channel.id", "channel.name"])
       .where("workspace.id", "=", channel.workspace_id)
+      .where("channel.direct_user_low", "is", null)
       .where((filter) => filter.or([filter("channel.id", "=", channel.id), filter("channel.visibility", "=", "workspace")]))
       .orderBy("channel.name").orderBy("channel.id").execute();
     return { users, channels };
@@ -851,7 +930,7 @@ export class ChatStore {
   }
 
   private requirePrivateChannelOwner(channel: ChannelRecord): void {
-    if (channel.visibility !== "private" || channel.role !== "owner") {
+    if (channel.direct_peer_id || channel.visibility !== "private" || channel.role !== "owner") {
       throw new RequestError(403, "Only the owner of a private channel can manage its members.");
     }
   }
@@ -895,8 +974,8 @@ export class ChatStore {
     });
   }
 
-  private requireShareOwner({ role }: Pick<ChannelRecord, "role">): void {
-    if (role !== "owner") {
+  private requireShareOwner(channel: ChannelRecord): void {
+    if (channel.direct_peer_id || channel.role !== "owner") {
       throw new RequestError(403, "Only the channel owner can share this channel.");
     }
   }
@@ -924,6 +1003,7 @@ export class ChatStore {
           "channel.id as channel_id", "channel.name", "channel.description", "channel.event_sequence",
           "workspace.name as workspace_name", "workspace.installation_id"])
         .where("share.channel_id", "=", invitation.channel_id).where("share.invite_digest", "=", inviteDigest)
+        .where("channel.direct_user_low", "is", null)
         .where("share.revoked_at", "is", null).where("share.expires_at", ">", sql<Date>`clock_timestamp()`)
         .executeTakeFirst();
       if (!grant || grant.installation_id === input.peerId) throw unavailable();
@@ -953,6 +1033,7 @@ export class ChatStore {
       .select(["share.id", "share.peer_id", "share.peer_name", "share.start_sequence",
         "channel.name", "channel.description", "workspace.name as workspace_name", "workspace.installation_id"])
       .where("share.channel_id", "=", channelId).where("share.access_digest", "=", accessDigest)
+      .where("channel.direct_user_low", "is", null)
       .where("share.revoked_at", "is", null);
     const grant = await (lock ? query.forShare("share") : query).executeTakeFirst();
     if (!grant || grant.peer_id === null || grant.peer_name === null || grant.start_sequence === null) throw unavailable();
@@ -1074,7 +1155,7 @@ export class ChatStore {
   }
 
   async searchMessages(userId: string, term: string, channelId?: string): Promise<ChatSearchResponse> {
-    let visible = this.visibleChannels(this.db, userId).clearSelect().select(["channel.id", "channel.name"]);
+    let visible = this.visibleChannelLabels(this.db, userId);
     if (channelId) visible = visible.where("channel.id", "=", channelId);
     const visibleIds = visible.clearSelect().select("channel.id");
 
@@ -1091,7 +1172,7 @@ export class ChatStore {
     const rows = await selectMessages(this.db)
       .innerJoin(visible.as("search_channel"), "search_channel.id", "messages.channel_id")
       .where("messages.id", "in", matched)
-      .select("search_channel.name as channel_name")
+      .select(["search_channel.name as channel_name", "search_channel.direct_peer_id"])
       .select(sql<string>`case when ${bodyMatches}
         then ts_headline('simple', messages.body, ${query}, 'StartSel="", StopSel="", MinWords=8, MaxWords=24, MaxFragments=1')
         else messages.body end`.as("snippet"))
@@ -1103,6 +1184,7 @@ export class ChatStore {
     return {
       results: rows.slice(0, SEARCH_RESULT_LIMIT).map((row) => ({
         messageId: row.id, channelId: row.channel_id, channelName: row.channel_name, threadId: row.thread_id,
+        ...(row.direct_peer_id && { direct: true }),
         authorName: savedAuthor(row).name, createdAt: row.created_at.toISOString(),
         ...(row.edited_at && { editedAt: row.edited_at.toISOString() }),
         snippet: activityPreview(row.snippet, 240),
@@ -1110,6 +1192,11 @@ export class ChatStore {
       })),
       hasMore: rows.length > SEARCH_RESULT_LIMIT,
     };
+  }
+
+  private visibleChannelLabels(database: Database, userId: string) {
+    return this.visibleChannels(database, userId).clearSelect()
+      .select(["channel.id", "direct_peer.id as direct_peer_id"]).select(conversationName.as("name"));
   }
 
   private followedThreads(database: Database, userId: string) {
@@ -1133,15 +1220,16 @@ export class ChatStore {
   }
 
   private async threadActivity(database: Database, userId: string): Promise<ThreadActivityEntry[]> {
-    const visible = this.visibleChannels(database, userId).clearSelect().select("channel.id");
-    const followed = this.followedThreads(database, userId).where("root.channel_id", "in", visible)
-      .innerJoin("channels as activity_channel", "activity_channel.id", "root.channel_id")
+    const visible = this.visibleChannelLabels(database, userId);
+    const followed = this.followedThreads(database, userId)
+      .innerJoin(visible.as("activity_channel"), "activity_channel.id", "root.channel_id")
       .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "root.channel_id")
         .onRef("position.topic_id", "=", "root.id").on("position.user_id", "=", userId))
       .innerJoinLateral((query) => query.selectFrom("messages as reply").select("reply.id")
         .whereRef("reply.channel_id", "=", "root.channel_id").whereRef("reply.thread_id", "=", "root.id")
         .orderBy("reply.sequence", "desc").limit(1).as("latest"), (join) => join.onTrue())
-      .select(["root.id as root_id", "root.body as root_body", "activity_channel.name as channel_name", "latest.id as reply_id"])
+      .select(["root.id as root_id", "root.body as root_body", "activity_channel.name as channel_name", "activity_channel.direct_peer_id",
+        "latest.id as reply_id"])
       .select(sql<string>`(
         select count(*) from messages as unread
         where unread.channel_id = root.channel_id and unread.thread_id = root.id
@@ -1149,12 +1237,13 @@ export class ChatStore {
           and unread.author_id is distinct from ${userId}
       )`.as("unread_count"));
     const rows = await selectMessages(database).innerJoin(followed.as("activity"), "activity.reply_id", "messages.id")
-      .select(["activity.root_id", "activity.root_body", "activity.channel_name", "activity.unread_count"])
+      .select(["activity.root_id", "activity.root_body", "activity.channel_name", "activity.direct_peer_id", "activity.unread_count"])
       .orderBy("messages.created_at", "desc").orderBy("messages.id").execute();
     return rows.map((row) => ({
       threadId: row.root_id,
       channelId: row.channel_id,
       channelName: row.channel_name,
+      ...(row.direct_peer_id && { direct: true }),
       subject: activityPreview(row.root_body, 160) || "Attachment",
       latestReply: { author: savedAuthor(row), body: activityPreview(row.body, 240) || "Attachment", createdAt: row.created_at.toISOString() },
       unreadCount: cursorOf(row.unread_count),
@@ -1162,21 +1251,22 @@ export class ChatStore {
   }
 
   private async mentionActivity(database: Database, userId: string): Promise<MentionActivityEntry[]> {
-    const visible = this.visibleChannels(database, userId).clearSelect().select("channel.id");
+    const visible = this.visibleChannelLabels(database, userId);
     const rows = await selectMessages(database)
-      .innerJoin("channels as activity_channel", "activity_channel.id", "messages.channel_id")
+      .innerJoin(visible.as("activity_channel"), "activity_channel.id", "messages.channel_id")
       .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "messages.channel_id")
         .onRef("position.topic_id", "=", sql<string>`coalesce(messages.thread_id, messages.channel_id)`)
         .on("position.user_id", "=", userId))
-      .where("messages.channel_id", "in", visible).where("messages.author_id", "!=", userId)
+      .where("messages.author_id", "!=", userId)
       .where((filter) => filter.exists(filter.selectFrom("message_references as mention").select("mention.message_id")
         .whereRef("mention.channel_id", "=", "messages.channel_id").whereRef("mention.message_id", "=", "messages.id")
         .where("mention.user_id", "=", userId)))
-      .select("activity_channel.name as channel_name")
+      .select(["activity_channel.name as channel_name", "activity_channel.direct_peer_id"])
       .select(sql<boolean>`messages.sequence > coalesce(position.through_sequence, 0)`.as("unread"))
       .orderBy("messages.created_at", "desc").orderBy("messages.id").execute();
     return rows.map((row) => ({
       messageId: row.id, threadId: row.thread_id, channelId: row.channel_id, channelName: row.channel_name,
+      ...(row.direct_peer_id && { direct: true }),
       author: savedAuthor(row), body: activityPreview(row.body, 240), createdAt: row.created_at.toISOString(), unread: row.unread,
     }));
   }
@@ -1240,7 +1330,7 @@ export class ChatStore {
     });
   }
 
-  async authorizedMentionPush(job: MentionPushJob): Promise<ChatPushSubscription | undefined> {
+  async authorizedMentionPush(job: MentionPushJob): Promise<{ subscription: ChatPushSubscription; direct: boolean } | undefined> {
     const row = await this.db.selectFrom("mention_push_jobs as job")
       .innerJoin("push_subscriptions as device", (join) => join.onRef("device.id", "=", "job.subscription_id")
         .onRef("device.binding_id", "=", "job.binding_id"))
@@ -1257,11 +1347,22 @@ export class ChatStore {
       .where("job.id", "=", job.id).where("job.attempts", "=", job.attempts)
       .where("job.expires_at", ">", sql<Date>`clock_timestamp()`).where("workspace_member.revoked_at", "is", null)
       .where(sql<boolean>`message.sequence > coalesce(position.through_sequence, 0)`)
-      .where((filter) => filter.exists(filter.selectFrom("message_references as mention").select("mention.message_id")
-        .whereRef("mention.channel_id", "=", "job.channel_id").whereRef("mention.message_id", "=", "job.message_id")
-        .whereRef("mention.user_id", "=", "device.user_id")))
-      .select(["device.endpoint", "device.p256dh", "device.auth"]).executeTakeFirst();
-    return row && { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } };
+      .where((filter) => filter.or([
+        filter.and([filter("channel.direct_user_low", "is", null),
+          filter.exists(filter.selectFrom("message_references as mention").select("mention.message_id")
+            .whereRef("mention.channel_id", "=", "job.channel_id").whereRef("mention.message_id", "=", "job.message_id")
+            .whereRef("mention.user_id", "=", "device.user_id"))]),
+        filter.and([filter("channel.direct_user_low", "is not", null),
+          filter.or([
+            filter.and([filter("device.user_id", "=", filter.ref("channel.direct_user_low")),
+              filter("message.author_id", "=", filter.ref("channel.direct_user_high"))]),
+            filter.and([filter("device.user_id", "=", filter.ref("channel.direct_user_high")),
+              filter("message.author_id", "=", filter.ref("channel.direct_user_low"))]),
+          ])]),
+      ]))
+      .select(["device.endpoint", "device.p256dh", "device.auth"])
+      .select(sql<boolean>`channel.direct_user_low is not null`.as("direct")).executeTakeFirst();
+    return row && { direct: row.direct, subscription: { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } } };
   }
 
   async finishMentionPush(job: MentionPushJob, outcome: MentionPushOutcome): Promise<void> {
@@ -1354,12 +1455,13 @@ export class ChatStore {
   }
 
   private async lockMemberChannel(database: Database, userId: string, channelId?: string) {
-    const { id } = await this.memberChannel(database, userId, channelId);
-    await this.lockChannel(database, id);
+    const channel = await this.memberChannel(database, userId, channelId);
+    await this.lockChannel(database, channel.id);
     const membership = await database.selectFrom("channel_members").select(["channel_id", "role"])
-      .where("channel_id", "=", id).where("user_id", "=", userId).forShare().executeTakeFirst();
+      .where("channel_id", "=", channel.id).where("user_id", "=", userId).forShare().executeTakeFirst();
     if (!membership) throw channelId === undefined ? new RequestError(403, "You do not have access to this channel.") : unavailable();
-    return membership;
+    return { ...membership, role: channel.direct_peer_id ? "member" as const : membership.role,
+      directPeerId: channel.direct_peer_id, workspaceId: channel.workspace_id };
   }
 
   private requireOwner(role: "owner" | "member"): void {
@@ -1403,8 +1505,7 @@ export class ChatStore {
     }))).execute();
   }
 
-  private async queueMentionPush(database: Database, channelId: string, messageId: string, references: MessageReference[]) {
-    const recipients = [...new Set(references.filter(({ kind }) => kind === "user").map(({ id }) => id))];
+  private async queueMentionPush(database: Database, channelId: string, messageId: string, recipients: string[]) {
     if (!recipients.length) return;
     const devices = await database.selectFrom("push_subscriptions").select(["id as subscription_id", "binding_id"])
       .where("user_id", "in", recipients).forKeyShare().execute();
@@ -1531,7 +1632,7 @@ export class ChatStore {
     const references = checkedReferenceRanges(input.body, input.references ?? []);
     const referenceDigest = references.length ? createHash("sha256").update(JSON.stringify(references)).digest("hex") : null;
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
+      const { channel_id: channelId, directPeerId, workspaceId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       const existing = await transaction.selectFrom("messages").selectAll()
         .where("channel_id", "=", channelId).where("author_id", "=", user.id)
         .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
@@ -1551,6 +1652,10 @@ export class ChatStore {
         return withMessageDetails(messageOf(existing, { id: user.id, name: user.name }), attachments, saved);
       }
 
+      if (directPeerId && !await this.activeWorkspaceMembers(transaction, workspaceId)
+        .select("person.id").where("person.id", "=", directPeerId).executeTakeFirst()) {
+        throw new RequestError(409, "This teammate is no longer in the workspace.");
+      }
       await this.checkThread(transaction, channelId, input.threadId);
       if (references.length) {
         const channel = await this.memberChannel(transaction, user.id, channelId);
@@ -1593,7 +1698,10 @@ export class ChatStore {
         }).where("channel_id", "=", channelId).where("id", "=", attachment.id).execute();
       }
       await this.saveReferences(transaction, channelId, message.id, references);
-      if (this.pushEnabled) await this.queueMentionPush(transaction, channelId, message.id, references);
+      if (this.pushEnabled) {
+        const recipients = directPeerId ? [directPeerId] : [...new Set(references.filter(({ kind }) => kind === "user").map(({ id }) => id))];
+        await this.queueMentionPush(transaction, channelId, message.id, recipients);
+      }
       await this.recordPost(transaction, channelId, sequence, message.id);
       return withMessageDetails(messageOf(message, { id: user.id, name: user.name }), attachments, references);
     });
@@ -1652,9 +1760,11 @@ export class ChatStore {
   }
 
   private async requireChannelMember(database: Database, userId: string, channelId: string, lock = false): Promise<void> {
-    const query = database.selectFrom("channel_members").select("user_id")
-      .where("channel_id", "=", channelId).where("user_id", "=", userId);
-    const member = await (lock ? query.forShare() : query).executeTakeFirst();
+    const query = database.selectFrom("channel_members as membership")
+      .innerJoin("channels as channel", "channel.id", "membership.channel_id")
+      .select("membership.user_id").where("membership.channel_id", "=", channelId).where("membership.user_id", "=", userId)
+      .where("channel.direct_user_low", "is", null);
+    const member = await (lock ? query.forShare("membership") : query).executeTakeFirst();
     if (!member) throw unavailable();
   }
 
@@ -1726,11 +1836,12 @@ export class ChatStore {
       .innerJoin("agent_channel_grants as grant", "grant.agent_id", "agents.id")
       .innerJoin("channel_members as membership", (join) => join
         .onRef("membership.channel_id", "=", "grant.channel_id").onRef("membership.user_id", "=", "agents.owner_id"))
+      .innerJoin("channels as channel", "channel.id", "grant.channel_id")
       .innerJoin("user as owner", "owner.id", "agents.owner_id")
       .select(["agents.id", "agents.name", "agents.scopes", "owner.id as owner_id", "owner.name as owner_name"])
       .where("agents.id", "=", agent.id).where("agents.owner_id", "=", agent.ownerId)
       .where("agents.secret_digest", "=", agent.credentialDigest).where("agents.revoked_at", "is", null)
-      .where("grant.channel_id", "=", channelId);
+      .where("grant.channel_id", "=", channelId).where("channel.direct_user_low", "is", null);
     if (writing) await this.lockChannel(database, channelId);
     const access = await (writing ? query.forShare(["agents", "grant", "membership"]) : query).executeTakeFirst();
     if (!access) throw unavailable();
@@ -1876,7 +1987,7 @@ export class ChatStore {
   async listWebhooks(userId: string, channelId?: string): Promise<ChannelWebhook[]> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, userId, channelId);
-      this.requireOwner(channel.role);
+      this.requireOwner(channel.direct_peer_id ? "member" : channel.role);
       const rows = await transaction.selectFrom("channel_webhooks")
         .select(["id", "name", "created_at", "rotated_at"]).where("channel_id", "=", channel.id)
         .where("deleted_at", "is", null)

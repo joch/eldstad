@@ -66,6 +66,10 @@ Workspace owners can create channels from the channel list. Workspace channels i
 
 Switch channels from the sidebar or the channel list button on mobile. Messages, thread links, and unread positions belong to their channels. Webhooks and agent connections use the channel where you create them. Removing a private-channel member closes their access to that channel and revokes their agent credentials for it.
 
+## Direct messages
+
+Use **+** beside **Direct messages** to pick a teammate in your workspace. Eldstad opens your conversation with that person. A new DM appears in the sidebar after the first message. You can reply in threads, attach files, and find past messages through Search. Only the two participants can open or search the conversation through Eldstad.
+
 ## Catch up on threads
 
 **Activity** shows unread replies in followed threads and keeps read threads under **Earlier**. You follow threads you start or reply to by default. Use **Follow** or **Following** in a thread to change that. In a message’s menu, use **Copy link** to jump back to it or **Mark unread** to return to a received message later. Reactions, follows, and read positions are available when you open a channel on its home workspace.
@@ -82,9 +86,9 @@ On iPhone, open your workspace in Safari, use **Share → Add to Home Screen**, 
 
 Eldstad connects to the workspace when you open it. A saved message or thread link keeps its destination through the sign-in screen.
 
-### Mention notifications
+### Message notifications
 
-On a workspace with push configured, open **Activity → Mention notifications** and choose **Turn on** for this device. On iPhone or iPad, do this from the installed Home Screen app. A notification says you were mentioned and opens the exact message through the usual sign-in and channel access checks. Choose **Turn off** in Activity to stop notifications on this device.
+On a workspace with push configured, open **Activity → Message notifications** and choose **Turn on** for this device. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages. Tapping a notification opens the message through the usual sign-in and access checks. Choose **Turn off** in Activity to stop notifications on this device.
 
 To enable push on a self-hosted HTTPS workspace, generate a VAPID key pair once with `pnpm --filter @eldstad/server exec web-push generate-vapid-keys`. Add these settings to the workspace's Compose environment file.
 
@@ -173,6 +177,8 @@ pnpm test:integration
 The API checks create synthetic chat messages. Use `ELDSTAD_TEST_URL` to target a separate loopback demo if you want to keep its database separate from your normal demo.
 
 The workspace integration test uses a fresh disposable non-demo instance. Set `ELDSTAD_WORKSPACE_TEST_URL` to its localhost origin and `ELDSTAD_WORKSPACE_TEST_SETUP_TOKEN` to its configured setup token.
+
+Set `ELDSTAD_DM_TEST_URL` and `ELDSTAD_DM_TEST_SETUP_TOKEN` for a separate empty workspace to test DM access, search, threads, and attachments.
 
 The password reset test uses its own fresh disposable non-demo instance. Set `ELDSTAD_PASSWORD_RESET_TEST_URL`, `ELDSTAD_PASSWORD_RESET_TEST_SETUP_TOKEN`, and `ELDSTAD_PASSWORD_RESET_TEST_DATABASE_URL` with a PostgreSQL connection string on loopback. The test exercises the operator command and changes an expiry in that test database.
 

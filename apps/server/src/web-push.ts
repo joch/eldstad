@@ -136,13 +136,13 @@ function webPushTransport(config: VapidDetails): MentionPushTransport {
 export async function deliverNextPush(store: ChatStore, transport: MentionPushTransport, signal: AbortSignal): Promise<boolean> {
   const job = await store.claimMentionPush();
   if (!job) return false;
-  const subscription = await store.authorizedMentionPush(job);
+  const delivery = await store.authorizedMentionPush(job);
   let outcome: MentionPushOutcome = "done";
-  if (subscription) {
-    const payload = JSON.stringify({ url: "/messages/" + job.message_id });
+  if (delivery) {
+    const payload = JSON.stringify({ url: "/messages/" + job.message_id, ...(delivery.direct && { kind: "direct" }) });
     const topic = job.id.replaceAll("-", "");
     try {
-      outcome = await transport(subscription, payload, topic, signal);
+      outcome = await transport(delivery.subscription, payload, topic, signal);
     } catch {
       outcome = "retry";
     }

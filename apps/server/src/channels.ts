@@ -32,6 +32,15 @@ export function registerChannelRoutes(
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
 ) {
   app.get("/api/chat/channels", async (request) => store.listChannels((await requireUser(request)).id));
+  app.get("/api/chat/direct-messages/people", async (request) => store.listDirectMessagePeople((await requireUser(request)).id));
+  app.post<{ Body: { userId: string } }>("/api/chat/direct-messages", {
+    schema: { body: {
+      type: "object", additionalProperties: false, required: ["userId"],
+      properties: { userId: { type: "string", minLength: 1, maxLength: 128 } },
+    } },
+  }, async (request) => ({
+    channel: await store.openDirectMessage((await requireUser(request)).id, request.body.userId),
+  }));
   app.post<{ Body: ChannelInput }>("/api/chat/channels", { schema: { body: createChannelSchema } }, async (request, reply) => {
     const user = await requireUser(request);
     const name = request.body.name.trim().toLowerCase();

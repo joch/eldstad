@@ -122,4 +122,25 @@ test("mention push queues authorized recipients once and respects read, enrollme
   assert.equal(await deliver(), false, "expired jobs do not notify");
   assert.equal(await countJobs(), 0);
   assert.equal(attempts.length, 3);
+
+  const direct = await store.openDirectMessage(johnny.id, nora.id);
+  const senderDevice = device();
+  await store.unsubscribePush(johnny.id, optedIn.endpoint);
+  await store.subscribePush(johnny.id, senderDevice);
+  const dmDraft = { idempotencyKey: randomUUID(), threadId: null, body: "Here is the build for the phone." };
+  const dm = await store.post(johnny, dmDraft, direct.id);
+  assert.equal((await store.post(johnny, dmDraft, direct.id)).id, dm.id);
+  assert.equal(await countJobs(), 1, "a DM without a mention notifies only the recipient once");
+  assert.equal(await deliver(), true);
+  assert.deepEqual(attempts[3].subscription, secondDevice);
+  assert.deepEqual(JSON.parse(attempts[3].payload), { url: "/messages/" + dm.id, kind: "direct" });
+
+  const reply = await store.post(nora, {
+    idempotencyKey: randomUUID(), threadId: dm.id, body: "@Johnny it worked",
+    references: [{ kind: "user", id: johnny.id, start: 0, end: 7 }],
+  }, direct.id);
+  assert.equal(await countJobs(), 1, "mentioning the recipient in a DM does not schedule a second push");
+  await store.markRead(johnny, { threadId: dm.id, through: reply.sequence }, direct.id);
+  assert.equal(await deliver(), true);
+  assert.equal(attempts.length, 4, "a DM already read in its thread is not sent");
 });

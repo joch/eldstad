@@ -182,11 +182,12 @@ export function MentionNotifications({ userId, signingOut, onSessionExpired }: {
   const description = state.kind === "unsupported" ? "Push unavailable here. On iPhone or iPad, open Eldstad from the Home Screen."
     : state.kind === "failed" ? "Could not check notification settings."
     : blocked ? "Allow notifications for Eldstad in your device or browser settings."
-    : enabled ? "On for this device." : "Get notified on this device when someone mentions you.";
+    : enabled ? "Mentions and direct messages are on for this device."
+    : "Get notified on this device about mentions and direct messages.";
 
-  return <section className="mention-notifications" aria-label="Mention notifications">
+  return <section className="mention-notifications" aria-label="Message notifications">
     <div>
-      <h2>Mention notifications</h2>
+      <h2>Message notifications</h2>
       <p>{description}</p>
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>

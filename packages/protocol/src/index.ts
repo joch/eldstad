@@ -32,10 +32,12 @@ export interface ChatChannel {
   canManageMembers: boolean;
   canShare: boolean;
   sharedWith?: string;
+  direct?: { peerId: string; unread: boolean };
 }
 
 export interface ChatChannelDirectory {
   channels: ChatChannel[];
+  directMessages?: ChatChannel[];
   defaultChannelId: string;
   canCreateChannel: boolean;
 }
@@ -233,6 +235,7 @@ export interface ThreadActivityEntry {
   threadId: string;
   channelId: string;
   channelName: string;
+  direct?: boolean;
   subject: string;
   latestReply: { author: ChatAuthor; body: string; createdAt: string };
   unreadCount: number;
@@ -243,6 +246,7 @@ export interface MentionActivityEntry {
   threadId: string | null;
   channelId: string;
   channelName: string;
+  direct?: boolean;
   author: ChatAuthor;
   body: string;
   createdAt: string;
@@ -262,6 +266,7 @@ export interface ChatSearchResult {
   messageId: string;
   channelId: string;
   channelName: string;
+  direct?: boolean;
   threadId: string | null;
   authorName: string;
   createdAt: string;

@@ -147,6 +147,10 @@ export const api = {
     await requestResponse(`/api/workspace/members/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
   listChannels: (signal: AbortSignal) => request<ChatChannelDirectory>("/api/chat/channels", { signal }),
+  directMessagePeople: (signal: AbortSignal) =>
+    request<{ people: { id: string; name: string }[] }>("/api/chat/direct-messages/people", { signal }),
+  openDirectMessage: (userId: string, signal: AbortSignal) =>
+    post<{ channel: ChatChannel }>("/api/chat/direct-messages", { userId }, signal),
   searchMessages: (query: string, channelId: string, signal: AbortSignal) => {
     const params = new URLSearchParams({ q: query });
     if (channelId) params.set("channelId", channelId);

@@ -141,7 +141,7 @@ function SearchResult({ result, onOpen }: { result: ChatSearchResult; onOpen: (m
     }}>
       <span className="search-result-context">
         <strong>{result.authorName}</strong>
-        <span>#{result.channelName}</span>
+        <span>{result.direct ? result.channelName : "#" + result.channelName}</span>
         {result.threadId && <span>Thread reply</span>}
         <time dateTime={result.createdAt}>{RESULT_TIME.format(new Date(result.createdAt))}</time>
       </span>

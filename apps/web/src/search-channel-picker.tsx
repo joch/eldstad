@@ -3,8 +3,6 @@ import type { KeyboardEvent } from "react";
 import type { ChatChannel } from "@eldstad/protocol";
 import { ChatIcon } from "./chat-icons";
 
-const ALL_CHANNELS = "All local channels";
-
 export function SearchChannelPicker({ channels, channelId, onChange }: {
   channels: ChatChannel[];
   channelId: string;
@@ -15,8 +13,10 @@ export function SearchChannelPicker({ channels, channelId, onChange }: {
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
-  const options = [{ id: "", label: ALL_CHANNELS }, ...channels.map(({ id, name }) => ({ id, label: "#" + name }))];
-  const label = options.find((option) => option.id === channelId)?.label ?? ALL_CHANNELS;
+  const includesDirectMessages = channels.some(({ direct }) => direct);
+  const all = includesDirectMessages ? "All local conversations" : "All local channels";
+  const options = [{ id: "", label: all }, ...channels.map(({ id, name, direct }) => ({ id, label: direct ? name : "#" + name }))];
+  const label = options.find((option) => option.id === channelId)?.label ?? all;
 
   useLayoutEffect(() => {
     if (open) list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: false });
@@ -72,7 +72,7 @@ export function SearchChannelPicker({ channels, channelId, onChange }: {
       close();
     }
   }}>
-    <span id={id + "-label"}>Channel</span>
+    <span id={id + "-label"}>{includesDirectMessages ? "Conversation" : "Channel"}</span>
     <div className="search-scope-picker">
       <button className="search-scope-trigger" ref={trigger} type="button" aria-haspopup="listbox" aria-expanded={open}
         aria-controls={id + "-options"} aria-labelledby={`${id}-label ${id}-value`}

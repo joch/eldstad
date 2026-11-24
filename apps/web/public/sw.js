@@ -7,31 +7,33 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
-function mentionPath(value) {
+function messagePath(value) {
   return typeof value === "string" && /^\/messages\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
     ? value.toLowerCase() : undefined;
 }
 
 self.addEventListener("push", (event) => {
-  let path;
+  let payload;
   try {
-    path = mentionPath(event.data?.json()?.url);
+    payload = event.data?.json();
   } catch {
     return;
   }
+  const path = messagePath(payload?.url);
   if (!path) return;
+  const direct = payload.kind === "direct";
 
   event.waitUntil(self.registration.showNotification("Eldstad", {
-    body: "You were mentioned.",
+    body: direct ? "You have a new direct message." : "You were mentioned.",
     icon: "/icons/icon-192.png",
-    tag: "mention:" + path,
+    tag: (direct ? "direct:" : "mention:") + path,
     data: { url: path },
   }));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const path = mentionPath(event.notification.data?.url);
+  const path = messagePath(event.notification.data?.url);
   if (!path) return;
 
   event.waitUntil((async () => {
