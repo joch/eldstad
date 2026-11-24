@@ -8,11 +8,27 @@ export interface ChatUser extends ChatPerson {
   email: string;
 }
 
+export type WorkspaceRole = "owner" | "admin" | "member";
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  role: WorkspaceRole;
+  canManageMembers: boolean;
+  canManageSettings: boolean;
+}
+
+export interface WorkspaceSettings {
+  workspace: WorkspaceSummary;
+  defaultChannelId: string;
+  channels: { id: string; name: string }[];
+}
+
 export interface WorkspaceMember {
   id: string;
   name: string;
   email: string;
-  role: "owner" | "member";
+  role: WorkspaceRole;
   joinedAt: string;
   revokedAt: string | null;
 }
@@ -42,6 +58,7 @@ export interface ChatChannel {
 }
 
 export interface ChatChannelDirectory {
+  workspace: WorkspaceSummary;
   channels: ChatChannel[];
   directMessages?: ChatChannel[];
   defaultChannelId: string;
@@ -228,7 +245,7 @@ export interface ChatMessage {
 
 export interface ChatSnapshot {
   user: ChatUser;
-  workspace: { id: string; name: string; canManageMembers?: boolean };
+  workspace: WorkspaceSummary;
   channel: ChatChannel;
   messages: ChatMessage[];
   /** Channel ID for the channel timeline, root message ID for a thread. */

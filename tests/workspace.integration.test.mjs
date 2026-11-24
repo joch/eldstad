@@ -6,6 +6,7 @@ const configuredUrl = process.env.ELDSTAD_WORKSPACE_TEST_URL;
 const setupToken = process.env.ELDSTAD_WORKSPACE_TEST_SETUP_TOKEN;
 const accountsPath = "/api/workspace/members";
 const invitesPath = "/api/workspace/invites";
+const settingsPath = "/api/workspace/settings";
 const channelsPath = "/api/chat/channels";
 const agentTools = "/api/v1/agent/tools";
 
@@ -83,10 +84,10 @@ async function verifyStreamClosed(response) {
   }
 }
 
-test("an owner can set up a workspace, invite a teammate once, and revoke their access", {
+test("workspace setup, administration, and access revocation", {
   skip: !configuredUrl && !setupToken ? "Set the workspace test URL and setup token for a fresh loopback instance." : false,
   timeout: 35_000,
-}, async () => {
+}, async (t) => {
   assert.ok(configuredUrl && setupToken, "both workspace test variables are required");
   const { createInvite, expectStatus, json, request, signIn } = workspaceClient(configuredUrl);
   const suffix = randomUUID();
@@ -103,6 +104,7 @@ test("an owner can set up a workspace, invite a teammate once, and revoke their 
   assert.equal(beforeSetup.setupRequired, true, "workspace testing requires an empty disposable database");
   assert.equal(beforeSetup.user, null);
   await expectStatus(accountsPath, undefined, 401);
+  await expectStatus(settingsPath, undefined, 401);
 
   assert.equal((await createWorkspace({ ...setup, token: randomBytes(32).toString("hex") })).status, 404);
   assert.equal((await json("/api/session")).setupRequired, true);
@@ -175,6 +177,101 @@ test("an owner can set up a workspace, invite a teammate once, and revoke their 
   await expectStatus(`${accountsPath}/${foundOwner.id}`, { method: "DELETE", cookie: memberCookie }, 403);
   const ownerRemoval = await request(`${accountsPath}/${foundOwner.id}`, { method: "DELETE", cookie: ownerCookie });
   assert.ok([400, 403, 409].includes(ownerRemoval.status), "the workspace keeps its owner");
+
+  const originalChannelId = ownerChat.channel.id;
+  const updateSettings = (cookie, name, defaultChannelId) => ({ method: "PATCH", cookie, body: { name, defaultChannelId } });
+  const updateRole = (cookie, id, role, status = 200) =>
+    expectStatus(`${accountsPath}/${id}/role`, { method: "PATCH", cookie, body: { role } }, status);
+  const revokeMember = (cookie, id, status = 204) =>
+    expectStatus(`${accountsPath}/${id}`, { method: "DELETE", cookie }, status);
+
+  await t.test("the owner can rename the workspace and choose a workspace-visible default", async () => {
+    const { channel: dm } = await json("/api/chat/direct-messages", {
+      method: "POST", cookie: ownerCookie, body: { userId: foundMember.id },
+    });
+    const initial = await json(settingsPath, { cookie: ownerCookie });
+    assert.deepEqual(initial.workspace, {
+      id: ownerChat.workspace.id, name: workspaceName, role: "owner", canManageMembers: true, canManageSettings: true,
+    });
+    assert.equal(initial.defaultChannelId, originalChannelId);
+    assert.deepEqual(new Set(initial.channels.map(({ id, name }) => `${id}:${name}`)),
+      new Set([`${originalChannelId}:releases`, `${shared.id}:engineering`]));
+    await expectStatus(settingsPath, { cookie: memberCookie }, 403);
+    await expectStatus(settingsPath, updateSettings(memberCookie, "Denied rename", shared.id), 403);
+    await expectStatus(settingsPath, updateSettings(ownerCookie, "   ", shared.id), 400);
+    for (const ineligibleId of [privateChannel.id, dm.id, randomUUID()]) {
+      await expectStatus(settingsPath, updateSettings(ownerCookie, "Denied rename", ineligibleId), 400);
+    }
+    assert.deepEqual(await json(settingsPath, { cookie: ownerCookie }), initial);
+
+    try {
+      const name = "Workspace settings test";
+      const edited = await json(settingsPath, updateSettings(ownerCookie, `  ${name}  `, shared.id));
+      assert.deepEqual(edited.workspace, { ...initial.workspace, name });
+      assert.equal(edited.defaultChannelId, shared.id);
+      const directory = await json(channelsPath, { cookie: memberCookie });
+      assert.equal(directory.defaultChannelId, shared.id);
+      assert.deepEqual(directory.workspace, {
+        id: ownerChat.workspace.id, name, role: "member", canManageMembers: false, canManageSettings: false,
+      });
+      assert.equal((await json("/api/chat", { cookie: memberCookie })).channel.id, shared.id);
+      assert.equal((await json(`/api/chat?channelId=${originalChannelId}`, { cookie: memberCookie })).channel.id, originalChannelId);
+    } finally {
+      await expectStatus(settingsPath, updateSettings(ownerCookie, workspaceName, originalChannelId));
+    }
+  });
+
+  await t.test("admins manage regular members while owners control roles and settings", async () => {
+    await updateRole(memberCookie, foundMember.id, "admin", 403);
+    await updateRole(ownerCookie, foundMember.id, "owner", 400);
+    await updateRole(ownerCookie, foundOwner.id, "member", 409);
+    const promoted = await (await updateRole(ownerCookie, foundMember.id, "admin")).json();
+    assert.deepEqual(promoted.member, { ...foundMember, role: "admin" });
+    const adminDirectory = await json(channelsPath, { cookie: memberCookie });
+    assert.deepEqual(adminDirectory.workspace, {
+      id: ownerChat.workspace.id, name: workspaceName, role: "admin", canManageMembers: true, canManageSettings: false,
+    });
+    assert.equal(adminDirectory.canCreateChannel, false);
+    assert.ok(!adminDirectory.channels.some(({ id }) => id === privateChannel.id));
+    assert.equal((await json(accountsPath, { cookie: memberCookie })).members.find(({ id }) => id === foundMember.id).role, "admin");
+    await expectStatus(settingsPath, { cookie: memberCookie }, 403);
+    await expectStatus(settingsPath, updateSettings(memberCookie, "Denied rename", shared.id), 403);
+    await expectStatus(channelsPath, { method: "POST", cookie: memberCookie, body: { name: "admin-created", visibility: "workspace" } }, 403);
+    await expectStatus(`/api/chat?channelId=${privateChannel.id}`, { cookie: memberCookie }, 404);
+    await expectStatus("/api/chat/webhooks", { cookie: memberCookie }, 403);
+    await expectStatus(`${channelsPath}/${shared.id}/share`, { cookie: memberCookie }, 403);
+    await updateRole(memberCookie, foundMember.id, "member", 403);
+    await revokeMember(memberCookie, foundOwner.id, 403);
+
+    const adminCancelled = await createInvite(`admin-cancelled-${suffix}@example.test`, memberCookie);
+    await expectStatus(`${invitesPath}/${adminCancelled.invite.id}`, { method: "DELETE", cookie: memberCookie }, 204);
+    const newcomer = { ...member, name: "Admin-invited teammate", email: `newcomer-${suffix}@example.test` };
+    const adminInvite = await createInvite(newcomer.email, memberCookie);
+    assert.equal((await joinWorkspace({ ...newcomer, token: adminInvite.token })).status, 201);
+    const admitted = (await json(accountsPath, { cookie: memberCookie })).members.find(({ email }) => email === newcomer.email);
+    assert.equal(admitted.role, "member", "an invitation from an admin confers member privileges");
+    const { channel: otherDm } = await json("/api/chat/direct-messages", {
+      method: "POST", cookie: ownerCookie, body: { userId: admitted.id },
+    });
+    await expectStatus(`/api/chat?channelId=${otherDm.id}`, { cookie: memberCookie }, 404);
+    await updateRole(memberCookie, admitted.id, "admin", 403);
+    await updateRole(ownerCookie, admitted.id, "admin");
+    await revokeMember(memberCookie, admitted.id, 403);
+    await updateRole(ownerCookie, admitted.id, "member");
+    await revokeMember(memberCookie, admitted.id);
+    const removed = (await json(accountsPath, { cookie: memberCookie })).members.find(({ id }) => id === admitted.id);
+    assert.ok(Number.isFinite(Date.parse(removed.revokedAt)));
+    await updateRole(ownerCookie, admitted.id, "admin", 404);
+
+    const demoted = await (await updateRole(ownerCookie, foundMember.id, "member")).json();
+    assert.deepEqual(demoted.member, foundMember);
+    assert.equal((await json(channelsPath, { cookie: memberCookie })).workspace.role, "member");
+    await expectStatus(accountsPath, { cookie: memberCookie }, 403);
+    await expectStatus(invitesPath, {
+      method: "POST", cookie: memberCookie, body: { email: `denied-after-demotion-${suffix}@example.test` },
+    }, 403);
+    await expectStatus(`/api/chat?channelId=${shared.id}`, { cookie: memberCookie });
+  });
 
   const webhook = await json("/api/chat/webhooks", { method: "POST", cookie: ownerCookie, body: { name: "Workspace test deploys" } }, 201);
   await expectStatus(webhook.url, { method: "POST", body: { text: "The test workspace is live." } });

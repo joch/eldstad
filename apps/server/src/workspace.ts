@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { ChatUser } from "@eldstad/protocol";
+import type { ChatUser, WorkspaceRole } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { RequestError, type ChatStore } from "./store.js";
@@ -8,9 +8,14 @@ type JoinInput = { token: string; name: string; email: string; password: string 
 type SetupInput = JoinInput & { workspaceName: string };
 type PasswordResetInput = Pick<JoinInput, "token" | "password">;
 type WorkspaceConfig = { demo: boolean; origin: string; setupToken?: string };
+type SettingsInput = { name: string; defaultChannelId: string };
+type MemberParams = { memberId: string };
+type MemberRoleInput = { role: Exclude<WorkspaceRole, "owner"> };
 
 const name = { type: "string", minLength: 1, maxLength: 80 };
 const email = { type: "string", maxLength: 254, format: "email" };
+const uuid = { type: "string", format: "uuid" };
+const memberId = { type: "string", minLength: 1, maxLength: 128 };
 const account = {
   token: { type: "string", minLength: 1, maxLength: 256 },
   name,
@@ -24,7 +29,7 @@ const inviteUnavailable = () => new RequestError(404, "This invitation is unavai
 
 function validName(value: string, error: string) {
   const trimmed = value.trim();
-  if (!trimmed || /\p{Cc}/u.test(trimmed)) throw new RequestError(400, error);
+  if (!trimmed || /[\p{Cc}\p{Cs}]/u.test(trimmed)) throw new RequestError(400, error);
   return trimmed;
 }
 
@@ -107,27 +112,44 @@ export function registerWorkspaceRoutes(
     return reply.code(202).send();
   });
 
+  app.get("/api/workspace/settings", async (request) => store.getWorkspaceSettings((await requirePrivateUser(request)).id));
+  app.patch<{ Body: SettingsInput }>("/api/workspace/settings", {
+    schema: { body: object({ name, defaultChannelId: uuid }) },
+  }, async (request) => {
+    const user = await requirePrivateUser(request);
+    return store.updateWorkspaceSettings(user.id, {
+      name: validName(request.body.name, "Enter a valid workspace name."),
+      defaultChannelId: request.body.defaultChannelId.toLowerCase(),
+    });
+  });
+
   app.get("/api/workspace/members", async (request) => store.listWorkspaceMembers((await requirePrivateUser(request)).id));
   app.post<{ Body: { email: string } }>("/api/workspace/invites", {
     schema: { body: object({ email }) },
   }, async (request, reply) => {
-    const owner = await requirePrivateUser(request);
-    const { invite, token } = await store.createWorkspaceInvite(owner.id, request.body.email.toLowerCase());
+    const user = await requirePrivateUser(request);
+    const { invite, token } = await store.createWorkspaceInvite(user.id, request.body.email.toLowerCase());
     return reply.code(201).send({ invite, url: `${config.origin}/join#${token}` });
   });
 
   app.delete<{ Params: { inviteId: string } }>("/api/workspace/invites/:inviteId", {
-    schema: { params: object({ inviteId: { type: "string", format: "uuid" } }) },
+    schema: { params: object({ inviteId: uuid }) },
   }, async (request, reply) => {
-    const owner = await requirePrivateUser(request);
-    await store.cancelWorkspaceInvite(owner.id, request.params.inviteId.toLowerCase());
+    const user = await requirePrivateUser(request);
+    await store.cancelWorkspaceInvite(user.id, request.params.inviteId.toLowerCase());
     return reply.code(204).send();
   });
-  app.delete<{ Params: { memberId: string } }>("/api/workspace/members/:memberId", {
-    schema: { params: object({ memberId: { type: "string", minLength: 1, maxLength: 128 } }) },
+  app.patch<{ Params: MemberParams; Body: MemberRoleInput }>("/api/workspace/members/:memberId/role", {
+    schema: { params: object({ memberId }), body: object({ role: { type: "string", enum: ["admin", "member"] } }) },
+  }, async (request) => {
+    const user = await requirePrivateUser(request);
+    return { member: await store.updateWorkspaceMemberRole(user.id, request.params.memberId, request.body.role) };
+  });
+  app.delete<{ Params: MemberParams }>("/api/workspace/members/:memberId", {
+    schema: { params: object({ memberId }) },
   }, async (request, reply) => {
-    const owner = await requirePrivateUser(request);
-    await store.revokeWorkspaceMember(owner.id, request.params.memberId);
+    const user = await requirePrivateUser(request);
+    await store.revokeWorkspaceMember(user.id, request.params.memberId);
     return reply.code(204).send();
   });
 }

@@ -36,7 +36,9 @@ docker compose --env-file .env.pilot -f compose.yaml -f compose.pilot.yaml up --
 
 The app binds to loopback. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and stream `text/event-stream` responses.
 
-Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. In **Members**, create an email-bound invitation and share its link with the recipient. A link expires after 48 hours and can create one account. The owner can cancel an unused invitation or revoke a member’s sessions and agent access while preserving past posts.
+Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. Open the account menu and choose **Workspace settings → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
+
+In **General**, the owner can rename the workspace and select a default channel visible to everyone. In **People**, owners and admins can manage invitations and revoke access for regular members. Owners can grant or remove Admin access. Private channels and direct messages require conversation membership.
 
 ### Reset a password
 
@@ -94,7 +96,7 @@ Eldstad connects to the workspace when you open it. A saved message or thread li
 
 ### Profile & preferences
 
-Select your name in the sidebar to change your display name or upload, replace, or remove your profile photo. Eldstad crops PNG, JPEG, and WebP photos to a square and shows initials when a photo is unavailable.
+Open the account menu in the sidebar and choose **Profile & preferences** to change your display name or upload, replace, or remove your profile photo. Eldstad crops PNG, JPEG, and WebP photos to a square and shows initials when a photo is unavailable.
 
 ### Message notifications
 

@@ -2,18 +2,24 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { ChatIcon } from "./chat-icons";
 
-export function ActionMenu({ kind, children, openerRef }: {
-  kind: "reactions" | "message" | "channel"; children: (close: () => void) => ReactNode;
+const menus = {
+  reactions: { container: "reaction-picker", trigger: "message-action", panel: "reaction-options", label: "Add reaction", icon: "smile" },
+  message: { container: "message-menu", trigger: "message-action", panel: "message-menu-items", label: "Message actions", icon: "more" },
+  channel: { container: "channel-menu", trigger: "icon-button channel-menu-trigger", panel: "message-menu-items channel-menu-items", label: "Channel actions", icon: "more" },
+  account: { container: "account-menu", trigger: "account-name", panel: "message-menu-items account-menu-items", label: "Account menu", icon: "chevronDown" },
+} as const;
+
+export function ActionMenu({ kind, children, openerRef, trigger }: {
+  kind: keyof typeof menus; children: (close: () => void) => ReactNode;
   openerRef?: RefObject<HTMLElement | null>;
+  trigger?: ReactNode;
 }) {
   const details = useRef<HTMLDetailsElement>(null);
   const localSummary = useRef<HTMLElement>(null);
   const summary = openerRef ?? localSummary;
   const panel = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const reactions = kind === "reactions";
-  const channel = kind === "channel";
-  const label = reactions ? "Add reaction" : channel ? "Channel actions" : "Message actions";
+  const menu = menus[kind];
 
   function close(returnFocus = false) {
     if (details.current) details.current.open = false;
@@ -57,17 +63,16 @@ export function ActionMenu({ kind, children, openerRef }: {
   }, [open, summary]);
 
   return (
-    <details className={reactions ? "reaction-picker" : channel ? "channel-menu" : "message-menu"} ref={details}
+    <details className={menu.container} ref={details}
       onToggle={({ currentTarget }) => setOpen(currentTarget.open)} onKeyDown={(event) => {
         if (event.key !== "Escape" || !open) return;
         event.stopPropagation();
         close(true);
       }}>
-      <summary className={channel ? "icon-button channel-menu-trigger" : "message-action"} aria-label={label} ref={summary}>
-        <ChatIcon name={reactions ? "smile" : "more"} />
+      <summary className={menu.trigger} aria-label={menu.label} ref={summary}>
+        {trigger ?? <ChatIcon name={menu.icon} />}
       </summary>
-      {open && <div className={reactions ? "reaction-options" : channel ? "message-menu-items channel-menu-items" : "message-menu-items"} ref={panel}
-        role="group" aria-label={reactions ? "Quick reactions" : label}>
+      {open && <div className={menu.panel} ref={panel} role="group" aria-label={kind === "reactions" ? "Quick reactions" : menu.label}>
         {children(() => close(true))}
       </div>}
     </details>

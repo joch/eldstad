@@ -4,6 +4,7 @@ const shapes = {
   search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></>,
   chevronDown: <path d="m6 9 6 6 6-6" />,
   settings: <><path d="M4 6h6m4 0h6M4 12h11m4 0h1M4 18h3m4 0h9" /><circle cx="12" cy="6" r="2" /><circle cx="17" cy="12" r="2" /><circle cx="9" cy="18" r="2" /></>,
+  signOut: <path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m-1-8h11m-4-4 4 4-4 4" />,
   check: <path d="m5 12 4 4 10-10" />,
   people: <><circle cx="9" cy="8" r="3" /><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-14a3 3 0 0 1 0 6m4 8v-2a4 4 0 0 0-3-4" /></>,
   inbox: <><path d="m4 4-2 9v5a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5l-2-9Z" /><path d="M2 13h6l2 3h4l2-3h6" /></>,

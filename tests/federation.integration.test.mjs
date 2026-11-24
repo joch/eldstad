@@ -333,6 +333,18 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   assert.deepEqual(afterRename.messages, peerHistory);
   const refreshedDirectory = await peer.json(peerChannels, { cookie: receiving.owner });
   assert.deepEqual(refreshedDirectory.channels.find(({ id }) => id === mounted.id), afterRename.channel);
+  const workspaceName = "Renamed hosting workspace " + suffix;
+  const { defaultChannelId } = await home.json("/api/workspace/settings", { cookie: hosting.owner });
+  await home.json("/api/workspace/settings", {
+    method: "PATCH", cookie: hosting.owner, body: { name: workspaceName, defaultChannelId },
+  });
+  const afterWorkspaceRename = await getShared();
+  assert.deepEqual(afterWorkspaceRename.channel, { ...afterRename.channel, workspaceName });
+  assert.deepEqual(afterWorkspaceRename.messages, peerHistory.map((message) => ({
+    ...message, author: { ...message.author, workspaceName },
+  })));
+  assert.deepEqual((await peer.json(peerChannels, { cookie: receiving.owner })).channels
+    .find(({ id }) => id === mounted.id), afterWorkspaceRename.channel);
   const searchPath = localChat + "/search?q=shared+topic";
   const homeSearch = await home.json(searchPath, { cookie: hosting.member });
   assert.deepEqual(homeSearch.results.map(({ messageId }) => messageId), [homeRoot.id]);

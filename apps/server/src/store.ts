@@ -6,7 +6,7 @@ import type {
   AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
-  ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
+  ThreadActivityEntry, WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSummary,
 } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import { type ColumnType, type Expression, type Generated, Kysely, PostgresDialect, sql } from "kysely";
@@ -219,6 +219,10 @@ type AgentReplyInput = { threadId: string; body: string; idempotencyKey: string;
 type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: number | null };
 type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
 type WorkspaceAccount = { name: string; email: string; passwordHash: string };
+type WorkspaceRecord = { id: string; name: string; demo: boolean; role: WorkspaceRole; default_channel_id: string | null };
+type WorkspaceMemberRecord = Pick<WorkspaceMember, "id" | "name" | "email" | "role"> & {
+  joined_at: Date; revoked_at: Date | null;
+};
 type AvatarImage = { contentType: string; bytes: Buffer };
 type ProfileChange = { name: string } | { avatar: AvatarImage | null };
 type InviteRecord = { id: string; email: string; created_at: Date; expires_at: Date };
@@ -375,6 +379,18 @@ function channelOf({ id, name, description, visibility, role, shared_with, is_di
     ...(shared_with && { sharedWith: shared_with }),
     ...(direct && { direct }),
   };
+}
+
+function workspaceSummary({ id, name, demo, role }: Pick<WorkspaceRecord, "id" | "name" | "demo" | "role">): WorkspaceSummary {
+  return { id, name, role, canManageMembers: !demo && (role === "owner" || role === "admin"), canManageSettings: !demo && role === "owner" };
+}
+
+function workspaceOfChannel(channel: { workspace_id: string; workspace_name: string; demo: boolean; workspace_role: WorkspaceRole }): WorkspaceSummary {
+  return workspaceSummary({ id: channel.workspace_id, name: channel.workspace_name, demo: channel.demo, role: channel.workspace_role });
+}
+
+function workspaceMemberOf({ id, name, email, role, joined_at, revoked_at }: WorkspaceMemberRecord): WorkspaceMember {
+  return { id, name, email, role, joinedAt: joined_at.toISOString(), revokedAt: revoked_at?.toISOString() ?? null };
 }
 
 function shareOf({ id, expires_at, peer_name }: ChannelShareRecord): FederationShare {
@@ -832,42 +848,97 @@ export class ChatStore {
     return id;
   }
 
-  private async ownedWorkspace(database: Database, ownerId: string, options: { lock?: boolean; allowDemo?: boolean } = {}): Promise<string> {
+  private async workspaceForManagement(database: Database, userId: string, minimumRole: "owner" | "admin",
+    { lock, allowDemo }: { lock?: boolean; allowDemo?: boolean } = {}): Promise<WorkspaceRecord> {
     let query = database.selectFrom("workspaces as workspace")
       .innerJoin("workspace_members as membership", "membership.workspace_id", "workspace.id")
-      .select("workspace.id").where("membership.user_id", "=", ownerId)
-      .where("membership.role", "=", "owner").where("membership.revoked_at", "is", null);
-    if (!options.allowDemo) query = query.where("workspace.demo", "=", false);
-    const workspace = await (options.lock ? query.forUpdate("workspace") : query).executeTakeFirst();
-    if (!workspace) throw new RequestError(403, "Only the workspace owner can manage this workspace.");
-    return workspace.id;
+      .select(["workspace.id", "workspace.name", "workspace.demo", "workspace.default_channel_id", "membership.role"])
+      .where("membership.user_id", "=", userId).where("membership.revoked_at", "is", null)
+      .where("membership.role", "in", minimumRole === "owner" ? ["owner"] : ["owner", "admin"]);
+    if (!allowDemo) query = query.where("workspace.demo", "=", false);
+    const found = await (lock ? query.forUpdate("workspace") : query).executeTakeFirst();
+    // The membership row may have changed while waiting for the workspace lock.
+    const workspace = lock && found ? await query.where("workspace.id", "=", found.id).executeTakeFirst() : found;
+    if (!workspace) throw new RequestError(403, minimumRole === "owner"
+      ? "Only the workspace owner can manage this workspace."
+      : "Only workspace owners and admins can manage members.");
+    return workspace;
   }
 
-  async listWorkspaceMembers(ownerId: string): Promise<{ members: WorkspaceMember[]; invites: WorkspaceInvite[] }> {
+  private async settingsForWorkspace(database: Database, workspace: WorkspaceRecord): Promise<WorkspaceSettings> {
+    const channels = await database.selectFrom("channels as channel").select(["channel.id", "channel.name"])
+      .where("channel.workspace_id", "=", workspace.id).where("channel.visibility", "=", "workspace")
+      .where(isRoomChannel).orderBy("channel.name").orderBy("channel.id").execute();
+    const defaultChannel = channels.find(({ id }) => id === workspace.default_channel_id) ?? channels[0];
+    if (!defaultChannel) throw new RequestError(409, "Create a workspace channel first.");
+    return { workspace: workspaceSummary(workspace), defaultChannelId: defaultChannel.id, channels };
+  }
+
+  async getWorkspaceSettings(userId: string): Promise<WorkspaceSettings> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const workspaceId = await this.ownedWorkspace(transaction, ownerId);
-      const members = await transaction.selectFrom("workspace_members as membership")
-        .innerJoin("user as person", "person.id", "membership.user_id")
-        .select(["person.id", "person.name", "person.email", "membership.role", "membership.joined_at", "membership.revoked_at"])
-        .where("membership.workspace_id", "=", workspaceId)
-        .orderBy("membership.revoked_at", (sort) => sort.asc().nullsFirst()).orderBy("membership.role", "desc")
+      const workspace = await this.workspaceForManagement(transaction, userId, "owner");
+      return this.settingsForWorkspace(transaction, workspace);
+    });
+  }
+
+  async updateWorkspaceSettings(userId: string, input: Pick<WorkspaceSettings, "defaultChannelId"> & { name: string }): Promise<WorkspaceSettings> {
+    return this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForManagement(transaction, userId, "owner", { lock: true });
+      const settings = await this.settingsForWorkspace(transaction, workspace);
+      if (!settings.channels.some(({ id }) => id === input.defaultChannelId)) {
+        throw new RequestError(400, "Choose a channel visible to everyone in the workspace.");
+      }
+      if (workspace.name !== input.name || workspace.default_channel_id !== input.defaultChannelId) {
+        await transaction.updateTable("workspaces").set({ name: input.name, default_channel_id: input.defaultChannelId })
+          .where("id", "=", workspace.id).execute();
+      }
+      return { ...settings, workspace: { ...settings.workspace, name: input.name }, defaultChannelId: input.defaultChannelId };
+    });
+  }
+
+  private workspaceMembers(database: Database, workspaceId: string) {
+    return database.selectFrom("workspace_members as membership")
+      .innerJoin("user as person", "person.id", "membership.user_id")
+      .select(["person.id", "person.name", "person.email", "membership.role", "membership.joined_at", "membership.revoked_at"])
+      .where("membership.workspace_id", "=", workspaceId);
+  }
+
+  async listWorkspaceMembers(userId: string): Promise<{ members: WorkspaceMember[]; invites: WorkspaceInvite[] }> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const { id: workspaceId } = await this.workspaceForManagement(transaction, userId, "admin");
+      const members = await this.workspaceMembers(transaction, workspaceId)
+        .orderBy("membership.revoked_at", (sort) => sort.asc().nullsFirst())
+        .orderBy(sql`case membership.role when 'owner' then 0 when 'admin' then 1 else 2 end`)
         .orderBy("membership.joined_at").orderBy("person.id").execute();
       const invites = await transaction.selectFrom("workspace_invites").select(["id", "email", "created_at", "expires_at"])
         .where("workspace_id", "=", workspaceId).where("secret_digest", "is not", null)
         .where("expires_at", ">", sql<Date>`clock_timestamp()`).orderBy("created_at").orderBy("id").execute();
       return {
-        members: members.map(({ id, name, email, role, joined_at, revoked_at }) => ({
-          id, name, email, role, joinedAt: joined_at.toISOString(), revokedAt: revoked_at?.toISOString() ?? null,
-        })),
+        members: members.map(workspaceMemberOf),
         invites: invites.map(workspaceInviteOf),
       };
     });
   }
 
-  async createWorkspaceInvite(ownerId: string, email: string): Promise<{ invite: WorkspaceInvite; token: string }> {
+  async updateWorkspaceMemberRole(userId: string, memberId: string, role: Exclude<WorkspaceRole, "owner">): Promise<WorkspaceMember> {
+    return this.db.transaction().execute(async (transaction) => {
+      const { id: workspaceId } = await this.workspaceForManagement(transaction, userId, "owner", { lock: true });
+      const member = await this.workspaceMembers(transaction, workspaceId)
+        .where("membership.user_id", "=", memberId).where("membership.revoked_at", "is", null).executeTakeFirst();
+      if (!member) throw unavailable();
+      if (member.role === "owner") throw new RequestError(409, "The workspace owner’s role cannot be changed.");
+      if (member.role !== role) {
+        await transaction.updateTable("workspace_members").set({ role })
+          .where("workspace_id", "=", workspaceId).where("user_id", "=", memberId).execute();
+      }
+      return workspaceMemberOf({ ...member, role });
+    });
+  }
+
+  async createWorkspaceInvite(userId: string, email: string): Promise<{ invite: WorkspaceInvite; token: string }> {
     const normalizedEmail = email.toLowerCase();
     return this.db.transaction().execute(async (transaction) => {
-      const workspaceId = await this.ownedWorkspace(transaction, ownerId, { lock: true });
+      const { id: workspaceId } = await this.workspaceForManagement(transaction, userId, "admin", { lock: true });
       const existingUser = await transaction.selectFrom("user").select("id").where("email", "=", normalizedEmail).executeTakeFirst();
       if (existingUser) throw new RequestError(409, "An account already exists for this email.");
       const openInvite = await transaction.selectFrom("workspace_invites").select("id")
@@ -876,15 +947,15 @@ export class ChatStore {
       if (openInvite) throw new RequestError(409, "There is already a pending invitation for this email.");
       const token = `eld_inv_${randomBytes(32).toString("base64url")}`;
       const invite = await transaction.insertInto("workspace_invites")
-        .values({ workspace_id: workspaceId, email: normalizedEmail, secret_digest: digestSecret(token), created_by: ownerId })
+        .values({ workspace_id: workspaceId, email: normalizedEmail, secret_digest: digestSecret(token), created_by: userId })
         .returning(["id", "email", "created_at", "expires_at"]).executeTakeFirstOrThrow();
       return { invite: workspaceInviteOf(invite), token };
     });
   }
 
-  async cancelWorkspaceInvite(ownerId: string, inviteId: string): Promise<void> {
+  async cancelWorkspaceInvite(userId: string, inviteId: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
-      const workspaceId = await this.ownedWorkspace(transaction, ownerId, { lock: true });
+      const { id: workspaceId } = await this.workspaceForManagement(transaction, userId, "admin", { lock: true });
       const invite = await transaction.updateTable("workspace_invites")
         .set({ secret_digest: null, cancelled_at: sql<Date>`coalesce(cancelled_at, clock_timestamp())` })
         .where("workspace_id", "=", workspaceId).where("id", "=", inviteId).where("accepted_at", "is", null)
@@ -893,12 +964,13 @@ export class ChatStore {
     });
   }
 
-  async revokeWorkspaceMember(ownerId: string, memberId: string): Promise<void> {
+  async revokeWorkspaceMember(userId: string, memberId: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
-      const workspaceId = await this.ownedWorkspace(transaction, ownerId, { lock: true });
+      const { id: workspaceId, role } = await this.workspaceForManagement(transaction, userId, "admin", { lock: true });
       const member = await transaction.selectFrom("workspace_members").select(["role", "revoked_at"])
         .where("workspace_id", "=", workspaceId).where("user_id", "=", memberId).executeTakeFirst();
       if (!member) throw unavailable();
+      if (role === "admin" && member.role !== "member") throw new RequestError(403, "Admins can only revoke access for members.");
       if (member.role === "owner") throw new RequestError(409, "The workspace owner’s access cannot be revoked.");
       if (member.revoked_at) return;
 
@@ -982,7 +1054,8 @@ export class ChatStore {
       .select(unreadConversation(userId).as("direct_unread"))
       .orderBy("recent.created_at", "desc").orderBy("recent.id", "desc").execute();
     return {
-      channels: channels.map(channelOf), defaultChannelId: first.id, canCreateChannel: first.workspace_role === "owner",
+      workspace: workspaceOfChannel(first), channels: channels.map(channelOf), defaultChannelId: first.id,
+      canCreateChannel: first.workspace_role === "owner",
       directMessages: directMessages.map(channelOf), profileVersion: first.profile_version,
     };
   }
@@ -1068,7 +1141,7 @@ export class ChatStore {
 
   async createChannel(userId: string, input: { name: string; description: string; visibility: ChannelVisibility }): Promise<ChatChannel> {
     return this.db.transaction().execute(async (transaction) => {
-      const workspaceId = await this.ownedWorkspace(transaction, userId, { lock: true, allowDemo: true });
+      const { id: workspaceId } = await this.workspaceForManagement(transaction, userId, "owner", { lock: true, allowDemo: true });
       const channel = await transaction.insertInto("channels").values({ workspace_id: workspaceId, ...input })
         .onConflict((conflict) => conflict.columns(["workspace_id", "name"]).doNothing())
         .returning(["id", "name", "description", "visibility"]).executeTakeFirst();
@@ -1648,7 +1721,7 @@ export class ChatStore {
         .select("root.id").orderBy("root.sequence").execute();
       return {
         user,
-        workspace: { id: channel.workspace_id, name: channel.workspace_name, canManageMembers: !channel.demo && channel.workspace_role === "owner" },
+        workspace: workspaceOfChannel(channel),
         channel: channelOf(channel),
         messages: projectedMessages.map((message) => {
           if (message.deleted) return message;

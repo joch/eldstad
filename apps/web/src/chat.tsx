@@ -19,7 +19,6 @@ import type { Draft } from "./composer-attachments";
 import { DirectMessagePicker } from "./direct-message-picker";
 import { HandoffCard } from "./handoff-card";
 import { ManageAgents } from "./manage-agents";
-import { ManageMembers } from "./manage-members";
 import { ManageWebhooks } from "./manage-webhooks";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
@@ -33,6 +32,7 @@ import { Search } from "./search";
 import type { SearchDestination } from "./search-destinations";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { SlackMessage } from "./slack-message";
+import { WorkspaceSettings } from "./workspace-settings";
 
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
@@ -435,8 +435,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     + (activityThreads?.filter(({ unreadCount, threadId }) => unreadCount > 0 && !mentionedThreads.has(threadId)).length ?? 0);
   const activityBadgeNoun = unreadMentions.length ? "item" : "thread";
   const activityBadgeLabel = `${unreadActivityCount} unread ${activityBadgeNoun}${unreadActivityCount === 1 ? "" : "s"}`;
-  const [lastWorkspace, setLastWorkspace] = useState<ChatSnapshot["workspace"]>();
-  const workspace = local.snapshot?.workspace ?? lastWorkspace;
+  const workspace = directory?.workspace;
   const channel = sharedLink ? shared.snapshot && {
     ...shared.snapshot.channel, visibility: "private" as const, canManageSettings: false,
     canManageWebhooks: false, canManageMembers: false, canShare: false,
@@ -464,8 +463,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const [directMessagePicker, setDirectMessagePicker] = useState<{ recipients: string[]; opener: HTMLButtonElement | null }>();
   const directMessageOpen = directMessagePicker !== undefined;
   const [agentsOpen, setAgentsOpen] = useState(false);
-  const [membersOpen, setMembersOpen] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
+  const [accountPanel, setAccountPanel] = useState<"profile" | "workspace">();
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [channelSettings, setChannelSettings] = useState<{ page?: ChannelSettingsPage; returnFrom?: ChannelSettingsPage }>();
   const [joinOpen, setJoinOpen] = useState(false);
@@ -488,8 +486,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const focusConversation = useRef<ConversationTarget>(undefined);
   const activityHeading = useRef<HTMLHeadingElement>(null);
   const agentsButton = useRef<HTMLButtonElement>(null);
-  const membersButton = useRef<HTMLButtonElement>(null);
-  const profileButton = useRef<HTMLButtonElement>(null);
+  const accountButton = useRef<HTMLElement>(null);
   const createChannelButton = useRef<HTMLButtonElement>(null);
   const channelMenuButton = useRef<HTMLElement>(null);
   const joinButton = useRef<HTMLButtonElement>(null);
@@ -563,11 +560,12 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     if (loadedChannelId && directory && !listedChannel && !emptyDirectMessage) local.refresh();
   }, [directory, loadedChannelId, listedChannel, emptyDirectMessage, local.refresh]);
 
-  const sharedChannelName = shared.snapshot?.channel.name;
-  const listedSharedChannelName = sharedDirectory?.channels.find(({ id }) => id === sharedLink?.id)?.name;
+  const sharedChannel = shared.snapshot?.channel;
+  const listedSharedChannel = sharedDirectory?.channels.find(({ id }) => id === sharedLink?.id);
   useEffect(() => {
-    if (sharedChannelName && listedSharedChannelName && sharedChannelName !== listedSharedChannelName) refreshSharedDirectory();
-  }, [sharedChannelName, listedSharedChannelName, refreshSharedDirectory]);
+    if (sharedChannel && listedSharedChannel && (sharedChannel.name !== listedSharedChannel.name
+      || sharedChannel.workspaceName !== listedSharedChannel.workspaceName)) refreshSharedDirectory();
+  }, [sharedChannel?.name, sharedChannel?.workspaceName, listedSharedChannel?.name, listedSharedChannel?.workspaceName, refreshSharedDirectory]);
 
   useEffect(() => {
     const target = focusConversation.current;
@@ -578,12 +576,20 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     heading.focus({ preventScroll: true });
   }, [loadedChannelId, shared.snapshot?.channel.id, activityOpen, mobileNav, searchOpen, directMessageOpen]);
 
+  useLayoutEffect(() => {
+    const id = directory?.defaultChannelId;
+    if (link || !id || window.location.pathname !== "/") return;
+    // Keep an open conversation anchored when the workspace default changes.
+    const destination = { kind: "channels" as const, id };
+    window.history.replaceState(null, "", chatPath(destination));
+    setRoute({ link: destination });
+  }, [directory?.defaultChannelId, link]);
+
   useEffect(() => {
-    const next = local.snapshot?.workspace;
-    if (!next) return;
-    setLastWorkspace((previous) => previous?.id === next.id && previous.name === next.name && previous.canManageMembers === next.canManageMembers
-      ? previous : next);
-  }, [local.snapshot?.workspace]);
+    if (!workspace?.canManageMembers) {
+      setAccountPanel((current) => current === "workspace" ? undefined : current);
+    }
+  }, [workspace?.canManageMembers]);
 
   useEffect(() => {
     const target = route.link;
@@ -606,6 +612,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       setSearchOpen(false);
       setDirectMessagePicker(undefined);
       setAgentsOpen(false);
+      setAccountPanel(undefined);
       setChannelSettings(undefined);
       setJoinOpen(false);
       setDeleteTarget(undefined);
@@ -643,7 +650,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     if (unavailableLink) {
       const parent = parentId && messages.find(({ id }) => id === parentId);
       const next = parent ? { kind: "threads" as const, id: parent.id }
-        : channelId === directory?.defaultChannelId ? null : { kind: "channels" as const, id: channelId };
+        : { kind: "channels" as const, id: channelId };
       window.history.replaceState(null, "", chatPath(next));
       setRoute({ link: next, knownChannelId: channelId });
       if (parent) return;
@@ -653,7 +660,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       const placeholder = remaining && document.getElementById(messageAnchor("channel", remaining.id));
       (threadHeading.current ?? placeholder ?? conversationHeading.current)?.focus({ preventScroll: true });
     });
-  }, [deleteTarget, directory?.defaultChannelId, messages, route, status, unavailableLink]);
+  }, [deleteTarget, messages, route, status, unavailableLink]);
 
   useEffect(() => {
     if (mobileNav) (activeChannel.current ?? directMessageButton.current)?.focus({ preventScroll: true });
@@ -676,6 +683,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     setSearchOpen(false);
     setDirectMessagePicker(undefined);
     setAgentsOpen(false);
+    setAccountPanel(undefined);
     setChannelSettings(undefined);
     setDeleteTarget(undefined);
     setActionError("");
@@ -683,7 +691,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   }
 
   function selectChannel(channelId: string) {
-    openLink(channelId === directory?.defaultChannelId ? null : { kind: "channels", id: channelId });
+    openLink({ kind: "channels", id: channelId });
     if (mobileNav) closeChannels();
   }
 
@@ -709,9 +717,9 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     requestAnimationFrame(() => agentsButton.current?.focus({ preventScroll: true }));
   }
 
-  function closeMembers() {
-    setMembersOpen(false);
-    requestAnimationFrame(() => membersButton.current?.focus({ preventScroll: true }));
+  function closeAccountPanel() {
+    setAccountPanel(undefined);
+    requestAnimationFrame(() => accountButton.current?.focus({ preventScroll: true }));
   }
 
   function closeCreateChannel() {
@@ -840,7 +848,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     </button>;
   }
 
-  function renderRail(workspace?: ChatSnapshot["workspace"], unreadChannel = false) {
+  function renderRail(unreadChannel = false) {
     const channels = directory?.channels ?? [];
     return (
       <aside className="rail" id="channel-list" aria-label="Channel list">
@@ -924,30 +932,41 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
             </button>;
           })}
         </nav>}
-        {workspace?.canManageMembers && <nav aria-label="Workspace" className="channel-nav">
-          <h2>Workspace</h2>
-          <button type="button" className="workspace-action" aria-label="Manage members" aria-haspopup="dialog"
-            ref={membersButton} onClick={() => setMembersOpen(true)}>Members</button>
-        </nav>}
         <div className="account">
           {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
-          <button type="button" className="account-name" ref={profileButton} aria-label="Profile & preferences" aria-haspopup="dialog"
-            disabled={signingOut} onClick={() => setProfileOpen(true)}>
+          {signingOut && <p className="sr-only" role="status">Signing out…</p>}
+          <ActionMenu kind="account" openerRef={accountButton} trigger={<>
             <Avatar name={user.name} avatarId={user.avatarId} own /><strong title={user.name}>{user.name}</strong>
-            <ChatIcon name="settings" />
-          </button>
-          <button type="button" className="text-button" disabled={signingOut} onClick={() => void signOut()}>{signingOut ? "Signing out…" : "Sign out"}</button>
+            <ChatIcon name="chevronDown" />
+          </>}>{(close) => <>
+            <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
+              close();
+              setAccountPanel("profile");
+            }}><ChatIcon name="edit" /> Profile &amp; preferences</button>
+            {workspace?.canManageMembers && <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
+              close();
+              setAccountPanel("workspace");
+            }}><ChatIcon name="settings" /> Workspace settings</button>}
+            <button type="button" disabled={signingOut} onClick={() => {
+              close();
+              void signOut();
+            }}><ChatIcon name="signOut" /> Sign out</button>
+          </>}</ActionMenu>
         </div>
       </aside>
     );
   }
 
-  function renderProfile() {
-    if (!profileOpen) return null;
-    return <ProfileSettings user={user} signingOut={signingOut} onSessionExpired={onSignOut} onClose={() => {
-      setProfileOpen(false);
-      requestAnimationFrame(() => profileButton.current?.focus({ preventScroll: true }));
-    }} onUpdated={(profile) => {
+  function renderAccountPanel() {
+    if (accountPanel === "workspace" && workspace?.canManageMembers) {
+      return <WorkspaceSettings workspace={workspace} onClose={closeAccountPanel} onSessionExpired={onSignOut} onChanged={() => {
+        refreshDirectory();
+        local.refresh();
+        refreshActivity();
+      }} />;
+    }
+    if (accountPanel !== "profile") return null;
+    return <ProfileSettings user={user} signingOut={signingOut} onSessionExpired={onSignOut} onClose={closeAccountPanel} onUpdated={(profile) => {
       profileEdits.current += 1;
       onProfileUpdated(profile);
       local.refresh();
@@ -1003,7 +1022,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         focusConversation.current = { kind, id };
         setSearchOpen(false);
         setMobileNav(false);
-        openLink(kind === "channels" && id === directory.defaultChannelId ? null : { kind, id });
+        openLink({ kind, id });
       }} onOpenMessage={(id) => {
         setSearchOpen(false);
         setMobileNav(false);
@@ -1044,7 +1063,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       <div className={`workspace${mobileNav ? " show-channels" : ""}`} onKeyDown={(event) => {
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
-        <ResizableColumn pane="sidebar">{renderRail(workspace)}</ResizableColumn>
+        <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
         <main className="activity" aria-labelledby="activity-title">
           <header className="section-header activity-header">
             {renderChannelListButton()}
@@ -1057,12 +1076,11 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           <ActivityInbox threads={activityThreads} mentions={activityMentions} failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
             onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)} />
         </main>
-        {workspace?.canManageMembers && membersOpen && <ManageMembers workspaceName={workspace.name} onClose={closeMembers} onSessionExpired={onSignOut} />}
         {renderCreateChannel()}
         {renderDirectMessagePicker()}
         {renderJoinChannel()}
         {renderSearch()}
-        {renderProfile()}
+        {renderAccountPanel()}
       </div>
     );
   }
@@ -1076,7 +1094,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       <div className={`workspace${mobileNav ? " show-channels" : ""}`} onKeyDown={(event) => {
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
-        <ResizableColumn pane="sidebar">{renderRail(workspace)}</ResizableColumn>
+        <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
         <main className="channel">
           <header className="section-header">
             {renderChannelListButton()}
@@ -1098,7 +1116,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         {renderDirectMessagePicker()}
         {renderJoinChannel()}
         {renderSearch()}
-        {renderProfile()}
+        {renderAccountPanel()}
       </div>
     );
   }
@@ -1252,7 +1270,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         if (mobileNav) closeChannels();
         else if (threadId) closeThread();
       }}>
-      <ResizableColumn pane="sidebar">{renderRail(workspace, Boolean(unreadChannel))}</ResizableColumn>
+      <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>
       <main className="channel">
         <header className={direct ? "section-header" : "section-header room-header"}>
           {renderChannelListButton()}
@@ -1354,7 +1372,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         </ResizableColumn>
       )}
       {!sharedLink && !direct && agentsOpen && <ManageAgents key={channel.id} channel={channel} onClose={closeAgents} onSessionExpired={onSignOut} />}
-      {workspace?.canManageMembers && membersOpen && <ManageMembers workspaceName={workspace.name} onClose={closeMembers} onSessionExpired={onSignOut} />}
       {channel.canManageSettings && channelSettings && !channelSettings.page && <ChannelSettings key={channel.id}
         channel={channel} returnFrom={channelSettings.returnFrom} onClose={closeChannelSettings} onSessionExpired={onSignOut}
         onManage={(page) => setChannelSettings({ page })} onSaved={() => {
@@ -1373,7 +1390,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       {renderDirectMessagePicker()}
       {renderJoinChannel()}
       {renderSearch()}
-      {renderProfile()}
+      {renderAccountPanel()}
       {deleteTarget && <DeleteMessageDialog
         hasReplies={Boolean(replies.get(deleteTarget.messageId)?.length)} onConfirm={() => deleteMessage(deleteTarget)}
         onCancel={() => {

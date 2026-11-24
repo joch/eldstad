@@ -222,16 +222,6 @@ button:disabled { cursor: default; opacity: .6; }
 .shared-channel-name { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
 .shared-channel-name small { color: var(--quiet); font-size: 11px; font-weight: 450; }
 
-.workspace-action {
-  min-height: 36px;
-  padding: 6px 9px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  text-align: left;
-}
-.workspace-action:hover, .workspace-action:focus-visible { background: var(--panel); }
-
 .hash { color: var(--quiet); font-weight: 500; }
 .unread-dot { width: 7px; height: 7px; flex: none; margin-left: auto; border-radius: 50%; background: var(--accent); }
 
@@ -275,12 +265,13 @@ button:disabled { cursor: default; opacity: .6; }
   border: 0;
   border-radius: 6px;
   background: transparent;
+  cursor: pointer;
+  list-style: none;
   text-align: start;
 }
-.account-name:hover { background: var(--panel); }
+.account-name:hover, .account-menu[open] > .account-name { background: var(--panel); }
 .account-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-name .chat-icon { flex: none; margin-inline-start: auto; color: var(--quiet); }
-.account .text-button { justify-self: start; }
 
 .channel, .thread, .activity { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .thread { flex: 1; border-inline-start: 1px solid var(--hair); background: var(--paper); }
@@ -823,7 +814,7 @@ a.message-reference:hover { background: var(--panel); }
   cursor: pointer;
   list-style: none;
 }
-.message-action::-webkit-details-marker, .channel-menu-trigger::-webkit-details-marker { display: none; }
+.message-action::-webkit-details-marker, .channel-menu-trigger::-webkit-details-marker, .account-name::-webkit-details-marker { display: none; }
 .channel-menu-trigger { cursor: pointer; list-style: none; }
 .message-action:hover, details[open] > .message-action { background: var(--panel); color: var(--ink); }
 .message-menu-items, .reaction-options {
@@ -837,6 +828,8 @@ a.message-reference:hover { background: var(--panel); }
 }
 .message-menu-items { display: grid; width: min(168px, calc(100vw - 24px)); }
 .channel-menu-items { width: min(200px, calc(100vw - 24px)); }
+.account-menu-items { width: min(218px, calc(100vw - 24px)); }
+.account-menu-items .chat-icon { flex: none; color: var(--quiet); }
 .message-menu-items button {
   display: flex;
   align-items: center;
@@ -1274,6 +1267,13 @@ a.message-reference:hover { background: var(--panel); }
 :is(.webhook-delete, .agent-revoke, .member-revoke) { color: var(--accent); }
 :is(.webhook-delete-confirmation, .agent-confirmation, .member-confirmation) { display: grid; gap: 7px; padding: 9px; border: 1px solid var(--hair); border-radius: 7px; background: var(--panel); font-size: 13px; }
 .members-group h3 { margin: 0; font-size: 14px; }
+.workspace-people { display: grid; gap: 16px; }
+.workspace-settings-tabs { display: flex; gap: 4px; border-block-end: 1px solid var(--hair); }
+.workspace-settings-tabs .secondary { margin-block-end: -1px; border: 0; border-radius: 0; border-block-end: 2px solid transparent; background: transparent; }
+.workspace-settings-tabs .secondary[aria-selected="true"] { border-block-end-color: var(--accent); }
+.workspace-settings-tabs .secondary:hover { background: var(--panel); }
+.workspace-people .members-row { flex-wrap: wrap; }
+.workspace-people .members-row-actions { flex: 0 1 auto; }
 :is(.members-dialog-header, .members-issued) p { overflow-wrap: anywhere; }
 .members-row > div { min-width: 0; }
 .members-dialog.direct-participants-dialog { width: min(calc(100vw - 28px), 380px); }
@@ -1327,7 +1327,7 @@ a.message-reference:hover { background: var(--panel); }
   .workspace.show-channels :is(.channel, .thread-column, .activity), .workspace.has-thread .channel { display: none; }
   .rail { border-right: 0; padding: 13px 13px max(13px, env(safe-area-inset-bottom)); }
   .rail-header { padding-bottom: 12px; border-bottom: 1px solid var(--hair); }
-  :is(.channel-entry, .workspace-action) { min-height: 44px; }
+  .channel-entry { min-height: 44px; }
   .channel-nav-heading .add-channel { min-width: 44px; min-height: 44px; }
   .thread { border-inline-start: 0; }
   .section-header { min-height: 64px; }
@@ -1370,6 +1370,7 @@ a.message-reference:hover { background: var(--panel); }
   :is(.rail, .timeline, .activity-inbox) { overflow-x: hidden; overscroll-behavior: none; }
   .sign-in input { font-size: 16px; }
   .account-name { min-height: 44px; }
+  .workspace-settings-tabs button { min-height: 44px; }
   :is(.profile-avatar-buttons, .profile-name-form) button { min-height: 44px; }
   :is(.message-action, .reaction-chip, .reaction-options button, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button, .queued-message-status .text-button) { min-height: 44px; min-width: 44px; }
   :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }

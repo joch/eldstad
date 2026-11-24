@@ -233,14 +233,16 @@ class FederationPeer {
         : { id: message.author.id, name: message.author.name, workspaceName: message.author.workspaceName },
     }));
     const { name, description } = result.channel;
-    if (name !== joined.name || description !== joined.description) {
-      // Cache the home metadata for the directory and offline view. A late response cannot overwrite a concurrent refresh.
+    const { workspaceName } = result;
+    if (name !== joined.name || description !== joined.description || workspaceName !== joined.home_workspace_name) {
+      // Cache home metadata for the directory and offline view without overwriting a concurrent refresh.
       await this.pool.query(
-        `update joined_channels j set name = $3, description = $4
-         where j.id = $1 and j.owner_id = $2 and j.revoked_at is null and j.name = $5 and j.description = $6
+        `update joined_channels j set name = $3, description = $4, home_workspace_name = $5
+         where j.id = $1 and j.owner_id = $2 and j.revoked_at is null
+           and j.name = $6 and j.description = $7 and j.home_workspace_name = $8
            and exists (select 1 from workspace_members m where m.workspace_id = j.workspace_id
              and m.user_id = j.owner_id and m.revoked_at is null and m.role = 'owner')`,
-        [id, userId, name, description, joined.name, joined.description],
+        [id, userId, name, description, workspaceName, joined.name, joined.description, joined.home_workspace_name],
       );
     }
     const current = await this.joined(userId, id);
