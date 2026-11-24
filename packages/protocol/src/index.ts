@@ -202,6 +202,23 @@ export interface ThreadActivityEntry {
   unreadCount: number;
 }
 
+export interface ChatSearchResult {
+  messageId: string;
+  channelId: string;
+  channelName: string;
+  threadId: string | null;
+  authorName: string;
+  createdAt: string;
+  editedAt?: string;
+  snippet: string;
+  matchedFilenames?: string[];
+}
+
+export interface ChatSearchResponse {
+  results: ChatSearchResult[];
+  hasMore: boolean;
+}
+
 export interface SendMessageInput {
   idempotencyKey: string;
   body: string;

@@ -50,6 +50,10 @@ Switch channels from the sidebar or the channel list button on mobile. Messages,
 
 Use **Edit message** in the menu of a post or reply you sent from this workspace. Readers see **Edited** next to the original time after you save.
 
+## Find messages
+
+Open **Search** to find words in posts, thread replies, and attached filenames across channels you can access on this workspace. Use the channel picker to narrow the results. Open a result to jump to the original post or reply.
+
 ## Images and files
 
 Use **+** in a local workspace or private channel to add a photo or file to a message or thread reply. A message can include up to five files of 20 MiB each. Eldstad checks channel membership on every preview and download. While a channel share is active, both workspaces can send text and replies.

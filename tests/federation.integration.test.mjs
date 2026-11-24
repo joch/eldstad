@@ -247,6 +247,10 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   }
   assert.equal(peerHistory[0].author.name, localHome.user.name);
   assert.ok(!("email" in peerHistory[0].author));
+  const searchPath = localChat + "/search?q=shared+topic";
+  const homeSearch = await home.json(searchPath, { cookie: hosting.member });
+  assert.deepEqual(homeSearch.results.map(({ messageId }) => messageId), [homeRoot.id]);
+  assert.deepEqual(await peer.json(searchPath, { cookie: receiving.owner }), { results: [], hasMore: false });
 
   const editAtHome = (messageId, body) => home.json(`${localChannels}/${shared.id}/messages/${messageId}`, {
     method: "PATCH", cookie: hosting.owner, body: { body, expectedVersion: 0 },

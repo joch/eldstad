@@ -15,6 +15,7 @@ import { registerChannelRoutes } from "./channels.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
 import { registerMessageActions } from "./message-actions.js";
+import { registerSearchRoutes } from "./search.js";
 import { connect, migrate, RequestError } from "./store.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
@@ -251,6 +252,7 @@ async function serve(config: Config): Promise<void> {
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
+  registerSearchRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser);
   registerFederationHome(app, store, config.origin, requireUser);
   registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);

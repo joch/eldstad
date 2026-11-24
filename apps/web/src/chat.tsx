@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent, MouseEvent, ReactNode } from "react";
 import type { ChatMessage, ChatSnapshot, ChatUser, FederationPending, MessageReactionEmoji, SendMessageInput, ThreadActivityEntry } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { ConversationLinkKind } from "./api";
@@ -16,6 +16,7 @@ import { ManageMembers } from "./manage-members";
 import { ManageWebhooks } from "./manage-webhooks";
 import { MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
+import { MessageSearch } from "./message-search";
 import { MessageText } from "./message-text";
 import { ResizableColumn } from "./resizable-column";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
@@ -322,6 +323,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const refresh = sharedLink ? shared.refresh : local.refresh;
   const loadedChannelId = local.snapshot?.channel.id;
   const [mobileNav, setMobileNav] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [webhooksOpen, setWebhooksOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
@@ -341,6 +343,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const threadHeading = useRef<HTMLHeadingElement>(null);
   const channelListButton = useRef<HTMLButtonElement>(null);
   const activeChannel = useRef<HTMLButtonElement>(null);
+  const searchOpener = useRef<HTMLButtonElement>(null);
   const activityHeading = useRef<HTMLHeadingElement>(null);
   const webhooksButton = useRef<HTMLButtonElement>(null);
   const agentsButton = useRef<HTMLButtonElement>(null);
@@ -400,6 +403,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     const updateLink = () => {
       setRoute({ link: currentLink() });
       setMobileNav(false);
+      setSearchOpen(false);
       setWebhooksOpen(false);
       setAgentsOpen(false);
       setChannelMembersOpen(false);
@@ -590,6 +594,33 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     </button>;
   }
 
+  function showSearch(event: MouseEvent<HTMLButtonElement>) {
+    searchOpener.current = event.currentTarget;
+    setSearchOpen(true);
+  }
+
+  function renderSearchButton() {
+    return <button type="button" className="icon-button mobile-only" aria-label="Search messages" aria-haspopup="dialog" onClick={showSearch}>
+      <ChatIcon name="search" />
+    </button>;
+  }
+
+  function renderSearch() {
+    if (!searchOpen || !directory) return null;
+    const channels = directory.channels.filter(({ id }) => local.status !== "unavailable" || id !== selectedLocalId);
+    return <MessageSearch key="message-search" channels={channels} onSessionExpired={onSignOut} onClose={() => {
+      setSearchOpen(false);
+      requestAnimationFrame(() => searchOpener.current?.focus({ preventScroll: true }));
+    }} onOpen={(id) => {
+      setSearchOpen(false);
+      setMobileNav(false);
+      const destination = { kind: "messages" as const, id };
+      // Resolve again even at the same permalink, since channel access may have changed.
+      if (window.location.pathname + window.location.search === chatPath(destination)) setRoute({ link: destination });
+      else openLink(destination);
+    }} />;
+  }
+
   function renderRail(workspace?: ChatSnapshot["workspace"], unreadChannel = false) {
     const channels = directory?.channels ?? [];
     return (
@@ -601,12 +632,17 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           </div>
           <button type="button" className="icon-button mobile-only" aria-label="Close channel list" onClick={closeChannels}>×</button>
         </div>
-        <button type="button" className="channel-entry activity-entry" aria-current={activityOpen ? "page" : undefined}
-          aria-label={unreadThreadCount ? "Activity, " + activityBadgeLabel : "Activity"} ref={activityOpen ? activeChannel : undefined}
-          onClick={selectActivity}>
-          <ChatIcon name="inbox" /><span>Activity</span>
-          {unreadThreadCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadThreadCount}</span>}
-        </button>
+        <div className="rail-tools">
+          <button type="button" className="channel-entry" aria-haspopup="dialog" onClick={showSearch}>
+            <ChatIcon name="search" /><span>Search</span>
+          </button>
+          <button type="button" className="channel-entry" aria-current={activityOpen ? "page" : undefined}
+            aria-label={unreadThreadCount ? "Activity, " + activityBadgeLabel : "Activity"} ref={activityOpen ? activeChannel : undefined}
+            onClick={selectActivity}>
+            <ChatIcon name="inbox" /><span>Activity</span>
+            {unreadThreadCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadThreadCount}</span>}
+          </button>
+        </div>
         <nav aria-label="Channels" className="channel-nav">
           <div className="channel-nav-heading">
             <h2>Channels</h2>
@@ -710,6 +746,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
               <h1 id="activity-title" tabIndex={-1} ref={activityHeading}>Activity</h1>
               <p>Replies in followed threads</p>
             </div>
+            {renderSearchButton()}
           </header>
           <ActivityInbox threads={activityThreads} failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
             onOpen={(thread) => openLink({ kind: "threads", id: thread.threadId }, thread.channelId)} />
@@ -717,6 +754,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         {workspace?.canManageMembers && membersOpen && <ManageMembers workspaceName={workspace.name} onClose={closeMembers} onSessionExpired={onSignOut} />}
         {renderCreateChannel()}
         {renderJoinChannel()}
+        {renderSearch()}
       </div>
     );
   }
@@ -735,6 +773,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           <header className="section-header">
             {renderChannelListButton()}
             <div className="section-title"><h1>{sharedLink ? "Shared channel" : "Channel"}</h1></div>
+            {renderSearchButton()}
           </header>
           {unavailable ? <div className="connection"><p role="alert">{unavailableMessage}</p>
             <button type="button" className="text-button" onClick={() => selectChannel(directory.defaultChannelId)}>Back to channel</button></div>
@@ -749,6 +788,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         </main>
         {renderCreateChannel()}
         {renderJoinChannel()}
+        {renderSearch()}
       </div>
     );
   }
@@ -854,6 +894,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
             <h1><span className="hash">#</span> {channel.name}</h1>
             {(channelDetail || channel.description) && <p>{[channelDetail, channel.description].filter(Boolean).join(" · ")}</p>}
           </div>
+          {renderSearchButton()}
           {!sharedLink && <div className="channel-actions">
             <button type="button" className="secondary agent-manager" aria-label="Manage your agents" aria-haspopup="dialog"
               ref={agentsButton} onClick={() => setAgentsOpen(true)}>Agents</button>
@@ -901,6 +942,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
                 <p>In #{channel.name}</p>
               </div>
               <div className="thread-tools">
+                {renderSearchButton()}
                 {selectedLocalId && <button type="button" className="follow-thread" aria-pressed={followed}
                   disabled={actionsInFlight.includes("follow:" + parentMessage.id)} onClick={() => void runChatAction("follow:" + parentMessage.id,
                     () => api.followThread(parentMessage.id, !followed), { error: "Could not update this thread. Try again.", activity: true })}>
@@ -936,6 +978,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         }} />}
       {renderCreateChannel()}
       {renderJoinChannel()}
+      {renderSearch()}
       <div className="sr-only" role="status">{actionNotice}</div>
     </div>
   );

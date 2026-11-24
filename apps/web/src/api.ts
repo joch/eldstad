@@ -1,6 +1,7 @@
 import type {
   AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
-  ChatAttachment, ChatMessage, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, FederationShare, MarkReadInput, SendMessageInput,
+  ChatAttachment, ChatMessage, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
+  FederationShare, MarkReadInput, SendMessageInput,
   MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 
@@ -120,6 +121,11 @@ export const api = {
     await requestResponse(`/api/workspace/members/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
   listChannels: (signal: AbortSignal) => request<ChatChannelDirectory>("/api/chat/channels", { signal }),
+  searchMessages: (query: string, channelId: string, signal: AbortSignal) => {
+    const params = new URLSearchParams({ q: query });
+    if (channelId) params.set("channelId", channelId);
+    return request<ChatSearchResponse>(`/api/chat/search?${params}`, { signal });
+  },
   createChannel: (input: { name: string; description: string; visibility: ChannelVisibility }, signal: AbortSignal) =>
     post<{ channel: ChatChannel }>("/api/chat/channels", input, signal),
   channelMembers: (id: string, signal: AbortSignal) =>

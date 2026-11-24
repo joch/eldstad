@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
   AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel,
-  ChatHandoff, ChatMessage, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
+  ChatHandoff, ChatMessage, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, SendMessageInput, SetReactionInput, SlackMessageContent,
   ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
@@ -202,6 +202,7 @@ const REPLAY_LIMIT = 256;
 const DEFAULT_ATTACHMENT_QUOTA_BYTES = 1024 ** 3;
 const PENDING_ATTACHMENTS_PER_USER = 25;
 const AGENT_PAGE_SIZE = 50;
+const SEARCH_RESULT_LIMIT = 30;
 const agentTokenPattern = /^eld_agent_[A-Za-z0-9_-]{43}$/;
 const workspaceInvitePattern = /^eld_inv_[A-Za-z0-9_-]{43}$/;
 
@@ -898,6 +899,45 @@ export class ChatStore {
     const channel = await query.executeTakeFirst();
     if (!channel) throw unavailable();
     return channel.id;
+  }
+
+  async searchMessages(userId: string, term: string, channelId?: string): Promise<ChatSearchResponse> {
+    let visible = this.visibleChannels(this.db, userId).clearSelect().select(["channel.id", "channel.name"]);
+    if (channelId) visible = visible.where("channel.id", "=", channelId);
+    const visibleIds = visible.clearSelect().select("channel.id");
+
+    const query = sql`plainto_tsquery('simple', ${term})`;
+    const bodyMatches = sql<boolean>`to_tsvector('simple', messages.body) @@ ${query}`;
+    const matchingFiles = this.db.selectFrom("message_attachments").where("message_id", "is not", null)
+      .where(sql<boolean>`
+        to_tsvector('simple', regexp_replace(file_name, '[^[:alnum:]]+', ' ', 'g'))
+        @@ plainto_tsquery('simple', regexp_replace(${term}, '[^[:alnum:]]+', ' ', 'g'))
+      `);
+    const matched = this.db.selectFrom("messages").select("id").where("channel_id", "in", visibleIds).where(bodyMatches)
+      .union(matchingFiles.select("message_id as id").where("channel_id", "in", visibleIds).$narrowType<{ id: string }>());
+
+    const rows = await selectMessages(this.db)
+      .innerJoin(visible.as("search_channel"), "search_channel.id", "messages.channel_id")
+      .where("messages.id", "in", matched)
+      .select("search_channel.name as channel_name")
+      .select(sql<string>`case when ${bodyMatches}
+        then ts_headline('simple', messages.body, ${query}, 'StartSel="", StopSel="", MinWords=8, MaxWords=24, MaxFragments=1')
+        else messages.body end`.as("snippet"))
+      .select(sql<string[]>`array${matchingFiles.select("file_name")
+        .whereRef("message_attachments.channel_id", "=", sql.ref("messages.channel_id"))
+        .whereRef("message_attachments.message_id", "=", sql.ref("messages.id")).orderBy("position")}`.as("filenames"))
+      .orderBy("messages.created_at", "desc").orderBy("messages.id", "desc").limit(SEARCH_RESULT_LIMIT + 1).execute();
+
+    return {
+      results: rows.slice(0, SEARCH_RESULT_LIMIT).map((row) => ({
+        messageId: row.id, channelId: row.channel_id, channelName: row.channel_name, threadId: row.thread_id,
+        authorName: savedAuthor(row).name, createdAt: row.created_at.toISOString(),
+        ...(row.edited_at && { editedAt: row.edited_at.toISOString() }),
+        snippet: activityPreview(row.snippet, 240),
+        ...(row.filenames.length && { matchedFilenames: row.filenames }),
+      })),
+      hasMore: rows.length > SEARCH_RESULT_LIMIT,
+    };
   }
 
   private followedThreads(database: Database, userId: string) {

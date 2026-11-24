@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 const shapes = {
+  search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></>,
   inbox: <><path d="m4 4-2 9v5a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5l-2-9Z" /><path d="M2 13h6l2 3h4l2-3h6" /></>,
   bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
   smile: <><path d="M20.8 13.8a9 9 0 1 1-9.6-10.7M8 14a5 5 0 0 0 8 0M9 9h.01M15 9h.01M19 2v6m-3-3h6" /></>,
