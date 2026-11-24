@@ -234,4 +234,15 @@ test("mention push queues authorized recipients once and respects read, enrollme
     assertDestination(attempts[5].payload, dmReply.id, "direct");
     assert.equal(await deliver(), false);
   });
+
+  await t.test("deleting a message cancels its push even after a worker claims the job", async () => {
+    const message = await store.post(johnny, draft(), defaultChannelId);
+    assert.equal(await countJobs(), 1);
+    const claimed = await store.claimPush();
+    assert.equal(claimed?.message_id, message.id);
+    await store.deleteMessage(johnny.id, defaultChannelId, message.id);
+    assert.equal(await store.authorizedPush(claimed), undefined);
+    assert.equal(await countJobs(), 0);
+    assert.equal(await deliver(), false);
+  });
 });

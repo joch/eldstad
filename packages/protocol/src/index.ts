@@ -209,6 +209,7 @@ export interface ChatMessage {
   createdAt: string;
   editedAt?: string;
   editVersion?: number;
+  deleted?: true;
   sequence: number;
   threadId: string | null;
   slack?: SlackMessageContent;

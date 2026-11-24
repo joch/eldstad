@@ -681,6 +681,10 @@ button:disabled { cursor: default; opacity: .6; }
   margin-bottom: 17px;
 }
 
+.deleted-message { grid-template-columns: 33px minmax(0, 1fr); }
+.deleted-message .message-content { grid-column: 2; }
+.deleted-message p { color: var(--quiet); font-size: 13px; font-style: italic; }
+
 .avatar {
   display: grid;
   place-items: center;
@@ -788,6 +792,23 @@ a.message-reference:hover { background: var(--panel); }
   text-align: start;
 }
 .message-menu-items button:hover { background: var(--panel); }
+.delete-message-action { color: var(--accent); }
+.delete-message-dialog {
+  width: min(calc(100vw - 28px), 380px);
+  max-height: calc(100dvh - 28px);
+  padding: 20px;
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 8px 24px rgb(0 0 0 / .16);
+}
+.delete-message-dialog::backdrop { background: rgb(31 24 20 / .55); }
+.delete-message-dialog form { display: grid; gap: 12px; }
+.delete-message-dialog h2 { font-size: 18px; line-height: 1.3; }
+.delete-message-dialog p:not(.form-error) { color: var(--quiet); font-size: 14px; }
+.delete-message-buttons { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-block-start: 4px; }
+.delete-message-buttons button[aria-disabled="true"] { cursor: default; opacity: .6; }
 .message-menu-items input {
   width: 100%;
   min-width: 0;

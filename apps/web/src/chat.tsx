@@ -19,7 +19,7 @@ import { ManageAgents } from "./manage-agents";
 import { ManageMembers } from "./manage-members";
 import { ManageWebhooks } from "./manage-webhooks";
 import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
-import { MessageControls, ReactionList } from "./message-actions";
+import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageSearch } from "./message-search";
 import { MessageText } from "./message-text";
@@ -41,6 +41,7 @@ type ChatLink = { kind: "activity" }
 type ChatRoute = { link: ChatLink | null; knownChannelId?: string };
 type LinkResolution = { route: ChatRoute; channelId?: string; error?: "unavailable" | "offline" };
 type ConversationTarget = { kind: "channels" | "shared"; id: string };
+type DeleteTarget = { messageId: string; threadId: string | null; channelId: string; opener?: HTMLElement };
 
 function currentLink(): ChatLink | null {
   if (/^\/activity\/?$/.test(window.location.pathname)) return { kind: "activity" };
@@ -79,6 +80,12 @@ function Avatar({ name, own = false, kind }: { name: string; own?: boolean; kind
   return <span className={`avatar${variation}`} aria-hidden="true">{kind === "agent" ? "✳" : Array.from(name.trim())[0]?.toUpperCase()}</span>;
 }
 
+function canChangeMessage(message: ChatMessage, userId: string) {
+  const { id, kind, workspaceName } = message.author;
+  return id === userId && (kind === undefined || kind === "person") && !workspaceName
+    && !message.handoff && !message.slack && !message.deleted;
+}
+
 function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, controls, onSaveEdit, onOpenChannel, children }: {
   message: ChatMessage; ownId: string; publicOrigin: string; attachmentChannelId?: string;
   anchor?: string; controls?: (onEdit?: () => void) => ReactNode; onSaveEdit?: SaveMessageEdit; children?: ReactNode;
@@ -92,12 +99,18 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
   const agent = message.author.kind === "agent";
   const owner = message.author.owner;
   const own = agent ? owner?.id === ownId : message.author.id === ownId;
-  const canEdit = onSaveEdit && own && !integration && !agent && !message.handoff && !message.slack && !message.author.workspaceName;
+  const canEdit = onSaveEdit && canChangeMessage(message, ownId);
   const editedLabel = content.editedAt && EDITED_FORMAT.format(new Date(content.editedAt));
 
   function closeEditor() {
     setEditing(false);
     article.current?.querySelector<HTMLElement>(".message-menu > summary")?.focus({ preventScroll: true });
+  }
+
+  if (message.deleted) {
+    return <article className="message deleted-message" id={anchor} tabIndex={anchor ? -1 : undefined}>
+      <div className="message-content"><p>Message deleted</p>{children}</div>
+    </article>;
   }
 
   return (
@@ -374,6 +387,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const [channelMembersOpen, setChannelMembersOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment } = useComposerDrafts(onSignOut);
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
@@ -399,6 +413,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const channelMembersButton = useRef<HTMLButtonElement>(null);
   const shareButton = useRef<HTMLButtonElement>(null);
   const joinButton = useRef<HTMLButtonElement>(null);
+  const focusAfterDelete = useRef<{ target: DeleteTarget; route: ChatRoute }>(undefined);
   const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity" ? link : null;
   const linkedMessage = messageLink && messages?.find((message) => messageLink.kind === "handoffs"
     ? message.handoff?.id === messageLink.id : message.id === messageLink.id);
@@ -493,6 +508,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       setChannelMembersOpen(false);
       setShareOpen(false);
       setJoinOpen(false);
+      setDeleteTarget(undefined);
       setActionError("");
       setActionNotice("");
     };
@@ -511,6 +527,33 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     if (window.matchMedia("(max-width: 680px)").matches) backButton.current?.focus({ preventScroll: true });
     else threadHeading.current?.focus({ preventScroll: true });
   }, [focusId, threadId, route]);
+
+  useEffect(() => {
+    const deletion = focusAfterDelete.current;
+    if (!deletion || deleteTarget) return;
+    if (deletion.route !== route || status === "unavailable") {
+      focusAfterDelete.current = undefined;
+      return;
+    }
+    const { messageId, threadId: parentId, channelId } = deletion.target;
+    const remaining = messages?.find(({ id }) => id === messageId);
+    if (!messages || (remaining && !remaining.deleted)) return;
+    focusAfterDelete.current = undefined;
+
+    if (unavailableLink) {
+      const parent = parentId && messages.find(({ id }) => id === parentId);
+      const next = parent ? { kind: "threads" as const, id: parent.id }
+        : channelId === directory?.defaultChannelId ? null : { kind: "channels" as const, id: channelId };
+      window.history.replaceState(null, "", chatPath(next));
+      setRoute({ link: next, knownChannelId: channelId });
+      if (parent) return;
+    }
+
+    requestAnimationFrame(() => {
+      const placeholder = remaining && document.getElementById(messageAnchor("channel", remaining.id));
+      (threadHeading.current ?? placeholder ?? conversationHeading.current)?.focus({ preventScroll: true });
+    });
+  }, [deleteTarget, directory?.defaultChannelId, messages, route, status, unavailableLink]);
 
   useEffect(() => {
     if (mobileNav) (activeChannel.current ?? directMessageButton.current)?.focus({ preventScroll: true });
@@ -536,6 +579,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     setAgentsOpen(false);
     setChannelMembersOpen(false);
     setShareOpen(false);
+    setDeleteTarget(undefined);
     setActionError("");
     setActionNotice("");
   }
@@ -976,7 +1020,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   const activeReplies = parentMessage ? replies.get(parentMessage.id) ?? [] : [];
   const followed = parentMessage ? local.snapshot?.followedThreadIds?.includes(parentMessage.id) ?? false : false;
   const firstUnread = (entries: ChatMessage[], scope: string) => sharedLink ? undefined
-    : entries.find((message) => message.author.id !== user.id && message.sequence > (readPositions[scope] ?? 0));
+    : entries.find((message) => !message.deleted && message.author.id !== user.id && message.sequence > (readPositions[scope] ?? 0));
   const unreadChannel = firstUnread(roots, channel.id);
   const sharedWith = local.snapshot?.channel.sharedWith;
   const attachmentChannelId = selectedLocalId;
@@ -1028,6 +1072,24 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     }
   }
 
+  async function deleteMessage(target: DeleteTarget) {
+    try {
+      await api.deleteMessage(target.channelId, target.messageId);
+    } catch (error) {
+      if (error instanceof ApiError) {
+        if (error.status === 401) onSignOut();
+        else if ([403, 404].includes(error.status)) local.refresh();
+      }
+      throw error;
+    }
+    focusAfterDelete.current = { target, route };
+    setDeleteTarget((current) => current === target ? undefined : current);
+    setActionNotice("Message deleted.");
+    local.refresh();
+    refreshActivity();
+    refreshDirectory();
+  }
+
   function renderMessageControls(message: ChatMessage, onEdit?: () => void, inThread = false) {
     const permalink = sharedLink
       ? chatPath({ kind: "shared", id: sharedLink.id, threadId: message.threadId ?? undefined, messageId: message.id })
@@ -1038,13 +1100,19 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
         error: "Could not mark as unread. Try again.", notice: "Marked unread.", activity: true,
       });
     } : undefined;
+    const onDelete = selectedLocalId && canChangeMessage(message, user.id) ? () => {
+      const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+      setActionNotice("");
+      setDeleteTarget({ messageId: message.id, threadId: message.threadId, channelId: selectedLocalId, opener });
+    } : undefined;
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} reactions={message.reactions ?? []}
       disabled={actionsInFlight.includes("react:" + message.id)} unreadDisabled={actionsInFlight.includes(scope)}
       onReaction={selectedLocalId ? (emoji, reacted) => reactTo(message, emoji, reacted) : undefined}
-      onMarkUnread={markUnread} onReply={inThread ? undefined : () => openThread(message.id)} onEdit={onEdit} />;
+      onMarkUnread={markUnread} onReply={inThread ? undefined : () => openThread(message.id)} onEdit={onEdit} onDelete={onDelete} />;
   }
 
   function renderReactions(message: ChatMessage) {
+    if (message.deleted) return null;
     return <ReactionList reactions={message.reactions ?? []} disabled={actionsInFlight.includes("react:" + message.id)}
       onReaction={(emoji, reacted) => reactTo(message, emoji, reacted)} />;
   }
@@ -1158,6 +1226,15 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       {renderJoinChannel()}
       {renderQuickSwitcher()}
       {renderSearch()}
+      {deleteTarget && <DeleteMessageDialog
+        hasReplies={Boolean(replies.get(deleteTarget.messageId)?.length)} onConfirm={() => deleteMessage(deleteTarget)}
+        onCancel={() => {
+          const { opener } = deleteTarget;
+          setDeleteTarget(undefined);
+          requestAnimationFrame(() => {
+            (opener?.isConnected ? opener : threadHeading.current ?? conversationHeading.current)?.focus({ preventScroll: true });
+          });
+        }} />}
       <div className="sr-only" role="status">{actionNotice}</div>
     </div>
   );

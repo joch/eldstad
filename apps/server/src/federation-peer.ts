@@ -81,6 +81,7 @@ function isHomeMessage(value: unknown): value is ChatMessage {
     && typeof value.body === "string" && Array.from(value.body).length <= 8000
     && typeof value.createdAt === "string" && Number.isFinite(Date.parse(value.createdAt))
     && (value.editedAt === undefined || (typeof value.editedAt === "string" && Number.isFinite(Date.parse(value.editedAt))))
+    && (value.deleted === undefined || (value.deleted === true && value.body === "" && value.threadId === null))
     && Number.isSafeInteger(value.sequence)
     && (value.threadId === null || (typeof value.threadId === "string" && uuid.test(value.threadId)))
     && isRecord(value.author) && typeof value.author.id === "string" && typeof value.author.name === "string"
@@ -224,6 +225,7 @@ class FederationPeer {
     const messages = result.messages.map((message): ChatMessage => ({
       id: message.id, body: message.body, createdAt: message.createdAt, sequence: message.sequence, threadId: message.threadId,
       ...(message.editedAt && { editedAt: message.editedAt }),
+      ...(message.deleted && { deleted: true as const }),
       author: message.author.id === ownAuthor ? { id: userId, name: message.author.name }
         : { id: message.author.id, name: message.author.name, workspaceName: message.author.workspaceName },
     }));

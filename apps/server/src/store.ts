@@ -23,6 +23,7 @@ type MessageRow = {
   body: string;
   created_at: Generated<Date>;
   edited_at: Generated<Date | null>;
+  deleted_at: Generated<Date | null>;
   edit_version: Generated<number>;
   original_body_digest: Generated<string | null>;
   original_reference_digest: Generated<string | null>;
@@ -193,6 +194,7 @@ type MessageRecord = {
   body: string;
   created_at: Date;
   edited_at: Date | null;
+  deleted_at: Date | null;
   edit_version: number;
   sequence: string;
   thread_id: string | null;
@@ -267,7 +269,24 @@ function unreadConversation(userId: string) {
       and position.user_id = ${userId}
       and position.topic_id = coalesce(unread.thread_id, unread.channel_id)
     where unread.channel_id = channel.id and unread.author_id is distinct from ${userId}
+      and unread.deleted_at is null
       and unread.sequence > coalesce(position.through_sequence, 0)
+  )`;
+}
+
+function visibleMessage(alias: "messages" | "root", share?: { id: string; start_sequence: string }) {
+  const message = sql.table(alias);
+  const sharedReplies = share
+    ? sql`and reply.sequence > ${share.start_sequence} and (reply.author_id is not null or reply.channel_share_id = ${share.id})`
+    : sql``;
+  return sql<boolean>`(
+    ${message}.deleted_at is null or (
+      ${message}.thread_id is null and exists (
+        select 1 from messages as reply
+        where reply.channel_id = ${message}.channel_id and reply.thread_id = ${message}.id
+          and reply.deleted_at is null ${sharedReplies}
+      )
+    )
   )`;
 }
 
@@ -284,6 +303,7 @@ function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: ChatHandoff
     body: row.body,
     createdAt: row.created_at.toISOString(),
     ...(row.edited_at && { editedAt: row.edited_at.toISOString(), editVersion: row.edit_version }),
+    ...(row.deleted_at && { deleted: true as const }),
     sequence: cursorOf(row.sequence),
     threadId: row.thread_id,
     ...(row.slack_content && { slack: row.slack_content }),
@@ -835,7 +855,8 @@ export class ChatStore {
     if (!first) throw new RequestError(403, "You do not have access to a channel.");
     const directMessages = await visible.where("channel.direct_user_low", "is not", null)
       .innerJoinLateral((join) => join.selectFrom("messages as recent").select(["recent.created_at", "recent.id"])
-        .whereRef("recent.channel_id", "=", "channel.id").orderBy("recent.sequence", "desc").limit(1).as("recent"), (join) => join.onTrue())
+        .whereRef("recent.channel_id", "=", "channel.id").where("recent.deleted_at", "is", null)
+        .orderBy("recent.sequence", "desc").limit(1).as("recent"), (join) => join.onTrue())
       .select(unreadConversation(userId).as("direct_unread"))
       .orderBy("recent.created_at", "desc").orderBy("recent.id", "desc").execute();
     return {
@@ -1049,6 +1070,7 @@ export class ChatStore {
       const rows = await selectMessages(transaction).where("messages.channel_id", "=", channelId)
         .where("messages.sequence", ">", grant.start_sequence)
         .where((filter) => filter.or([filter("messages.author_id", "is not", null), filter("messages.channel_share_id", "=", grant.id)]))
+        .where(visibleMessage("messages", grant))
         .where((filter) => filter.or([filter("messages.thread_id", "is", null), filter.exists(
           filter.selectFrom("messages as root").select("root.id").whereRef("root.id", "=", "messages.thread_id")
             .whereRef("root.channel_id", "=", "messages.channel_id").where("root.sequence", ">", grant.start_sequence)
@@ -1083,6 +1105,7 @@ export class ChatStore {
           .where("channel_id", "=", channelId).where("id", "=", input.threadId).where("thread_id", "is", null)
           .where("sequence", ">", grant.start_sequence)
           .where((filter) => filter.or([filter("author_id", "is not", null), filter("channel_share_id", "=", grant.id)]))
+          .where(visibleMessage("messages", grant))
           .executeTakeFirst();
         if (!root) throw new RequestError(422, "That thread does not exist in this channel.");
       }
@@ -1148,7 +1171,7 @@ export class ChatStore {
     if (kind === "handoffs") {
       query = query.where("channel.id", "in", this.db.selectFrom("agent_handoffs").select("channel_id").where("id", "=", id));
     } else {
-      let target = this.db.selectFrom("messages").select("channel_id").where("id", "=", id);
+      let target = this.db.selectFrom("messages").select("channel_id").where("id", "=", id).where(visibleMessage("messages"));
       if (kind === "threads") target = target.where("thread_id", "is", null);
       query = query.where("channel.id", "in", target);
     }
@@ -1174,7 +1197,7 @@ export class ChatStore {
 
     const rows = await selectMessages(this.db)
       .innerJoin(visible.as("search_channel"), "search_channel.id", "messages.channel_id")
-      .where("messages.id", "in", matched)
+      .where("messages.id", "in", matched).where("messages.deleted_at", "is", null)
       .select(["search_channel.name as channel_name", "search_channel.direct_peer_id"])
       .select(sql<string>`case when ${bodyMatches}
         then ts_headline('simple', messages.body, ${query}, 'StartSel="", StopSel="", MinWords=8, MaxWords=24, MaxFragments=1')
@@ -1206,7 +1229,7 @@ export class ChatStore {
     return database.selectFrom("messages as root")
       .leftJoin("thread_follows as follow", (join) => join.onRef("follow.channel_id", "=", "root.channel_id")
         .onRef("follow.thread_id", "=", "root.id").on("follow.user_id", "=", userId))
-      .where("root.thread_id", "is", null)
+      .where("root.thread_id", "is", null).where(visibleMessage("root"))
       .where((filter) => filter.or([
         filter("follow.following", "=", true),
         filter.and([
@@ -1216,7 +1239,7 @@ export class ChatStore {
             filter.exists(filter.selectFrom("messages as participation").select("participation.id")
               .whereRef("participation.channel_id", "=", "root.channel_id")
               .whereRef("participation.thread_id", "=", "root.id")
-              .where("participation.author_id", "=", userId)),
+              .where("participation.author_id", "=", userId).where("participation.deleted_at", "is", null)),
           ]),
         ]),
       ]));
@@ -1230,24 +1253,27 @@ export class ChatStore {
         .onRef("position.topic_id", "=", "root.id").on("position.user_id", "=", userId))
       .innerJoinLateral((query) => query.selectFrom("messages as reply").select("reply.id")
         .whereRef("reply.channel_id", "=", "root.channel_id").whereRef("reply.thread_id", "=", "root.id")
+        .where("reply.deleted_at", "is", null)
         .orderBy("reply.sequence", "desc").limit(1).as("latest"), (join) => join.onTrue())
-      .select(["root.id as root_id", "root.body as root_body", "activity_channel.name as channel_name", "activity_channel.direct_peer_id",
+      .select(["root.id as root_id", "root.body as root_body", "root.deleted_at as root_deleted_at",
+        "activity_channel.name as channel_name", "activity_channel.direct_peer_id",
         "latest.id as reply_id"])
       .select(sql<string>`(
         select count(*) from messages as unread
         where unread.channel_id = root.channel_id and unread.thread_id = root.id
           and unread.sequence > coalesce(position.through_sequence, 0)
-          and unread.author_id is distinct from ${userId}
+          and unread.author_id is distinct from ${userId} and unread.deleted_at is null
       )`.as("unread_count"));
     const rows = await selectMessages(database).innerJoin(followed.as("activity"), "activity.reply_id", "messages.id")
-      .select(["activity.root_id", "activity.root_body", "activity.channel_name", "activity.direct_peer_id", "activity.unread_count"])
+      .select(["activity.root_id", "activity.root_body", "activity.root_deleted_at",
+        "activity.channel_name", "activity.direct_peer_id", "activity.unread_count"])
       .orderBy("messages.created_at", "desc").orderBy("messages.id").execute();
     return rows.map((row) => ({
       threadId: row.root_id,
       channelId: row.channel_id,
       channelName: row.channel_name,
       ...(row.direct_peer_id && { direct: true }),
-      subject: activityPreview(row.root_body, 160) || "Attachment",
+      subject: activityPreview(row.root_body, 160) || (row.root_deleted_at ? "Message deleted" : "Attachment"),
       latestReply: { author: savedAuthor(row), body: activityPreview(row.body, 240) || "Attachment", createdAt: row.created_at.toISOString() },
       unreadCount: cursorOf(row.unread_count),
     }));
@@ -1260,7 +1286,7 @@ export class ChatStore {
       .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "messages.channel_id")
         .onRef("position.topic_id", "=", sql<string>`coalesce(messages.thread_id, messages.channel_id)`)
         .on("position.user_id", "=", userId))
-      .where("messages.author_id", "!=", userId)
+      .where("messages.author_id", "!=", userId).where("messages.deleted_at", "is", null)
       .where((filter) => filter.exists(filter.selectFrom("message_references as mention").select("mention.message_id")
         .whereRef("mention.channel_id", "=", "messages.channel_id").whereRef("mention.message_id", "=", "messages.id")
         .where("mention.user_id", "=", userId)))
@@ -1362,6 +1388,7 @@ export class ChatStore {
         .onRef("position.topic_id", "=", sql<string>`coalesce(message.thread_id, message.channel_id)`))
       .where("job.id", "=", job.id).where("job.attempts", "=", job.attempts)
       .where("job.expires_at", ">", sql<Date>`clock_timestamp()`).where("workspace_member.revoked_at", "is", null)
+      .where("message.deleted_at", "is", null)
       .whereRef("message.author_id", "!=", "device.user_id")
       .where(sql<boolean>`message.sequence > coalesce(position.through_sequence, 0)`)
       .select(["device.endpoint", "device.p256dh", "device.auth"])
@@ -1432,7 +1459,7 @@ export class ChatStore {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, user.id, channelId);
       const messages = await selectMessages(transaction)
-        .where("messages.channel_id", "=", channel.id).orderBy("messages.sequence").execute();
+        .where("messages.channel_id", "=", channel.id).where(visibleMessage("messages")).orderBy("messages.sequence").execute();
       const reactionsByMessage = new Map<string, MessageReaction[]>();
       for (const { message_id, ...reaction } of await selectReactions(transaction, channel.id, user.id).execute()) {
         const existing = reactionsByMessage.get(message_id);
@@ -1461,6 +1488,7 @@ export class ChatStore {
         workspace: { id: channel.workspace_id, name: channel.workspace_name, canManageMembers: !channel.demo && channel.workspace_role === "owner" },
         channel: channelOf(channel),
         messages: projectedMessages.map((message) => {
+          if (message.deleted) return message;
           const reactions = reactionsByMessage.get(message.id);
           return {
             ...withMessageDetails(message, attachmentsByMessage.get(message.id) ?? [], referencesByMessage.get(message.id) ?? []),
@@ -1503,7 +1531,8 @@ export class ChatStore {
   private async checkThread(database: Database, channelId: string, threadId: string | null): Promise<void> {
     if (threadId === null) return;
     const thread = await database.selectFrom("messages").select("id")
-      .where("id", "=", threadId).where("channel_id", "=", channelId).where("thread_id", "is", null).executeTakeFirst();
+      .where("id", "=", threadId).where("channel_id", "=", channelId).where("thread_id", "is", null)
+      .where(visibleMessage("messages")).executeTakeFirst();
     if (!thread) throw new RequestError(404, "That thread does not exist in this channel.");
   }
 
@@ -1675,6 +1704,7 @@ export class ChatStore {
         .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
 
       if (existing) {
+        if (existing.deleted_at) throw new RequestError(409, "This message was deleted.");
         const attachments = (await this.publishedAttachments(transaction, channelId)
           .where("message_id", "=", existing.id).execute()).map(attachmentOf);
         const sameBody = existing.original_body_digest === null
@@ -1753,6 +1783,7 @@ export class ChatStore {
       const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       let message = await transaction.selectFrom("messages").selectAll()
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("author_id", "=", user.id)
+        .where("deleted_at", "is", null)
         .executeTakeFirst();
       if (!message) throw unavailable();
 
@@ -1791,6 +1822,33 @@ export class ChatStore {
         ...withMessageDetails(messageOf(message, { id: user.id, name: user.name }), attachments, references),
         ...(reactions.length > 0 && { reactions }),
       };
+    });
+  }
+
+  async deleteMessage(userId: string, selectedChannelId: string, messageId: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
+      const message = await transaction.selectFrom("messages").select("deleted_at")
+        .where("channel_id", "=", channelId).where("id", "=", messageId).where("author_id", "=", userId)
+        .executeTakeFirst();
+      if (!message) throw unavailable();
+      if (message.deleted_at) return;
+
+      await transaction.updateTable("messages").set({
+        body: "", slack_content: null, deleted_at: sql<Date>`clock_timestamp()`,
+        edited_at: null, edit_version: 0, original_body_digest: null, original_reference_digest: null,
+      }).where("channel_id", "=", channelId).where("id", "=", messageId).execute();
+      await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+      await transaction.deleteFrom("message_reactions").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+      await transaction.deleteFrom("mention_push_jobs").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+      // Unpublish immediately and let attachment cleanup retry physical removal as needed.
+      await transaction.updateTable("message_attachments").set({
+        message_id: null, position: null, expires_at: sql<Date>`'-infinity'::timestamptz`, cleanup_after: sql<Date>`clock_timestamp()`,
+      }).where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+      const sequence = await this.nextSequence(transaction, channelId);
+      await transaction.insertInto("channel_events").values({
+        channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
+      }).execute();
     });
   }
 
@@ -1897,9 +1955,11 @@ export class ChatStore {
     const root = await database.selectFrom("messages")
       .innerJoin("agent_channel_grants as grant", "grant.channel_id", "messages.channel_id")
       .select("messages.channel_id").where("messages.id", "=", threadId)
-      .where("messages.thread_id", "is", null).where("grant.agent_id", "=", agent.id).executeTakeFirst();
+      .where("messages.thread_id", "is", null).where("grant.agent_id", "=", agent.id)
+      .where(visibleMessage("messages")).executeTakeFirst();
     if (!root) throw unavailable();
     const author = await this.authorizeAgent(database, agent, root.channel_id, scope, writing);
+    if (writing) await this.checkThread(database, root.channel_id, threadId);
     return { channelId: root.channel_id, author };
   }
 
@@ -1909,6 +1969,7 @@ export class ChatStore {
       const root = await selectMessages(transaction).where("messages.id", "=", threadId).executeTakeFirstOrThrow();
       const rows = await selectMessages(transaction).where("messages.channel_id", "=", channelId)
         .where("messages.thread_id", "=", threadId).where("messages.sequence", ">", String(after))
+        .where("messages.deleted_at", "is", null)
         .orderBy("messages.sequence").limit(AGENT_PAGE_SIZE + 1).execute();
       const replies = await projectMessages(transaction, channelId, rows.slice(0, AGENT_PAGE_SIZE));
       return { root: messageOf(root, savedAuthor(root)), replies, nextCursor: rows.length > AGENT_PAGE_SIZE ? replies.at(-1)!.sequence : null };
@@ -2116,7 +2177,7 @@ export class ChatStore {
     return this.db.transaction().execute(async (transaction) => {
       const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
       const message = await transaction.selectFrom("messages").select("id")
-        .where("channel_id", "=", channelId).where("id", "=", messageId).executeTakeFirst();
+        .where("channel_id", "=", channelId).where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
       if (!message) throw unavailable();
 
       const changed = input.reacted
@@ -2165,7 +2226,7 @@ export class ChatStore {
     return this.db.transaction().execute(async (transaction) => {
       const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
       const message = await transaction.selectFrom("messages").select(["thread_id", "sequence"])
-        .where("channel_id", "=", channelId).where("id", "=", messageId).executeTakeFirst();
+        .where("channel_id", "=", channelId).where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
       if (!message) throw unavailable();
       const scopeId = message.thread_id ?? channelId;
       const current = await this.readPosition(transaction, channelId, userId, scopeId);
@@ -2173,6 +2234,7 @@ export class ChatStore {
 
       const previous = await transaction.selectFrom("messages").select("sequence")
         .where("channel_id", "=", channelId).where("sequence", "<", message.sequence)
+        .where("deleted_at", "is", null)
         .where("thread_id", message.thread_id === null ? "is" : "=", message.thread_id)
         .orderBy("sequence", "desc").executeTakeFirst();
       const through = previous ? cursorOf(previous.sequence) : 0;

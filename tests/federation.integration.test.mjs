@@ -311,6 +311,23 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   const { message: hostReply } = await postLocal(home, hosting.owner, shared.id, messageInput("The host can reply to the remote topic.", remoteRoot.id));
   assert.ok((await getShared()).messages.some(({ id, threadId }) => id === hostReply.id && threadId === remoteRoot.id));
 
+  const removeAtHome = (id) => home.expectStatus(`${localChannels}/${shared.id}/messages/${id}`, {
+    method: "DELETE", cookie: hosting.owner,
+  }, 204);
+  await removeAtHome(earlyRoot.id);
+  await removeAtHome(hostReply.id);
+  await removeAtHome(homeRoot.id);
+  const afterDelete = (await getShared()).messages;
+  assert.ok(!afterDelete.some(({ id }) => [earlyRoot.id, hiddenReply.id, hostReply.id].includes(id)));
+  const placeholder = afterDelete.find(({ id }) => id === homeRoot.id);
+  assert.ok(placeholder?.deleted);
+  assert.equal(placeholder.body, "");
+  assert.ok(afterDelete.some(({ body, threadId }) => body === replyInput.body && threadId === homeRoot.id));
+  const continuation = messageInput("The shared discussion is still open.", homeRoot.id);
+  await sendShared(continuation, 202);
+  await eventually(getShared, ({ messages }) => messages.some(({ body }) => body === continuation.body),
+    "the peer can reply to a deleted root that still has visible replies");
+
   await home.expectStatus(sharePath, { method: "DELETE", cookie: hosting.owner }, 204);
   revoked = true;
   const { message: afterRevocation } = await postLocal(home, hosting.owner, shared.id, messageInput("Only local members can see this now."));

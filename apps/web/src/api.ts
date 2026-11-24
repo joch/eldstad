@@ -194,6 +194,9 @@ export const api = {
     request<{ message: ChatMessage }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
     }),
+  deleteMessage: async (channelId: string, messageId: string): Promise<void> => {
+    await requestResponse(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}`, { method: "DELETE" });
+  },
   uploadAttachment,
   discardAttachment: async (channelId: string, attachmentId: string): Promise<void> => {
     await requestResponse(attachmentUrl(channelId, attachmentId), { method: "DELETE" });

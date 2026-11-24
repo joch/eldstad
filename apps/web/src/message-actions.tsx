@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { reactionEmojis } from "@eldstad/protocol";
 import type { MessageReaction, MessageReactionEmoji } from "@eldstad/protocol";
+import { messageForError } from "./api";
 import { ChatIcon } from "./chat-icons";
 
 const REACTION_LABELS: Record<MessageReactionEmoji, string> = { "👍": "Thumbs up", "👀": "Eyes", "✅": "Check mark" };
@@ -91,9 +92,9 @@ export function ReactionList({ reactions, disabled, onReaction }: {
   </div>;
 }
 
-export function MessageControls({ url, reactions, disabled, unreadDisabled, onReaction, onMarkUnread, onReply, onEdit }: {
+export function MessageControls({ url, reactions, disabled, unreadDisabled, onReaction, onMarkUnread, onReply, onEdit, onDelete }: {
   url: string; reactions: MessageReaction[]; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
-  onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void;
+  onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void; onDelete?: () => void;
 }) {
   const [copyStatus, setCopyStatus] = useState<"copied" | "manual">();
   const copyField = useRef<HTMLInputElement>(null);
@@ -127,6 +128,65 @@ export function MessageControls({ url, reactions, disabled, unreadDisabled, onRe
       {copyStatus === "copied" && <span className="sr-only" role="status">Message link copied.</span>}
       {copyStatus === "manual" && <input ref={copyField} type="url" aria-label="Message link" value={url} readOnly />}
       {onMarkUnread && <button type="button" disabled={unreadDisabled} onClick={() => { close(); onMarkUnread(); }}><ChatIcon name="unread" /> Mark unread</button>}
+      {onDelete && <button type="button" className="delete-message-action" aria-haspopup="dialog"
+        onClick={() => { close(); onDelete(); }}>
+        <ChatIcon name="trash" /> Delete message
+      </button>}
     </>}</ActionMenu>
   </div>;
+}
+
+export function DeleteMessageDialog({ hasReplies, onCancel, onConfirm }: {
+  hasReplies: boolean; onCancel: () => void; onConfirm: () => Promise<void>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const pending = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const titleId = useId();
+  const descriptionId = useId();
+
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    cancelButton.current?.focus();
+    return () => element?.close();
+  }, []);
+
+  async function confirm() {
+    if (pending.current) return;
+    pending.current = true;
+    setSubmitting(true);
+    setError("");
+    try {
+      await onConfirm();
+    } catch (failure) {
+      setError(messageForError(failure, "Could not delete the message. Try again."));
+    } finally {
+      pending.current = false;
+      setSubmitting(false);
+    }
+  }
+
+  return <dialog className="delete-message-dialog" ref={dialog} aria-labelledby={titleId} aria-describedby={descriptionId}
+    onCancel={(event) => {
+      event.preventDefault();
+      if (!pending.current) onCancel();
+    }} onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
+    <form onSubmit={(event) => { event.preventDefault(); void confirm(); }} aria-busy={submitting}>
+      <h2 id={titleId}>Delete message?</h2>
+      <p id={descriptionId}>
+        This removes the message and its attachments for everyone.{hasReplies && " Replies will stay in the thread."}
+      </p>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="delete-message-buttons">
+        <button type="button" className="secondary" ref={cancelButton} aria-disabled={submitting}
+          onClick={() => { if (!pending.current) onCancel(); }}>Cancel</button>
+        <button type="submit" className="primary" aria-disabled={submitting}>
+          {submitting ? "Deleting…" : "Delete message"}
+        </button>
+      </div>
+    </form>
+  </dialog>;
 }
