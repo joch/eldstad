@@ -8,10 +8,12 @@ import type {
   EditMessageInput, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
   ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
+import { hashPassword } from "better-auth/crypto";
 import { type ColumnType, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { Pool } from "pg";
 
 type Sequence = ColumnType<string, string | number | bigint, string | number | bigint>;
+type PasswordResetSource = "operator" | "email";
 type MessageRow = {
   id: Generated<string>;
   channel_id: string;
@@ -63,8 +65,9 @@ type MessageReferenceRow = {
 interface Tables {
   installation: { id: Generated<string> };
   user: { id: string; name: string; email: string };
-  account: { id: string; userId: string; accountId: string; providerId: string; password: string };
-  session: { userId: string };
+  account: { id: string; userId: string; accountId: string; providerId: string; password: string | null; updatedAt: Generated<Date> };
+  session: { userId: string; token: string };
+  password_resets: { user_id: string; source: PasswordResetSource; secret_digest: string; issued_at: Date; expires_at: Date };
   workspaces: {
     id: Generated<string>;
     installation_id: string;
@@ -326,6 +329,17 @@ function digestSecret(secret: string): string {
   return createHash("sha256").update(secret).digest("hex");
 }
 
+function passwordResetAccounts(database: Database) {
+  return database.selectFrom("user as person")
+    .innerJoin("workspace_members as membership", "membership.user_id", "person.id")
+    .innerJoin("workspaces as workspace", "workspace.id", "membership.workspace_id")
+    .innerJoin("account as credential", (join) => join.onRef("credential.userId", "=", "person.id")
+      .onRef("credential.accountId", "=", "person.id").on("credential.providerId", "=", "credential"))
+    .select(["person.id as user_id", "credential.id as account_id"])
+    .where("workspace.demo", "=", false).where("membership.revoked_at", "is", null)
+    .where("credential.password", "is not", null);
+}
+
 function digestMessageBody(body: string): string {
   return createHash("sha256").update(body).digest("hex");
 }
@@ -542,6 +556,72 @@ export class ChatStore {
     const membership = await this.db.selectFrom("workspace_members").select("user_id")
       .where("user_id", "=", userId).where("revoked_at", "is", null).executeTakeFirst();
     return Boolean(membership);
+  }
+
+  async issuePasswordReset(email: string, source: PasswordResetSource): Promise<string | undefined> {
+    const token = randomBytes(32).toString("base64url");
+    return this.db.transaction().execute(async (transaction) => {
+      const account = await passwordResetAccounts(transaction).where("person.email", "=", email)
+        .forUpdate(["membership", "credential"]).executeTakeFirst();
+      if (!account) return;
+
+      const reset = {
+        secret_digest: digestSecret(token),
+        issued_at: sql<Date>`clock_timestamp()`,
+        expires_at: sql<Date>`clock_timestamp() + interval '30 minutes'`,
+      };
+      const issued = await transaction.insertInto("password_resets").values({ user_id: account.user_id, source, ...reset })
+        .onConflict((conflict) => {
+          const replace = conflict.columns(["user_id", "source"]).doUpdateSet(reset);
+          return source === "email" ? replace.where("password_resets.issued_at", "<=", sql<Date>`clock_timestamp() - interval '2 minutes'`) : replace;
+        }).returning("user_id").executeTakeFirst();
+      return issued ? token : undefined;
+    });
+  }
+
+  async cancelPasswordResetEmail(token: string): Promise<void> {
+    await this.db.deleteFrom("password_resets").where("source", "=", "email").where("secret_digest", "=", digestSecret(token)).execute();
+  }
+
+  async consumePasswordReset(token: string, password: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return false;
+    const digest = digestSecret(token);
+    const reset = await this.db.selectFrom("password_resets").select("user_id").where("secret_digest", "=", digest)
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`).executeTakeFirst();
+    if (!reset) return false;
+
+    return this.db.transaction().execute(async (transaction) => {
+      // Match the issuer's lock order and recheck after any wait for the lock before hashing.
+      const account = await passwordResetAccounts(transaction).where("person.id", "=", reset.user_id)
+        .forUpdate(["membership", "credential"]).executeTakeFirst();
+      if (!account) return false;
+      const consumed = await transaction.deleteFrom("password_resets").where("user_id", "=", reset.user_id)
+        .where("secret_digest", "=", digest).where("expires_at", ">", sql<Date>`clock_timestamp()`)
+        .returning("user_id").executeTakeFirst();
+      if (!consumed) return false;
+
+      const passwordHash = await hashPassword(password);
+      await transaction.deleteFrom("password_resets").where("user_id", "=", reset.user_id).execute();
+      await transaction.updateTable("account").set({ password: passwordHash, updatedAt: sql<Date>`clock_timestamp()` })
+        .where("id", "=", account.account_id).execute();
+      await transaction.deleteFrom("session").where("userId", "=", reset.user_id).execute();
+      return true;
+    });
+  }
+
+  async confirmPasswordSession(userId: string, token: string, verifiedHash: string): Promise<boolean> {
+    return this.db.transaction().execute(async (transaction) => {
+      // A reset may have committed after sign-in verified the old password and before it inserted this session.
+      const account = await transaction.selectFrom("account").select("password").where("userId", "=", userId)
+        .where("accountId", "=", userId).where("providerId", "=", "credential").forShare().executeTakeFirst();
+      if (account?.password !== verifiedHash) {
+        await transaction.deleteFrom("session").where("userId", "=", userId).where("token", "=", token).execute();
+        return false;
+      }
+      const session = await transaction.selectFrom("session").select("token")
+        .where("userId", "=", userId).where("token", "=", token).executeTakeFirst();
+      return Boolean(session);
+    });
   }
 
   async setupWorkspace(input: WorkspaceAccount & { workspaceName: string }): Promise<void> {

@@ -7,6 +7,8 @@ services:
       DATABASE_URL: postgres://eldstad:${ELDSTAD_DB_PASSWORD:?Set a URL-safe database password}@db:5432/eldstad
       ELDSTAD_DEMO: 'false'
       ELDSTAD_SETUP_TOKEN: ${ELDSTAD_SETUP_TOKEN:-}
+      ELDSTAD_SMTP_URL: ${ELDSTAD_SMTP_URL:-}
+      ELDSTAD_EMAIL_FROM: ${ELDSTAD_EMAIL_FROM:-}
   db:
     environment:
       POSTGRES_PASSWORD: ${ELDSTAD_DB_PASSWORD:?Set a URL-safe database password}

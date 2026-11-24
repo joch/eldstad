@@ -6,6 +6,7 @@ import { RequestError, type ChatStore } from "./store.js";
 
 type JoinInput = { token: string; name: string; email: string; password: string };
 type SetupInput = JoinInput & { workspaceName: string };
+type PasswordResetInput = Pick<JoinInput, "token" | "password">;
 type WorkspaceConfig = { demo: boolean; origin: string; setupToken?: string };
 
 const name = { type: "string", minLength: 1, maxLength: 80 };
@@ -36,6 +37,7 @@ export function registerWorkspaceRoutes(
   store: ChatStore,
   config: WorkspaceConfig,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+  queuePasswordResetEmail?: (email: string) => void,
 ) {
   const setupDigest = config.setupToken && digest(config.setupToken);
 
@@ -76,6 +78,33 @@ export function registerWorkspaceRoutes(
     if (!await store.canAcceptWorkspaceInvite(token, address)) throw inviteUnavailable();
     await store.acceptWorkspaceInvite({ token, name: memberName, email: address, passwordHash: await hashPassword(password) });
     return reply.code(201).send({ created: true });
+  });
+
+  app.post<{ Body: PasswordResetInput }>("/api/workspace/password-reset", {
+    bodyLimit: 2_048,
+    schema: { body: object({ token: account.token, password: account.password }) },
+  }, async (request, reply) => {
+    requirePrivateWorkspace();
+    const { token, password } = request.body;
+    if (password.length > account.password.maxLength) {
+      throw new RequestError(400, "Use a password with 12 to 128 characters.");
+    }
+    if (!await store.consumePasswordReset(token, password)) {
+      throw new RequestError(400, "This password reset link is invalid or has expired.");
+    }
+    return reply.code(204).send();
+  });
+
+  app.post<{ Body: { email: string } }>("/api/workspace/password-reset/request", {
+    schema: { body: object({ email }) },
+    onResponse: (request, reply, done) => {
+      if (reply.statusCode === 202) queuePasswordResetEmail?.(request.body.email.toLowerCase());
+      done();
+    },
+  }, async (_request, reply) => {
+    requirePrivateWorkspace();
+    if (!queuePasswordResetEmail) throw new RequestError(404, "Email password reset is unavailable.");
+    return reply.code(202).send();
   });
 
   app.get("/api/workspace/members", async (request) => store.listWorkspaceMembers((await requirePrivateUser(request)).id));

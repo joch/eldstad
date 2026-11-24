@@ -99,7 +99,7 @@ button:disabled { cursor: default; opacity: .6; }
 .workspace-onboarding { width: min(100%, 420px); }
 .gate-heading { display: grid; gap: 5px; }
 .gate-heading p, .input-hint { color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
-.workspace-onboarding form .input-hint { margin-top: -8px; margin-bottom: 3px; }
+.sign-in-password-hint { margin-top: -8px; margin-bottom: 3px; }
 .gate-link { justify-self: start; color: var(--accent); }
 
 .primary, .secondary {

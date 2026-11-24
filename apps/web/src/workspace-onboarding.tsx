@@ -64,7 +64,7 @@ export function WorkspaceOnboarding({ mode, onCreated }: {
           <label htmlFor="workspace-account-password">Password</label>
           <input id="workspace-account-password" name="password" type="password" autoComplete="new-password" minLength={12} maxLength={128}
             aria-describedby="workspace-password-hint" required />
-          <p className="input-hint" id="workspace-password-hint">Use at least 12 characters.</p>
+          <p className="input-hint sign-in-password-hint" id="workspace-password-hint">Use at least 12 characters.</p>
           {setup && <>
             <label htmlFor="workspace-token">Setup token</label>
             <input id="workspace-token" name="token" type="password" autoComplete="off" maxLength={256} required />

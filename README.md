@@ -38,6 +38,28 @@ The app binds to loopback. For remote access, route your HTTPS hostname through 
 
 Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. In **Members**, create an email-bound invitation and share its link with the recipient. A link expires after 48 hours and can create one account. The owner can cancel an unused invitation or revoke a member’s sessions and agent access while preserving past posts.
 
+### Reset a password
+
+With email configured, choose **Forgot password?** on the sign-in screen and enter the email address for your account. Eldstad sends a private reset link to active members. The link expires after 30 minutes and works once. A successful reset signs the account out of existing Eldstad sessions.
+
+To enable self-service recovery, add these settings to the workspace's `.env.pilot` and recreate the app container. Use a sender address your SMTP provider allows. Percent-encode special characters in the SMTP username and password.
+
+| Setting | Value |
+| --- | --- |
+| `ELDSTAD_SMTP_URL` | SMTP connection URL. Use `smtp://username:password@smtp.example.com:587` for STARTTLS or `smtps://username:password@smtp.example.com:465` for TLS from connection start. |
+| `ELDSTAD_EMAIL_FROM` | Sender email address, such as `eldstad@example.com` |
+
+For recovery without email, run this from the workspace’s Compose directory using its project name and environment file.
+
+```sh
+docker compose --env-file .env.pilot -f compose.yaml -f compose.pilot.yaml \
+  exec -T app node apps/server/dist/reset-password.js member@example.com
+```
+
+For an installation without Compose, run the same Node command with the app’s `DATABASE_URL` and `BETTER_AUTH_URL` after the updated app has started.
+
+Send the link privately to the verified account owner. They choose a new password in Eldstad. Creating another operator link replaces the previous operator link.
+
 ## Channels
 
 Workspace owners can create channels from the channel list. Workspace channels include current members and people who join later. A private channel initially includes its creator. Use **Manage channel members** there to add or remove a teammate.
@@ -151,6 +173,10 @@ pnpm test:integration
 The API checks create synthetic chat messages. Use `ELDSTAD_TEST_URL` to target a separate loopback demo if you want to keep its database separate from your normal demo.
 
 The workspace integration test uses a fresh disposable non-demo instance. Set `ELDSTAD_WORKSPACE_TEST_URL` to its localhost origin and `ELDSTAD_WORKSPACE_TEST_SETUP_TOKEN` to its configured setup token.
+
+The password reset test uses its own fresh disposable non-demo instance. Set `ELDSTAD_PASSWORD_RESET_TEST_URL`, `ELDSTAD_PASSWORD_RESET_TEST_SETUP_TOKEN`, and `ELDSTAD_PASSWORD_RESET_TEST_DATABASE_URL` with a PostgreSQL connection string on loopback. The test exercises the operator command and changes an expiry in that test database.
+
+To also verify email delivery, point the app's SMTP URL at a disposable Mailpit instance and set `ELDSTAD_PASSWORD_RESET_TEST_INBOX_URL` to the inbox's loopback HTTP origin. Plaintext SMTP is available for local testing when both the app origin and mail server are on loopback.
 
 ## Design
 

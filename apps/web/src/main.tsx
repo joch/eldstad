@@ -5,6 +5,7 @@ import type { ChatUser } from "@eldstad/protocol";
 import { api, messageForError } from "./api";
 import { Brand, Chat } from "./chat";
 import { ShareInviteLink } from "./channel-sharing";
+import { PasswordRecovery } from "./password-recovery";
 import { InvitationGate, WorkspaceOnboarding } from "./workspace-onboarding";
 import "./styles.css";
 
@@ -75,6 +76,7 @@ function SignIn({ demo, notice, onSuccess }: { demo: boolean; notice: string; on
           {error && <p role="alert" className="form-error">{error}</p>}
           <button className="primary" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
         </form>
+        {!demo && <a className="gate-link" href="/reset-password">Forgot password?</a>}
         {demo && (
           <div className="demo-sign-in" role="group" aria-label="Demo accounts">
             <p>Demo accounts</p>
@@ -151,7 +153,23 @@ function App() {
   return <SignIn demo={demo} notice={notice} onSuccess={setUser} />;
 }
 
-createRoot(document.getElementById("root")!).render(/^\/share\/?$/.test(window.location.pathname) ? <SharedChannelInvite /> : <App />);
+const root = createRoot(document.getElementById("root")!);
+const path = window.location.pathname;
+if (/^\/reset-password\/?$/.test(path)) {
+  let linkRevision = 0;
+  const renderRecovery = () => {
+    const { hash } = window.location;
+    if (hash) window.history.replaceState(window.history.state, "", path);
+    const token = !hash ? undefined : /^#[a-z\d_-]{43}$/i.test(hash) ? hash.slice(1) : null;
+    root.render(<PasswordRecovery key={linkRevision++} token={token} />);
+  };
+  renderRecovery();
+  window.addEventListener("hashchange", () => {
+    if (window.location.hash) renderRecovery();
+  });
+} else {
+  root.render(/^\/share\/?$/.test(path) ? <SharedChannelInvite /> : <App />);
+}
 
 if ("serviceWorker" in navigator) {
   void navigator.serviceWorker.register("/sw.js").catch(() => {

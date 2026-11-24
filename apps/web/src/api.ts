@@ -108,9 +108,23 @@ function uploadAttachment(channelId: string, attachmentId: string, file: File, s
 }
 
 export const api = {
-  session: (signal?: AbortSignal) => request<{ user: ChatUser | null; demo: boolean; setupRequired: boolean }>("/api/session", { signal }),
+  session: (signal?: AbortSignal) => request<{
+    user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean;
+  }>("/api/session", { signal }),
   signIn: (email: string, password: string) => post("/api/auth/sign-in/email", { email, password }),
   signOut: () => post("/api/auth/sign-out", {}),
+  requestPasswordReset: async (email: string): Promise<void> => {
+    await requestResponse("/api/workspace/password-reset/request", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }),
+      credentials: "omit", referrerPolicy: "no-referrer",
+    });
+  },
+  resetPassword: async (token: string, password: string): Promise<void> => {
+    await requestResponse("/api/workspace/password-reset", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, password }),
+      credentials: "omit", referrerPolicy: "no-referrer",
+    });
+  },
   pushConfig: (signal: AbortSignal) => request<ChatPushConfig>("/api/push/config", { signal }),
   addPushSubscription: async (input: ChatPushSubscription, signal: AbortSignal) => {
     await requestResponse("/api/push/subscriptions", {

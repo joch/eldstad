@@ -1,9 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { attachmentMaxPerMessage, messageReferenceLimit, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
 import fastifyStatic from "@fastify/static";
 import { betterAuth } from "better-auth";
+import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { fromNodeHeaders } from "better-auth/node";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { type Pool } from "pg";
@@ -15,6 +17,8 @@ import { registerChannelRoutes } from "./channels.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
 import { registerMessageActions } from "./message-actions.js";
+import { createPasswordResetMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
+import { isLoopback, readPublicOrigin } from "./public-origin.js";
 import { registerSearchRoutes } from "./search.js";
 import { connect, migrate, RequestError } from "./store.js";
 import { readPushConfig, registerPushRoutes, runMentionPushWorker } from "./web-push.js";
@@ -22,7 +26,7 @@ import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
 
 const demoPassword = "eldstad-demo-password";
-const loopback = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const passwordSignIn = new AsyncLocalStorage<{ verifiedHash?: string }>();
 
 function getConfig() {
   const { DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL, APP_ASSET_DIR, ELDSTAD_DEMO, ELDSTAD_SETUP_TOKEN } = process.env;
@@ -30,14 +34,9 @@ function getConfig() {
   if (!BETTER_AUTH_SECRET || BETTER_AUTH_SECRET.length < 32) {
     throw new Error("BETTER_AUTH_SECRET must contain at least 32 characters.");
   }
-  if (!BETTER_AUTH_URL) throw new Error("BETTER_AUTH_URL must be an HTTP or HTTPS origin.");
-  const base = new URL(BETTER_AUTH_URL);
-  if (!["http:", "https:"].includes(base.protocol) || base.pathname !== "/" || base.search || base.hash || base.username || base.password) {
-    throw new Error("BETTER_AUTH_URL must be an HTTP or HTTPS origin.");
-  }
+  const base = readPublicOrigin(BETTER_AUTH_URL);
   const demo = ELDSTAD_DEMO === "true";
-  if (demo && !loopback.has(base.hostname)) throw new Error("Demo accounts require a loopback BETTER_AUTH_URL.");
-  if (!loopback.has(base.hostname) && base.protocol !== "https:") throw new Error("A public BETTER_AUTH_URL must use HTTPS.");
+  if (demo && !isLoopback(base.hostname)) throw new Error("Demo accounts require a loopback BETTER_AUTH_URL.");
   if (ELDSTAD_SETUP_TOKEN && (ELDSTAD_SETUP_TOKEN.length < 32 || ELDSTAD_SETUP_TOKEN.length > 256)) {
     throw new Error("ELDSTAD_SETUP_TOKEN must contain between 32 and 256 characters.");
   }
@@ -55,7 +54,8 @@ function getConfig() {
   return {
     connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
     secure: base.protocol === "https:", demo, host, port, uploadQuota, setupToken: ELDSTAD_SETUP_TOKEN,
-    federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, loopback.has(base.hostname)),
+    federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, isLoopback(base.hostname)),
+    passwordResetMail: demo ? undefined : readPasswordResetMailConfig(process.env, base),
     push: readPushConfig(process.env),
   };
 }
@@ -68,7 +68,18 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false, isMember?: (u
     baseURL: config.origin,
     secret: config.secret,
     database: pool,
-    emailAndPassword: { enabled: true, disableSignUp: !allowSignUp, autoSignIn: !allowSignUp },
+    emailAndPassword: {
+      enabled: true, disableSignUp: !allowSignUp, autoSignIn: !allowSignUp,
+      password: {
+        hash: hashPassword,
+        async verify(input) {
+          const valid = await verifyPassword(input);
+          const attempt = passwordSignIn.getStore();
+          if (valid && attempt) attempt.verifiedHash = input.hash;
+          return valid;
+        },
+      },
+    },
     advanced: { cookiePrefix: "eldstad", useSecureCookies: config.secure },
     rateLimit: { enabled: true },
     ...(isMember && { databaseHooks: { session: { create: {
@@ -141,6 +152,8 @@ async function serve(config: Config): Promise<void> {
     ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
   });
   const auth = makeAuth(pool, config, false, config.demo ? undefined : (userId) => store.hasActiveWorkspaceMembership(userId));
+  const passwordResetMailer = config.passwordResetMail && createPasswordResetMailer(store, config.passwordResetMail,
+    () => app.log.warn("Could not send password reset email."));
   const streams = new Set<AbortController>();
   const pushShutdown = new AbortController();
   let pushWorker: Promise<void> | undefined;
@@ -149,10 +162,13 @@ async function serve(config: Config): Promise<void> {
   app.addHook("preClose", async () => {
     for (const stream of streams) stream.abort();
     pushShutdown.abort();
-    await pushWorker;
+    await Promise.all([pushWorker, passwordResetMailer?.close()]);
   });
   app.addHook("onClose", () => store.close());
   app.addHook("onRequest", async (request, reply) => {
+    if (/^\/reset-password\/?(?:\?|$)/.test(request.url)) {
+      reply.header("Referrer-Policy", "no-referrer");
+    }
     if (!request.url.startsWith("/api/")) return;
     reply.header("Cache-Control", "no-store");
     const origin = request.headers.origin;
@@ -188,11 +204,22 @@ async function serve(config: Config): Promise<void> {
   async function authHandler(request: FastifyRequest, reply: FastifyReply) {
     const headers = fromNodeHeaders(request.headers);
     headers.delete("content-length");
-    const response = await auth.handler(new Request(new URL(request.url, config.origin), {
+    const attempt: { verifiedHash?: string } = {};
+    const authRequest = new Request(new URL(request.url, config.origin), {
       method: request.method,
       headers,
       body: request.body === undefined ? undefined : JSON.stringify(request.body),
-    }));
+    });
+    const checkPassword = !config.demo && request.routeOptions.url === "/api/auth/sign-in/email";
+    const response = checkPassword
+      ? await passwordSignIn.run(attempt, () => auth.handler(authRequest))
+      : await auth.handler(authRequest);
+    if (checkPassword && response.ok) {
+      const { token, user } = await response.clone().json() as { token: string; user: { id: string } };
+      if (!attempt.verifiedHash || !await store.confirmPasswordSession(user.id, token, attempt.verifiedHash)) {
+        throw new RequestError(401, "Invalid email or password.");
+      }
+    }
     for (const [name, value] of response.headers) {
       if (name !== "set-cookie") reply.header(name, value);
     }
@@ -205,6 +232,7 @@ async function serve(config: Config): Promise<void> {
   app.post("/api/auth/sign-out", authHandler);
   app.get("/api/session", async (request) => ({
     user: await currentUser(request), demo: config.demo, setupRequired: !config.demo && await store.needsWorkspaceSetup(),
+    passwordResetByEmail: Boolean(passwordResetMailer),
   }));
   app.get("/healthz", async (_request, reply) => {
     try {
@@ -272,7 +300,7 @@ async function serve(config: Config): Promise<void> {
   registerMessageActions(app, store, requireUser);
   registerPushRoutes(app, store, config.push, requireUser);
   registerSearchRoutes(app, store, requireUser);
-  registerWorkspaceRoutes(app, store, config, requireUser);
+  registerWorkspaceRoutes(app, store, config, requireUser, passwordResetMailer?.enqueue);
   registerFederationHome(app, store, config.origin, requireUser);
   registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
 
