@@ -68,7 +68,9 @@ Switch channels from the sidebar or the channel list button on mobile. Messages,
 
 ## Direct messages
 
-Use **+** beside **Direct messages** to pick a teammate in your workspace. Eldstad opens your conversation with that person. A new DM appears in the sidebar after the first message. You can reply in threads, attach files, and find past messages through Search. Only the two participants can open or search the conversation through Eldstad.
+Use **+** beside **Direct messages** to select one or more teammates in your workspace. Eldstad opens the conversation for that exact group of people. A new DM appears in the sidebar after the first message. You can reply in threads, attach files, and find past messages through Search. Only participants can open or search the conversation through Eldstad.
+
+Group DMs support up to eight people, including you. To include a new teammate, start a DM with the new set of people. Each conversation keeps its own history.
 
 ## Catch up on threads
 

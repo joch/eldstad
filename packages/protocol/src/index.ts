@@ -22,6 +22,7 @@ export interface WorkspaceInvite {
 
 export type ChannelVisibility = "workspace" | "private";
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
+export const maxDirectMessageRecipients = 7;
 
 export interface ChatChannel {
   id: string;
@@ -32,7 +33,7 @@ export interface ChatChannel {
   canManageMembers: boolean;
   canShare: boolean;
   sharedWith?: string;
-  direct?: { peerId: string; unread: boolean };
+  direct?: { peerId: string; unread: boolean } | { participants: { id: string; name: string }[]; unread: boolean };
 }
 
 export interface ChatChannelDirectory {

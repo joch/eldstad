@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent, ReactNode } from "react";
 import type {
   ChatMessage, ChatSnapshot, ChatUser, FederationPending, MentionActivityEntry, MessageReactionEmoji,
@@ -10,7 +10,7 @@ import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attach
 import { CreateChannel, ManageChannelMembers } from "./channel-management";
 import { JoinSharedChannel, ShareChannel } from "./channel-sharing";
 import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
-import { ChatIcon } from "./chat-icons";
+import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
 import { DirectMessagePicker } from "./direct-message-picker";
@@ -78,6 +78,40 @@ export function Brand() {
 function Avatar({ name, own = false, kind }: { name: string; own?: boolean; kind?: ChatMessage["author"]["kind"] }) {
   const variation = kind === "integration" ? " avatar-integration" : kind === "agent" ? ` avatar-agent${own ? " avatar-own" : ""}` : own ? " avatar-own" : "";
   return <span className={`avatar${variation}`} aria-hidden="true">{kind === "agent" ? "✳" : Array.from(name.trim())[0]?.toUpperCase()}</span>;
+}
+
+function GroupParticipants({ participants, ownId, onAddPeople }: {
+  participants: { id: string; name: string }[];
+  ownId: string;
+  onAddPeople: (recipients: string[], opener: HTMLButtonElement | null) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  return <>
+    <button type="button" className="text-button direct-participants-button" aria-haspopup="dialog" ref={opener}
+      onClick={() => dialog.current?.showModal()}>{participants.length} people</button>
+    <dialog className="members-dialog direct-participants-dialog" ref={dialog} aria-labelledby={titleId}
+      onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}
+      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
+      <div className="members-dialog-content">
+        <header className="members-dialog-header">
+          <h2 id={titleId}>Conversation participants</h2>
+          <button type="button" className="icon-button" autoFocus aria-label="Close participants"
+            onClick={() => dialog.current?.close()}><ChatIcon name="close" /></button>
+        </header>
+        <ul aria-label="Participants">
+          {participants.map(({ id, name }) => <li key={id}>
+            <Avatar name={name} own={id === ownId} /><span>{name}{id === ownId && " (you)"}</span>
+          </li>)}
+        </ul>
+        <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => {
+          dialog.current?.close();
+          onAddPeople(participants.filter(({ id }) => id !== ownId).map(({ id }) => id), opener.current);
+        }}>Add people…</button>
+      </div>
+    </dialog>
+  </>;
 }
 
 function canChangeMessage(message: ChatMessage, userId: string) {
@@ -365,21 +399,27 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     ...shared.snapshot.channel, visibility: "private" as const, canManageWebhooks: false, canManageMembers: false, canShare: false,
   } : local.snapshot?.channel;
   const direct = sharedLink ? undefined : local.snapshot?.channel.direct;
+  const groupParticipants = direct && "participants" in direct ? direct.participants : undefined;
   const messages = sharedLink ? shared.snapshot?.messages : local.snapshot?.messages;
   const status = sharedLink ? shared.status : local.status;
   const refresh = sharedLink ? shared.refresh : local.refresh;
   const loadedChannelId = local.snapshot?.channel.id;
   const listedChannel = loadedChannelId && visibleChannelIds.has(loadedChannelId);
   const emptyDirectMessage = Boolean(local.snapshot?.channel.direct && !local.snapshot.messages.length);
-  const recentKey = !activityOpen && channel && status !== "unavailable"
-    ? sharedLink ? "shared:" + sharedLink.id
-      : listedChannel ? direct ? "person:" + direct.peerId : "channel:" + channel.id : undefined
-    : undefined;
+  let recentKey: string | undefined;
+  if (!activityOpen && channel && status !== "unavailable") {
+    if (sharedLink) recentKey = "shared:" + sharedLink.id;
+    else if (listedChannel) {
+      if (groupParticipants) recentKey = "group:" + channel.id;
+      else recentKey = direct && "peerId" in direct ? "person:" + direct.peerId : "channel:" + channel.id;
+    }
+  }
   const recentKeys = useRecentConversations(user.id, recentKey);
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
-  const [directMessageOpen, setDirectMessageOpen] = useState(false);
+  const [directMessagePicker, setDirectMessagePicker] = useState<{ recipients: string[]; opener: HTMLButtonElement | null }>();
+  const directMessageOpen = directMessagePicker !== undefined;
   const [webhooksOpen, setWebhooksOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
@@ -502,7 +542,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
       setMobileNav(false);
       setSearchOpen(false);
       setQuickSwitchOpen(false);
-      setDirectMessageOpen(false);
+      setDirectMessagePicker(undefined);
       setWebhooksOpen(false);
       setAgentsOpen(false);
       setChannelMembersOpen(false);
@@ -574,7 +614,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     window.history.pushState(null, "", path);
     setRoute({ link: next, knownChannelId: channelId });
     setQuickSwitchOpen(false);
-    setDirectMessageOpen(false);
+    setDirectMessagePicker(undefined);
     setWebhooksOpen(false);
     setAgentsOpen(false);
     setChannelMembersOpen(false);
@@ -839,14 +879,15 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           <div className="channel-nav-heading">
             <h2>Direct messages</h2>
             <button type="button" className="text-button add-channel" aria-label="New direct message"
-              title="New direct message" aria-haspopup="dialog" ref={directMessageButton} onClick={() => setDirectMessageOpen(true)}>+</button>
+              title="New direct message" aria-haspopup="dialog" ref={directMessageButton}
+              onClick={(event) => setDirectMessagePicker({ recipients: [], opener: event.currentTarget })}>+</button>
           </div>
           {directMessages.filter(({ id }) => local.status !== "unavailable" || id !== selectedLocalId).map((entry) => {
             const selected = entry.id === selectedLocalId;
             return <button type="button" className="channel-entry direct-message-entry" key={entry.id}
               aria-current={selected ? "page" : undefined} data-unread={entry.direct?.unread}
               ref={selected ? activeChannel : undefined} onClick={() => selectChannel(entry.id)}>
-              <Avatar name={entry.name} />
+              {entry.direct && "participants" in entry.direct ? <GroupAvatar /> : <Avatar name={entry.name} />}
               <span className="channel-label" title={entry.name}>{entry.name}</span>
               {entry.direct?.unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
             </button>;
@@ -877,13 +918,13 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
   }
 
   function renderDirectMessagePicker() {
-    if (!directMessageOpen) return null;
-    return <DirectMessagePicker onSessionExpired={onSignOut} onClose={() => {
-      setDirectMessageOpen(false);
-      requestAnimationFrame(() => directMessageButton.current?.focus({ preventScroll: true }));
+    if (!directMessagePicker) return null;
+    return <DirectMessagePicker initialRecipients={directMessagePicker.recipients} onSessionExpired={onSignOut} onClose={() => {
+      setDirectMessagePicker(undefined);
+      requestAnimationFrame(() => directMessagePicker.opener?.focus({ preventScroll: true }));
     }} onOpen={(channelId) => {
       focusConversation.current = { kind: "channels", id: channelId };
-      setDirectMessageOpen(false);
+      setDirectMessagePicker(undefined);
       setMobileNav(false);
       openLink({ kind: "channels", id: channelId });
     }} />;
@@ -903,7 +944,8 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
     }
     for (const room of directMessages) {
       if (!room.direct || (status === "unavailable" && room.id === selectedLocalId)) continue;
-      targets.push({ kind: "person", id: room.direct.peerId, name: room.name, conversationId: room.id });
+      if ("peerId" in room.direct) targets.push({ kind: "person", id: room.direct.peerId, name: room.name, conversationId: room.id });
+      else targets.push({ kind: "group", id: room.id, name: room.name, detail: "Group DM" });
     }
     return <QuickSwitcher targets={targets} recentKeys={recentKeys} onClose={closeQuickSwitcher} onSessionExpired={onSignOut}
       onOpen={(kind, id) => {
@@ -1131,11 +1173,14 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
           <div className="section-title">
             <h1 className={direct || privateChannel ? "conversation-title" : undefined}
               tabIndex={-1} ref={conversationHeading}>
-              {direct ? <Avatar name={channel.name} /> : privateChannel ? <>
+              {groupParticipants ? <GroupAvatar /> : direct ? <Avatar name={channel.name} /> : privateChannel ? <>
                 <span className="private-lock" aria-hidden="true" title="Private channel" />
                 <span className="sr-only">Private channel </span>
-              </> : <span className="hash"># </span>}{channel.name}
+              </> : <span className="hash"># </span>}
+              {groupParticipants ? <span className="group-conversation-name" title={channel.name}>{channel.name}</span> : channel.name}
             </h1>
+            {groupParticipants && <GroupParticipants key={channel.id} participants={groupParticipants} ownId={user.id}
+              onAddPeople={(recipients, opener) => setDirectMessagePicker({ recipients, opener })} />}
             {channelDetail && <p>{channelDetail}</p>}
           </div>
           {renderSearchButton()}
@@ -1174,13 +1219,16 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
               {renderReactions(message)}
             </>;
           }} />
-        {composer(null, direct ? `Message ${channel.name}` : "Message to channel", `Message ${conversationName}`)}
+        {composer(null, groupParticipants ? "Message group" : direct ? `Message ${channel.name}` : "Message to channel",
+          groupParticipants ? "Message group" : `Message ${conversationName}`)}
       </main>
       {parentMessage && (
         <ResizableColumn pane="thread">
           <section className="thread" id="thread-view" aria-labelledby="thread-title">
             <header className="section-header thread-header">
-              <button type="button" className="text-button mobile-only" ref={backButton} onClick={closeThread}>← Back to {conversationName}</button>
+              <button type="button" className="text-button mobile-only" ref={backButton} onClick={closeThread}>
+                ← Back to {groupParticipants ? "conversation" : conversationName}
+              </button>
               <div className="section-title">
                 <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>
                 <p>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 const limit = 10;
-const conversationKey = /^(channel|shared|person):[^:]{1,128}$/;
+const conversationKey = /^(channel|shared|person|group):[^:]{1,128}$/;
 
 export function parseRecentConversations(value: string | null): string[] {
   if (!value) return [];

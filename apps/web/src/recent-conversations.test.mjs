@@ -7,8 +7,8 @@ test("stored recents keep only deduplicated conversation identities", () => {
   assert.deepEqual(parseRecentConversations("{"), []);
   assert.deepEqual(parseRecentConversations('{"key":"person:alice"}'), []);
   assert.deepEqual(parseRecentConversations(JSON.stringify([
-    "person:alice", "person:alice", null, "draft", "shared:room", "channel:release", "person:",
-  ])), ["person:alice", "shared:room", "channel:release"]);
+    "person:alice", "person:alice", null, "draft", "shared:room", "channel:release", "person:", "group:review",
+  ])), ["person:alice", "shared:room", "channel:release", "group:review"]);
 });
 
 test("opening a conversation moves it to the top and bounds the list", () => {

@@ -1,4 +1,4 @@
-import type { ChannelVisibility, ChatUser, ConversationLinkKind } from "@eldstad/protocol";
+import { maxDirectMessageRecipients, type ChannelVisibility, type ChatUser, type ConversationLinkKind } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { RequestError, type ChatStore } from "./store.js";
 
@@ -6,8 +6,10 @@ type ChannelParams = { id: string };
 type MemberParams = ChannelParams & { memberId: string };
 type ChannelInput = { name: string; description?: string; visibility: ChannelVisibility };
 type LinkParams = { kind: ConversationLinkKind; id: string };
+type DirectMessageInput = { userId: string } | { userIds: string[] };
 
 const uuid = { type: "string", format: "uuid" };
+const userId = { type: "string", minLength: 1, maxLength: 128 };
 const channelParams = { type: "object", required: ["id"], properties: { id: uuid } };
 const memberParams = {
   type: "object", required: ["id", "memberId"],
@@ -33,13 +35,18 @@ export function registerChannelRoutes(
 ) {
   app.get("/api/chat/channels", async (request) => store.listChannels((await requireUser(request)).id));
   app.get("/api/chat/direct-messages/people", async (request) => store.listDirectMessagePeople((await requireUser(request)).id));
-  app.post<{ Body: { userId: string } }>("/api/chat/direct-messages", {
+  app.post<{ Body: DirectMessageInput }>("/api/chat/direct-messages", {
     schema: { body: {
-      type: "object", additionalProperties: false, required: ["userId"],
-      properties: { userId: { type: "string", minLength: 1, maxLength: 128 } },
+      type: "object", additionalProperties: false,
+      properties: {
+        userId,
+        userIds: { type: "array", minItems: 1, maxItems: maxDirectMessageRecipients, uniqueItems: true, items: userId },
+      },
+      oneOf: [{ required: ["userId"] }, { required: ["userIds"] }],
     } },
   }, async (request) => ({
-    channel: await store.openDirectMessage((await requireUser(request)).id, request.body.userId),
+    channel: await store.openDirectMessage((await requireUser(request)).id,
+      "userId" in request.body ? request.body.userId : request.body.userIds),
   }));
   app.post<{ Body: ChannelInput }>("/api/chat/channels", { schema: { body: createChannelSchema } }, async (request, reply) => {
     const user = await requireUser(request);

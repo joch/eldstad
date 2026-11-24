@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 const url = process.env.ELDSTAD_DM_TEST_URL;
 const setupToken = process.env.ELDSTAD_DM_TEST_SETUP_TOKEN;
@@ -8,9 +9,9 @@ const directMessages = "/api/chat/direct-messages";
 const channels = "/api/chat/channels";
 const members = "/api/workspace/members";
 
-test("two teammates can start one private DM, read and search its thread, and share an attachment", {
+test("pair and group DMs keep conversation history private and reuse the same participant set", {
   skip: !url && !setupToken && "Configure an empty disposable loopback workspace.",
-  timeout: 30_000,
+  timeout: 45_000,
 }, async () => {
   assert.ok(url && setupToken, "both DM test variables are required");
   const base = new URL(url);
@@ -31,14 +32,23 @@ test("two teammates can start one private DM, read and search its thread, and sh
       },
       body: body === undefined || fileName ? body : JSON.stringify(body),
     });
-    assert.equal(response.status, status, `${method} ${path}`);
+    if (status !== null) assert.equal(response.status, status, `${method} ${path}`);
     return response;
   }
   const json = async (path, options, status) => (await request(path, options, status)).json();
   const session = (cookie) => json("/api/session", { cookie });
   const account = (name, alias) => ({ name, email: `${alias}@example.test`, password: randomBytes(32).toString("base64url") });
   async function signIn({ email, password }) {
-    const response = await request("/api/auth/sign-in/email", { method: "POST", body: { email, password } });
+    const options = { method: "POST", body: { email, password } };
+    let response = await request("/api/auth/sign-in/email", options, null);
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get("X-Retry-After") ?? 10);
+      assert.ok(Number.isFinite(seconds) && seconds >= 0 && seconds <= 10);
+      await response.body?.cancel();
+      await delay(seconds * 1_000 + 100);
+      response = await request("/api/auth/sign-in/email", options);
+    }
+    assert.equal(response.status, 200);
     const cookie = response.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
     assert.ok(cookie, "sign-in issued a session cookie");
     await response.body?.cancel();
@@ -152,11 +162,91 @@ test("two teammates can start one private DM, read and search its thread, and sh
   assert.equal((await listed(alice, channel.id)).direct.unread, false);
   assert.equal((await (await start(alice, bob.id)).json()).channel.id, channel.id);
 
+  const carla = await join(account("Carla D", "carla"));
+  const openWith = (person, userIds, status = 200) => json(directMessages, {
+    method: "POST", cookie: person.cookie, body: { userIds },
+  }, status);
+  assert.equal((await openWith(alice, [bob.id])).channel.id, channel.id);
+  await openWith(alice, [], 400);
+  await openWith(alice, [bob.id, bob.id], 400);
+  await openWith(alice, [bob.id, alice.id], 400);
+  await openWith(alice, [bob.id, randomUUID()], 404);
+  const [{ channel: group }, { channel: groupFromCarla }] = await Promise.all([
+    openWith(alice, [carla.id, bob.id]), openWith(carla, [bob.id, alice.id]),
+  ]);
+  assert.equal(group.id, groupFromCarla.id);
+  assert.notEqual(group.id, channel.id);
+  assert.deepEqual(new Set(group.direct.participants.map(({ id }) => id)), new Set([alice.id, bob.id, carla.id]));
+  assert.match(group.name, /Bob C/);
+  assert.match(group.name, /Carla D/);
+  assert.equal(group.direct.unread, false);
+  for (const person of [owner, alice, bob, carla]) assert.equal(await listed(person, group.id), undefined);
+  assert.equal(group.canManageMembers, false);
+  assert.equal(group.canManageWebhooks, false);
+  assert.equal(group.canShare, false);
+
+  const groupPath = `${channels}/${group.id}`;
+  const groupSnapshot = `/api/chat?channelId=${group.id}`;
+  const groupSend = `/api/chat/messages?channelId=${group.id}`;
+  const groupRead = `/api/chat/read?channelId=${group.id}`;
+  const groupFile = randomUUID();
+  const groupFilePath = `${groupPath}/attachments/${groupFile}`;
+  await request(`${groupPath}/members/${owner.id}`, { method: "PUT", cookie: alice.cookie }, 403);
+  await request(`${groupPath}/share`, { method: "POST", cookie: alice.cookie }, 403);
+  await request(`/api/chat/webhooks?channelId=${group.id}`, {
+    method: "POST", cookie: alice.cookie, body: { name: "Group webhook" },
+  }, 403);
+  await request(`${groupPath}/agents`, { method: "POST", cookie: alice.cookie, body: { name: "Group agent" } }, 404);
+  const choices = await json(`${groupPath}/references`, alice);
+  assert.deepEqual(new Set(choices.users.map(({ id }) => id)), new Set([bob.id, carla.id]));
+  assert.ok(!(await json(`${channels}/${defaultChannel}/references`, alice)).channels.some(({ id }) => id === group.id));
+  await request(groupSnapshot, owner, 404);
+  await request(`${groupPath}/references`, owner, 404);
+  await request(`/api/chat/events?channelId=${group.id}`, owner, 404);
+  await request(groupFilePath, { method: "PUT", cookie: alice.cookie, body: file, fileName: "Group notes.txt" });
+
+  const sendToGroup = (person, text, threadId = null, extra = {}) => json(groupSend, {
+    method: "POST", cookie: person.cookie, body: { body: text, threadId, idempotencyKey: randomUUID(), ...extra },
+  });
+  const { message: groupRoot } = await sendToGroup(alice, "Our group is planning redwillow.", null, { attachmentIds: [groupFile] });
+  for (const person of [bob, carla]) {
+    assert.equal((await listed(person, group.id)).direct.unread, true);
+    assert.equal((await json(groupSnapshot, person)).messages[0].id, groupRoot.id);
+    assert.deepEqual(Buffer.from(await (await request(groupFilePath, person)).arrayBuffer()), file);
+    const { results } = await json("/api/chat/search?q=redwillow", person);
+    assert.equal(results[0].messageId, groupRoot.id);
+    assert.equal(results[0].direct, true);
+    assert.deepEqual(await json(`/api/chat/resolve/messages/${groupRoot.id}`, person), { channelId: group.id });
+  }
+  assert.ok(!(await directory(owner)).channels.some(({ id }) => id === group.id));
+  assert.equal(await listed(owner, group.id), undefined);
+  assert.deepEqual((await json("/api/chat/search?q=redwillow", owner)).results, []);
+  await request(`/api/chat/resolve/messages/${groupRoot.id}`, owner, 404);
+  await request(groupFilePath, owner, 404);
+
+  await request(groupRead, { method: "POST", cookie: bob.cookie, body: { through: groupRoot.sequence, threadId: null } });
+  assert.equal((await listed(bob, group.id)).direct.unread, false);
+  assert.equal((await listed(carla, group.id)).direct.unread, true);
+  const { message: groupReply } = await sendToGroup(carla, "I have the notes.", groupRoot.id);
+  const activity = await json("/api/chat/activity", alice);
+  assert.ok(activity.threads.some((thread) => thread.threadId === groupRoot.id && thread.direct));
+  assert.equal((await json(groupSnapshot, alice)).messages.find(({ id }) => id === groupReply.id)?.threadId, groupRoot.id);
+
+  const { channel: largerGroup } = await openWith(alice, [bob.id, carla.id, owner.id]);
+  assert.notEqual(largerGroup.id, group.id);
+  assert.deepEqual((await json(`/api/chat?channelId=${largerGroup.id}`, owner)).messages, []);
+  await request(`/api/chat/resolve/messages/${groupRoot.id}`, owner, 404);
+
   await request(`${members}/${bob.id}`, { method: "DELETE", cookie: owner.cookie }, 204);
   assert.ok(!(await pick(alice)).people.some(({ id }) => id === bob.id));
   await start(alice, bob.id, 404);
   await request(snapshot, bob, 401);
   await request(filePath, bob, 401);
+  await request(groupSnapshot, bob, 401);
+  await request(groupFilePath, bob, 401);
+  await openWith(alice, [bob.id, carla.id], 404);
+  const { message: afterRevocation } = await sendToGroup(alice, "The remaining group can continue.", groupRoot.id);
+  assert.ok((await json(groupSnapshot, carla)).messages.some(({ id }) => id === afterRevocation.id));
   assert.equal((await json(snapshot, alice)).messages.length, 2, "the remaining participant can still read the conversation");
   await request(send, {
     method: "POST", cookie: alice.cookie, body: { body: "One more thing", threadId: null, idempotencyKey: randomUUID() },

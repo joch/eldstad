@@ -5,6 +5,7 @@ const shapes = {
   jump: <path d="M5 19 19 5M9 5h10v10" />,
   chevronDown: <path d="m6 9 6 6 6-6" />,
   check: <path d="m5 12 4 4 10-10" />,
+  people: <><circle cx="9" cy="8" r="3" /><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-14a3 3 0 0 1 0 6m4 8v-2a4 4 0 0 0-3-4" /></>,
   inbox: <><path d="m4 4-2 9v5a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5l-2-9Z" /><path d="M2 13h6l2 3h4l2-3h6" /></>,
   bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
   smile: <><path d="M20.8 13.8a9 9 0 1 1-9.6-10.7M8 14a5 5 0 0 0 8 0M9 9h.01M15 9h.01M19 2v6m-3-3h6" /></>,
@@ -24,4 +25,8 @@ const shapes = {
 export function ChatIcon({ name }: { name: keyof typeof shapes }) {
   return <svg className="chat-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{shapes[name]}</svg>;
+}
+
+export function GroupAvatar() {
+  return <span className="avatar avatar-group" aria-hidden="true"><ChatIcon name="people" /></span>;
 }

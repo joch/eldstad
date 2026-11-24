@@ -215,6 +215,7 @@ button:disabled { cursor: default; opacity: .6; }
 .channel-entry[aria-current="page"] :is(.hash, .chat-icon) { color: var(--accent); }
 .direct-message-entry[data-unread="true"] { font-weight: 650; }
 .direct-message-entry .avatar { width: 23px; height: 23px; border-radius: 6px; font-size: 11px; }
+.direct-message-entry .avatar-group .chat-icon { width: 14px; height: 14px; }
 .private-lock { position: relative; width: 10px; height: 8px; flex: none; border: 1px solid var(--quiet); border-radius: 2px; margin-top: 3px; }
 .private-lock::before { content: ""; position: absolute; inset: -5px 1px auto; height: 4px; border: 1px solid var(--quiet); border-bottom: 0; border-radius: 5px 5px 0 0; }
 .channel-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -283,6 +284,8 @@ button:disabled { cursor: default; opacity: .6; }
 .section-header h1 { font-size: 22px; line-height: 1.15; letter-spacing: -.025em; }
 .conversation-title { display: flex; align-items: center; gap: 9px; }
 .conversation-title .avatar { width: 29px; height: 29px; font-size: 13px; }
+.group-conversation-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.text-button.direct-participants-button { min-height: 28px; margin-inline-start: 34px; padding: 1px 4px; color: var(--quiet); }
 .section-header h2 { font-size: 17px; line-height: 1.25; letter-spacing: -.015em; }
 .section-header p { margin-top: 4px; color: var(--quiet); font-size: 12px; }
 .channel .section-header { flex-wrap: wrap; row-gap: 5px; }
@@ -502,6 +505,32 @@ button:disabled { cursor: default; opacity: .6; }
 }
 .search-input-row input::placeholder { color: var(--quiet); }
 .dm-picker { width: min(calc(100% - 28px), 460px); overflow: hidden; }
+.dm-picker-selected {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: min(22dvh, 148px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.dm-picker-selected li { min-width: 0; max-width: 100%; }
+.dm-picker-selected button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 3px 7px 3px 9px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.dm-picker-selected button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-picker-selected .chat-icon { width: 14px; height: 14px; color: var(--quiet); }
+.dm-picker-selected button:focus-visible { outline-offset: -2px; }
 .dm-picker-results {
   min-height: 0;
   padding: 0 12px 14px;
@@ -524,7 +553,20 @@ button:disabled { cursor: default; opacity: .6; }
 }
 .dm-picker-person .avatar { width: 29px; height: 29px; }
 .dm-picker-person:hover, .dm-picker-person:focus-visible { background: var(--panel); }
+.dm-picker-person[aria-pressed="true"] { background: var(--heat-wash); }
+.dm-picker-person > .chat-icon { margin-inline-start: auto; color: var(--accent); }
 .dm-picker-person:focus-visible { outline-offset: -2px; }
+.dm-picker-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--hair);
+}
+.dm-picker-footer .primary { margin-inline-start: auto; }
+.dm-picker-footer p { color: var(--quiet); font-size: 13px; }
 .quick-switch-shortcut {
   margin-inline-start: auto;
   padding: 1px 5px;
@@ -1215,6 +1257,11 @@ a.message-reference:hover { background: var(--panel); }
 .members-group h3 { margin: 0; font-size: 14px; }
 :is(.members-dialog-header, .members-issued) p { overflow-wrap: anywhere; }
 .members-row > div { min-width: 0; }
+.members-dialog.direct-participants-dialog { width: min(calc(100vw - 28px), 380px); }
+.direct-participants-dialog ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.direct-participants-dialog li { display: flex; align-items: center; gap: 9px; overflow-wrap: anywhere; font-size: 14px; }
+.direct-participants-dialog .avatar { width: 27px; height: 27px; }
+.direct-participants-dialog .secondary { justify-self: end; }
 .channel-form { display: grid; gap: 7px; }
 .channel-form label { font-size: 13px; font-weight: 650; }
 .channel-form :is(input, textarea, select) {

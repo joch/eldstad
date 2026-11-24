@@ -245,4 +245,46 @@ test("mention push queues authorized recipients once and respects read, enrollme
     assert.equal(await countJobs(), 0);
     assert.equal(await deliver(), false);
   });
+
+  await t.test("group DMs notify only the other active participants and suppress duplicate reasons", async () => {
+    const { workspace: { id: workspaceId } } = await store.snapshot(johnny, defaultChannelId);
+    async function teammate(name) {
+      const id = randomUUID();
+      await pool.query('insert into "user" (id, name, email) values ($1, $2, $3)', [id, name, `${name.toLowerCase()}@example.test`]);
+      await pool.query("insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'member')", [workspaceId, id]);
+      const subscription = device();
+      await store.subscribePush(id, subscription);
+      return { id, subscription };
+    }
+    const carla = await teammate("Carla");
+    await teammate("Outsider");
+    const group = await store.openDirectMessage(johnny.id, [nora.id, carla.id]);
+    const sendToGroup = (body, threadId = null, references) => ({ body, threadId, references, idempotencyKey: randomUUID() });
+    const first = sendToGroup("The group has a new draft.");
+    const root = await store.post(johnny, first, group.id);
+    assert.equal((await store.post(johnny, first, group.id)).id, root.id);
+    assert.equal(await countJobs(), 2);
+    attempts.length = 0;
+    assert.equal(await deliver(), true);
+    assert.equal(await deliver(), true);
+    assert.equal(await deliver(), false);
+    assert.deepEqual(new Set(attempts.map(({ subscription }) => subscription.endpoint)),
+      new Set([secondDevice.endpoint, carla.subscription.endpoint]));
+    for (const attempt of attempts) assertDestination(attempt.payload, root.id, "direct");
+
+    const reply = await store.post(johnny, sendToGroup("@Nora here are the notes", root.id, [
+      { kind: "user", id: nora.id, start: 0, end: 5 },
+    ]), group.id);
+    assert.equal(await countJobs(), 2, "the mention adds no duplicate group notification");
+    await store.markRead(nora, { threadId: root.id, through: reply.sequence }, group.id);
+    await pool.query("update workspace_members set revoked_at = now() where workspace_id = $1 and user_id = $2", [workspaceId, carla.id]);
+    assert.equal(await deliver(), true);
+    assert.equal(await deliver(), true);
+    assert.equal(await deliver(), false);
+    assert.equal(attempts.length, 2, "read and revoked participants receive no pending notification");
+    await store.post(johnny, sendToGroup("An update for the remaining group", root.id), group.id);
+    assert.equal(await countJobs(), 1);
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.at(-1).subscription.endpoint, secondDevice.endpoint);
+  });
 });

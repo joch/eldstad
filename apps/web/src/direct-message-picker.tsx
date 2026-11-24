@@ -1,3 +1,4 @@
+import { maxDirectMessageRecipients } from "@eldstad/protocol";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { api, ApiError, messageForError } from "./api";
@@ -5,7 +6,8 @@ import { ChatIcon } from "./chat-icons";
 
 type Person = { id: string; name: string };
 
-export function DirectMessagePicker({ onClose, onOpen, onSessionExpired }: {
+export function DirectMessagePicker({ initialRecipients, onClose, onOpen, onSessionExpired }: {
+  initialRecipients: readonly string[];
   onClose: () => void;
   onOpen: (channelId: string) => void;
   onSessionExpired: () => void;
@@ -15,6 +17,7 @@ export function DirectMessagePicker({ onClose, onOpen, onSessionExpired }: {
   const list = useRef<HTMLUListElement>(null);
   const request = useRef<AbortController>(null);
   const [people, setPeople] = useState<Person[]>();
+  const [selected, setSelected] = useState<Person[]>([]);
   const [query, setQuery] = useState("");
   const [loadError, setLoadError] = useState("");
   const [openError, setOpenError] = useState("");
@@ -22,6 +25,8 @@ export function DirectMessagePicker({ onClose, onOpen, onSessionExpired }: {
   const [opening, setOpening] = useState(false);
   const term = query.trim().toLocaleLowerCase();
   const results = people?.filter(({ name }) => name.toLocaleLowerCase().includes(term)) ?? [];
+  const selectedIds = new Set(selected.map(({ id }) => id));
+  const selectionFull = selected.length >= maxDirectMessageRecipients;
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -35,23 +40,39 @@ export function DirectMessagePicker({ onClose, onOpen, onSessionExpired }: {
   useEffect(() => {
     const controller = new AbortController();
     api.directMessagePeople(controller.signal).then(({ people: next }) => {
-      if (!controller.signal.aborted) setPeople(next);
+      if (controller.signal.aborted) return;
+      setPeople(next);
+      const preselected = new Set(initialRecipients);
+      setSelected(next.filter(({ id }) => preselected.has(id)));
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
       if (error instanceof ApiError && error.status === 401) onSessionExpired();
       else setLoadError(messageForError(error, "Could not load teammates."));
     });
     return () => controller.abort();
-  }, [attempt, onSessionExpired]);
+  }, [attempt, initialRecipients, onSessionExpired]);
 
-  async function open(person: Person) {
-    if (request.current) return;
+  function toggle(person: Person) {
+    setOpenError("");
+    setSelected((previous) => {
+      if (previous.some(({ id }) => id === person.id)) return previous.filter(({ id }) => id !== person.id);
+      return previous.length < maxDirectMessageRecipients ? [...previous, person] : previous;
+    });
+    if (query) {
+      setQuery("");
+      input.current?.focus({ preventScroll: true });
+    }
+  }
+
+  async function open() {
+    if (request.current || !selected.length) return;
     const controller = new AbortController();
     request.current = controller;
     setOpening(true);
     setOpenError("");
     try {
-      const { channel } = await api.openDirectMessage(person.id, controller.signal);
+      const recipients = selected.map(({ id }) => id);
+      const { channel } = await api.openDirectMessage(recipients.length === 1 ? recipients[0] : recipients, controller.signal);
       if (!controller.signal.aborted) onOpen(channel.id);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -71,15 +92,19 @@ export function DirectMessagePicker({ onClose, onOpen, onSessionExpired }: {
       onClose();
       return;
     }
-    if (opening || !results.length || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (opening || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const fromInput = event.target === input.current;
     if (event.key === "Enter" && fromInput) {
       event.preventDefault();
-      void open(results[0]);
+      if (!term && selected.length) void open();
+      else {
+        const match = results.find(({ id }) => !selectionFull || selectedIds.has(id));
+        if (match) toggle(match);
+      }
       return;
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const buttons = Array.from(list.current?.querySelectorAll("button") ?? []);
+    const buttons = Array.from(list.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
     const focused = buttons.findIndex((button) => button === event.target);
     if (!fromInput && focused < 0) return;
     event.preventDefault();
@@ -102,14 +127,23 @@ export function DirectMessagePicker({ onClose, onOpen, onSessionExpired }: {
           <h2 id="dm-picker-title">New direct message</h2>
           <button type="button" className="icon-button" aria-label="Close person picker" onClick={onClose}><ChatIcon name="close" /></button>
         </header>
+        {initialRecipients.length > 0 && <p className="input-hint">Changing the participant list starts a new conversation.</p>}
         <div className="search-input-row">
           <ChatIcon name="search" />
           <input ref={input} type="search" autoFocus aria-label="Find a teammate" placeholder="Find a teammate"
-            autoComplete="off" maxLength={200} value={query} onChange={(event) => {
+            autoComplete="off" maxLength={200} readOnly={opening} value={query} onChange={(event) => {
               setOpenError("");
               setQuery(event.currentTarget.value);
             }} />
         </div>
+        {selected.length > 0 && <ul className="dm-picker-selected" aria-label="Selected teammates">
+          {selected.map((person) => <li key={person.id}>
+            <button type="button" disabled={opening} aria-label={"Remove " + person.name} title={person.name} onClick={() => {
+              toggle(person);
+              input.current?.focus({ preventScroll: true });
+            }}><span>{person.name}</span><ChatIcon name="close" /></button>
+          </li>)}
+        </ul>}
       </div>
       <div className="dm-picker-results">
         {loadError ? <div className="search-error">
@@ -121,15 +155,23 @@ export function DirectMessagePicker({ onClose, onOpen, onSessionExpired }: {
         </div> : !people ? <p className="search-status" role="status">Loading teammates…</p>
           : results.length ? <ul className="dm-picker-people" ref={list} aria-label="Teammates">
             {results.map((person) => <li key={person.id}>
-              <button type="button" className="dm-picker-person" disabled={opening} onClick={() => void open(person)}>
+              <button type="button" className="dm-picker-person" aria-pressed={selectedIds.has(person.id)}
+                disabled={opening || (selectionFull && !selectedIds.has(person.id))} onClick={() => toggle(person)}>
                 <span className="avatar" aria-hidden="true">{Array.from(person.name.trim())[0]?.toUpperCase()}</span>
                 <span>{person.name}</span>
+                {selectedIds.has(person.id) && <ChatIcon name="check" />}
               </button>
             </li>)}
           </ul> : <p className="search-status" role="status">{term ? "No teammates match." : "No teammates yet."}</p>}
-        {opening && <p className="search-status" role="status">Opening conversation…</p>}
+        {opening && <p className="sr-only" role="status">Opening conversation…</p>}
         {openError && <p className="search-error" role="alert">{openError}</p>}
       </div>
+      <footer className="dm-picker-footer">
+        {selectionFull && <p role="status">Choose up to {maxDirectMessageRecipients} teammates.</p>}
+        <button type="button" className="primary" disabled={!selected.length || opening} onClick={() => void open()}>
+          {opening ? "Opening…" : "Open conversation"}
+        </button>
+      </footer>
     </dialog>
   );
 }

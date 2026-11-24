@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { api, ApiError, messageForError } from "./api";
-import { ChatIcon } from "./chat-icons";
+import { ChatIcon, GroupAvatar } from "./chat-icons";
 
 export type QuickSwitchTarget =
-  | { kind: "channel" | "shared"; id: string; name: string; detail?: string }
+  | { kind: "channel" | "shared" | "group"; id: string; name: string; detail?: string }
   | { kind: "person"; id: string; name: string; conversationId?: string };
 
 export function quickSwitchKey({ kind, id }: QuickSwitchTarget) {
@@ -31,7 +31,7 @@ function matchRank(target: QuickSwitchTarget, term: string) {
 function findTargets(targets: readonly QuickSwitchTarget[], query: string) {
   const channelsOnly = query.startsWith("#");
   const term = normalize(channelsOnly ? query.slice(1) : query);
-  return targets.filter(({ kind }) => !channelsOnly || kind !== "person")
+  return targets.filter(({ kind }) => !channelsOnly || kind === "channel" || kind === "shared")
     .map((target) => ({ target, rank: matchRank(target, term) }))
     .filter(({ rank }) => Number.isFinite(rank))
     .sort((a, b) => a.rank - b.rank || a.target.name.localeCompare(b.target.name))
@@ -167,9 +167,9 @@ export function QuickSwitcher({ targets, recentKeys, onClose, onOpen, onSessionE
         </header>
         <div className="search-input-row">
           <ChatIcon name="search" />
-          <input ref={input} type="search" role="combobox" aria-label="Find a person or channel"
+          <input ref={input} type="search" role="combobox" aria-label="Find a person or conversation"
             aria-autocomplete="list" aria-controls={id + "-results"} aria-expanded={results.length > 0}
-            aria-activedescendant={activeId} placeholder="Find a person or channel"
+            aria-activedescendant={activeId} placeholder="Find a person or conversation"
             autoComplete="off" maxLength={200} value={query} readOnly={opening} onChange={(event) => {
               setSelectedKey(undefined);
               setOpenError("");
@@ -188,6 +188,7 @@ export function QuickSwitcher({ targets, recentKeys, onClose, onOpen, onSessionE
                     aria-selected={target === active} tabIndex={-1} disabled={opening} onClick={() => void open(target)}>
                     {target.kind === "person"
                       ? <span className="avatar" aria-hidden="true">{Array.from(target.name.trim())[0]?.toUpperCase()}</span>
+                      : target.kind === "group" ? <GroupAvatar />
                       : <span className="quick-switch-icon" aria-hidden="true">{target.kind === "shared" ? <ChatIcon name="link" /> : "#"}</span>}
                     <span className="quick-switch-name">{target.name}</span>
                     {target.kind !== "person" && target.detail && <span className="quick-switch-detail">{target.detail}</span>}
