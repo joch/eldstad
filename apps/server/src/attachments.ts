@@ -64,7 +64,7 @@ export function registerAttachmentRoutes(
       for (let count = 0; count < maxSweptPerRun && !stopping; count++) {
         const result = await store.pruneAttachment((key) => storage.delete(key));
         if (result === "none") break;
-        if (result === "deferred") app.log.warn("Could not delete an expired attachment. Cleanup will retry.");
+        if (result === "deferred") app.log.warn("Could not remove an attachment object. Cleanup will retry.");
       }
     })().catch(() => {
       app.log.warn("Could not finish attachment cleanup. Cleanup will retry.");

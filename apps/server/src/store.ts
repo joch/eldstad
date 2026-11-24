@@ -106,11 +106,12 @@ interface Tables {
     description: Generated<string>;
     visibility: Generated<ChannelVisibility>;
     event_sequence: Generated<string>;
+    archived_at: Generated<Date | null>;
     direct_user_low: Generated<string | null>;
     direct_user_high: Generated<string | null>;
     direct_group_ids: Generated<string[] | null>;
   };
-  channel_members: { channel_id: string; user_id: string; role: Generated<"owner" | "member"> };
+  channel_members: { channel_id: string; user_id: string; role: Generated<"owner" | "member">; dm_closed_through: Generated<string | null> };
   channel_shares: {
     id: Generated<string>;
     channel_id: string;
@@ -158,6 +159,7 @@ interface Tables {
   };
   messages: MessageRow;
   message_attachments: AttachmentRow;
+  attachment_removals: { object_key: string; cleanup_after: Generated<Date> };
   message_references: MessageReferenceRow;
   push_subscriptions: {
     id: Generated<string>;
@@ -228,7 +230,9 @@ type ProfileChange = { name: string } | { avatar: AvatarImage | null };
 type InviteRecord = { id: string; email: string; created_at: Date; expires_at: Date };
 type ChannelRecord = {
   id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member";
+  archived_at?: Date | null;
   shared_with?: string | null; is_direct?: boolean; direct_peer_id?: string | null; direct_peer_avatar_id?: string | null; direct_unread?: boolean;
+  direct_sidebar_closed?: boolean;
   direct_group_participants?: ChatPerson[] | null;
 };
 type ChannelLinkKind = "threads" | "messages" | "handoffs";
@@ -364,18 +368,23 @@ function ownsRoom({ role, is_direct }: Pick<ChannelRecord, "role" | "is_direct">
   return role === "owner" && !is_direct;
 }
 
-function channelOf({ id, name, description, visibility, role, shared_with, is_direct, direct_peer_id, direct_peer_avatar_id,
-  direct_group_participants, direct_unread }: ChannelRecord): ChatChannel {
+function requireWritableChannel({ archived_at }: { archived_at: Date | null }): void {
+  if (archived_at) throw new RequestError(409, "This channel is archived and read-only.");
+}
+
+function channelOf({ id, name, description, visibility, role, archived_at, shared_with, is_direct, direct_peer_id, direct_peer_avatar_id,
+  direct_group_participants, direct_unread, direct_sidebar_closed }: ChannelRecord): ChatChannel {
   const isOwner = ownsRoom({ role, is_direct });
-  const unread = direct_unread ?? false;
-  const direct = direct_peer_id ? { peerId: direct_peer_id, unread, ...(direct_peer_avatar_id && { avatarId: direct_peer_avatar_id }) }
-    : direct_group_participants ? { participants: direct_group_participants, unread } : undefined;
+  const sidebar = { unread: direct_unread ?? false, ...(direct_sidebar_closed && { sidebarClosed: true }) };
+  const direct = direct_peer_id ? { peerId: direct_peer_id, ...sidebar, ...(direct_peer_avatar_id && { avatarId: direct_peer_avatar_id }) }
+    : direct_group_participants ? { participants: direct_group_participants, ...sidebar } : undefined;
   return {
     id, name, description, visibility,
     canManageSettings: isOwner,
-    canManageWebhooks: isOwner,
-    canManageMembers: isOwner && visibility === "private",
-    canShare: isOwner,
+    canManageWebhooks: isOwner && !archived_at,
+    canManageMembers: isOwner && !archived_at && visibility === "private",
+    canShare: isOwner && !archived_at,
+    ...(archived_at && { archivedAt: archived_at.toISOString() }),
     ...(shared_with && { sharedWith: shared_with }),
     ...(direct && { direct }),
   };
@@ -868,6 +877,7 @@ export class ChatStore {
   private async settingsForWorkspace(database: Database, workspace: WorkspaceRecord): Promise<WorkspaceSettings> {
     const channels = await database.selectFrom("channels as channel").select(["channel.id", "channel.name"])
       .where("channel.workspace_id", "=", workspace.id).where("channel.visibility", "=", "workspace")
+      .where("channel.archived_at", "is", null)
       .where(isRoomChannel).orderBy("channel.name").orderBy("channel.id").execute();
     const defaultChannel = channels.find(({ id }) => id === workspace.default_channel_id) ?? channels[0];
     if (!defaultChannel) throw new RequestError(409, "Create a workspace channel first.");
@@ -1018,7 +1028,7 @@ export class ChatStore {
         ]).as("direct_group"), (join) => join.onTrue())
       .leftJoin("channel_shares as share", (join) => join.onRef("share.channel_id", "=", "channel.id")
         .on("share.revoked_at", "is", null).on("share.peer_id", "is not", null))
-      .select(["channel.id", "channel.description", "channel.visibility", "channel.event_sequence", "direct_peer.id as direct_peer_id",
+      .select(["channel.id", "channel.description", "channel.visibility", "channel.event_sequence", "channel.archived_at", "direct_peer.id as direct_peer_id",
         "channel.direct_group_ids", "direct_peer_avatar.id as direct_peer_avatar_id", "direct_group.participants as direct_group_participants",
         "workspace.id as workspace_id", "workspace.name as workspace_name", "workspace.demo", "workspace.default_channel_id",
         "workspace.profile_version", "workspace_membership.role as workspace_role", "membership.role", "share.peer_name as shared_with"])
@@ -1033,7 +1043,7 @@ export class ChatStore {
     const visible = this.visibleChannels(database, userId)
       .select(sql<boolean>`${isDirectChannel} and ${unreadConversation(userId)}`.as("direct_unread"));
     const channel = await (channelId === undefined
-      ? visible.where(isRoomChannel)
+      ? visible.where(isRoomChannel).where("channel.archived_at", "is", null)
         .orderBy(sql<boolean>`channel.id = workspace.default_channel_id`, (order) => order.desc().nullsLast())
         .orderBy("channel.name").orderBy("channel.id")
       : visible.where("channel.id", "=", channelId)).executeTakeFirst();
@@ -1043,8 +1053,10 @@ export class ChatStore {
 
   async listChannels(userId: string): Promise<ChatChannelDirectory> {
     const visible = this.visibleChannels(this.db, userId);
-    const channels = await visible.where(isRoomChannel)
+    const rooms = await visible.where(isRoomChannel)
       .orderBy("channel.name").orderBy("channel.id").execute();
+    const channels = rooms.filter((channel) => channel.archived_at === null);
+    const archivedChannels = rooms.filter((channel) => channel.archived_at !== null);
     const first = channels.find((channel) => channel.id === channel.default_channel_id) ?? channels[0];
     if (!first) throw new RequestError(403, "You do not have access to a channel.");
     const directMessages = await visible.where(isDirectChannel)
@@ -1052,9 +1064,14 @@ export class ChatStore {
         .whereRef("recent.channel_id", "=", "channel.id").where("recent.deleted_at", "is", null)
         .orderBy("recent.sequence", "desc").limit(1).as("recent"), (join) => join.onTrue())
       .select(unreadConversation(userId).as("direct_unread"))
+      .select(sql<boolean>`membership.dm_closed_through is not null and not exists (
+        select 1 from messages as incoming where incoming.channel_id = channel.id
+          and incoming.sequence > membership.dm_closed_through
+      )`.as("direct_sidebar_closed"))
       .orderBy("recent.created_at", "desc").orderBy("recent.id", "desc").execute();
     return {
       workspace: workspaceOfChannel(first), channels: channels.map(channelOf), defaultChannelId: first.id,
+      ...(archivedChannels.length > 0 && { archivedChannels: archivedChannels.map(channelOf) }),
       canCreateChannel: first.workspace_role === "owner",
       directMessages: directMessages.map(channelOf), profileVersion: first.profile_version,
     };
@@ -1105,8 +1122,22 @@ export class ChatStore {
         const channelId = channel.id;
         await transaction.insertInto("channel_members")
           .values(participantIds.map((id) => ({ channel_id: channelId, user_id: id }))).execute();
+      } else {
+        await transaction.updateTable("channel_members").set({ dm_closed_through: null })
+          .where("channel_id", "=", channel.id).where("user_id", "=", userId).where("dm_closed_through", "is not", null).execute();
       }
       return channelOf(await this.memberChannel(transaction, userId, channel.id));
+    });
+  }
+
+  async setDirectMessageSidebarClosed(userId: string, channelId: string, closed: boolean): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const channel = await this.memberChannel(transaction, userId, channelId);
+      if (!channel.is_direct) throw unavailable();
+      const result = await transaction.updateTable("channel_members")
+        .set({ dm_closed_through: closed ? channel.event_sequence : null })
+        .where("channel_id", "=", channelId).where("user_id", "=", userId).executeTakeFirst();
+      if (!result.numUpdatedRows) throw unavailable();
     });
   }
 
@@ -1168,7 +1199,7 @@ export class ChatStore {
         requireOwner(visible);
         // Creation, renames, and membership changes acquire the workspace lock before channel locks.
         await transaction.selectFrom("workspaces").select("id").where("id", "=", visible.workspace_id).forUpdate().executeTakeFirstOrThrow();
-        await this.lockChannel(transaction, channelId);
+        requireWritableChannel(await this.lockChannel(transaction, channelId));
         const channel = await this.memberChannel(transaction, userId, channelId);
         requireOwner(channel);
         if (channel.name === input.name && channel.description === input.description) return channelOf(channel);
@@ -1186,6 +1217,64 @@ export class ChatStore {
       }
       throw error;
     }
+  }
+
+  private async lockOwnedRoom(database: Database, userId: string, channelId: string) {
+    const visible = await this.memberChannel(database, userId, channelId);
+    if (!ownsRoom(visible)) throw new RequestError(403, "Only the channel owner can manage this channel.");
+    await database.selectFrom("workspaces").select("id").where("id", "=", visible.workspace_id).forUpdate().executeTakeFirstOrThrow();
+    await this.lockChannel(database, channelId);
+    const channel = await this.memberChannel(database, userId, channelId);
+    if (!ownsRoom(channel)) throw new RequestError(403, "Only the channel owner can manage this channel.");
+    return channel;
+  }
+
+  async setChannelArchived(userId: string, channelId: string, archived: boolean): Promise<ChatChannel> {
+    return this.db.transaction().execute(async (transaction) => {
+      const channel = await this.lockOwnedRoom(transaction, userId, channelId);
+      if (archived && channel.default_channel_id === channelId) {
+        throw new RequestError(409, "Choose a different default channel before archiving this one.");
+      }
+      if (archived === Boolean(channel.archived_at)) return channelOf(channel);
+
+      if (archived) {
+        // Federation peers cannot read an archive. Existing local copies of received messages remain.
+        await transaction.updateTable("channel_shares")
+          .set({ invite_digest: null, access_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
+          .where("channel_id", "=", channelId).where("revoked_at", "is", null).execute();
+        await transaction.deleteFrom("mention_push_jobs").where("channel_id", "=", channelId).execute();
+      }
+      const { archived_at } = await transaction.updateTable("channels")
+        .set({ archived_at: archived ? sql<Date>`clock_timestamp()` : null })
+        .where("id", "=", channelId).returning("archived_at").executeTakeFirstOrThrow();
+      const sequence = await this.nextSequence(transaction, channelId);
+      await transaction.insertInto("channel_events").values({
+        channel_id: channelId, sequence, kind: "channel.updated", subject_id: channelId, viewer_id: null,
+      }).execute();
+      return channelOf({ ...channel, archived_at, shared_with: null });
+    });
+  }
+
+  async deleteChannel(userId: string, channelId: string, confirmation: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const channel = await this.lockOwnedRoom(transaction, userId, channelId);
+      if (channel.default_channel_id === channelId) {
+        throw new RequestError(409, "Choose a different default channel before deleting this one.");
+      }
+      if (confirmation !== channel.name) throw new RequestError(409, "Enter the current channel name to confirm deletion.");
+
+      // Queue physical cleanup in the same transaction that removes all access to the records.
+      await transaction.insertInto("attachment_removals").columns(["object_key"]).expression(
+        transaction.selectFrom("message_attachments").select("object_key").where("channel_id", "=", channelId),
+      ).execute();
+      await transaction.deleteFrom("message_attachments").where("channel_id", "=", channelId).execute();
+      await transaction.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
+        .where("revoked_at", "is", null)
+        .where("id", "in", transaction.selectFrom("agent_channel_grants").select("agent_id").where("channel_id", "=", channelId))
+        .where("id", "not in", transaction.selectFrom("agent_channel_grants").select("agent_id").where("channel_id", "!=", channelId))
+        .execute();
+      await transaction.deleteFrom("channels").where("id", "=", channelId).execute();
+    });
   }
 
   private requirePrivateChannelOwner(channel: ChannelRecord): void {
@@ -1241,9 +1330,10 @@ export class ChatStore {
 
   private async lockShareOwner(database: Database, userId: string, channelId: string): Promise<void> {
     const channel = await this.memberChannel(database, userId, channelId);
-    await this.lockChannel(database, channelId);
+    const locked = await this.lockChannel(database, channelId);
     // Refresh membership after waiting for the lock. Channel removals hold the same lock.
     this.requireShareOwner(await this.memberChannel(database, userId, channel.id));
+    requireWritableChannel(locked);
   }
 
   async acceptChannelShare(input: ShareClaim) {
@@ -1375,8 +1465,9 @@ export class ChatStore {
       this.requirePrivateChannelOwner(channel);
       // Workspace-level changes acquire the same lock before taking channel locks.
       await transaction.selectFrom("workspaces").select("id").where("id", "=", channel.workspace_id).forUpdate().executeTakeFirstOrThrow();
-      await this.lockChannel(transaction, channelId);
+      const locked = await this.lockChannel(transaction, channelId);
       this.requirePrivateChannelOwner(await this.memberChannel(transaction, userId, channelId));
+      requireWritableChannel(locked);
       const person = await transaction.selectFrom("workspace_members").select("user_id")
         .where("workspace_id", "=", channel.workspace_id).where("user_id", "=", memberId)
         .where("revoked_at", "is", null).executeTakeFirst();
@@ -1624,6 +1715,7 @@ export class ChatStore {
       .where("job.id", "=", job.id).where("job.attempts", "=", job.attempts)
       .where("job.expires_at", ">", sql<Date>`clock_timestamp()`).where("workspace_member.revoked_at", "is", null)
       .where("message.deleted_at", "is", null)
+      .where("channel.archived_at", "is", null)
       .whereRef("message.author_id", "!=", "device.user_id")
       .where(sql<boolean>`message.sequence > coalesce(position.through_sequence, 0)`)
       .select(["device.endpoint", "device.p256dh", "device.auth"])
@@ -1738,17 +1830,19 @@ export class ChatStore {
     });
   }
 
-  private async lockChannel(database: Database, channelId: string): Promise<void> {
-    const channel = await database.selectFrom("channels").select("id").where("id", "=", channelId).forUpdate().executeTakeFirst();
+  private async lockChannel(database: Database, channelId: string): Promise<{ archived_at: Date | null }> {
+    const channel = await database.selectFrom("channels").select("archived_at").where("id", "=", channelId).forUpdate().executeTakeFirst();
     if (!channel) throw unavailable();
+    return channel;
   }
 
-  private async lockMemberChannel(database: Database, userId: string, channelId?: string) {
+  private async lockMemberChannel(database: Database, userId: string, channelId?: string, { allowArchived = false } = {}) {
     const channel = await this.memberChannel(database, userId, channelId);
-    await this.lockChannel(database, channel.id);
+    const locked = await this.lockChannel(database, channel.id);
     const membership = await database.selectFrom("channel_members").select(["channel_id", "role"])
       .where("channel_id", "=", channel.id).where("user_id", "=", userId).forShare().executeTakeFirst();
     if (!membership) throw channelId === undefined ? new RequestError(403, "You do not have access to this channel.") : unavailable();
+    if (!allowArchived) requireWritableChannel(locked);
     return { ...membership, role: channel.is_direct ? "member" as const : membership.role,
       directPeerId: channel.direct_peer_id, directGroupIds: channel.direct_group_ids, workspaceId: channel.workspace_id };
   }
@@ -1819,6 +1913,7 @@ export class ChatStore {
 
   private async uploadChannel(database: Database, userId: string, channelId: string) {
     const channel = await this.memberChannel(database, userId, channelId);
+    requireWritableChannel(channel);
     if (channel.shared_with !== null) {
       throw new RequestError(409, "Attachments are unavailable in shared channels.");
     }
@@ -1910,6 +2005,21 @@ export class ChatStore {
 
   async pruneAttachment(removeObject: (key: string) => Promise<void>): Promise<"removed" | "deferred" | "none"> {
     return this.db.transaction().execute(async (transaction) => {
+      const orphan = await transaction.selectFrom("attachment_removals").select("object_key")
+        .where("cleanup_after", "<=", sql<Date>`clock_timestamp()`)
+        .orderBy("cleanup_after").limit(1).forUpdate().skipLocked().executeTakeFirst();
+      if (orphan) {
+        try {
+          await removeObject(orphan.object_key);
+        } catch {
+          await transaction.updateTable("attachment_removals")
+            .set({ cleanup_after: sql<Date>`clock_timestamp() + interval '5 minutes'` })
+            .where("object_key", "=", orphan.object_key).execute();
+          return "deferred";
+        }
+        await transaction.deleteFrom("attachment_removals").where("object_key", "=", orphan.object_key).execute();
+        return "removed";
+      }
       const row = await transaction.selectFrom("message_attachments").select(["channel_id", "id", "object_key"])
         .where("message_id", "is", null).where("cleanup_after", "<=", sql<Date>`clock_timestamp()`)
         .orderBy("cleanup_after").limit(1).forUpdate().skipLocked().executeTakeFirst();
@@ -2122,8 +2232,9 @@ export class ChatStore {
 
   async createAgentConnection(ownerId: string, channelId: string, name: string): Promise<IssuedAgent> {
     return this.db.transaction().execute(async (transaction) => {
-      await this.lockChannel(transaction, channelId);
+      const locked = await this.lockChannel(transaction, channelId);
       await this.requireChannelMember(transaction, ownerId, channelId, true);
+      requireWritableChannel(locked);
       const token = newAgentToken();
       const row = await transaction.insertInto("agents").values({ owner_id: ownerId, name, secret_digest: digestSecret(token) })
         .returning(["id", "name", "created_at", "revoked_at"]).executeTakeFirstOrThrow();
@@ -2151,8 +2262,9 @@ export class ChatStore {
   }
 
   private async lockOwnedAgent(database: Database, ownerId: string, channelId: string, agentId: string): Promise<string> {
-    await this.lockChannel(database, channelId);
+    const locked = await this.lockChannel(database, channelId);
     await this.requireChannelMember(database, ownerId, channelId, true);
+    requireWritableChannel(locked);
     const row = await database.selectFrom("agents").innerJoin("agent_channel_grants as grant", "grant.agent_id", "agents.id")
       .select("agents.id").where("grant.channel_id", "=", channelId).where("agents.id", "=", agentId)
       .where("agents.owner_id", "=", ownerId).forUpdate("agents").executeTakeFirst();
@@ -2182,10 +2294,11 @@ export class ChatStore {
       .where("agents.id", "=", agent.id).where("agents.owner_id", "=", agent.ownerId)
       .where("agents.secret_digest", "=", agent.credentialDigest).where("agents.revoked_at", "is", null)
       .where("grant.channel_id", "=", channelId).where(isRoomChannel);
-    if (writing) await this.lockChannel(database, channelId);
+    const locked = writing ? await this.lockChannel(database, channelId) : undefined;
     const access = await (writing ? query.forShare(["agents", "grant", "membership"]) : query).executeTakeFirst();
     if (!access) throw unavailable();
     requireAgentScope(access, scope);
+    if (locked) requireWritableChannel(locked);
     return agentAuthor(access.id, access.name, access.owner_id, access.owner_name);
   }
 
@@ -2389,10 +2502,14 @@ export class ChatStore {
       }
 
       // Credential changes and delivery share the channel lock. Recheck authorization after acquiring it.
-      await this.lockChannel(transaction, webhook.channel_id);
+      const channel = await this.lockChannel(transaction, webhook.channel_id).catch((error: unknown) => {
+        if (error instanceof RequestError && error.statusCode === 404) throw new RequestError(403, "invalid_token");
+        throw error;
+      });
       const current = await transaction.selectFrom("channel_webhooks").select("id")
         .where("id", "=", webhookId).where("secret_digest", "=", digest).where("deleted_at", "is", null).executeTakeFirst();
       if (!current) throw new RequestError(403, "invalid_token");
+      if (channel.archived_at) throw new RequestError(409, "channel_archived");
 
       if (input.deliveryKey !== null) {
         const previous = await transaction.selectFrom("messages").select(["id", "body", "slack_content"])
@@ -2466,7 +2583,7 @@ export class ChatStore {
 
   async markUnread(userId: string, selectedChannelId: string, messageId: string): Promise<{ scopeId: string; through: number }> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId, { allowArchived: true });
       const message = await transaction.selectFrom("messages").select(["thread_id", "sequence"])
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
       if (!message) throw unavailable();
@@ -2487,7 +2604,7 @@ export class ChatStore {
 
   async markRead(user: ChatUser, input: MarkReadInput, selectedChannelId?: string): Promise<number> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId, { allowArchived: true });
       await this.checkThread(transaction, channelId, input.threadId);
       const topicId = input.threadId ?? channelId;
       const current = await this.readPosition(transaction, channelId, user.id, topicId);

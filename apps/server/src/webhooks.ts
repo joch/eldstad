@@ -59,7 +59,7 @@ export function registerIncomingWebhooks(app: FastifyInstance, store: ChatStore)
       if (error instanceof WebhookPayloadError) return send(400, error.code);
       if (error instanceof RequestError) {
         if (error.statusCode === 403) return send(403, "invalid_token");
-        if (error.statusCode === 409) return send(409, "idempotency_conflict");
+        if (error.statusCode === 409) return send(409, error.message === "channel_archived" ? "channel_archived" : "idempotency_conflict");
       }
       if (typeof error === "object" && error !== null && "statusCode" in error && typeof error.statusCode === "number") {
         if (error.statusCode === 413) return send(413, "msg_too_long");

@@ -81,6 +81,9 @@ test("pair and group DMs keep conversation history private and reuse the same pa
   }, status);
   const directory = (person) => json(channels, person);
   const listed = async (person, id) => (await directory(person)).directMessages?.find((channel) => channel.id === id);
+  const setSidebarClosed = (person, id, closed, status = 204) => request(`${directMessages}/${id}/sidebar`, {
+    method: "PUT", cookie: person?.cookie, body: { closed },
+  }, status);
   const people = await pick(alice);
   assert.deepEqual(people.people, [
     { id: bob.id, name: "Bob C" }, { id: owner.id, name: "Workspace owner" },
@@ -137,6 +140,18 @@ test("pair and group DMs keep conversation history private and reuse the same pa
   assert.deepEqual(Buffer.from(await (await request(filePath, bob)).arrayBuffer()), file);
   await request(filePath, owner, 404);
 
+  await setSidebarClosed(undefined, channel.id, true, 401);
+  await setSidebarClosed(owner, channel.id, true, 404);
+  await setSidebarClosed(alice, defaultChannel, true, 404);
+  await setSidebarClosed(bob, channel.id, true);
+  await setSidebarClosed(bob, channel.id, true);
+  assert.equal((await listed(bob, channel.id)).direct.sidebarClosed, true);
+  assert.equal((await listed(bob, channel.id)).direct.unread, true, "closing a DM leaves read state alone");
+  assert.equal((await listed(alice, channel.id)).direct.sidebarClosed, undefined, "closing a DM only affects the person closing it");
+  assert.equal((await json(snapshot, bob)).messages[0].id, message.id, "a closed DM stays readable");
+  assert.equal((await json(send, options)).message.id, message.id);
+  assert.equal((await listed(bob, channel.id)).direct.sidebarClosed, true, "retries do not reopen a DM");
+
   for (const person of [alice, bob]) {
     const { results } = await json("/api/chat/search?q=fernbridge", person);
     assert.equal(results.length, 1);
@@ -149,12 +164,19 @@ test("pair and group DMs keep conversation history private and reuse the same pa
   assert.deepEqual((await json(`/api/chat/search?q=fernbridge&channelId=${channel.id}`, owner)).results, []);
   await request(`/api/chat/resolve/messages/${message.id}`, owner, 404);
 
+  await setSidebarClosed(bob, channel.id, false);
+  assert.equal((await listed(bob, channel.id)).direct.sidebarClosed, undefined, "reopening by ID puts history back in the sidebar");
+  await setSidebarClosed(bob, channel.id, true);
+  assert.equal((await (await start(bob, alice.id)).json()).channel.id, channel.id);
+  assert.equal((await listed(bob, channel.id)).direct.sidebarClosed, undefined, "opening the same recipient reopens the same DM");
+  await setSidebarClosed(alice, channel.id, true);
   await request(read, { method: "POST", cookie: bob.cookie, body: { through: message.sequence, threadId: null } });
   assert.equal((await listed(bob, channel.id)).direct.unread, false);
   const { message: reply } = await json(send, {
     method: "POST", cookie: bob.cookie, body: { body: "The attachment opened on my phone.", threadId: message.id, idempotencyKey: randomUUID() },
   });
   assert.equal((await listed(alice, channel.id)).direct.unread, true);
+  assert.equal((await listed(alice, channel.id)).direct.sidebarClosed, undefined, "new replies bring the conversation back");
   const { threads } = await json("/api/chat/activity", alice);
   assert.ok(threads.some((thread) => thread.threadId === message.id && thread.direct && thread.channelName === "Bob C"));
   await request(`/api/chat/resolve/threads/${message.id}`, owner, 404);
@@ -227,7 +249,13 @@ test("pair and group DMs keep conversation history private and reuse the same pa
   await request(groupRead, { method: "POST", cookie: bob.cookie, body: { through: groupRoot.sequence, threadId: null } });
   assert.equal((await listed(bob, group.id)).direct.unread, false);
   assert.equal((await listed(carla, group.id)).direct.unread, true);
+  await setSidebarClosed(bob, group.id, true);
+  assert.equal((await listed(bob, group.id)).direct.sidebarClosed, true);
+  assert.equal((await openWith(bob, [alice.id, carla.id])).channel.id, group.id);
+  assert.equal((await listed(bob, group.id)).direct.sidebarClosed, undefined);
+  await setSidebarClosed(bob, group.id, true);
   const { message: groupReply } = await sendToGroup(carla, "I have the notes.", groupRoot.id);
+  assert.equal((await listed(bob, group.id)).direct.sidebarClosed, undefined);
   const activity = await json("/api/chat/activity", alice);
   assert.ok(activity.threads.some((thread) => thread.threadId === groupRoot.id && thread.direct));
   assert.equal((await json(groupSnapshot, alice)).messages.find(({ id }) => id === groupReply.id)?.threadId, groupRoot.id);

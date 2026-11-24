@@ -65,6 +65,15 @@ export function registerChannelRoutes(
     channel: await store.openDirectMessage((await requireUser(request)).id,
       "userId" in request.body ? request.body.userId : request.body.userIds),
   }));
+  app.put<{ Params: ChannelParams; Body: { closed: boolean } }>("/api/chat/direct-messages/:id/sidebar", {
+    schema: { params: channelParams, body: {
+      type: "object", additionalProperties: false, required: ["closed"], properties: { closed: { type: "boolean" } },
+    } },
+  }, async (request, reply) => {
+    const user = await requireUser(request);
+    await store.setDirectMessageSidebarClosed(user.id, request.params.id.toLowerCase(), request.body.closed);
+    return reply.code(204).send();
+  });
   app.post<{ Body: ChannelInput }>("/api/chat/channels", { schema: { body: createChannelSchema } }, async (request, reply) => {
     const user = await requireUser(request);
     const channel = await store.createChannel(user.id, { ...normalizeChannelDetails(request.body), visibility: request.body.visibility });
@@ -75,6 +84,22 @@ export function registerChannelRoutes(
   }, async (request) => ({
     channel: await store.updateChannel((await requireUser(request)).id, request.params.id.toLowerCase(), normalizeChannelDetails(request.body)),
   }));
+  app.patch<{ Params: ChannelParams; Body: { archived: boolean } }>("/api/chat/channels/:id/archive", {
+    schema: { params: channelParams, body: {
+      type: "object", additionalProperties: false, required: ["archived"], properties: { archived: { type: "boolean" } },
+    } },
+  }, async (request) => ({
+    channel: await store.setChannelArchived((await requireUser(request)).id, request.params.id.toLowerCase(), request.body.archived),
+  }));
+  app.delete<{ Params: ChannelParams; Body: { name: string } }>("/api/chat/channels/:id", {
+    schema: { params: channelParams, body: {
+      type: "object", additionalProperties: false, required: ["name"], properties: { name: channelDetails.name },
+    } },
+  }, async (request, reply) => {
+    const user = await requireUser(request);
+    await store.deleteChannel(user.id, request.params.id.toLowerCase(), request.body.name);
+    return reply.code(204).send();
+  });
   app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/members", { schema: { params: channelParams } }, async (request) => {
     const user = await requireUser(request);
     return store.getChannelMembers(user.id, request.params.id.toLowerCase());
