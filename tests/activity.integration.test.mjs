@@ -95,3 +95,28 @@ test("Activity and follow changes respect private channel access", async () => {
   assert.ok(!(await activity(member)).threads.some(({ threadId }) => threadId === root.id));
   await follow(member, root.id, false, 404);
 });
+
+test("followed reply push settings persist per signed-in account", async () => {
+  const [owner, member] = await signInDemo();
+  const config = "/api/push/config";
+  const preferences = "/api/push/preferences";
+  const update = (cookie, followedThreads) => request(preferences, { method: "PATCH", cookie, body: { followedThreads } });
+  const enabled = async (cookie) => (await json(config, { cookie })).followedThreads;
+
+  assert.equal((await request(config)).status, 401);
+  assert.equal((await update(undefined, true)).status, 401);
+  assert.equal((await update(owner, "true")).status, 400);
+  const ownerBefore = await enabled(owner);
+  const memberBefore = await enabled(member);
+  assert.equal(typeof ownerBefore, "boolean");
+  assert.equal(typeof memberBefore, "boolean");
+  try {
+    assert.equal((await update(owner, !ownerBefore)).status, 204);
+    assert.equal(await enabled(owner), !ownerBefore);
+    assert.equal(await enabled(member), memberBefore);
+    assert.equal((await update(owner, false)).status, 204);
+    assert.equal(await enabled(owner), false);
+  } finally {
+    assert.equal((await update(owner, ownerBefore)).status, 204);
+  }
+});

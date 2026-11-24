@@ -49,11 +49,24 @@ test("a direct message notification keeps its sender and content private and ope
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].title, "Eldstad");
   assert.equal(notifications[0].body, "You have a new direct message.");
-  assert.equal(notifications[0].tag, "direct:" + messagePath);
+  assert.equal(notifications[0].tag, "message:" + messagePath);
   assert.equal(Object.keys(notifications[0].data).join(","), "url");
   let closed = false;
   await dispatch("notificationclick", { notification: { ...notifications[0], close: () => { closed = true; } } });
   assert.equal(closed, true);
+  assert.deepEqual(opened, [origin + messagePath]);
+});
+
+test("a followed thread notification opens the exact reply and shares its tag with a mention", async () => {
+  const { dispatch, notifications, opened } = worker();
+  const payload = { url: messagePath, author: "Private sender", body: "Private content", channel: "Private channel" };
+  await dispatch("push", { data: { json: () => ({ ...payload, kind: "thread" }) } });
+  await dispatch("push", { data: { json: () => payload } });
+  const [thread, mention] = notifications;
+  assert.equal(thread.body, "New reply in a thread you follow.");
+  assert.equal(thread.tag, mention.tag);
+  assert.deepEqual(Object.keys(thread.data), ["url"]);
+  await dispatch("notificationclick", { notification: { ...thread, close() {} } });
   assert.deepEqual(opened, [origin + messagePath]);
 });
 

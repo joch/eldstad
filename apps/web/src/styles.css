@@ -364,6 +364,63 @@ button:disabled { cursor: default; opacity: .6; }
 .mention-notifications p { color: var(--quiet); font-size: 13px; }
 .mention-notifications .form-error { color: var(--accent); }
 .mention-notifications button { flex: none; background: var(--paper); }
+.notification-preference {
+  flex: 1 0 100%;
+  min-width: 0;
+  padding-block-start: 8px;
+  border-top: 1px solid var(--hair);
+}
+.notification-preference label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 44px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.notification-preference-hint { display: block; color: var(--quiet); }
+.notification-preference input {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 0;
+  z-index: 1;
+  width: 36px;
+  height: 22px;
+  margin: 0;
+  opacity: 0;
+  transform: translateY(-50%);
+  cursor: inherit;
+}
+.notification-preference-switch {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 22px;
+  border: 1px solid var(--quiet);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--quiet);
+}
+.notification-preference-switch::before {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-start: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+.notification-preference input:checked + .notification-preference-switch {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--button-text);
+}
+.notification-preference input:checked + .notification-preference-switch::before { inset-inline-start: 17px; }
+.notification-preference input:focus-visible + .notification-preference-switch { outline: 2px solid var(--accent); outline-offset: 3px; }
+.notification-preference input[aria-disabled="true"] + .notification-preference-switch { opacity: .6; }
 .activity-error { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; color: var(--quiet); font-size: 13px; }
 .activity-group h2 { padding-block-end: 8px; border-bottom: 1px solid var(--hair); color: var(--quiet); font-size: 12px; font-weight: 650; }
 .activity-group .empty { padding: 13px 10px; font-size: 13px; }

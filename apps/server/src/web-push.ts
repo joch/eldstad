@@ -1,12 +1,12 @@
 import { createECDH, ECDH } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ChatPushConfig, ChatPushSubscription, ChatUser } from "@eldstad/protocol";
+import type { ChatPushConfig, ChatPushPreferences, ChatPushSubscription, ChatUser } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { generateRequestDetails } from "web-push";
-import { RequestError, type ChatStore, type MentionPushOutcome } from "./store.js";
+import { RequestError, type ChatStore, type PushOutcome } from "./store.js";
 
 type VapidDetails = { publicKey: string; privateKey: string; subject: string };
-type MentionPushTransport = (subscription: ChatPushSubscription, payload: string, topic: string, signal: AbortSignal) => Promise<MentionPushOutcome>;
+type PushTransport = (subscription: ChatPushSubscription, payload: string, topic: string, signal: AbortSignal) => Promise<PushOutcome>;
 
 const endpointPaths = new Map([
   ["web.push.apple.com", /^\/[\w=-]+$/],
@@ -85,8 +85,18 @@ const subscriptionSchema = {
 export function registerPushRoutes(app: FastifyInstance, store: ChatStore, config: VapidDetails | undefined,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>) {
   app.get("/api/push/config", async (request): Promise<ChatPushConfig> => {
-    await requireUser(request);
-    return { publicKey: config?.publicKey ?? null };
+    const user = await requireUser(request);
+    return { publicKey: config?.publicKey ?? null, ...await store.getPushPreferences(user.id) };
+  });
+
+  app.patch<{ Body: ChatPushPreferences }>("/api/push/preferences", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["followedThreads"], properties: {
+      followedThreads: { type: "boolean" },
+    } } },
+  }, async (request, reply) => {
+    const user = await requireUser(request);
+    await store.setPushPreferences(user.id, request.body);
+    return reply.code(204).send();
   });
 
   app.post<{ Body: ChatPushSubscription }>("/api/push/subscriptions", { schema: { body: subscriptionSchema } }, async (request, reply) => {
@@ -107,7 +117,7 @@ export function registerPushRoutes(app: FastifyInstance, store: ChatStore, confi
   });
 }
 
-function webPushTransport(config: VapidDetails): MentionPushTransport {
+function webPushTransport(config: VapidDetails): PushTransport {
   return async (subscription, payload, topic, signal) => {
     let details;
     try {
@@ -133,13 +143,13 @@ function webPushTransport(config: VapidDetails): MentionPushTransport {
   };
 }
 
-export async function deliverNextPush(store: ChatStore, transport: MentionPushTransport, signal: AbortSignal): Promise<boolean> {
-  const job = await store.claimMentionPush();
+export async function deliverNextPush(store: ChatStore, transport: PushTransport, signal: AbortSignal): Promise<boolean> {
+  const job = await store.claimPush();
   if (!job) return false;
-  const delivery = await store.authorizedMentionPush(job);
-  let outcome: MentionPushOutcome = "done";
+  const delivery = await store.authorizedPush(job);
+  let outcome: PushOutcome = "done";
   if (delivery) {
-    const payload = JSON.stringify({ url: "/messages/" + job.message_id, ...(delivery.direct && { kind: "direct" }) });
+    const payload = JSON.stringify({ url: "/messages/" + job.message_id, ...(delivery.kind !== "mention" && { kind: delivery.kind }) });
     const topic = job.id.replaceAll("-", "");
     try {
       outcome = await transport(delivery.subscription, payload, topic, signal);
@@ -147,11 +157,11 @@ export async function deliverNextPush(store: ChatStore, transport: MentionPushTr
       outcome = "retry";
     }
   }
-  await store.finishMentionPush(job, outcome);
+  await store.finishPush(job, outcome);
   return true;
 }
 
-export async function runMentionPushWorker(store: ChatStore, config: VapidDetails, signal: AbortSignal, onFailure: () => void) {
+export async function runPushWorker(store: ChatStore, config: VapidDetails, signal: AbortSignal, onFailure: () => void) {
   const transport = webPushTransport(config);
   while (!signal.aborted) {
     let didWork = false;

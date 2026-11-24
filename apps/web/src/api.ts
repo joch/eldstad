@@ -126,6 +126,11 @@ export const api = {
     });
   },
   pushConfig: (signal: AbortSignal) => request<ChatPushConfig>("/api/push/config", { signal }),
+  updatePushPreferences: async (followedThreads: boolean, signal: AbortSignal) => {
+    await requestResponse("/api/push/preferences", {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ followedThreads }), signal,
+    });
+  },
   addPushSubscription: async (input: ChatPushSubscription, signal: AbortSignal) => {
     await requestResponse("/api/push/subscriptions", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,

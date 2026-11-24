@@ -21,12 +21,14 @@ self.addEventListener("push", (event) => {
   }
   const path = messagePath(payload?.url);
   if (!path) return;
-  const direct = payload.kind === "direct";
+  const body = payload.kind === "direct" ? "You have a new direct message."
+    : payload.kind === "thread" ? "New reply in a thread you follow."
+    : "You were mentioned.";
 
   event.waitUntil(self.registration.showNotification("Eldstad", {
-    body: direct ? "You have a new direct message." : "You were mentioned.",
+    body,
     icon: "/icons/icon-192.png",
-    tag: (direct ? "direct:" : "mention:") + path,
+    tag: "message:" + path,
     data: { url: path },
   }));
 });

@@ -143,4 +143,86 @@ test("mention push queues authorized recipients once and respects read, enrollme
   await store.markRead(johnny, { threadId: dm.id, through: reply.sequence }, direct.id);
   assert.equal(await deliver(), true);
   assert.equal(attempts.length, 4, "a DM already read in its thread is not sent");
+
+  await t.test("followed replies are opt-in and reuse mention and DM delivery", async () => {
+    attempts.length = 0;
+    const send = (person, threadId = null, channelId = defaultChannelId) => store.post(person, {
+      idempotencyKey: randomUUID(), threadId, body: "Checking thread notifications.",
+    }, channelId);
+    const root = await send(nora);
+    await send(johnny, root.id);
+    assert.deepEqual(await store.getPushPreferences(nora.id), { followedThreads: false });
+    assert.equal(await countJobs(), 0, "existing subscribers start with followed-reply push off");
+
+    await store.setPushPreferences(nora.id, { followedThreads: true });
+    assert.deepEqual(await store.getPushPreferences(nora.id), { followedThreads: true });
+    assert.deepEqual(await store.getPushPreferences(johnny.id), { followedThreads: false });
+    assert.equal(await deliver(), false, "enabling the preference does not send past replies");
+    await send(nora, root.id);
+    const anotherRoot = await send(johnny);
+    await send(johnny, anotherRoot.id);
+    assert.equal(await countJobs(), 0, "self replies, top-level posts, and unfollowed threads do not notify");
+
+    const implicit = await send(johnny, root.id);
+    assert.equal(await countJobs(), 1, "the author follows their thread by default");
+    assert.equal(await deliver(), true);
+    assert.deepEqual(attempts[0].subscription, secondDevice);
+    assert.deepEqual(JSON.parse(attempts[0].payload), { url: "/messages/" + implicit.id, kind: "thread" });
+
+    await send(nora, anotherRoot.id);
+    await send(johnny, anotherRoot.id);
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.length, 2, "previous participants also follow the thread");
+
+    const explicitRoot = await send(johnny);
+    await store.setThreadFollow(nora.id, explicitRoot.id, true);
+    await send(johnny, explicitRoot.id);
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.length, 3, "explicit followers receive replies without posting");
+
+    const duplicate = await store.post(johnny, draft(root.id), defaultChannelId);
+    assert.equal(await countJobs(), 1, "following and being mentioned create one job");
+    assert.equal(await deliver(), true);
+    assert.deepEqual(JSON.parse(attempts[3].payload), { url: "/messages/" + duplicate.id });
+
+    await send(johnny, root.id);
+    await store.setThreadFollow(nora.id, root.id, false);
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.length, 4, "unfollowing overrides authorship before dispatch");
+    await send(johnny, root.id);
+    assert.equal(await countJobs(), 0, "an unfollowed thread stops creating jobs");
+    await store.setThreadFollow(nora.id, root.id, true);
+
+    const alreadyRead = await send(johnny, root.id);
+    await store.markRead(nora, { threadId: root.id, through: alreadyRead.sequence }, defaultChannelId);
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.length, 4, "reading a reply before dispatch suppresses its push");
+
+    await send(johnny, root.id);
+    await store.setPushPreferences(nora.id, { followedThreads: false });
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.length, 4, "turning off followed replies before dispatch suppresses their push");
+    const mentionOnly = await store.post(johnny, draft(root.id), defaultChannelId);
+    assert.equal(await deliver(), true);
+    assert.deepEqual(JSON.parse(attempts[4].payload), { url: "/messages/" + mentionOnly.id });
+
+    const earlierMention = await store.post(johnny, draft(root.id), defaultChannelId);
+    await store.setPushPreferences(nora.id, { followedThreads: true });
+    await store.editMessage(johnny, defaultChannelId, earlierMention.id, { body: "Checking this now.", expectedVersion: 0 });
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.length, 5, "a later opt-in does not make a queued mention eligible as a thread reply");
+
+    await store.setPrivateChannelMember(johnny.id, restricted.id, nora.id, true);
+    const privateRoot = await send(nora, null, restricted.id);
+    await send(johnny, privateRoot.id, restricted.id);
+    await store.setPrivateChannelMember(johnny.id, restricted.id, nora.id, false);
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.length, 5, "private channel membership is checked again at dispatch");
+
+    const dmReply = await store.post(johnny, draft(dm.id), direct.id);
+    assert.equal(await countJobs(), 1, "a DM thread reply with a mention creates one job");
+    assert.equal(await deliver(), true);
+    assert.deepEqual(JSON.parse(attempts[5].payload), { url: "/messages/" + dmReply.id, kind: "direct" });
+    assert.equal(await deliver(), false);
+  });
 });

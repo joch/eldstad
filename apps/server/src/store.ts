@@ -3,13 +3,13 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences } from "@eldstad/protocol";
 import type {
-  AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushSubscription,
+  AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   ChatHandoff, ChatMessage, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
   ThreadActivityEntry, WorkspaceInvite, WorkspaceMember,
 } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
-import { type ColumnType, type Generated, Kysely, PostgresDialect, sql } from "kysely";
+import { type ColumnType, type Expression, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { Pool } from "pg";
 
 type Sequence = ColumnType<string, string | number | bigint, string | number | bigint>;
@@ -82,6 +82,7 @@ interface Tables {
     role: WorkspaceMember["role"];
     joined_at: Generated<Date>;
     revoked_at: Date | null;
+    followed_thread_push: Generated<boolean>;
   };
   workspace_invites: {
     id: Generated<string>;
@@ -168,6 +169,7 @@ interface Tables {
     binding_id: string;
     channel_id: string;
     message_id: string;
+    followed_thread_eligible: Generated<boolean>;
     run_after: Generated<Date>;
     expires_at: Generated<Date>;
     attempts: Generated<number>;
@@ -236,7 +238,7 @@ export class RequestError extends Error {
   }
 }
 
-export interface MentionPushJob {
+export interface PushJob {
   id: string;
   subscription_id: string;
   binding_id: string;
@@ -244,7 +246,8 @@ export interface MentionPushJob {
   attempts: number;
 }
 
-export type MentionPushOutcome = "done" | "gone" | "retry";
+export type PushOutcome = "done" | "gone" | "retry";
+type PushKind = "direct" | "mention" | "thread";
 
 const REPLAY_LIMIT = 256;
 const PUSH_RETRY_SECONDS = [5, 30, 120, 300];
@@ -1199,7 +1202,7 @@ export class ChatStore {
       .select(["channel.id", "direct_peer.id as direct_peer_id"]).select(conversationName.as("name"));
   }
 
-  private followedThreads(database: Database, userId: string) {
+  private followedThreads(database: Database, userId: string | Expression<string>) {
     return database.selectFrom("messages as root")
       .leftJoin("thread_follows as follow", (join) => join.onRef("follow.channel_id", "=", "root.channel_id")
         .onRef("follow.thread_id", "=", "root.id").on("follow.user_id", "=", userId))
@@ -1278,6 +1281,19 @@ export class ChatStore {
     }));
   }
 
+  async getPushPreferences(userId: string): Promise<ChatPushPreferences> {
+    const membership = await this.db.selectFrom("workspace_members").select("followed_thread_push")
+      .where("user_id", "=", userId).where("revoked_at", "is", null).executeTakeFirst();
+    if (!membership) throw unavailable();
+    return { followedThreads: membership.followed_thread_push };
+  }
+
+  async setPushPreferences(userId: string, { followedThreads }: ChatPushPreferences): Promise<void> {
+    const membership = await this.db.updateTable("workspace_members").set({ followed_thread_push: followedThreads })
+      .where("user_id", "=", userId).where("revoked_at", "is", null).returning("user_id").executeTakeFirst();
+    if (!membership) throw unavailable();
+  }
+
   async subscribePush(userId: string, { endpoint, keys }: ChatPushSubscription): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
       await transaction.selectFrom("user").select("id").where("id", "=", userId).forNoKeyUpdate().executeTakeFirstOrThrow();
@@ -1311,7 +1327,7 @@ export class ChatStore {
     await this.db.deleteFrom("push_subscriptions").where("user_id", "=", userId).where("endpoint", "=", endpoint).execute();
   }
 
-  async claimMentionPush(): Promise<MentionPushJob | undefined> {
+  async claimPush(): Promise<PushJob | undefined> {
     await this.db.deleteFrom("mention_push_jobs").where((filter) => filter.or([
       filter("expires_at", "<=", sql<Date>`clock_timestamp()`),
       filter.and([filter("attempts", "=", PUSH_RETRY_SECONDS.length + 1), filter("run_after", "<=", sql<Date>`clock_timestamp()`)]),
@@ -1330,7 +1346,7 @@ export class ChatStore {
     });
   }
 
-  async authorizedMentionPush(job: MentionPushJob): Promise<{ subscription: ChatPushSubscription; direct: boolean } | undefined> {
+  async authorizedPush(job: PushJob): Promise<{ subscription: ChatPushSubscription; kind: PushKind } | undefined> {
     const row = await this.db.selectFrom("mention_push_jobs as job")
       .innerJoin("push_subscriptions as device", (join) => join.onRef("device.id", "=", "job.subscription_id")
         .onRef("device.binding_id", "=", "job.binding_id"))
@@ -1346,26 +1362,35 @@ export class ChatStore {
         .onRef("position.topic_id", "=", sql<string>`coalesce(message.thread_id, message.channel_id)`))
       .where("job.id", "=", job.id).where("job.attempts", "=", job.attempts)
       .where("job.expires_at", ">", sql<Date>`clock_timestamp()`).where("workspace_member.revoked_at", "is", null)
+      .whereRef("message.author_id", "!=", "device.user_id")
       .where(sql<boolean>`message.sequence > coalesce(position.through_sequence, 0)`)
-      .where((filter) => filter.or([
-        filter.and([filter("channel.direct_user_low", "is", null),
+      .select(["device.endpoint", "device.p256dh", "device.auth"])
+      .select((filter) => filter.case()
+        .when(filter.or([
+          filter.and([filter("device.user_id", "=", filter.ref("channel.direct_user_low")),
+            filter("message.author_id", "=", filter.ref("channel.direct_user_high"))]),
+          filter.and([filter("device.user_id", "=", filter.ref("channel.direct_user_high")),
+            filter("message.author_id", "=", filter.ref("channel.direct_user_low"))]),
+        ])).then("direct" as const)
+        .when(filter.and([
+          filter("channel.direct_user_low", "is", null),
           filter.exists(filter.selectFrom("message_references as mention").select("mention.message_id")
             .whereRef("mention.channel_id", "=", "job.channel_id").whereRef("mention.message_id", "=", "job.message_id")
-            .whereRef("mention.user_id", "=", "device.user_id"))]),
-        filter.and([filter("channel.direct_user_low", "is not", null),
-          filter.or([
-            filter.and([filter("device.user_id", "=", filter.ref("channel.direct_user_low")),
-              filter("message.author_id", "=", filter.ref("channel.direct_user_high"))]),
-            filter.and([filter("device.user_id", "=", filter.ref("channel.direct_user_high")),
-              filter("message.author_id", "=", filter.ref("channel.direct_user_low"))]),
-          ])]),
-      ]))
-      .select(["device.endpoint", "device.p256dh", "device.auth"])
-      .select(sql<boolean>`channel.direct_user_low is not null`.as("direct")).executeTakeFirst();
-    return row && { direct: row.direct, subscription: { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } } };
+            .whereRef("mention.user_id", "=", "device.user_id")),
+        ])).then("mention" as const)
+        .when(filter.and([
+          filter("channel.direct_user_low", "is", null),
+          filter("job.followed_thread_eligible", "=", true),
+          filter("workspace_member.followed_thread_push", "=", true),
+          filter.exists(this.followedThreads(this.db, filter.ref("device.user_id")).select("root.id")
+            .where("root.channel_id", "=", filter.ref("job.channel_id"))
+            .where("root.id", "=", filter.ref("message.thread_id"))),
+        ])).then("thread" as const).end().as("kind")).executeTakeFirst();
+    if (!row?.kind) return;
+    return { kind: row.kind, subscription: { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } } };
   }
 
-  async finishMentionPush(job: MentionPushJob, outcome: MentionPushOutcome): Promise<void> {
+  async finishPush(job: PushJob, outcome: PushOutcome): Promise<void> {
     const retryDelay = PUSH_RETRY_SECONDS[job.attempts - 1];
     if (outcome === "retry" && retryDelay !== undefined) {
       await this.db.updateTable("mention_push_jobs")
@@ -1505,13 +1530,25 @@ export class ChatStore {
     }))).execute();
   }
 
-  private async queueMentionPush(database: Database, channelId: string, messageId: string, recipients: string[]) {
-    if (!recipients.length) return;
-    const devices = await database.selectFrom("push_subscriptions").select(["id as subscription_id", "binding_id"])
-      .where("user_id", "in", recipients).forKeyShare().execute();
+  private async threadPushRecipients(database: Database, workspaceId: string, channelId: string, threadId: string, authorId: string) {
+    return database.selectFrom("channel_members as member")
+      .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.user_id", "=", "member.user_id")
+        .on("workspace_member.workspace_id", "=", workspaceId))
+      .where("member.channel_id", "=", channelId).where("member.user_id", "!=", authorId)
+      .where("workspace_member.revoked_at", "is", null).where("workspace_member.followed_thread_push", "=", true)
+      .where((filter) => filter.exists(this.followedThreads(database, filter.ref("member.user_id")).select("root.id")
+        .where("root.channel_id", "=", channelId).where("root.id", "=", threadId)))
+      .select("member.user_id").execute();
+  }
+
+  private async queuePush(database: Database, channelId: string, messageId: string, recipients: Set<string>, threadRecipients: Set<string>) {
+    const userIds = [...new Set([...recipients, ...threadRecipients])];
+    if (!userIds.length) return;
+    const devices = await database.selectFrom("push_subscriptions").select(["id as subscription_id", "binding_id", "user_id"])
+      .where("user_id", "in", userIds).forKeyShare().execute();
     if (!devices.length) return;
-    await database.insertInto("mention_push_jobs").values(devices.map((device) => ({
-      ...device, channel_id: channelId, message_id: messageId,
+    await database.insertInto("mention_push_jobs").values(devices.map(({ user_id, ...device }) => ({
+      ...device, channel_id: channelId, message_id: messageId, followed_thread_eligible: threadRecipients.has(user_id),
     }))).onConflict((conflict) => conflict.columns(["subscription_id", "message_id"]).doNothing()).execute();
   }
 
@@ -1699,8 +1736,12 @@ export class ChatStore {
       }
       await this.saveReferences(transaction, channelId, message.id, references);
       if (this.pushEnabled) {
-        const recipients = directPeerId ? [directPeerId] : [...new Set(references.filter(({ kind }) => kind === "user").map(({ id }) => id))];
-        await this.queueMentionPush(transaction, channelId, message.id, recipients);
+        const recipients = new Set(directPeerId ? [directPeerId]
+          : references.filter(({ kind, id }) => kind === "user" && id !== user.id).map(({ id }) => id));
+        const threadRecipients = !directPeerId && input.threadId
+          ? await this.threadPushRecipients(transaction, workspaceId, channelId, input.threadId, user.id)
+          : [];
+        await this.queuePush(transaction, channelId, message.id, recipients, new Set(threadRecipients.map(({ user_id }) => user_id)));
       }
       await this.recordPost(transaction, channelId, sequence, message.id);
       return withMessageDetails(messageOf(message, { id: user.id, name: user.name }), attachments, references);

@@ -88,7 +88,9 @@ Eldstad connects to the workspace when you open it. A saved message or thread li
 
 ### Message notifications
 
-On a workspace with push configured, open **Activity → Message notifications** and choose **Turn on** for this device. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages. Tapping a notification opens the message through the usual sign-in and access checks. Choose **Turn off** in Activity to stop notifications on this device.
+On a workspace with push configured, open **Activity → Message notifications** and choose **Turn on** for this device. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages. Choose **Turn off** in Activity to stop notifications on this device.
+
+Enable **Replies in followed threads** to also receive push for new replies in local channel threads you follow. This account setting starts off and applies to every device where you have turned on Eldstad notifications. A reply that also mentions you sends one notification. Notification previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
 
 To enable push on a self-hosted HTTPS workspace, generate a VAPID key pair once with `pnpm --filter @eldstad/server exec web-push generate-vapid-keys`. Add these settings to the workspace's Compose environment file.
 

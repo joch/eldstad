@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 
 const ownerKey = "eldstad.mention-push";
@@ -67,6 +67,7 @@ export async function clearMentionPushOnSignOut(userId: string) {
 
 type State = { kind: "loading" | "disabled" | "unsupported" | "failed" }
   | { kind: "ready"; manager: PushManager; key: Uint8Array<ArrayBuffer>; subscription: PushSubscription | null; enabled: boolean };
+type ThreadPreference = { enabled: boolean; status: "idle" | "saving" | "failed" };
 
 export function MentionNotifications({ userId, signingOut, onSessionExpired }: {
   userId: string;
@@ -78,14 +79,21 @@ export function MentionNotifications({ userId, signingOut, onSessionExpired }: {
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [blocked, setBlocked] = useState(false);
+  const [preference, setPreference] = useState<ThreadPreference>();
+  const preferenceRequest = useRef<AbortController>(undefined);
+  const preferenceLabel = useId();
+  const preferenceHint = useId();
 
   useEffect(() => {
     const controller = new AbortController();
     async function inspect() {
       try {
-        const { publicKey } = await api.pushConfig(controller.signal);
+        const { publicKey, followedThreads } = await api.pushConfig(controller.signal);
         if (controller.signal.aborted) return;
         if (!publicKey) return setState({ kind: "disabled" });
+        if (typeof followedThreads === "boolean") {
+          setPreference((previous) => previous ?? { enabled: followedThreads, status: "idle" });
+        }
         if (!supportsPush()) return setState({ kind: "unsupported" });
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]);
         const registration = await untilAborted(navigator.serviceWorker.ready, signal);
@@ -123,6 +131,26 @@ export function MentionNotifications({ userId, signingOut, onSessionExpired }: {
       document.removeEventListener("visibilitychange", refreshPermission);
     };
   }, [state.kind]);
+
+  useEffect(() => () => preferenceRequest.current?.abort(), []);
+
+  async function toggleThreadPreference() {
+    if (!preference || preferenceRequest.current || signingOut) return;
+    const controller = new AbortController();
+    preferenceRequest.current = controller;
+    setPreference({ enabled: preference.enabled, status: "saving" });
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
+      await api.updatePushPreferences(!preference.enabled, signal);
+      if (!controller.signal.aborted) setPreference({ enabled: !preference.enabled, status: "idle" });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) onSessionExpired();
+      else setPreference({ enabled: preference.enabled, status: "failed" });
+    } finally {
+      preferenceRequest.current = undefined;
+    }
+  }
 
   async function toggle() {
     if (state.kind !== "ready" || changing || signingOut) return;
@@ -199,5 +227,19 @@ export function MentionNotifications({ userId, signingOut, onSessionExpired }: {
       disabled={saving || signingOut} onClick={() => void toggle()}>
       {saving ? "Saving…" : state.enabled ? "Turn off" : "Turn on"}
     </button>}
+    {preference && <div className="notification-preference">
+      <label>
+        <span>
+          <strong id={preferenceLabel}>Replies in followed threads</strong>
+          <span id={preferenceHint} className="notification-preference-hint">Applies on devices with notifications turned on.</span>
+        </span>
+        <input type="checkbox" role="switch" aria-labelledby={preferenceLabel} aria-describedby={preferenceHint}
+          checked={preference.enabled} aria-disabled={preference.status === "saving" || signingOut}
+          onChange={() => void toggleThreadPreference()} />
+        <span className="notification-preference-switch" aria-hidden="true" />
+      </label>
+      {preference.status === "saving" && <p className="sr-only" role="status">Saving…</p>}
+      {preference.status === "failed" && <p className="form-error" role="alert">Could not save followed-thread notifications. Try again.</p>}
+    </div>}
   </section>;
 }

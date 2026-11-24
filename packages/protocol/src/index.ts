@@ -253,7 +253,11 @@ export interface MentionActivityEntry {
   unread: boolean;
 }
 
-export interface ChatPushConfig {
+export interface ChatPushPreferences {
+  followedThreads: boolean;
+}
+
+export interface ChatPushConfig extends ChatPushPreferences {
   publicKey: string | null;
 }
 

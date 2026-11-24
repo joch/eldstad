@@ -21,7 +21,7 @@ import { createPasswordResetMailer, readPasswordResetMailConfig } from "./passwo
 import { isLoopback, readPublicOrigin } from "./public-origin.js";
 import { registerSearchRoutes } from "./search.js";
 import { connect, migrate, RequestError } from "./store.js";
-import { readPushConfig, registerPushRoutes, runMentionPushWorker } from "./web-push.js";
+import { readPushConfig, registerPushRoutes, runPushWorker } from "./web-push.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
 
@@ -370,7 +370,7 @@ async function serve(config: Config): Promise<void> {
     await app.listen({ host: config.host, port: config.port });
     startAttachmentCleanup();
     if (config.push) {
-      pushWorker = runMentionPushWorker(store, config.push, pushShutdown.signal, () => app.log.warn("Could not process pending mention notifications"));
+      pushWorker = runPushWorker(store, config.push, pushShutdown.signal, () => app.log.warn("Could not process pending push notifications"));
     }
   } catch (error) {
     await app.close();
