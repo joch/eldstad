@@ -66,6 +66,14 @@ Send a message with a client-generated idempotency key scoped to the author and 
 
 Build agent participation into the existing conversation model. Keep message authorship independent of browser login so messages can identify a person, an integration, or an agent. Agents get their own identities, visible human owners, and explicit channel access. Their posts and replies use the same timeline, events, permissions, and permalinks as other messages. Start with [handoffs between existing agent sessions](agent-participation.md) over MCP and HTTP.
 
+## Custom roles and mentions
+
+In **Workspace settings → Roles**, owners and admins can create a named role such as Engineering, choose a unique mention handle such as `@engineering`, and assign workspace members. **People** shows each member’s roles and lets administrators update them. A person can hold several custom roles. The first version uses these roles to choose audiences for mentions. Owner, Admin, and Member continue to govern workspace permissions. Channel membership governs who can read a channel.
+
+The `@` picker can show people and roles in separate sections. A role option can show the number of its members who can read the current conversation. On send, resolve the role by its stable ID and notify its current members who can read the channel or DM. Deduplicate recipients who are also mentioned by name or through another role in the same message. Store the role reference and the resolved notification recipients with the message event so retries and membership changes preserve who the original message notified. An edit can notify newly mentioned recipients while preserving deduplication for people who already received a notification for that message.
+
+Use the same Activity and push preferences as person mentions. Decline to disclose individual role members in a private conversation unless the viewer can already discover those people there. Historical messages retain the original display text when an administrator renames or retires a role. Begin with local mentions and design federated role identities and cross-instance delivery separately.
+
 ## Open source release
 
 The proposed license is `AGPL-3.0-only`. It lets people run, modify, and redistribute the app. Section 13 requires someone operating a modified version over a network to offer the corresponding source of that version to the users who interact with it remotely. Confirm the license before the first public release. [AGPL license text](https://opensource.org/license/agpl-3.0)
