@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { attachmentMaxPerMessage, messageReferenceLimit, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
+import { attachmentMaxPerMessage, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
 import fastifyStatic from "@fastify/static";
 import { betterAuth } from "better-auth";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
@@ -17,6 +17,7 @@ import { registerChannelRoutes } from "./channels.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
 import { registerMessageActions } from "./message-actions.js";
+import { messageReferenceSchema } from "./message-reference-schema.js";
 import { createPasswordResetMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
 import { registerProfileRoutes } from "./profile.js";
 import { isLoopback, readPublicOrigin } from "./public-origin.js";
@@ -98,17 +99,7 @@ const sendSchema = {
       attachmentIds: {
         type: "array", maxItems: attachmentMaxPerMessage, uniqueItems: true, items: { type: "string", format: "uuid" },
       },
-      references: {
-        type: "array", maxItems: messageReferenceLimit, items: {
-          type: "object", additionalProperties: false, required: ["kind", "id", "start", "end"],
-          properties: {
-            kind: { type: "string", enum: ["user", "channel"] },
-            id: { type: "string", minLength: 1, maxLength: 128 },
-            start: { type: "integer", minimum: 0, maximum: 16000 },
-            end: { type: "integer", minimum: 1, maximum: 16000 },
-          },
-        },
-      },
+      references: messageReferenceSchema,
     },
   },
 };

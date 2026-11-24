@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type {
-  ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, FederationChannel, FederationPending, MentionActivityEntry, MessageReactionEmoji,
+  ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, MentionActivityEntry, MessageReactionEmoji,
   MessageReference, SendMessageInput, ThreadActivityEntry,
 } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
@@ -34,7 +34,7 @@ import { WorkspaceSettings } from "./workspace-settings";
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 const EDITED_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-type SaveMessageEdit = (messageId: string, body: string, expectedVersion: number) => Promise<ChatMessage>;
+type SaveMessageEdit = (messageId: string, edit: EditMessageInput) => Promise<ChatMessage>;
 type ChatLink = { kind: "activity" }
   | { kind: "channels" | ConversationLinkKind; id: string }
   | { kind: "shared"; id: string; threadId?: string; messageId?: string };
@@ -115,10 +115,11 @@ function canChangeMessage(message: ChatMessage, userId: string) {
     && !message.handoff && !message.slack && !message.deleted;
 }
 
-function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, controls, onSaveEdit, onOpenChannel, children }: {
+function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, controls, onSaveEdit, onOpenChannel, onSessionExpired, children }: {
   message: ChatMessage; ownId: string; publicOrigin: string; attachmentChannelId?: string;
   anchor?: string; controls?: (onEdit?: () => void) => ReactNode; onSaveEdit?: SaveMessageEdit; children?: ReactNode;
   onOpenChannel?: (id: string) => void;
+  onSessionExpired: () => void;
 }) {
   const article = useRef<HTMLElement>(null);
   const [editing, setEditing] = useState(false);
@@ -160,10 +161,11 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
           {controls?.(canEdit && !editing ? () => setEditing(true) : undefined)}
         </div>
         {agent && owner && <p className="agent-owner">{owner.name}’s agent</p>}
-        {editing && canEdit ? <MessageEditor body={content.body} version={content.editVersion ?? 0}
+        {editing && canEdit ? <MessageEditor body={content.body} references={content.references} channelId={attachmentChannelId}
+          version={content.editVersion ?? 0} onSessionExpired={onSessionExpired}
           allowEmpty={Boolean(message.attachments?.length)} onCancel={closeEditor}
-          onSave={async (body, expectedVersion) => {
-            setSaved(await onSaveEdit(message.id, body, expectedVersion));
+          onSave={async (edit) => {
+            setSaved(await onSaveEdit(message.id, edit));
             closeEditor();
           }} />
           : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
@@ -226,7 +228,7 @@ function QueuedMessage({ entry, offline, orphanedReply, onRetry }: {
 
 function Timeline({
   scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
-  onSaveEdit, onOpenChannel, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
+  onSaveEdit, onOpenChannel, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
@@ -245,6 +247,7 @@ function Timeline({
   renderControls?: (message: ChatMessage, onEdit?: () => void) => ReactNode;
   onSaveEdit?: SaveMessageEdit;
   onOpenChannel?: (id: string) => void;
+  onSessionExpired: () => void;
   pending?: FederationPending[];
   sharedOffline?: boolean;
   onRetryDelivery?: (id: string, signal: AbortSignal) => Promise<void>;
@@ -348,7 +351,8 @@ function Timeline({
               </div>
             )}
             <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
-              controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit} onOpenChannel={onOpenChannel}>
+              controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit} onOpenChannel={onOpenChannel}
+              onSessionExpired={onSessionExpired}>
               {renderActions?.(message)}
             </Message>
           </Fragment>
@@ -566,6 +570,8 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const focusId = linkedSharedMessage ? messageAnchor(threadId ? "thread" : "channel", linkedSharedMessage.id)
     : linkedMessage && (messageLink?.kind === "handoffs" ? `handoff-${messageLink.id}`
       : messageLink?.kind === "messages" ? messageAnchor(threadId ? "thread" : "channel", linkedMessage.id) : null);
+  const mentionToAcknowledge = messageLink?.kind === "messages" && linkedMessage && !linkedMessage.deleted
+    && unreadMentions.some(({ messageId }) => messageId === linkedMessage.id) ? linkedMessage.id : undefined;
 
   const openSearch = useCallback((opener = document.activeElement, recipients?: readonly string[]) => {
     searchOpener.current = opener instanceof HTMLElement ? opener : null;
@@ -694,6 +700,17 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     if (window.matchMedia("(max-width: 680px)").matches) backButton.current?.focus({ preventScroll: true });
     else threadHeading.current?.focus({ preventScroll: true });
   }, [focusId, threadId, route]);
+
+  useEffect(() => {
+    if (!mentionToAcknowledge) return;
+    const controller = new AbortController();
+    void api.markMentionRead(mentionToAcknowledge, controller.signal).then(() => {
+      if (!controller.signal.aborted) refreshActivity();
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted && error instanceof ApiError && error.status === 401) onSignOut();
+    });
+    return () => controller.abort();
+  }, [mentionToAcknowledge, route, refreshActivity, onSignOut]);
 
   useEffect(() => {
     const deletion = focusAfterDelete.current;
@@ -1292,10 +1309,10 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       { error: "Could not update the reaction. Try again." });
   }
 
-  async function saveMessageEdit(messageId: string, body: string, expectedVersion: number) {
+  async function saveMessageEdit(messageId: string, edit: EditMessageInput) {
     if (!selectedLocalId) throw new Error("This message cannot be edited here.");
     try {
-      const { message } = await api.editMessage(selectedLocalId, messageId, { body, expectedVersion });
+      const { message } = await api.editMessage(selectedLocalId, messageId, edit);
       local.refresh();
       return message;
     } catch (error) {
@@ -1397,6 +1414,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         {unavailableLink && (status !== "offline" || !sharedLink) && <div className="connection"><p role="alert">{messageLink?.kind === "handoffs" ? "This handoff is unavailable." : "This conversation link is unavailable."}</p>
           <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
         <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
+          onSessionExpired={onSignOut}
           autoRead={autoRead && !parentMessage} readPosition={readPositions[channel.id] ?? 0} readVisit={route} offline={status === "offline"}
           emptyLabel={shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
           pending={pendingRoots} sharedOffline={shared.snapshot?.offline}
@@ -1450,9 +1468,10 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
             {actionError && <p className="connection mobile-only" role="alert">{actionError}</p>}
             <div className="thread-parent"><Message key={parentMessage.id} message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
               controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)} onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined}
-              onOpenChannel={selectChannel}>
+              onOpenChannel={selectChannel} onSessionExpired={onSignOut}>
               {renderReactions(parentMessage)}</Message></div>
             <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
+              onSessionExpired={onSignOut}
               autoRead={autoRead} readPosition={readPositions[parentMessage.id] ?? 0} readVisit={route} offline={status === "offline"}
               pending={pendingReplies.get(parentMessage.id)} sharedOffline={shared.snapshot?.offline}
               onRetryDelivery={sharedLink ? retrySharedDelivery : undefined}

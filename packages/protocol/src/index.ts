@@ -10,6 +10,13 @@ export interface ChatUser extends ChatPerson {
 
 export type WorkspaceRole = "owner" | "admin" | "member";
 
+export interface CustomWorkspaceRole {
+  id: string;
+  name: string;
+  handle: string;
+  memberIds: string[];
+}
+
 export interface WorkspaceSummary {
   id: string;
   name: string;
@@ -199,7 +206,7 @@ export interface ChatAttachment {
 export const messageReferenceLimit = 20;
 
 export interface MessageReference {
-  kind: "user" | "channel";
+  kind: "user" | "channel" | "role";
   id: string;
   /** UTF-16 offsets into the message body, with an exclusive end. */
   start: number;
@@ -209,12 +216,13 @@ export interface MessageReference {
 export interface MessageReferenceChoices {
   users: ChatPerson[];
   channels: { id: string; name: string }[];
+  roles?: { id: string; name: string; handle: string; memberCount: number }[];
 }
 
 /** Retain references in unchanged text on either side of a single edit. */
-export function carryMessageReferences(
-  before: string, after: string, references: readonly MessageReference[],
-): MessageReference[] {
+export function carryMessageReferences<Reference extends MessageReference>(
+  before: string, after: string, references: readonly Reference[],
+): Reference[] {
   if (!references.length || before === after) return [...references];
   const comparableLength = Math.min(before.length, after.length);
   let prefix = 0;
@@ -325,6 +333,7 @@ export interface SendMessageInput {
 export interface EditMessageInput {
   body: string;
   expectedVersion: number;
+  references?: MessageReference[];
 }
 
 export interface MarkReadInput {

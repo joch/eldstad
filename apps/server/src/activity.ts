@@ -8,6 +8,17 @@ export function registerActivityRoutes(
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
 ): void {
   app.get("/api/chat/activity", async (request) => store.activity((await requireUser(request)).id));
+  app.post<{ Params: { messageId: string } }>("/api/chat/activity/mentions/:messageId/read", {
+    schema: {
+      params: {
+        type: "object", required: ["messageId"], properties: { messageId: { type: "string", format: "uuid" } },
+      },
+    },
+  }, async (request, reply) => {
+    const user = await requireUser(request);
+    await store.markMentionRead(user.id, request.params.messageId.toLowerCase());
+    return reply.code(204).send();
+  });
   app.post<{ Params: { threadId: string }; Body: { following: boolean } }>("/api/chat/threads/:threadId/follow", {
     schema: {
       params: {

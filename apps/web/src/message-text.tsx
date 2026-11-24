@@ -18,7 +18,7 @@ function renderReferences(body: string, start: number, end: number, references: 
         event.preventDefault();
         onOpenChannel(reference.id);
       }}>{label}</a>
-      : <span className="message-reference">{label}</span>;
+      : <span className="message-reference" data-reference-kind={reference.kind}>{label}</span>;
     parts.push(<Fragment key={reference.start}>{displayText(body.slice(cursor, reference.start))}{element}</Fragment>);
     cursor = reference.end;
   }

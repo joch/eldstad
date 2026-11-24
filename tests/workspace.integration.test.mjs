@@ -7,6 +7,7 @@ const setupToken = process.env.ELDSTAD_WORKSPACE_TEST_SETUP_TOKEN;
 const accountsPath = "/api/workspace/members";
 const invitesPath = "/api/workspace/invites";
 const settingsPath = "/api/workspace/settings";
+const rolesPath = "/api/workspace/roles";
 const channelsPath = "/api/chat/channels";
 const agentTools = "/api/v1/agent/tools";
 
@@ -273,6 +274,64 @@ test("workspace setup, administration, and access revocation", {
     await expectStatus(`/api/chat?channelId=${shared.id}`, { cookie: memberCookie });
   });
 
+  let retainedRoleId;
+  await t.test("custom roles are managed by owners and admins without granting workspace access", async () => {
+    const roleInput = { name: " Engineering ", handle: " @Engineering " };
+    const create = (cookie, body = roleInput) => ({ method: "POST", cookie, body });
+    const assign = (roleId, memberId, cookie, method = "PUT") =>
+      json(`${rolesPath}/${roleId}/members/${memberId}`, { method, cookie });
+
+    await expectStatus(rolesPath, undefined, 401);
+    await expectStatus(rolesPath, { cookie: memberCookie }, 403);
+    await expectStatus(rolesPath, create(memberCookie), 403);
+    for (const handle of ["@admin", "@here", "engineering team", "9engineers", "engineering--team", "a".repeat(33)]) {
+      await expectStatus(rolesPath, create(ownerCookie, { name: "Engineering", handle }), 400);
+    }
+    const attempts = await Promise.all([request(rolesPath, create(ownerCookie)), request(rolesPath, create(ownerCookie))]);
+    assert.deepEqual(attempts.map(({ status }) => status).sort(), [201, 409]);
+    const { role } = await attempts.find(({ status }) => status === 201).json();
+    assert.deepEqual(role, { id: role.id, name: "Engineering", handle: "engineering", memberIds: [] });
+
+    const rolePath = `${rolesPath}/${role.id}`;
+    const memberPath = `${rolePath}/members/${foundMember.id}`;
+    await expectStatus(memberPath, { method: "PUT", cookie: memberCookie }, 403);
+    await expectStatus(rolePath, { method: "DELETE", cookie: memberCookie }, 403);
+    await expectStatus(`${rolePath}/members/${randomUUID()}`, { method: "PUT", cookie: ownerCookie }, 404);
+    assert.deepEqual((await assign(role.id, foundMember.id, ownerCookie)).role.memberIds, [foundMember.id]);
+    assert.deepEqual((await assign(role.id, foundMember.id, ownerCookie)).role.memberIds, [foundMember.id]);
+    await expectStatus(settingsPath, { cookie: memberCookie }, 403);
+    await expectStatus(`/api/chat?channelId=${privateChannel.id}`, { cookie: memberCookie }, 404);
+
+    await updateRole(ownerCookie, foundMember.id, "admin");
+    try {
+      const { role: marketing } = await json(rolesPath, create(memberCookie, { name: "Marketing", handle: "marketing" }), 201);
+      const { role: renamed } = await json(rolePath, {
+        method: "PATCH", cookie: memberCookie, body: { name: "Engineering team", handle: "eng-team" },
+      });
+      assert.deepEqual(renamed, { ...role, name: "Engineering team", handle: "eng-team", memberIds: [foundMember.id] });
+      await expectStatus(rolePath, {
+        method: "PATCH", cookie: memberCookie, body: { name: "Duplicate", handle: marketing.handle },
+      }, 409);
+      assert.deepEqual((await assign(role.id, foundMember.id, memberCookie, "DELETE")).role.memberIds, []);
+      assert.deepEqual((await assign(role.id, foundMember.id, memberCookie, "DELETE")).role.memberIds, []);
+      await assign(role.id, foundMember.id, memberCookie);
+      await expectStatus(rolePath, { method: "DELETE", cookie: memberCookie }, 204);
+      await expectStatus(rolePath, { method: "DELETE", cookie: memberCookie }, 204);
+      await expectStatus(memberPath, { method: "PUT", cookie: memberCookie }, 404);
+      const { role: replacement } = await json(rolesPath, create(memberCookie, {
+        name: renamed.name, handle: renamed.handle,
+      }), 201);
+      assert.notEqual(replacement.id, role.id);
+      await assign(replacement.id, foundMember.id, memberCookie);
+      retainedRoleId = replacement.id;
+      assert.deepEqual((await json(rolesPath, { cookie: memberCookie })).roles,
+        [{ ...replacement, memberIds: [foundMember.id] }, marketing]);
+    } finally {
+      await updateRole(ownerCookie, foundMember.id, "member");
+    }
+    await expectStatus(rolesPath, { cookie: memberCookie }, 403);
+  });
+
   const webhook = await json("/api/chat/webhooks", { method: "POST", cookie: ownerCookie, body: { name: "Workspace test deploys" } }, 201);
   await expectStatus(webhook.url, { method: "POST", body: { text: "The test workspace is live." } });
   const root = (await json("/api/chat", { cookie: memberCookie })).messages.find(({ author }) => author.id === webhook.webhook.id);
@@ -309,4 +368,9 @@ test("workspace setup, administration, and access revocation", {
   assert.equal(retained.messages.find(({ id }) => id === reply.id).author.name, member.name);
   const revoked = (await json(accountsPath, { cookie: ownerCookie })).members.find(({ id }) => id === foundMember.id);
   assert.ok(Number.isFinite(Date.parse(revoked.revokedAt)), "the owner can see that the member was revoked");
+  if (retainedRoleId) {
+    const { roles } = await json(rolesPath, { cookie: ownerCookie });
+    assert.deepEqual(roles.find(({ id }) => id === retainedRoleId)?.memberIds, []);
+    await expectStatus(`${rolesPath}/${retainedRoleId}/members/${foundMember.id}`, { method: "PUT", cookie: ownerCookie }, 404);
+  }
 });

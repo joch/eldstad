@@ -1,18 +1,20 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { WorkspaceSettings as SettingsData, WorkspaceSummary } from "@eldstad/protocol";
+import type { CustomWorkspaceRole, WorkspaceSettings as SettingsData, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { WorkspacePeople } from "./manage-members";
 import { OptionPicker } from "./search-channel-picker";
 import { SettingsDialog } from "./settings-dialog";
 import type { SettingsSection } from "./settings-dialog";
+import { WorkspaceRoles } from "./workspace-roles";
+import type { WorkspaceRoleCatalog } from "./workspace-roles";
 
 type SettingsCallbacks = {
   onChanged: () => void;
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 };
-type WorkspaceSection = "general" | "people";
+type WorkspaceSection = "general" | "people" | "roles";
 type GeneralFields = { name: string; defaultChannelId: string };
 
 function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: SettingsCallbacks) {
@@ -112,12 +114,43 @@ export function WorkspaceSettings({ workspace, onClose, onChanged, onSessionExpi
   onChanged: () => void;
   onSessionExpired: () => void;
 }) {
-  const [section, setSection] = useState<WorkspaceSection>("general");
-  const [peopleVisited, setPeopleVisited] = useState(false);
+  const [section, setSection] = useState<WorkspaceSection>();
+  const [peopleVisited, setPeopleVisited] = useState(() => workspace.canManageMembers && !workspace.canManageSettings);
+  const [rolesVisited, setRolesVisited] = useState(false);
+  const [peopleRevision, setPeopleRevision] = useState(0);
+  const [roles, setRoles] = useState<CustomWorkspaceRole[]>();
+  const [rolesError, setRolesError] = useState("");
+  const [rolesAttempt, setRolesAttempt] = useState(0);
   const [pending, setPending] = useState(false);
   const sections: SettingsSection<WorkspaceSection>[] = [];
-  const active = workspace.canManageSettings && workspace.canManageMembers
-    ? section : workspace.canManageSettings ? "general" : "people";
+  const active = section ?? (workspace.canManageSettings ? "general" : "people");
+  const needsRoles = workspace.canManageMembers && (peopleVisited || rolesVisited || active === "people" || active === "roles");
+
+  useEffect(() => {
+    if (!needsRoles) return;
+    const controller = new AbortController();
+    api.workspaceRoles(controller.signal).then(({ roles }) => {
+      if (!controller.signal.aborted) setRoles(roles);
+    }).catch((cause: unknown) => {
+      if (controller.signal.aborted) return;
+      if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
+      else setRolesError(messageForError(cause, "Could not load workspace roles. Try again."));
+    });
+    return () => controller.abort();
+  }, [needsRoles, rolesAttempt, onSessionExpired]);
+
+  function reloadRoles() {
+    setRoles(undefined);
+    setRolesError("");
+    setRolesAttempt((previous) => previous + 1);
+  }
+
+  const roleCatalog: WorkspaceRoleCatalog = {
+    roles, error: rolesError, onRetry: reloadRoles,
+    onRoleSaved: (role) => setRoles((previous = []) => [...previous.filter(({ id }) => id !== role.id), role]
+      .sort((left, right) => left.name.localeCompare(right.name))),
+    onRoleRetired: (retired) => setRoles((previous = []) => previous.filter(({ id }) => id !== retired)),
+  };
   if (workspace.canManageSettings) {
     sections.push({ id: "general", label: "General", icon: "settings",
       panel: <WorkspaceGeneral onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
@@ -125,6 +158,10 @@ export function WorkspaceSettings({ workspace, onClose, onChanged, onSessionExpi
   if (workspace.canManageMembers) {
     sections.push({ id: "people", label: "People", icon: "people",
       panel: (peopleVisited || active === "people") && <WorkspacePeople workspace={workspace} onChanged={onChanged}
+        roleCatalog={roleCatalog} onMemberRevoked={() => { reloadRoles(); setPeopleRevision((previous) => previous + 1); }}
+        onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
+    sections.push({ id: "roles", label: "Roles", icon: "settings",
+      panel: rolesVisited && <WorkspaceRoles catalog={roleCatalog} peopleRevision={peopleRevision}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }
 
@@ -132,5 +169,6 @@ export function WorkspaceSettings({ workspace, onClose, onChanged, onSessionExpi
     sections={sections} active={active} pending={pending} onClose={onClose} onSelect={(next) => {
       setSection(next);
       if (next === "people") setPeopleVisited(true);
+      if (next === "roles") setRolesVisited(true);
     }} />;
 }

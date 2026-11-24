@@ -3,6 +3,7 @@ import type { ChatUser, WorkspaceRole } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { RequestError, type ChatStore } from "./store.js";
+import { registerWorkspaceRoleRoutes } from "./workspace-roles.js";
 
 type JoinInput = { token: string; name: string; email: string; password: string };
 type SetupInput = JoinInput & { workspaceName: string };
@@ -55,6 +56,8 @@ export function registerWorkspaceRoutes(
     requirePrivateWorkspace();
     return user;
   }
+
+  registerWorkspaceRoleRoutes(app, store, requirePrivateUser);
 
   app.post<{ Body: SetupInput }>("/api/workspace/setup", {
     schema: { body: object({ ...account, workspaceName: name }) },

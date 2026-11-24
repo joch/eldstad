@@ -40,6 +40,8 @@ Open the configured origin and create the owner account using the setup token. E
 
 In **General**, the owner can rename the workspace and select a default channel visible to everyone. In **People**, owners and admins can manage invitations and revoke access for regular members. Owners can grant or remove Admin access. Private channels and direct messages require conversation membership.
 
+In **Roles**, owners and admins can create a custom role such as Engineering, choose its `@engineering` handle, and assign workspace members. They can also edit a teammate’s custom roles in **People**. Custom roles choose the audience for a mention. Owner, Admin, and Member govern workspace permissions.
+
 ### Reset a password
 
 With email configured, choose **Forgot password?** on the sign-in screen and enter the email address for your account. Eldstad sends a private reset link to active members. The link expires after 30 minutes and works once. A successful reset signs the account out of existing Eldstad sessions.
@@ -89,6 +91,8 @@ Use **Edit message** in the menu of a post or reply you sent from this workspace
 Use **Delete message** in the same menu to remove your post or reply. Deleted text and attachments disappear from chat and search. A post with replies leaves a **Message deleted** placeholder so people can still open and reply to the thread.
 
 In a local channel post or reply, type `@` and choose a channel member to mention them. The recipient sees the message in **Activity**, including replies in threads they haven't followed. Open that item to jump to the message. **Mark read** in the channel or thread updates its unread state.
+
+Choose a custom role from the **Roles** section of the same picker to mention its members who can read the conversation. You can add role mentions when editing a message. Eldstad notifies each person once per message, including when they match multiple mentions. Renaming or retiring a role leaves its historical mentions visible.
 
 Type `#` and choose a suggested channel to link it. The picker includes workspace channels and the current channel, so links are available to local members of the conversation.
 

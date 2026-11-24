@@ -2,11 +2,12 @@ import type {
   AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
   ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, MarkReadInput, SendMessageInput,
-  MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember, WorkspaceSettings,
+  CustomWorkspaceRole, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember, WorkspaceSettings,
 } from "@eldstad/protocol";
 import type { MessageReferenceChoices } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
+type WorkspaceRoleFields = Pick<CustomWorkspaceRole, "name" | "handle">;
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
 
 export class ApiError extends Error {
@@ -60,6 +61,12 @@ function federationChannelPath(channelId: string) {
 
 function inChannel(path: string, channelId: string) {
   return `${path}?channelId=${encodeURIComponent(channelId)}`;
+}
+
+const workspaceRolesPath = "/api/workspace/roles";
+
+function workspaceRolePath(id: string) {
+  return `${workspaceRolesPath}/${encodeURIComponent(id)}`;
 }
 
 export const channelEventsUrl = (channelId: string, cursor: number) => `${inChannel("/api/chat/events", channelId)}&after=${encodeURIComponent(cursor)}`;
@@ -167,6 +174,19 @@ export const api = {
     request<{ member: WorkspaceMember }>(`/api/workspace/members/${encodeURIComponent(id)}/role`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }), signal,
     }),
+  workspaceRoles: (signal: AbortSignal) => request<{ roles: CustomWorkspaceRole[] }>(workspaceRolesPath, { signal }),
+  createWorkspaceRole: (fields: WorkspaceRoleFields, signal: AbortSignal) =>
+    post<{ role: CustomWorkspaceRole }>(workspaceRolesPath, fields, signal),
+  updateWorkspaceRole: (id: string, fields: WorkspaceRoleFields, signal: AbortSignal) =>
+    request<{ role: CustomWorkspaceRole }>(workspaceRolePath(id), {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields), signal,
+    }),
+  retireWorkspaceRole: async (id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(workspaceRolePath(id), { method: "DELETE", signal });
+  },
+  setWorkspaceRoleAssignment: (roleId: string, memberId: string, assigned: boolean, signal: AbortSignal) =>
+    request<{ role: CustomWorkspaceRole }>(`${workspaceRolePath(roleId)}/members/${encodeURIComponent(memberId)}`,
+      { method: assigned ? "PUT" : "DELETE", signal }),
   listChannels: (signal: AbortSignal) => request<ChatChannelDirectory>("/api/chat/channels", { signal }),
   directMessagePeople: (signal: AbortSignal) =>
     request<{ people: ChatPerson[] }>("/api/chat/direct-messages/people", { signal }),
@@ -240,6 +260,9 @@ export const api = {
   },
   markRead: (channelId: string, input: MarkReadInput) => post<{ through: number }>(inChannel("/api/chat/read", channelId), input),
   activity: (signal: AbortSignal) => request<{ threads: ThreadActivityEntry[]; mentions: MentionActivityEntry[] }>("/api/chat/activity", { signal }),
+  markMentionRead: async (messageId: string, signal: AbortSignal) => {
+    await requestResponse(`/api/chat/activity/mentions/${encodeURIComponent(messageId)}/read`, { method: "POST", signal });
+  },
   followThread: (threadId: string, following: boolean) =>
     post<{ following: boolean }>(`/api/chat/threads/${encodeURIComponent(threadId)}/follow`, { following }),
   react: (channelId: string, messageId: string, emoji: MessageReactionEmoji, reacted: boolean) =>

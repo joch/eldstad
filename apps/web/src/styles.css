@@ -783,6 +783,13 @@ a.message-reference:hover { background: var(--panel); }
   background: var(--paper);
   color: var(--ink);
 }
+.message-editor .reference-preview {
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.message-editor .reference-options { position: relative; inset: auto; margin-block-start: 4px; box-shadow: none; }
 .message-editor-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .message-editor-actions button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
 
@@ -1074,12 +1081,12 @@ a.message-reference:hover { background: var(--panel); }
 }
 /* Keep the same character widths in both layers so the native caret stays aligned. */
 .reference-preview .message-reference { padding: 0; font-weight: inherit; box-shadow: 0 0 0 1px var(--heat-wash); }
-.composer textarea.has-reference-preview { color: transparent; caret-color: var(--ink); }
-.composer textarea.has-reference-preview::selection { color: transparent; background: color-mix(in srgb, var(--accent) 20%, transparent); }
+textarea.has-reference-preview { color: transparent; caret-color: var(--ink); }
+textarea.has-reference-preview::selection { color: transparent; background: color-mix(in srgb, var(--accent) 20%, transparent); }
 @media (forced-colors: active) {
   .reference-preview { display: none; }
-  .composer textarea.has-reference-preview { color: CanvasText; caret-color: auto; }
-  .composer textarea.has-reference-preview::selection { color: HighlightText; background: Highlight; }
+  textarea.has-reference-preview { color: CanvasText; caret-color: auto; }
+  textarea.has-reference-preview::selection { color: HighlightText; background: Highlight; }
 }
 .reference-options {
   position: absolute;
@@ -1097,7 +1104,7 @@ a.message-reference:hover { background: var(--panel); }
   background: var(--paper);
   box-shadow: 0 8px 26px color-mix(in srgb, var(--ink) 14%, transparent);
 }
-.reference-options li {
+.reference-options [role="option"] {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1108,10 +1115,14 @@ a.message-reference:hover { background: var(--panel); }
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.reference-options li > span:not(.avatar) { color: var(--quiet); }
+.reference-group-label { padding: 4px 8px 2px; color: var(--quiet); font-size: 12px; }
+.reference-options [role="group"] + [role="group"] { margin-block-start: 4px; border-block-start: 1px solid var(--hair); }
+.reference-option-name { min-width: 0; color: var(--ink); }
+.reference-option-name small { display: block; color: var(--quiet); font-size: 12px; }
+.reference-options .chat-icon { flex: none; color: var(--quiet); }
 .reference-options .avatar { width: 23px; height: 23px; border-radius: 6px; font-size: 11px; }
-.reference-options li[aria-selected="true"], .reference-options li:hover { background: var(--panel); }
-@media (max-width: 680px), (pointer: coarse) { .reference-options li { min-height: 44px; } }
+.reference-options [role="option"][aria-selected="true"], .reference-options [role="option"]:hover { background: var(--panel); }
+@media (max-width: 680px), (pointer: coarse) { .reference-options [role="option"] { min-height: 44px; } }
 .composer-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .composer-row .reference-field { flex: 1; }
 .composer-row .attachment-picker { flex: none; }
@@ -1477,7 +1488,7 @@ a.message-reference:hover { background: var(--panel); }
   .appearance-options span { min-height: 44px; }
   :is(.message-action, .reaction-chip, .reaction-options button, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button, .queued-message-status .text-button) { min-height: 44px; min-width: 44px; }
   :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
-  .message-editor textarea { font-size: 16px; }
+  .message-editor :is(textarea, .reference-preview) { font-size: 16px; }
   .message-editor-actions button { min-height: 44px; }
   .reaction-chip::before { inset-block: 9px; }
   .reaction-list { margin-block: 0 -7px; }

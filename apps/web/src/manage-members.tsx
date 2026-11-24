@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, MouseEvent } from "react";
 import type { WorkspaceInvite, WorkspaceMember, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { RoleAssignmentList } from "./workspace-roles";
+import type { WorkspaceRoleCatalog } from "./workspace-roles";
 
 type Directory = { members: WorkspaceMember[]; invites: WorkspaceInvite[] };
 type MemberChange =
@@ -10,14 +12,17 @@ type MemberChange =
 type Change =
   | { kind: "invite"; email: string }
   | { kind: "cancel"; invite: WorkspaceInvite }
+  | { kind: "assignment"; member: WorkspaceMember; roleId: string; assigned: boolean }
   | MemberChange;
 
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const roleLabels = { owner: "Owner", admin: "Admin", member: "Member" } as const;
 
-export function WorkspacePeople({ workspace, onChanged, onPendingChange, onSessionExpired }: {
+export function WorkspacePeople({ workspace, roleCatalog, onChanged, onMemberRevoked, onPendingChange, onSessionExpired }: {
   workspace: WorkspaceSummary;
+  roleCatalog: WorkspaceRoleCatalog;
   onChanged: () => void;
+  onMemberRevoked: () => void;
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 }) {
@@ -28,6 +33,7 @@ export function WorkspacePeople({ workspace, onChanged, onPendingChange, onSessi
   const inviteField = useRef<HTMLInputElement>(null);
   const actionButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const roleEditor = useRef<HTMLDivElement>(null);
   const [data, setData] = useState<Directory>();
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
@@ -37,6 +43,7 @@ export function WorkspacePeople({ workspace, onChanged, onPendingChange, onSessi
   const [issued, setIssued] = useState<{ invite: WorkspaceInvite; url: string }>();
   const [notice, setNotice] = useState("");
   const [confirmation, setConfirmation] = useState<MemberChange>();
+  const [rolesFor, setRolesFor] = useState<string>();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -63,6 +70,10 @@ export function WorkspacePeople({ workspace, onChanged, onPendingChange, onSessi
     if (confirmation) cancelButton.current?.focus();
   }, [confirmation]);
 
+  useEffect(() => {
+    if (rolesFor) roleEditor.current?.focus();
+  }, [rolesFor]);
+
   function showConfirmation(event: MouseEvent<HTMLButtonElement>, change: MemberChange) {
     actionButton.current = event.currentTarget;
     setConfirmation(change);
@@ -76,11 +87,19 @@ export function WorkspacePeople({ workspace, onChanged, onPendingChange, onSessi
     requestAnimationFrame(() => actionButton.current?.focus());
   }
 
+  function closeRoleEditor() {
+    setRolesFor(undefined);
+    setError("");
+    requestAnimationFrame(() => actionButton.current?.focus({ preventScroll: true }));
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Escape" || !confirmation) return;
+    if (event.key !== "Escape" || (!confirmation && !rolesFor)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!changing.current) cancelConfirmation();
+    if (changing.current) return;
+    if (confirmation) cancelConfirmation();
+    else closeRoleEditor();
   }
 
   async function changeAccess(change: Change) {
@@ -114,6 +133,7 @@ export function WorkspacePeople({ workspace, onChanged, onPendingChange, onSessi
           await api.revokeWorkspaceMember(change.member.id, signal);
           if (signal.aborted) return;
           setData({ ...data, members: data.members.map((member) => member.id === change.member.id ? { ...member, revokedAt: new Date().toISOString() } : member) });
+          onMemberRevoked();
           setConfirmation(undefined);
           setNotice(`Access revoked for ${change.member.name}.`);
           requestAnimationFrame(() => emailField.current?.focus());
@@ -126,6 +146,13 @@ export function WorkspacePeople({ workspace, onChanged, onPendingChange, onSessi
           setNotice(change.role === "admin" ? `${updated.name} is now an admin.` : `${updated.name} is now a member.`);
           requestAnimationFrame(() => actionButton.current?.focus());
           break;
+        }
+        case "assignment": {
+          const { role } = await api.setWorkspaceRoleAssignment(change.roleId, change.member.id, change.assigned, signal);
+          if (signal.aborted) return;
+          roleCatalog.onRoleSaved(role);
+          setNotice(`Custom roles updated for ${change.member.name}.`);
+          return;
         }
       }
       onChanged();
@@ -179,7 +206,7 @@ export function WorkspacePeople({ workspace, onChanged, onPendingChange, onSessi
               <button className="primary" disabled={pending || Boolean(confirmation) || !email.trim()}>Create invite</button>
             </div>
           </form>
-          {!confirmation && error && <p role="alert" className="form-error">{error}</p>}
+          {!confirmation && !rolesFor && error && <p role="alert" className="form-error">{error}</p>}
           {issued && <section className="members-issued" aria-label="New invitation">
             <p>Share this one-time link with <strong>{issued.invite.email}</strong>.</p>
             <label htmlFor={`${id}-invite-link`}>Invite link</label>
@@ -203,6 +230,10 @@ export function WorkspacePeople({ workspace, onChanged, onPendingChange, onSessi
           </section>
           <section className="members-group" aria-labelledby={`${id}-members`}>
             <h3 id={`${id}-members`}>Members</h3>
+            {roleCatalog.error && <div className="members-list-error">
+              <p role="alert" className="form-error">{roleCatalog.error}</p>
+              <button type="button" className="secondary" disabled={pending} onClick={roleCatalog.onRetry}>Retry loading roles</button>
+            </div>}
             <ul className="members-list">
               {data.members.map((member) => {
                 const owner = workspace.role === "owner";
@@ -210,19 +241,45 @@ export function WorkspacePeople({ workspace, onChanged, onPendingChange, onSessi
                 const nextRole = member.role === "admin" ? "member" : "admin";
                 const roleAction = nextRole === "admin" ? "Make admin" : "Remove admin";
                 const change = confirmation?.member.id === member.id ? confirmation : undefined;
+                const editCustomRoles = !member.revokedAt && Boolean(roleCatalog.roles?.length);
+                const editAccess = manageable && (owner || member.role === "member");
+                const assignments = roleCatalog.roles?.filter(({ memberIds }) => memberIds.includes(member.id)) ?? [];
                 return <li key={member.id}>
                   <div className="members-row">
-                    <div><strong>{member.name}</strong><p>{member.email} · {member.revokedAt ? "Access revoked" : roleLabels[member.role]}</p></div>
-                    {manageable && (owner || member.role === "member") && <div className="members-row-actions">
-                      {owner && <button type="button" className="secondary member-role-action" disabled={pending || Boolean(confirmation)}
+                    <div>
+                      <strong>{member.name}</strong><p>{member.email} · {member.revokedAt ? "Access revoked" : roleLabels[member.role]}</p>
+                      {assignments.length > 0 && <div className="workspace-role-badges" role="group" aria-label="Custom roles">
+                        {assignments.map(({ id, name, handle }) => <span className="workspace-role-badge" key={id} title={`@${handle}`}>{name}</span>)}
+                      </div>}
+                    </div>
+                    {(editCustomRoles || editAccess) && <div className="members-row-actions">
+                      {editCustomRoles && <button type="button" className="secondary" disabled={pending || Boolean(confirmation)}
+                        aria-expanded={rolesFor === member.id} aria-label={`Edit custom roles for ${member.name}`} onClick={({ currentTarget }) => {
+                          if (rolesFor === member.id) closeRoleEditor();
+                          else {
+                            actionButton.current = currentTarget;
+                            setRolesFor(member.id);
+                            setError("");
+                            setNotice("");
+                          }
+                        }}>Edit roles</button>}
+                      {editAccess && owner && <button type="button" className="secondary member-role-action" disabled={pending || Boolean(confirmation || rolesFor)}
                         aria-label={nextRole === "admin" ? `Make ${member.name} an admin` : `Remove admin access for ${member.name}`}
                         onClick={(event) => showConfirmation(event, { kind: "role", member, role: nextRole })}>{roleAction}</button>}
-                      <button type="button" className="secondary member-revoke" aria-label={`Revoke access for ${member.name}`}
-                        disabled={pending || Boolean(confirmation)} onClick={(event) => showConfirmation(event, { kind: "revoke", member })}>
+                      {editAccess && <button type="button" className="secondary member-revoke" aria-label={`Revoke access for ${member.name}`}
+                        disabled={pending || Boolean(confirmation || rolesFor)} onClick={(event) => showConfirmation(event, { kind: "revoke", member })}>
                         Revoke access
-                      </button>
+                      </button>}
                     </div>}
                   </div>
+                  {rolesFor === member.id && !member.revokedAt && <div ref={roleEditor} className="workspace-role-editor" tabIndex={-1}>
+                    <RoleAssignmentList label={`Custom roles for ${member.name}`} pending={pending}
+                      options={(roleCatalog.roles ?? []).map((role) => ({ id: role.id, name: role.name, detail: `@${role.handle}`,
+                        assigned: role.memberIds.includes(member.id) }))}
+                      onChange={(roleId, assigned) => void changeAccess({ kind: "assignment", member, roleId, assigned })} />
+                    {error && <p className="form-error" role="alert">{error}</p>}
+                    <button type="button" className="secondary" disabled={pending} onClick={closeRoleEditor}>Done</button>
+                  </div>}
                   {change && <div className="member-confirmation" role="group"
                     aria-label={change.kind === "revoke" ? `Confirm revoking ${member.name}` : `Confirm role change for ${member.name}`}>
                     <p>{change.kind === "revoke" ? `Remove ${member.name} from ${workspace.name} and sign them out.`

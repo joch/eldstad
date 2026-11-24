@@ -1,6 +1,7 @@
 import { toUSVString } from "node:util";
 import { reactionEmojis, type ChatUser, type EditMessageInput, type MarkUnreadInput, type SetReactionInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { messageReferenceSchema } from "./message-reference-schema.js";
 import { RequestError, type ChatStore } from "./store.js";
 
 type ChannelParams = { channelId: string };
@@ -18,6 +19,7 @@ const editSchema = {
     properties: {
       body: { type: "string", maxLength: 8000 },
       expectedVersion: { type: "integer", minimum: 0, maximum: 2_147_483_647 },
+      references: messageReferenceSchema,
     },
   },
 };
@@ -47,7 +49,7 @@ export function registerMessageActions(
       const body = toUSVString(request.body.body.trim());
       if (body.includes("\u0000")) throw new RequestError(400, "Enter a valid message.");
       const message = await store.editMessage(user, channelId.toLowerCase(), messageId.toLowerCase(), {
-        body, expectedVersion: request.body.expectedVersion,
+        body, expectedVersion: request.body.expectedVersion, references: request.body.references,
       });
       return { message };
     },

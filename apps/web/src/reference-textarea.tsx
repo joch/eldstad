@@ -4,10 +4,14 @@ import { carryMessageReferences, messageReferenceLimit } from "@eldstad/protocol
 import type { ChatPerson, MessageReference, MessageReferenceChoices } from "@eldstad/protocol";
 import { api, ApiError } from "./api";
 import { Avatar } from "./avatar";
+import { ChatIcon } from "./chat-icons";
 import { isCodeAtEnd } from "./message-code";
 
 type Caret = { start: number; end: number };
-type Token = { kind: MessageReference["kind"]; start: number; end: number; query: string };
+type Token = { kind: "user" | "channel"; start: number; end: number; query: string };
+type ReferenceOption = (ChatPerson & { kind: "user" | "channel" })
+  | (NonNullable<MessageReferenceChoices["roles"]>[number] & { kind: "role" });
+type OptionGroup = { label: string; options: ReferenceOption[] };
 const MAX_DRAFT_LENGTH = 4000;
 const EMPTY_REFERENCES: MessageReference[] = [];
 const QUERY = /(^|[\s([{])([@#])([\p{L}\p{M}\p{N}_-]*)$/u;
@@ -27,29 +31,47 @@ function tokenAt(text: string, caret: Caret | undefined, references: MessageRefe
 
 function previewText(text: string, references: MessageReference[]) {
   let offset = 0;
-  const chips = references.map(({ start, end }) => {
+  const chips = references.map(({ start, end, kind }) => {
     const preceding = text.slice(offset, start);
     offset = end;
-    return <Fragment key={start}>{preceding}<span className="message-reference">{text.slice(start, end)}</span></Fragment>;
+    return <Fragment key={start}>{preceding}<span className="message-reference" data-reference-kind={kind}>{text.slice(start, end)}</span></Fragment>;
   });
   return <>{chips}{text.slice(offset)}{text.endsWith("\n") && "\u200b"}</>;
 }
 
+function optionGroups(choices: MessageReferenceChoices, token: Token): OptionGroup[] {
+  const term = token.query.toLocaleLowerCase();
+  const matches = (name: string) => name.toLocaleLowerCase().includes(term);
+  if (token.kind === "channel") return [{ label: "Channels", options: choices.channels.filter(({ name }) => matches(name))
+    .slice(0, 8).map((channel) => ({ ...channel, kind: "channel" })) }];
+
+  const roles = (choices.roles ?? []).filter(({ name, handle }) => matches(name) || matches(handle));
+  const people = choices.users.filter(({ name }) => matches(name));
+  const shownPeople = people.slice(0, 8 - Math.min(roles.length, 3));
+  return [
+    { label: "People", options: shownPeople.map((person) => ({ ...person, kind: "user" })) },
+    { label: "Roles", options: roles.slice(0, 8 - shownPeople.length).map((role) => ({ ...role, kind: "role" })) },
+  ];
+}
+
 export function ReferenceTextarea({ label, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
-  onChange, onSubmit, onSessionExpired }: {
+  onChange, onSubmit, onSessionExpired, focusAtEnd = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
   label: string;
-  placeholder: string;
+  placeholder?: string;
   text: string;
   references?: MessageReference[];
   channelId?: string;
   readOnly: boolean;
   onChange: (text: string, references: MessageReference[]) => void;
-  onSubmit: () => void;
+  onSubmit?: () => void;
   onSessionExpired: () => void;
+  focusAtEnd?: boolean;
+  rows?: number;
+  maxLength?: number;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const preview = useRef<HTMLDivElement>(null);
-  const list = useRef<HTMLUListElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const restoreCaret = useRef<number | undefined>(undefined);
   const id = useId();
   const [caret, setCaret] = useState<Caret>();
@@ -60,11 +82,9 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   const token = channelId && !readOnly && !composing ? tokenAt(text, caret, references) : undefined;
   const tokenKey = token && String(token.start) + ":" + token.kind + ":" + token.query;
   const opened = Boolean(tokenKey && tokenKey !== dismissed);
-  const options: ChatPerson[] = opened && token && choices?.channelId === channelId
-    ? (token.kind === "user" ? choices?.values?.users : choices?.values?.channels)
-      ?.filter(({ name }) => name.toLocaleLowerCase().includes(token.query.toLocaleLowerCase())).slice(0, 8) ?? [] : [];
+  const groups = opened && token && choices?.channelId === channelId && choices?.values ? optionGroups(choices.values, token) : [];
+  const options = groups.flatMap(({ options }) => options);
   const active = Math.min(Math.max(0, options.length - 1), highlight?.key === tokenKey ? highlight?.index ?? 0 : 0);
-  const indicator = token?.kind === "user" ? "@" : "#";
   const showList = opened && options.length > 0;
   const showPreview = references.length > 0 && !composing;
 
@@ -73,19 +93,27 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
     const layer = preview.current;
     if (!input || !layer) return;
     layer.style.width = input.clientWidth + "px";
+    layer.style.height = input.offsetHeight + "px";
     layer.scrollTop = input.scrollTop;
     layer.scrollLeft = input.scrollLeft;
   }
 
   function fitInput() {
     const input = field.current;
-    if (input && !CSS.supports("field-sizing", "content")) {
+    if (input && rows === 1 && !CSS.supports("field-sizing", "content")) {
       input.style.height = "0px";
       input.style.height = input.scrollHeight + "px";
     }
   }
 
   useLayoutEffect(() => { fitInput(); syncPreview(); }, [text, showPreview]);
+
+  useLayoutEffect(() => {
+    const input = field.current;
+    if (!focusAtEnd || !input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }, [focusAtEnd]);
 
   useLayoutEffect(() => {
     const input = field.current;
@@ -125,22 +153,22 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   }, [text, references]);
 
   useEffect(() => {
-    if (showList) list.current?.children.item(active)?.scrollIntoView({ block: "nearest" });
-  }, [active, showList]);
+    if (showList) list.current?.querySelectorAll('[role="option"]').item(active)?.scrollIntoView({ block: "nearest" });
+  }, [active, showList, tokenKey]);
 
   function updateCaret(element: HTMLTextAreaElement) {
     const { selectionStart: start, selectionEnd: end } = element;
     setCaret((previous) => previous?.start === start && previous.end === end ? previous : { start, end });
   }
 
-  function choose(choice: ChatPerson) {
+  function choose(choice: ReferenceOption) {
     if (!token) return;
-    const referenceText = indicator + choice.name;
+    const referenceText = choice.kind === "channel" ? `#${choice.name}` : `@${choice.kind === "role" ? choice.handle : choice.name}`;
     const suffix = text.slice(token.end);
     const space = /^[\s.,!?;:)\]}]/u.test(suffix) ? "" : " ";
     const next = text.slice(0, token.start) + referenceText + space + suffix;
-    if (next.length > MAX_DRAFT_LENGTH) return;
-    const reference = { kind: token.kind, id: choice.id, start: token.start, end: token.start + referenceText.length };
+    if (next.length > maxLength) return;
+    const reference = { kind: choice.kind, id: choice.id, start: token.start, end: token.start + referenceText.length };
     const kept = carryMessageReferences(text, next, references);
     restoreCaret.current = reference.end + space.length;
     setCaret({ start: restoreCaret.current, end: restoreCaret.current });
@@ -162,10 +190,10 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       setHighlight({ key: tokenKey, index: (next + options.length) % options.length });
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && !event.shiftKey && (showList || onSubmit)) {
       event.preventDefault();
       if (showList) choose(options[active]);
-      else if (!opened || choices?.channelId === channelId) onSubmit();
+      else if (!opened || choices?.channelId === channelId) onSubmit?.();
     }
   }
 
@@ -174,7 +202,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   }}>
     {showPreview && <div className="reference-preview" ref={preview} aria-hidden="true">{previewText(text, references)}</div>}
     <textarea ref={field} className={showPreview ? "has-reference-preview" : undefined}
-      aria-label={label} rows={1} value={text} placeholder={placeholder} maxLength={MAX_DRAFT_LENGTH}
+      aria-label={label} rows={rows} value={text} placeholder={placeholder} maxLength={maxLength}
       readOnly={readOnly} aria-autocomplete={channelId ? "list" : undefined} aria-controls={showList ? id : undefined}
       aria-activedescendant={showList ? id + "-" + active : undefined}
       onFocus={(event) => updateCaret(event.currentTarget)} onSelect={(event) => updateCaret(event.currentTarget)}
@@ -190,13 +218,22 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       }}
       onScroll={syncPreview}
       onKeyDown={handleKeys} />
-    {showList && <ul className="reference-options" ref={list} id={id} role="listbox"
-      aria-label={token?.kind === "user" ? "People to mention" : "Channels to link"}>
-      {options.map((choice, index) => <li key={choice.id} id={id + "-" + index} role="option"
-        aria-selected={index === active} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(choice)}>
-        {token?.kind === "user" ? <Avatar name={choice.name} avatarId={choice.avatarId} /> : <span aria-hidden="true">{indicator}</span>}
-        {choice.name}
-      </li>)}
-    </ul>}
+    {showList && <div className="reference-options" ref={list} id={id} role="listbox"
+      aria-label={token?.kind === "user" ? "People and roles to mention" : "Channels to link"}>
+      {groups.filter(({ options }) => options.length).map((group) => <div key={group.label} role="group" aria-label={group.label}>
+        {token?.kind === "user" && <div className="reference-group-label" aria-hidden="true">{group.label}</div>}
+        {group.options.map((choice) => {
+          const index = options.indexOf(choice);
+          return <div key={`${choice.kind}:${choice.id}`} id={id + "-" + index} role="option"
+            aria-selected={index === active} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(choice)}>
+            {choice.kind === "user" ? <Avatar name={choice.name} avatarId={choice.avatarId} />
+              : choice.kind === "role" ? <ChatIcon name="people" /> : <span aria-hidden="true">#</span>}
+            <span className="reference-option-name">{choice.name}
+              {choice.kind === "role" && <small>@{choice.handle} · {choice.memberCount} {choice.memberCount === 1 ? "member" : "members"}</small>}
+            </span>
+          </div>;
+        })}
+      </div>)}
+    </div>}
   </div>;
 }
