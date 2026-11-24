@@ -176,6 +176,7 @@ button:disabled { cursor: default; opacity: .6; }
   border: 1px solid transparent;
   border-radius: 6px;
   text-align: start;
+  font-size: 14px;
   overflow-wrap: anywhere;
   color: var(--ink);
   background: transparent;
@@ -186,7 +187,8 @@ button:disabled { cursor: default; opacity: .6; }
 .channel-entry[aria-current="page"] :is(.hash, .chat-icon) { color: var(--accent); }
 .private-lock { position: relative; width: 10px; height: 8px; flex: none; border: 1px solid var(--quiet); border-radius: 2px; margin-top: 3px; }
 .private-lock::before { content: ""; position: absolute; inset: -5px 1px auto; height: 4px; border: 1px solid var(--quiet); border-bottom: 0; border-radius: 5px 5px 0 0; }
-.shared-channel-name { display: grid; gap: 2px; min-width: 0; }
+.channel-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.shared-channel-name { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
 .shared-channel-name small { color: var(--quiet); font-size: 11px; font-weight: 450; }
 
 .workspace-action {

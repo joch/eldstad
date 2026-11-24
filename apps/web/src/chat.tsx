@@ -575,7 +575,7 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
               <button type="button" className="channel-entry" key={channel.id} aria-current={selected ? "page" : undefined}
                 ref={selected ? activeChannel : undefined} onClick={() => selectChannel(channel.id)}>
                 {channel.visibility === "private" ? <span aria-hidden="true" className="private-lock" /> : <span aria-hidden="true" className="hash">#</span>}
-                <span>{channel.name}</span>
+                <span className="channel-label" title={channel.name}>{channel.name}</span>
                 {selected && unreadChannel && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
               </button>
             );
@@ -596,7 +596,10 @@ export function Chat({ user, onSignOut }: { user: ChatUser; onSignOut: () => voi
                   if (mobileNav) closeChannels();
                 }}>
                 <span aria-hidden="true" className="hash">#</span>
-                <span className="shared-channel-name">{entry.name}<small>{entry.workspaceName}</small></span>
+                <span className="shared-channel-name">
+                  <span className="channel-label" title={entry.name}>{entry.name}</span>
+                  <small className="channel-label" title={entry.workspaceName}>{entry.workspaceName}</small>
+                </span>
               </button>
             );
           })}
