@@ -7,9 +7,11 @@ export type BuiltInAgentConnector = { url: string; token?: string; tools: string
 type ToolAccess = { authorize: () => Promise<void>; signal: AbortSignal; transport?: typeof fetch };
 
 const toolTimeout = 10_000;
+const searchTimeout = 20_000;
 const outputLimit = 8_000;
 const searchResults = z.object({ results: z.array(z.object({ url: z.string(), title: z.string(), snippet: z.string() })) });
 const fetchedPage = z.object({ url: z.string(), content: z.string() });
+const bareDomain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?=[/?]|$)/i;
 
 function candidateUrl(value: string): string | undefined {
   try {
@@ -17,6 +19,10 @@ function candidateUrl(value: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function namedPageUrl(value: string): string | undefined {
+  return candidateUrl(bareDomain.test(value) ? "https://" + value : value);
 }
 
 export function opperWebTools(input: string, provider: { baseUrl: string; apiKey: string }, access: ToolAccess): Tool[] {
@@ -28,20 +34,26 @@ export function opperWebTools(input: string, provider: { baseUrl: string; apiKey
   fetchEndpoint.pathname = `${prefix}/v3/tools/web/fetch`;
   const headers = { authorization: `Bearer ${provider.apiKey}`, "content-type": "application/json" };
   const addresses = new Set<string>();
-  for (const match of input.matchAll(/https:\/\/[^\s<>"()[\]]+/g)) {
+  for (const match of input.matchAll(/https:\/\/[^\s<>"()[\]\\]+/gi)) {
     const url = candidateUrl(match[0].replace(/[.,!?]+$/, ""));
     if (url) addresses.add(url);
   }
+  for (const [, token] of input.matchAll(/(?:^|[\s<>"'(\[]|\\[nrt])([^\s<>"'()[\]\\]+)/g)) {
+    const address = token.replace(/[.,!?;:]+$/, "");
+    if (!bareDomain.test(address)) continue;
+    const url = namedPageUrl(address);
+    if (url) addresses.add(url);
+  }
   const pageFetch = publicAgentFetch({ ...access, endpoint: fetchEndpoint, timeout: toolTimeout, maxBytes: 512 * 1024 });
-  const searchFetch = publicAgentFetch({ ...access, endpoint: searchEndpoint, timeout: toolTimeout, maxBytes: 64 * 1024 });
+  const searchFetch = publicAgentFetch({ ...access, endpoint: searchEndpoint, timeout: searchTimeout, maxBytes: 64 * 1024 });
   return [
     tool({
       name: "read_public_page",
-      description: "Read an HTTPS page linked in the conversation or returned by public web search. Cite its URL if you use it.",
+      description: "Read a public HTTPS address named in the conversation or returned by public web search. Use the address as supplied, including bare domains. Cite its URL if you use it.",
       parameters: z.object({ url: z.string().max(2_000) }),
       execute: async ({ url }) => {
-        const address = candidateUrl(url);
-        if (!address || !addresses.has(address)) return "Choose a page linked in the conversation or returned by public web search.";
+        const address = namedPageUrl(url);
+        if (!address || !addresses.has(address)) return "Choose a public page or domain named in the conversation or returned by public web search.";
         const response = await pageFetch(fetchEndpoint, {
           method: "POST", headers, body: JSON.stringify({ url: address, max_chars: outputLimit }),
         });

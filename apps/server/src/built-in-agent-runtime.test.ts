@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
+import { RunContext } from "@openai/agents";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import { BuiltInAgentRuntimeError, runBuiltInAgent, testBuiltInAgentProvider, type BuiltInAgentProvider } from "./built-in-agent-runtime.js";
+import { opperWebTools } from "./built-in-agent-tools.js";
 
 function streamResponse(...output: object[]): Response {
   const response = {
@@ -85,6 +87,34 @@ test("runtime cannot fetch a permitted page after the requester's access is revo
     web: true,
   }, transport), (error) => error instanceof BuiltInAgentRuntimeError && !error.retryable && /no longer has access/.test(error.message));
   assert.equal(requests, 1);
+});
+
+test("Opper page reading accepts a named domain and keeps unrelated addresses outside its allowlist", async () => {
+  const provider = profiles[1];
+  const input = JSON.stringify({ request: "Can you check what the opper.ai website says? Email hello@unrelated.example." });
+  const requests: string[] = [];
+  const tools = opperWebTools(input, provider, {
+    signal: new AbortController().signal,
+    authorize: async () => {},
+    transport: async (target, options) => {
+      const request = new Request(target, options);
+      assert.equal(request.url, "https://api.opper.ai/v3/tools/web/fetch");
+      const { url } = await request.json();
+      requests.push(url);
+      return Response.json({ url, content: "Public website content." });
+    },
+  });
+  const read = tools.find((tool) => tool.type === "function" && tool.name === "read_public_page");
+  assert.ok(read?.type === "function");
+  const context = new RunContext();
+  for (const url of ["https://unrelated.example/", "https://opper.ai/private-path", "http://opper.ai/"]) {
+    await read.invoke(context, JSON.stringify({ url }));
+  }
+  assert.deepEqual(requests, []);
+  const result = await read.invoke(context, JSON.stringify({ url: "https://opper.ai/" }));
+  assert.deepEqual(result, { url: "https://opper.ai/", text: "Public website content." });
+  assert.deepEqual(await read.invoke(context, JSON.stringify({ url: "opper.ai" })), result);
+  assert.deepEqual(requests, ["https://opper.ai/", "https://opper.ai/"]);
 });
 
 test("OpenAI uses hosted web search and includes clickable links from provider citations", async () => {
