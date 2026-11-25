@@ -3,7 +3,10 @@ import { tool, type Tool } from "@openai/agents";
 import { z } from "zod";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 
-export type BuiltInAgentConnector = { url: string; token?: string; tools: string[] };
+type ConnectorConnection = { url: string; token?: string };
+type ConnectorTool = Awaited<ReturnType<Client["listTools"]>>["tools"][number];
+export type BuiltInAgentConnector = ConnectorConnection & { tools: string[] };
+export const connectorToolName = /^[a-zA-Z0-9_.-]{1,64}$/;
 type ToolAccess = { authorize: () => Promise<void>; signal: AbortSignal; transport?: typeof fetch };
 
 const toolTimeout = 10_000;
@@ -92,7 +95,7 @@ export function opperWebTools(input: string, provider: { baseUrl: string; apiKey
   ];
 }
 
-export async function openBuiltInAgentConnector(config: BuiltInAgentConnector, access: ToolAccess): Promise<{ tools: Tool[]; close: () => Promise<void> }> {
+async function loadConnectorTools(config: ConnectorConnection, access: ToolAccess) {
   const endpoint = parseBuiltInAgentUrl(config.url);
   const fetchConnector = publicAgentFetch({ ...access, endpoint, timeout: toolTimeout, maxBytes: 256 * 1024 });
   const fetchDisconnect = publicAgentFetch({ ...access, endpoint, timeout: 1_000, maxBytes: 2_048 });
@@ -108,10 +111,43 @@ export async function openBuiltInAgentConnector(config: BuiltInAgentConnector, a
   try {
     await client.connect(transport, { timeout: toolTimeout, signal: access.signal });
     const listed = await client.listTools(undefined, { timeout: toolTimeout, signal: access.signal });
+    const entries = new Map<string, ConnectorTool | null>();
+    for (const entry of listed.tools) {
+      entries.set(entry.name, entries.has(entry.name) ? null : entry);
+    }
+    return { client, entries, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+function markedReadOnly(entry: ConnectorTool): boolean {
+  return entry.annotations?.readOnlyHint === true && entry.annotations.destructiveHint !== true;
+}
+
+export async function discoverBuiltInAgentConnector(config: ConnectorConnection, access: ToolAccess): Promise<BuiltInAgentConnectorTool[]> {
+  const { entries, close } = await loadConnectorTools(config, access);
+  try {
+    const tools: BuiltInAgentConnectorTool[] = [];
+    for (const [name, entry] of entries) {
+      if (!entry || !connectorToolName.test(name)) continue;
+      const title = (entry.title ?? entry.annotations?.title)?.trim().slice(0, 120);
+      const description = entry.description?.trim().slice(0, 360);
+      tools.push({ name, ...(title && { title }), ...(description && { description }), readOnly: markedReadOnly(entry) });
+    }
+    return tools.sort((left, right) => left.name.localeCompare(right.name));
+  } finally {
+    await close();
+  }
+}
+
+export async function openBuiltInAgentConnector(config: BuiltInAgentConnector, access: ToolAccess): Promise<{ tools: Tool[]; close: () => Promise<void> }> {
+  const { client, entries, close } = await loadConnectorTools(config, access);
+  try {
     const tools: Tool[] = config.tools.map((name, index) => {
-      const allowed = listed.tools.filter((entry) => entry.name === name);
-      const [entry] = allowed;
-      if (allowed.length !== 1 || !entry.annotations?.readOnlyHint || entry.annotations.destructiveHint === true) {
+      const entry = entries.get(name);
+      if (!entry || !markedReadOnly(entry)) {
         throw new Error("A selected connector tool was unavailable or no longer marked read-only.");
       }
       const parameters = {
@@ -140,3 +176,4 @@ export async function openBuiltInAgentConnector(config: BuiltInAgentConnector, a
     throw error;
   }
 }
+import type { BuiltInAgentConnectorTool } from "@eldstad/protocol";

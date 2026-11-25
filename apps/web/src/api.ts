@@ -4,7 +4,7 @@ import type {
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
-import type { AiProvider, AiProviderKind, BuiltInAgentConfigInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
+import type { AiProvider, AiProviderKind, BuiltInAgentConfigInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -250,6 +250,8 @@ export const api = {
   testAiProvider: (kind: AiProviderKind, model: string, signal: AbortSignal) =>
     post<{ ok: true }>(`${aiProvidersPath}/${encodeURIComponent(kind)}/test`, { model }, signal),
   builtInAgentSettings: (signal: AbortSignal) => request<BuiltInAgentSettings>(builtInAgentSettingsPath, { signal }),
+  builtInAgentConnectorTools: (input: { channelId: string; url: string; token?: string }, signal: AbortSignal) =>
+    post<{ tools: BuiltInAgentConnectorTool[] }>(`${builtInAgentSettingsPath}/connector/tools`, input, signal),
   saveBuiltInAgent: (input: BuiltInAgentConfigInput, signal: AbortSignal) =>
     request<BuiltInAgentSettings>(builtInAgentSettingsPath, {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,

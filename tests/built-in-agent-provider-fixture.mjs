@@ -6,6 +6,7 @@ export const openaiBaseUrl = "https://openai.eldstad.example.test/v1";
 export const opperBaseUrl = "https://opper.eldstad.example.test/compat";
 export const sampleAnswer = "Fixture sales answer.";
 export const connectorUrl = "https://crm.eldstad.example.test/mcp";
+export const alternateConnectorUrl = "https://crm.eldstad.example.test/other-mcp";
 export const publicPage = "https://public.eldstad.example.test/about";
 export const connectorAnswer = "Contoso's renewal is in March.";
 export const publicPageAnswer = `Contoso builds wind turbines. ${publicPage}`;
@@ -40,6 +41,7 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     { baseUrl: opperBaseUrl, key: process.env.OPPER_API_KEY, models: ["fixture/model-zeta", "fixture/model-alpha"] },
   ];
   const failed = new Set();
+  let connectorCallPending = false;
   globalThis.fetch = async (input, options) => {
     const request = new Request(input, options);
     const url = new URL(request.url);
@@ -63,9 +65,11 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     }
     assert.notEqual(url.href, publicPage, "Eldstad must let the provider fetch public pages");
     assert.notEqual(url.hostname, "api.opper.ai", "fixture requests must use the configured Opper endpoint");
-    if (url.href === connectorUrl) {
-      assert.ok(request.headers.get("Authorization") === `Bearer ${process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN}`);
+    if (url.href === connectorUrl || url.href === alternateConnectorUrl) {
+      const authorization = url.href === connectorUrl ? `Bearer ${process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN}` : null;
+      assert.ok(request.headers.get("Authorization") === authorization, "only the exact saved MCP endpoint receives the saved token");
       assert.equal(request.method, "POST");
+      assert.equal(request.redirect, "error");
       const message = await request.json();
       const respond = (result) => Response.json({ jsonrpc: "2.0", id: message.id, result });
       if (message.method === "initialize") return respond({
@@ -74,11 +78,17 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       });
       if (message.method === "notifications/initialized") return new Response(null, { status: 202 });
       if (message.method === "tools/list") return respond({ tools: [
-        { name: "customer_lookup", inputSchema: { type: "object", properties: { customer: { type: "string" } }, required: ["customer"] },
+        { name: "customer_lookup", title: "Look up a customer", description: "Read a customer record.",
+          inputSchema: { type: "object", properties: { customer: { type: "string" } }, required: ["customer"] },
           annotations: { readOnlyHint: true } },
+        { name: "customer_update", inputSchema: { type: "object" }, annotations: { readOnlyHint: false } },
+        { name: "customer_import", inputSchema: { type: "object" } },
         { name: "customer_delete", inputSchema: { type: "object" }, annotations: { destructiveHint: true } },
+        { name: "customer_reset", inputSchema: { type: "object" }, annotations: { readOnlyHint: true, destructiveHint: true } },
       ] });
       assert.equal(message.method, "tools/call");
+      assert.ok(connectorCallPending, "MCP discovery must list tools without calling them");
+      connectorCallPending = false;
       assert.deepEqual(message.params, { name: "customer_lookup", arguments: { customer: "Contoso" } });
       return respond({ content: [{ type: "text", text: connectorAnswer }] });
     }
@@ -131,6 +141,7 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       const availableTools = web ? ["read_public_page", "search_public_web"] : [expectedTool.name];
       assert.deepEqual(body.tools.map(({ name }) => name).sort(), availableTools);
       if (web && toolResult) assert.match(JSON.stringify(toolResult.output), /About Contoso/);
+      if (connector) connectorCallPending = true;
       return streamResponse(body, [{
         type: "function_call", id: `fc_fixture_${toolResults.length}`, call_id: `call_fixture_${toolResults.length}`, status: "completed",
         name: expectedTool.name, arguments: JSON.stringify(expectedTool.arguments),

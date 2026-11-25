@@ -283,6 +283,13 @@ export interface BuiltInAgentConnectorInput {
   token?: string;
 }
 
+export interface BuiltInAgentConnectorTool {
+  name: string;
+  title?: string;
+  description?: string;
+  readOnly: boolean;
+}
+
 export interface BuiltInAgentConfigInput {
   name: string;
   instructions: string;

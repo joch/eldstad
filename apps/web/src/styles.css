@@ -1406,8 +1406,24 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .built-in-agent-form legend { padding: 0 0 8px; font-size: 14px; font-weight: 700; }
 .built-in-agent-form .settings-picker { width: 100%; }
 .built-in-agent-toggle { display: flex; align-items: center; gap: 8px; min-height: 32px; }
-.built-in-agent-toggle input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
+:is(.built-in-agent-toggle, .connector-tool-choice) input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
 .built-in-agent-form .input-hint, .ai-providers-intro { margin: 0; }
+.connector-tool-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.connector-tool-header h4 { margin: 0; font-size: 13px; }
+.connector-tool-list {
+  max-block-size: 260px;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  list-style: none;
+}
+.connector-tool-list li + li { border-block-start: 1px solid var(--hair); }
+.connector-tool-choice { display: flex; align-items: start; gap: 9px; padding: 9px 11px; }
+.connector-tool-choice input[type="checkbox"] { flex: 0 0 15px; margin-block-start: 1px; }
+.connector-tool-choice > span { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.connector-tool-choice :is(code, small) { color: var(--quiet); font-size: 12px; font-weight: 400; }
 .ai-provider-card {
   display: grid;
   gap: 12px;

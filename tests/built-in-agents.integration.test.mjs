@@ -10,7 +10,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer, sampleAnswer } from "./built-in-agent-provider-fixture.mjs";
+import {
+  alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer, sampleAnswer,
+} from "./built-in-agent-provider-fixture.mjs";
 
 const databaseSetting = process.env.ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL;
 const { Pool } = createRequire(new URL("../apps/server/package.json", import.meta.url))("pg");
@@ -18,6 +20,7 @@ const server = fileURLToPath(new URL("../apps/server/dist/index.js", import.meta
 const fixture = fileURLToPath(new URL("./built-in-agent-provider-fixture.mjs", import.meta.url));
 const secret = () => randomBytes(32).toString("base64url");
 const settingsPath = "/api/workspace/built-in-agent";
+const connectorToolsPath = `${settingsPath}/connector/tools`;
 const providersPath = "/api/workspace/ai-providers";
 const channelsPath = "/api/chat/channels";
 
@@ -154,6 +157,23 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   await write(`${channelPath}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
   await write(settingsPath, {}, 401);
   await write(settingsPath, { cookie: requester.cookie }, 403);
+  const discoverConnector = { channelId: channel.id, url: connectorUrl, token: connectorToken };
+  await write(connectorToolsPath, post(discoverConnector), 401);
+  await write(connectorToolsPath, post(discoverConnector, requester.cookie), 403);
+  await write(connectorToolsPath, post({ ...discoverConnector, url: "http://crm.eldstad.example.test/mcp" }, owner), 400);
+  const connectorCatalog = await json(connectorToolsPath, post(discoverConnector, owner));
+  assert.deepEqual(connectorCatalog.tools.map(({ name, readOnly }) => ({ name, readOnly })).toSorted((left, right) =>
+    left.name.localeCompare(right.name)), [
+    { name: "customer_delete", readOnly: false },
+    { name: "customer_import", readOnly: false },
+    { name: "customer_lookup", readOnly: true },
+    { name: "customer_reset", readOnly: false },
+    { name: "customer_update", readOnly: false },
+  ]);
+  assert.deepEqual(connectorCatalog.tools.find(({ name }) => name === "customer_lookup"), {
+    name: "customer_lookup", title: "Look up a customer", description: "Read a customer record.", readOnly: true,
+  });
+  assert.ok(!JSON.stringify(connectorCatalog).includes(connectorToken), "discovery never exposes credentials");
   assert.deepEqual((await json(settingsPath, { cookie: owner })).config, null);
   await write(providersPath, {}, 401);
   await write(providersPath, { cookie: requester.cookie }, 403);
@@ -255,6 +275,8 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   }, owner));
   assert.equal(connected.config.connector.hasToken, true);
   assert.ok(!JSON.stringify(connected).includes(connectorToken));
+  assert.deepEqual(await json(connectorToolsPath, post({ channelId: channel.id, url: connectorUrl }, owner)), connectorCatalog);
+  assert.deepEqual(await json(connectorToolsPath, post({ channelId: channel.id, url: alternateConnectorUrl }, owner)), connectorCatalog);
   const stored = (await pool.query("select * from built_in_agent_settings")).rows[0];
   assert.equal(Object.hasOwn(stored, "provider_key"), false);
   assert.equal(Object.hasOwn(stored, "provider_url"), false);
@@ -284,6 +306,8 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   await write(`/api/workspace/members/${outsider.id}/role`,
     { method: "PATCH", body: { role: "admin" }, cookie: restartedOwner });
   const administrator = await signIn("outsider@example.test");
+  await write(`${channelPath}/members/${outsider.id}`, { method: "PUT", cookie: restartedOwner }, 204);
+  await write(connectorToolsPath, post(discoverConnector, administrator), 403);
   assert.deepEqual(await json(providersPath, { cookie: administrator }), restartedProviders);
   assert.deepEqual(await json(providerModels("openai"), { cookie: administrator }), openaiModels);
   await write(providerModels("opper"), { cookie: restartedOwner }, 422);

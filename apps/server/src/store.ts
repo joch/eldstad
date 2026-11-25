@@ -3652,6 +3652,25 @@ export class ChatStore {
     await this.workspaceForRole(this.db, userId, "admin");
   }
 
+  async builtInAgentConnectorToken(userId: string, channelId: string, url: string): Promise<string | undefined> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin");
+      const channel = await this.memberChannel(transaction, userId, channelId);
+      if (!ownsRoom(channel) || channel.workspace_id !== workspaceId) {
+        throw new RequestError(403, "Choose a channel you manage.");
+      }
+      const saved = await transaction.selectFrom("built_in_agent_settings").select(["channel_id", "connector_token"])
+        .where("workspace_id", "=", workspaceId).where("connector_url", "=", url).executeTakeFirst();
+      if (!saved?.connector_token) return undefined;
+      if (saved.channel_id !== channelId) {
+        const savedChannel = await this.visibleChannels(transaction, userId)
+          .where("channel.id", "=", saved.channel_id).executeTakeFirst();
+        if (!savedChannel || !ownsRoom(savedChannel)) return undefined;
+      }
+      return saved.connector_token;
+    });
+  }
+
   async setBuiltInAgent(userId: string, input: BuiltInAgentConfigInput): Promise<StoredBuiltInAgentSettings> {
     return this.db.transaction().execute(async (transaction) => {
       const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });

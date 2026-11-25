@@ -7,6 +7,7 @@ import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } fr
 import {
   BuiltInAgentRuntimeError, parseBuiltInAgentUrl, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
+import { connectorToolName, discoverBuiltInAgentConnector } from "./built-in-agent-tools.js";
 import { RequestError, type BuiltInAgentJob, type ChatStore } from "./store.js";
 
 const path = "/api/workspace/built-in-agent";
@@ -21,6 +22,11 @@ const providerParams = z.object({ kind: providerKind });
 const providerModel = z.string().trim().min(1).max(200);
 const providerInput = z.strictObject({ kind: providerKind, model: providerModel });
 const providerTestInput = z.strictObject({ model: providerModel });
+const connectorConnectionInput = z.strictObject({
+  url: z.string().trim().min(1).max(2048),
+  token: secretInput.optional(),
+});
+const connectorToolCatalogInput = connectorConnectionInput.extend({ channelId: uuid });
 const configInput = z.strictObject({
   name: z.string().trim().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/),
   instructions: z.string().trim().min(1).max(8_000),
@@ -28,10 +34,8 @@ const configInput = z.strictObject({
   enabled: z.boolean(),
   provider: providerInput,
   web: z.boolean(),
-  connector: z.strictObject({
-    url: z.string().trim().min(1).max(2048),
-    tools: z.array(z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/)).min(1).max(12),
-    token: secretInput.optional(),
+  connector: connectorConnectionInput.extend({
+    tools: z.array(z.string().regex(connectorToolName)).min(1).max(12),
   }).optional(),
 });
 
@@ -92,6 +96,23 @@ export function registerBuiltInAgentRoutes(
     ...await store.getBuiltInAgentSettings((await requireUser(request)).id),
     providers: descriptions,
   }));
+
+  app.post(`${path}/connector/tools`, async (request) => {
+    const user = await requireUser(request);
+    const input = parse(connectorToolCatalogInput, request.body, "Check the channel, MCP server URL, and token.");
+    const url = connectorEndpoint(input.url);
+    const saved = await store.builtInAgentConnectorToken(user.id, input.channelId, url);
+    try {
+      const token = input.token ?? (saved && await symmetricDecrypt({ key: secret, data: saved }));
+      const tools = await discoverBuiltInAgentConnector({ url, token }, {
+        authorize: async () => {},
+        signal: AbortSignal.timeout(12_000),
+      });
+      return { tools };
+    } catch {
+      throw new RequestError(502, "Could not load tools from the MCP server. Check its URL and credentials.");
+    }
+  });
 
   app.put(path, async (request) => {
     const user = await requireUser(request);
