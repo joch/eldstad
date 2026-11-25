@@ -12,7 +12,7 @@ const signInMethods = [
   { id: "password", label: "Email and password", unavailable: "Unavailable" },
   { id: "passkey", label: "Passkeys", unavailable: "Requires a secure workspace URL" },
   { id: "google", label: "Google", unavailable: "Google credentials are not configured" },
-  { id: "companySso", label: "Company SSO", unavailable: "Set up and test a provider below" },
+  { id: "companySso", label: "Company SSO (OIDC)", unavailable: "Set up and test an OpenID Connect provider below" },
 ] as const;
 
 export function WorkspaceCompanySso({ active, result, onPendingChange, onSessionExpired, onSignInOptionsChanged }: {
@@ -235,7 +235,7 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
     <WorkspaceJoiningPolicy active={active} blocked={changingSignIn} revision={joiningRevision}
       onPendingChange={joiningChange} onSessionExpired={onSessionExpired} />
     <div className="security-section">
-      <h4>Company SSO</h4>
+      <h4>Company SSO (OIDC)</h4>
       <p className="input-hint">Connect an OpenID Connect provider to let members sign in with their company accounts.</p>
       <h4>Callback URL</h4>
       <p className="input-hint">Add this as an allowed redirect URI in your identity provider.</p>
@@ -270,7 +270,7 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
       <p className="input-hint">{provider.tested ? "Connection verified."
         : "Sign in with a company account that uses your Eldstad email. This tests the connection and links your owner account."}</p>
       {provider.tested && !signInPolicy.allowed.companySso &&
-        <p className="input-hint">Enable Company SSO under Allowed sign-in methods to make it available to members.</p>}
+        <p className="input-hint">Enable Company SSO (OIDC) under Allowed sign-in methods to make it available to members.</p>}
       <CompanySsoAction intent="test" disabled={busy || changed} onPendingChange={testChange}
         onSessionExpired={onSessionExpired} />
     </div>}
