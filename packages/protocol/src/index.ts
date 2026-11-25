@@ -66,6 +66,7 @@ export interface WorkspaceJoining {
   mode: WorkspaceSignupMode;
   canChangeMode: boolean;
   emailConfigured: boolean;
+  googleConfigured?: boolean;
   links: WorkspaceInviteLink[];
 }
 

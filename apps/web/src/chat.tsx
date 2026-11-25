@@ -466,8 +466,9 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
   );
 }
 
-export function Chat({ user, onProfileUpdated, onSignOut }: {
+export function Chat({ user, googleSignIn, openSecurity, googleLinkError, onProfileUpdated, onSignOut }: {
   user: ChatUser; onProfileUpdated: (user: ChatUser) => void; onSignOut: () => void;
+  googleSignIn: boolean; openSecurity: boolean; googleLinkError?: string;
 }) {
   const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
@@ -533,7 +534,9 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchRecipients, setSearchRecipients] = useState<readonly string[]>();
-  const [accountPanel, setAccountPanel] = useState<SettingsEntry>();
+  const [accountPanel, setAccountPanel] = useState<SettingsEntry | undefined>(() => googleSignIn && openSecurity
+    ? { section: "security" } : undefined);
+  const [securityError, setSecurityError] = useState(googleLinkError);
   const [closingDirect, setClosingDirect] = useState<string>();
   const [sidebarError, setSidebarError] = useState("");
   const [joinOpen, setJoinOpen] = useState(false);
@@ -790,6 +793,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   function closeAccountPanel() {
     const opener = settingsOpener.current;
     setAccountPanel(undefined);
+    setSecurityError(undefined);
     requestAnimationFrame(() => (opener?.isConnected ? opener : accountButton.current)?.focus({ preventScroll: true }));
   }
 
@@ -1054,6 +1058,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   function renderAccountPanel() {
     if (!accountPanel) return null;
     return <AccountSettings entry={accountPanel} user={user} directory={directory} sharedChannels={sharedChannels}
+      googleSignIn={googleSignIn} googleLinkError={securityError}
       refreshFailed={directoryFailed} onRefresh={refreshDirectory} onSignedOut={onSignOut} onClose={closeAccountPanel}
       onProfileUpdated={(profile) => {
         profileEdits.current += 1;

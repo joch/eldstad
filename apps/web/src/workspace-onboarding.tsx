@@ -3,17 +3,24 @@ import type { FormEvent } from "react";
 import type { ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { Brand } from "./chat";
+import { GoogleAction } from "./google-auth";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 
 type OnboardingMode = { kind: "setup" } | { kind: "join" | "verified"; token: string };
 
-export function WorkspaceSignupRequest({ inviteToken }: { inviteToken?: string }) {
+export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, googleError }: {
+  inviteToken?: string;
+  allowEmail: boolean;
+  googleSignIn: boolean;
+  googleError?: string;
+}) {
   const submitting = useRef(false);
   const title = useRef<HTMLHeadingElement>(null);
   const emailField = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState(false);
   const [pending, setPending] = useState(false);
+  const [googlePending, setGooglePending] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -22,7 +29,7 @@ export function WorkspaceSignupRequest({ inviteToken }: { inviteToken?: string }
 
   async function requestLink(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current) return;
+    if (submitting.current || googlePending) return;
     const address = email.trim();
     submitting.current = true;
     setPending(true);
@@ -51,24 +58,31 @@ export function WorkspaceSignupRequest({ inviteToken }: { inviteToken?: string }
       {sent ? <button type="button" className="secondary" onClick={() => {
         setSent(false);
         requestAnimationFrame(() => emailField.current?.focus());
-      }}>Change email</button> : <form onSubmit={(event) => void requestLink(event)}>
-        <label htmlFor="workspace-signup-email">Email</label>
-        <input id="workspace-signup-email" ref={emailField} type="email" autoComplete="email"
-          maxLength={254} required readOnly={pending} value={email} onChange={(event) => setEmail(event.target.value)} />
-        {error && <p role="alert" className="form-error">{error}</p>}
-        <button className="primary" disabled={pending}>{pending ? "Requesting link…" : "Send verification link"}</button>
-      </form>}
+      }}>Change email</button> : <>
+        {googleSignIn && <GoogleAction intent="join" token={inviteToken} callbackError={googleError} alternate={allowEmail}
+          disabled={pending} onPendingChange={setGooglePending} />}
+        {allowEmail && <form onSubmit={(event) => void requestLink(event)}>
+          <label htmlFor="workspace-signup-email">Email</label>
+          <input id="workspace-signup-email" ref={emailField} type="email" autoComplete="email"
+            maxLength={254} required readOnly={pending || googlePending} value={email} onChange={(event) => setEmail(event.target.value)} />
+          {error && <p role="alert" className="form-error">{error}</p>}
+          <button className="primary" disabled={pending || googlePending}>{pending ? "Requesting link…" : "Send verification link"}</button>
+        </form>}
+      </>}
       <a className="gate-link" href="/">Already a member? Sign in</a>
     </div>
   </main>;
 }
 
-export function WorkspaceOnboarding({ mode, onCreated }: {
+export function WorkspaceOnboarding({ mode, googleSignIn, googleError, onCreated }: {
   mode: OnboardingMode;
+  googleSignIn?: boolean;
+  googleError?: string;
   onCreated: (email: string, password: string) => Promise<void>;
 }) {
   const submitting = useRef(false);
   const [pending, setPending] = useState(false);
+  const [googlePending, setGooglePending] = useState(false);
   const [error, setError] = useState("");
   const [setupFinished, setSetupFinished] = useState(false);
   const setup = mode.kind === "setup";
@@ -76,7 +90,7 @@ export function WorkspaceOnboarding({ mode, onCreated }: {
 
   async function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current) return;
+    if (submitting.current || googlePending) return;
     const fields = new FormData(event.currentTarget);
     const name = String(fields.get("name") ?? "").trim();
     let email = String(fields.get("email") ?? "").trim();
@@ -112,6 +126,8 @@ export function WorkspaceOnboarding({ mode, onCreated }: {
           <p>{setup ? "Set up the first owner account." : verified ? "Choose a name and password to join the workspace."
             : "Use the email address your invitation was created for."}</p>
         </div>
+        {googleSignIn && mode.kind === "join" && <GoogleAction intent="join" token={mode.token} callbackError={googleError}
+          alternate disabled={pending} onPendingChange={setGooglePending} />}
         <form onSubmit={(event) => void createAccount(event)}>
           {setup && <>
             <label htmlFor="workspace-name">Workspace name</label>
@@ -132,7 +148,7 @@ export function WorkspaceOnboarding({ mode, onCreated }: {
             <input id="workspace-token" name="token" type="password" autoComplete="off" maxLength={256} required />
           </>}
           {error && <p role="alert" className="form-error">{error}</p>}
-          <button className="primary" disabled={pending || setupFinished}>
+          <button className="primary" disabled={pending || googlePending || setupFinished}>
             {setup ? pending ? "Creating workspace…" : "Create workspace"
               : verified ? pending ? "Creating account…" : "Create account" : pending ? "Joining…" : "Join workspace"}
           </button>

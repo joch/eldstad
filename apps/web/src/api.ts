@@ -7,6 +7,7 @@ import type {
 import type { MessageReferenceChoices } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
+export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
 type WorkspaceRoleFields = Pick<CustomWorkspaceRole, "name" | "handle">;
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
 
@@ -119,8 +120,11 @@ function uploadAttachment(channelId: string, attachmentId: string, file: File, s
 export const api = {
   session: (signal?: AbortSignal) => request<{
     user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean; openSignup?: boolean;
+    googleSignIn?: boolean; emailSignup?: boolean;
   }>("/api/session", { signal }),
   signIn: (email: string, password: string) => post("/api/auth/sign-in/email", { email, password }),
+  startGoogle: (input: GoogleAuthInput, signal: AbortSignal) => post<{ url: string }>("/api/auth/google/start", input, signal),
+  googleStatus: (signal: AbortSignal) => request<{ available: boolean; linked: boolean }>("/api/auth/google/status", { signal }),
   signOut: () => post("/api/auth/sign-out", {}),
   updateProfileName: (name: string, signal: AbortSignal) => request<{ user: ChatUser }>("/api/profile", {
     method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }), signal,

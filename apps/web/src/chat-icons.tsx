@@ -12,6 +12,7 @@ const shapes = {
   smile: <><path d="M20.8 13.8a9 9 0 1 1-9.6-10.7M8 14a5 5 0 0 0 8 0M9 9h.01M15 9h.01M19 2v6m-3-3h6" /></>,
   more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
   link: <><path d="m10 13 4-4M8 16l-1 1a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0" transform="translate(2 2)" /><path d="m14 6 1-1a3.5 3.5 0 0 1 5 5l-4 4a3.5 3.5 0 0 1-5 0" /></>,
+  lock: <><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2" /></>,
   unread: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
   reply: <path d="M9 14 3 8l6-6M3 8h12a6 6 0 0 1 6 6v5" />,
   edit: <path d="m16 4 4 4M5 19l4-1L20 7a2.8 2.8 0 0 0-4-4L5 14l-1 5z" />,

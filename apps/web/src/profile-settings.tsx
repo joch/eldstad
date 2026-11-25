@@ -5,6 +5,7 @@ import { api, ApiError, messageForError } from "./api";
 import { setAppearance, useAppearance } from "./appearance";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
+import { GoogleSecurity } from "./google-auth";
 import { AgentsPreference } from "./manage-agents";
 import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
 import type { SettingsSection } from "./settings-dialog";
@@ -45,7 +46,7 @@ async function prepareAvatar(file: File, signal: AbortSignal): Promise<Blob> {
 }
 
 type Change = "name" | "upload" | "remove";
-export type ProfileSection = "profile" | "appearance" | "notifications" | "agents";
+export type ProfileSection = "profile" | "security" | "appearance" | "notifications" | "agents";
 
 const statusText: Record<Change, { saving: string; saved: string; error: string }> = {
   name: { saving: "Saving…", saved: "Display name saved.", error: "Could not save your display name. Try again." },
@@ -53,11 +54,13 @@ const statusText: Record<Change, { saving: string; saved: string; error: string 
   remove: { saving: "Removing…", saved: "Profile photo removed.", error: "Could not remove your profile photo. Try again." },
 };
 
-export function useProfileSettings({ user, channels, archivedChannels, active, onUpdated, onSignedOut }: {
+export function useProfileSettings({ user, channels, archivedChannels, active, googleSignIn, googleLinkError, onUpdated, onSignedOut }: {
   user: ChatUser;
   channels: ChatChannel[];
   archivedChannels: ChatChannel[];
   active: ProfileSection | undefined;
+  googleSignIn: boolean;
+  googleLinkError?: string;
   onUpdated: (user: ChatUser) => void;
   onSignedOut: () => void;
 }) {
@@ -74,12 +77,13 @@ export function useProfileSettings({ user, channels, archivedChannels, active, o
   const appearance = useAppearance();
   const [visited, setVisited] = useState<ReadonlySet<ProfileSection>>(() => new Set());
   const [agentPending, setAgentPending] = useState(false);
+  const [securityPending, setSecurityPending] = useState(false);
   const [nameDraft, setNameDraft] = useState<string>();
   const [pending, setPending] = useState<Change | "sign-out">();
   const [feedback, setFeedback] = useState<{ change: Change; error: boolean; text: string }>();
   const [signOutError, setSignOutError] = useState("");
   const name = nameDraft ?? user.name;
-  const disabled = Boolean(pending) || agentPending;
+  const disabled = Boolean(pending) || agentPending || securityPending;
   const signingOut = pending === "sign-out";
 
   useEffect(() => {
@@ -217,7 +221,11 @@ export function useProfileSettings({ user, channels, archivedChannels, active, o
     { id: "agents", label: "Agents", icon: "link", panel: (visited.has("agents") || active === "agents") && <AgentsPreference channels={channels}
       archivedChannels={archivedChannels} onPendingChange={setAgentPending} onSessionExpired={onSignedOut} /> },
   ];
-  return { sections, pending: disabled, canClose: () => !changing.current, footer: <>
+  if (googleSignIn) sections.splice(1, 0, { id: "security", label: "Security", icon: "lock",
+    panel: (visited.has("security") || active === "security") && <GoogleSecurity email={user.email} disabled={disabled}
+      callbackError={googleLinkError} onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} /> });
+
+  return { sections, pending: disabled, canClose: () => !changing.current && !securityPending, footer: <>
       <button type="button" className="secondary" ref={signOutButton} disabled={disabled} onClick={() => void signOut()}>
         <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
       </button>

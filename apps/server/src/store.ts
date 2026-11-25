@@ -269,6 +269,8 @@ type AgentReplyInput = { threadId: string; body: string; idempotencyKey: string;
 type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: number | null };
 type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
 type WorkspaceAccount = { name: string; email: string; passwordHash: string };
+type GoogleWorkspaceAccount = { name: string; email: string; googleSubject: string };
+type WorkspaceIdentity = WorkspaceAccount | GoogleWorkspaceAccount;
 type WorkspaceRecord = {
   id: string; name: string; demo: boolean; role: WorkspaceRole; default_channel_id: string | null;
   channel_creation_policy: ChannelCreationPolicy; signup_mode: WorkspaceSignupMode;
@@ -516,14 +518,15 @@ function invitationUnavailable(): RequestError {
   return new RequestError(404, "This invitation is unavailable or has expired.");
 }
 
-async function activeWorkspaceInvite(database: Database, token: string, email: string) {
+async function activeWorkspaceInvite(database: Database, token: string, email?: string) {
   if (!workspaceInvitePattern.test(token)) return undefined;
-  return database.selectFrom("workspace_invites as invite")
+  const query = database.selectFrom("workspace_invites as invite")
     .innerJoin("workspaces as workspace", "workspace.id", "invite.workspace_id")
     .select(["invite.id", "invite.workspace_id"])
     .where("workspace.demo", "=", false)
-    .where("invite.secret_digest", "=", digestSecret(token)).where("invite.email", "=", email)
-    .where("invite.expires_at", ">", sql<Date>`clock_timestamp()`).executeTakeFirst();
+    .where("invite.secret_digest", "=", digestSecret(token))
+    .where("invite.expires_at", ">", sql<Date>`clock_timestamp()`);
+  return (email === undefined ? query : query.where("invite.email", "=", email)).executeTakeFirst();
 }
 
 function workspaceInviteLinkOf(row: InviteLinkRecord): WorkspaceInviteLink {
@@ -539,6 +542,13 @@ async function activeWorkspaceInviteLink(database: Database, token: string) {
     .where("workspace.default_channel_id", "is not", null).where("link.secret_digest", "=", digestSecret(token))
     .where("link.revoked_at", "is", null).where("link.expires_at", ">", sql<Date>`clock_timestamp()`)
     .whereRef("link.join_count", "<", "link.max_joins").executeTakeFirst();
+}
+
+async function redeemWorkspaceInviteLink(database: Database, workspaceId: string, linkId: string) {
+  return database.updateTable("workspace_invite_links").set({ join_count: sql<number>`join_count + 1` })
+    .where("workspace_id", "=", workspaceId).where("id", "=", linkId)
+    .where("revoked_at", "is", null).where("expires_at", ">", sql<Date>`clock_timestamp()`)
+    .whereRef("join_count", "<", "max_joins").returning("id").executeTakeFirst();
 }
 
 function signupUnavailable(): RequestError {
@@ -945,6 +955,37 @@ export class ChatStore {
     return Boolean(await activeWorkspaceInviteLink(this.db, token));
   }
 
+  async canJoinWithGoogle(token?: string): Promise<boolean> {
+    if (token === undefined) return this.hasOpenWorkspaceSignup();
+    if (workspaceInvitePattern.test(token)) return Boolean(await activeWorkspaceInvite(this.db, token));
+    return this.canUseWorkspaceInviteLink(token);
+  }
+
+  async hasGoogleAccount(userId: string): Promise<boolean> {
+    return Boolean(await this.db.selectFrom("account").select("id").where("userId", "=", userId)
+      .where("providerId", "=", "google").executeTakeFirst());
+  }
+
+  async joinWorkspaceWithGoogle(input: GoogleWorkspaceAccount, token?: string): Promise<void> {
+    if (token !== undefined && workspaceInvitePattern.test(token)) {
+      return this.acceptWorkspaceInvite({ ...input, token });
+    }
+    await this.db.transaction().execute(async (transaction) => {
+      const matchingLink = token === undefined ? undefined : await activeWorkspaceInviteLink(transaction, token);
+      if (token !== undefined && !matchingLink) throw invitationUnavailable();
+      const query = transaction.selectFrom("workspaces").select("id")
+        .where("demo", "=", false).where("default_channel_id", "is not", null);
+      const workspace = await (matchingLink ? query.where("id", "=", matchingLink.workspace_id)
+        : query.where("signup_mode", "=", "open")).forUpdate().executeTakeFirst();
+      if (!workspace) throw invitationUnavailable();
+      const link = token === undefined ? undefined : await activeWorkspaceInviteLink(transaction, token);
+      if (token !== undefined && !link) throw invitationUnavailable();
+
+      if (!await this.createWorkspaceMemberAccount(transaction, workspace.id, input, true)) throw invitationUnavailable();
+      if (link && !await redeemWorkspaceInviteLink(transaction, workspace.id, link.id)) throw invitationUnavailable();
+    });
+  }
+
   async issueWorkspaceSignupVerification(email: string, inviteToken?: string): Promise<string | undefined> {
     const address = email.toLowerCase();
     return this.db.transaction().execute(async (transaction) => {
@@ -1004,13 +1045,8 @@ export class ChatStore {
 
       const userId = await this.createWorkspaceMemberAccount(transaction, workspace.id, { ...input, email: verification.email }, true);
       if (!userId) throw signupUnavailable();
-      if (verification.invite_link_id) {
-        const redeemed = await transaction.updateTable("workspace_invite_links")
-          .set({ join_count: sql<number>`join_count + 1` })
-          .where("workspace_id", "=", workspace.id).where("id", "=", verification.invite_link_id)
-          .where("revoked_at", "is", null).where("expires_at", ">", sql<Date>`clock_timestamp()`)
-          .whereRef("join_count", "<", "max_joins").returning("id").executeTakeFirst();
-        if (!redeemed) throw signupUnavailable();
+      if (verification.invite_link_id && !await redeemWorkspaceInviteLink(transaction, workspace.id, verification.invite_link_id)) {
+        throw signupUnavailable();
       }
       const consumed = await transaction.updateTable("workspace_signup_verifications").set({ secret_digest: null })
         .where("workspace_id", "=", workspace.id).where("secret_digest", "=", digestSecret(input.token))
@@ -1020,7 +1056,7 @@ export class ChatStore {
     });
   }
 
-  async acceptWorkspaceInvite(input: WorkspaceAccount & { token: string }): Promise<void> {
+  async acceptWorkspaceInvite(input: WorkspaceIdentity & { token: string }): Promise<void> {
     const email = input.email.toLowerCase();
     if (!workspaceInvitePattern.test(input.token)) throw invitationUnavailable();
     await this.db.transaction().execute(async (transaction) => {
@@ -1032,7 +1068,7 @@ export class ChatStore {
       const invite = await activeWorkspaceInvite(transaction, input.token, email);
       if (!invite) throw invitationUnavailable();
 
-      const userId = await this.createWorkspaceMemberAccount(transaction, workspace.id, input);
+      const userId = await this.createWorkspaceMemberAccount(transaction, workspace.id, input, "googleSubject" in input);
       if (!userId) throw invitationUnavailable();
       const redeemed = await transaction.updateTable("workspace_invites")
         .set({ secret_digest: null, accepted_at: sql<Date>`clock_timestamp()`, accepted_by: userId })
@@ -1042,7 +1078,7 @@ export class ChatStore {
     });
   }
 
-  private async createWorkspaceMemberAccount(database: Database, workspaceId: string, input: WorkspaceAccount, emailVerified = false): Promise<string | undefined> {
+  private async createWorkspaceMemberAccount(database: Database, workspaceId: string, input: WorkspaceIdentity, emailVerified = false): Promise<string | undefined> {
     // Callers must acquire the workspace lock before this acquires channel locks.
     const channels = await database.selectFrom("channels").select("id")
       .where("workspace_id", "=", workspaceId).where("visibility", "=", "workspace").orderBy("id").forUpdate().execute();
@@ -1055,14 +1091,18 @@ export class ChatStore {
     return userId;
   }
 
-  private async createWorkspaceAccount(database: Database, input: WorkspaceAccount, emailVerified = false): Promise<string | undefined> {
+  private async createWorkspaceAccount(database: Database, input: WorkspaceIdentity, emailVerified = false): Promise<string | undefined> {
     const id = randomUUID();
     const row = await database.insertInto("user").values({ id, name: input.name, email: input.email.toLowerCase(), emailVerified })
       .onConflict((conflict) => conflict.column("email").doNothing()).returning("id").executeTakeFirst();
     if (!row) return undefined;
-    // Match Better Auth's email/password account format so the identity and invite can commit together.
-    await database.insertInto("account")
-      .values({ id: randomUUID(), accountId: id, userId: id, providerId: "credential", password: input.passwordHash }).execute();
+    // The provider identity, workspace membership, and invite redemption commit together.
+    const identity = "googleSubject" in input
+      ? { providerId: "google", accountId: input.googleSubject, password: null }
+      : { providerId: "credential", accountId: id, password: input.passwordHash };
+    const account = await database.insertInto("account").values({ id: randomUUID(), userId: id, ...identity })
+      .onConflict((conflict) => conflict.columns(["providerId", "accountId"]).doNothing()).returning("id").executeTakeFirst();
+    if (!account) throw invitationUnavailable();
     return id;
   }
 

@@ -53,6 +53,7 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
   const [linkNotice, setLinkNotice] = useState("");
   const busy = pending || blocked;
   const mode = draft ?? settings?.mode;
+  const canVerifyEmail = Boolean(settings?.emailConfigured || settings?.googleConfigured);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -121,7 +122,7 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
 
   function changeMode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!mode || !settings?.canChangeMode || mode === settings.mode || (mode === "open" && !settings.emailConfigured)) return;
+    if (!mode || !settings?.canChangeMode || mode === settings.mode || (mode === "open" && !canVerifyEmail)) return;
     setModeSaved(false);
     void update(async (signal) => {
       await api.updateWorkspaceJoining(mode, signal);
@@ -135,7 +136,7 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
 
   function createLink(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!settings?.emailConfigured) return;
+    if (!canVerifyEmail) return;
     const fields = new FormData(event.currentTarget);
     const expiresInDays = Number(fields.get("expiresInDays"));
     const maxJoins = Number(fields.get("maxJoins"));
@@ -190,7 +191,7 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
             <legend>Who can join?</legend>
             {modes.map(({ id: value, label, detail }) => <label className="workspace-joining-option" key={value}>
               <input type="radio" name={`${id}-joining-mode`} value={value} checked={mode === value}
-                disabled={value === "open" && !settings.emailConfigured}
+                disabled={value === "open" && !canVerifyEmail}
                 onChange={() => { setDraft(value); setModeError(""); setModeSaved(false); }} />
               <span>{label}<small>{detail}</small></span>
             </label>)}
@@ -198,12 +199,13 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
           {mode === "open" && <p className="members-notice">New members can read workspace channels and their existing history.</p>}
           {modeError && <p className="form-error" role="alert">{modeError}</p>}
           {modeSaved && <p className="members-notice" role="status">Joining mode saved.</p>}
-          {mode !== settings.mode && <button className="primary" disabled={busy || (mode === "open" && !settings.emailConfigured)}>Save joining mode</button>}
+          {mode !== settings.mode && <button className="primary" disabled={busy || (mode === "open" && !canVerifyEmail)}>Save joining mode</button>}
         </form> : <div>
           <strong>{modes.find((option) => option.id === settings.mode)?.label}</strong>
           <p className="members-notice">Workspace owners can change how people join.</p>
         </div>}
-        {!settings.emailConfigured && <p className="members-notice">Configure email delivery to enable open sign-up and create shareable invite links.</p>}
+        {!canVerifyEmail && <p className="members-notice">Configure email delivery or Google sign-in to enable open sign-up and create shareable invite links.</p>}
+        {settings.googleConfigured && !settings.emailConfigured && <p className="members-notice">People joining through open sign-up or a shareable invite link verify their address with Google.</p>}
       </> : <p className="members-notice" role="status">Loading joining settings…</p>}
     </section>
 
@@ -221,7 +223,7 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
       }}>
       <header className="workspace-invite-links-header">
         <h3 id={`${id}-links`} ref={linksHeading} tabIndex={-1}>Shareable invite links</h3>
-        <button type="button" className="secondary" ref={startLink} disabled={busy || !settings.emailConfigured || Boolean(revokeId)}
+        <button type="button" className="secondary" ref={startLink} disabled={busy || !canVerifyEmail || Boolean(revokeId)}
           aria-expanded={showCreate} aria-controls={`${id}-new-link`} onClick={() => {
             if (showCreate) dismissCreate();
             else { setLinkError(""); setLinkNotice(""); setShowCreate(true); }
@@ -235,7 +237,7 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
             step={1} defaultValue={10} required readOnly={busy} /></label>
         </div>
         <div className="members-row-actions">
-          <button className="primary" disabled={busy || !settings.emailConfigured}>Create invite link</button>
+          <button className="primary" disabled={busy || !canVerifyEmail}>Create invite link</button>
           <button type="button" className="secondary" disabled={busy} onClick={dismissCreate}>Cancel</button>
         </div>
       </form>}

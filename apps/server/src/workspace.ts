@@ -49,6 +49,7 @@ export function registerWorkspaceRoutes(
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
   queuePasswordResetEmail?: (email: string) => void,
   queueSignupEmail?: (email: string, inviteToken?: string) => void,
+  googleConfigured = false,
 ) {
   const setupDigest = config.setupToken && digest(config.setupToken);
 
@@ -176,13 +177,14 @@ export function registerWorkspaceRoutes(
   app.get("/api/workspace/members", async (request) => store.listWorkspaceMembers((await requirePrivateUser(request)).id));
   app.get("/api/workspace/joining", async (request) => ({
     ...await store.getWorkspaceJoining((await requirePrivateUser(request)).id), emailConfigured: Boolean(queueSignupEmail),
+    ...(googleConfigured && { googleConfigured }),
   }));
   app.patch<{ Body: { mode: WorkspaceSignupMode } }>("/api/workspace/joining", {
     schema: { body: object({ mode: { type: "string", enum: ["invite", "open"] } }) },
   }, async (request, reply) => {
     const user = await requirePrivateUser(request);
-    if (request.body.mode === "open" && !queueSignupEmail) {
-      throw new RequestError(409, "Configure verification email before enabling open sign-up.");
+    if (request.body.mode === "open" && !queueSignupEmail && !googleConfigured) {
+      throw new RequestError(409, "Configure verification email or Google sign-in before enabling open sign-up.");
     }
     await store.updateWorkspaceJoining(user.id, request.body.mode);
     return reply.code(204).send();
@@ -194,7 +196,9 @@ export function registerWorkspaceRoutes(
     }) },
   }, async (request, reply) => {
     const user = await requirePrivateUser(request);
-    if (!queueSignupEmail) throw new RequestError(409, "Configure verification email before creating invite links.");
+    if (!queueSignupEmail && !googleConfigured) {
+      throw new RequestError(409, "Configure verification email or Google sign-in before creating invite links.");
+    }
     const { link, token } = await store.createWorkspaceInviteLink(user.id, request.body);
     return reply.code(201).send({ link, url: `${config.origin}/join#${token}` });
   });

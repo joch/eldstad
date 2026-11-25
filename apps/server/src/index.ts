@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { attachmentMaxPerMessage, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
 import fastifyStatic from "@fastify/static";
-import { betterAuth } from "better-auth";
+import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { fromNodeHeaders } from "better-auth/node";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
@@ -16,6 +16,7 @@ import { createAttachmentStorage } from "./attachment-storage.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
+import { googleAuthOptions, isGoogleCallback, readGoogleConfig, registerGoogleAuth } from "./google-auth.js";
 import { registerMessageActions } from "./message-actions.js";
 import { messageReferenceSchema } from "./message-reference-schema.js";
 import { createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
@@ -58,14 +59,17 @@ function getConfig() {
     secure: base.protocol === "https:", demo, host, port, uploadQuota, setupToken: ELDSTAD_SETUP_TOKEN,
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, isLoopback(base.hostname)),
     passwordResetMail: demo ? undefined : readPasswordResetMailConfig(process.env, base),
+    google: demo ? undefined : readGoogleConfig(process.env),
     push: readPushConfig(process.env),
   };
 }
 
 type Config = ReturnType<typeof getConfig>;
 
-function makeAuth(pool: Pool, config: Config, allowSignUp = false, isMember?: (userId: string) => Promise<boolean>) {
+function makeAuth(pool: Pool, config: Config, allowSignUp = false, isMember?: (userId: string) => Promise<boolean>,
+  google?: BetterAuthOptions) {
   return betterAuth({
+    ...google,
     appName: "Eldstad",
     baseURL: config.origin,
     secret: config.secret,
@@ -84,9 +88,12 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false, isMember?: (u
     },
     advanced: { cookiePrefix: "eldstad", useSecureCookies: config.secure },
     rateLimit: { enabled: true },
-    ...(isMember && { databaseHooks: { session: { create: {
-      before: async (session: { userId: string }) => await isMember(session.userId) ? undefined : false,
-    } } } }),
+    databaseHooks: {
+      ...google?.databaseHooks,
+      ...(isMember && { session: { create: {
+        before: async (session: { userId: string }) => await isMember(session.userId) ? undefined : false,
+      } } }),
+    },
   });
 }
 
@@ -143,7 +150,8 @@ async function serve(config: Config): Promise<void> {
     bodyLimit: 48 * 1024,
     ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
   });
-  const auth = makeAuth(pool, config, false, config.demo ? undefined : (userId) => store.hasActiveWorkspaceMembership(userId));
+  const auth = makeAuth(pool, config, false, config.demo ? undefined : (userId) => store.hasActiveWorkspaceMembership(userId),
+    config.google && googleAuthOptions(config.google, store));
   const passwordResetMailer = config.passwordResetMail && createPasswordResetMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send password reset email."));
   const signupMailer = config.passwordResetMail && createWorkspaceSignupMailer(store, config.passwordResetMail,
@@ -166,6 +174,9 @@ async function serve(config: Config): Promise<void> {
     if (!request.url.startsWith("/api/")) return;
     reply.header("Cache-Control", "no-store");
     const origin = request.headers.origin;
+    // Google sends the browser back as a top-level navigation. Better Auth checks the state and its cookie.
+    if (config.google && isGoogleCallback(request) && origin === undefined
+        && (request.headers["sec-fetch-mode"] === "navigate" || request.headers["sec-fetch-site"] !== "cross-site")) return;
     if ((origin !== undefined && origin !== config.origin) || request.headers["sec-fetch-site"] === "cross-site") {
       throw new RequestError(403, "This request must come from the Eldstad application.");
     }
@@ -221,12 +232,16 @@ async function serve(config: Config): Promise<void> {
 
   app.post("/api/auth/sign-in/email", authHandler);
   app.post("/api/auth/sign-out", authHandler);
+  registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser);
   app.get("/api/session", async (request) => {
     const user = await currentUser(request);
+    const setupRequired = !config.demo && await store.needsWorkspaceSetup();
+    const googleSignIn = Boolean(config.google) && !setupRequired;
+    const emailSignup = Boolean(signupMailer);
     return {
-      user, demo: config.demo, setupRequired: !config.demo && await store.needsWorkspaceSetup(),
+      user, demo: config.demo, setupRequired, googleSignIn, emailSignup,
       passwordResetByEmail: Boolean(passwordResetMailer),
-      openSignup: !user && Boolean(signupMailer) && await store.hasOpenWorkspaceSignup(),
+      openSignup: !user && (emailSignup || googleSignIn) && await store.hasOpenWorkspaceSignup(),
     };
   });
   app.get("/healthz", async (_request, reply) => {
@@ -296,7 +311,7 @@ async function serve(config: Config): Promise<void> {
   registerProfileRoutes(app, store, requireUser);
   registerPushRoutes(app, store, config.push, requireUser);
   registerSearchRoutes(app, store, requireUser);
-  registerWorkspaceRoutes(app, store, config, requireUser, passwordResetMailer?.enqueue, signupMailer?.enqueue);
+  registerWorkspaceRoutes(app, store, config, requireUser, passwordResetMailer?.enqueue, signupMailer?.enqueue, Boolean(config.google));
   registerFederationHome(app, store, config.origin, requireUser);
   registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
 

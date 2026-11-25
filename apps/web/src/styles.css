@@ -105,6 +105,9 @@ button:disabled { cursor: default; opacity: .6; }
 .gate-heading p, .input-hint { color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
 .sign-in-password-hint { margin-top: -8px; margin-bottom: 3px; }
 .gate-link { justify-self: start; color: var(--accent); }
+.google-action { display: grid; gap: 8px; }
+.google-action-divider { display: flex; align-items: center; gap: 10px; color: var(--quiet); font-size: 12px; }
+.google-action-divider::before, .google-action-divider::after { content: ""; flex: 1; border-top: 1px solid var(--hair); }
 
 .primary, .secondary {
   min-height: 43px;
@@ -1482,6 +1485,9 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .profile-name-form { padding-block-start: 15px; border-block-start: 1px solid var(--hair); }
 .profile-appearance { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .profile-appearance legend { padding: 0; margin-block-end: 7px; font-size: 13px; font-weight: 650; }
+.security-sign-in { display: grid; justify-items: start; gap: 7px; }
+.security-sign-in h4 { margin: 0; font-size: 14px; }
+.security-sign-in .google-action button { justify-self: start; }
 .appearance-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

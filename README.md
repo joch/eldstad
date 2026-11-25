@@ -44,9 +44,20 @@ In **Roles**, owners and admins can create a custom role such as Engineering, ch
 
 ### Control who can join
 
-New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People**, owners and admins can create a one-use invitation tied to an email address. With [email delivery configured](#reset-a-password), they can also create and revoke shareable invite links. Each link has its own expiry and maximum successful joins. The defaults are 7 days and 10 joins. Copy the link when you create it. Visitors verify their email before creating an account.
+New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People**, owners and admins can create a one-use invitation tied to an email address. With [email delivery](#reset-a-password) or [Google sign-in](#enable-google-sign-in) configured, they can also create and revoke shareable invite links. Each link has its own expiry and maximum successful joins. The defaults are 7 days and 10 joins. Copy the link when you create it. Visitors verify their email before creating an account through a shareable link or open sign-up.
 
 Workspace owners can enable **Open sign-up** in **People → Joining**. New visitors can then create an account from the sign-in page after verifying their email. New members land in the default channel and get access to workspace channels and their existing history. Private channels still require an invitation from the channel owner. Switching back to **Invite only** invalidates pending open sign-ups and leaves existing invitations available until they expire or are revoked.
+
+### Enable Google sign-in
+
+Create a [Google OAuth web application client](https://better-auth.com/docs/authentication/google). Register your instance origin followed by `/api/auth/callback/google` as the authorized redirect URI, for example `https://chat.example.com/api/auth/callback/google`. Add both settings below to `.env.pilot` and recreate the app container. For other installations, set them in the app process environment.
+
+| Setting | Value |
+| --- | --- |
+| `ELDSTAD_GOOGLE_CLIENT_ID` | The OAuth web client ID |
+| `ELDSTAD_GOOGLE_CLIENT_SECRET` | The OAuth web client secret |
+
+Existing members can sign in as usual and choose **Settings → Security → Connect Google** using a Google account with the same email. New members can choose **Continue with Google** on an invitation or the open signup page and use a verified Gmail or Google Workspace address. An email-bound invite requires the same address as the invitation. Password sign-in is also available for members with a password.
 
 ### Reset a password
 

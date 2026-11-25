@@ -14,13 +14,15 @@ type ChannelView = { kind: "details"; id: string } | { kind: "create" };
 export type SettingsEntry = { section: AccountSection; channelView?: ChannelView };
 type LifecycleAction = "archived" | "restored" | "deleted";
 
-export function AccountSettings({ entry, user, directory, sharedChannels, refreshFailed, onRefresh, onClose,
+export function AccountSettings({ entry, user, directory, sharedChannels, googleSignIn, googleLinkError, refreshFailed, onRefresh, onClose,
   onSignedOut, onProfileUpdated, onWorkspaceChanged, onChannelCreated, onChannelSaved, onChannelLifecycle, onOwnershipTransferred,
 }: {
   entry: SettingsEntry;
   user: ChatUser;
   directory: ChatChannelDirectory | undefined;
   sharedChannels: readonly FederationChannel[];
+  googleSignIn: boolean;
+  googleLinkError?: string;
   refreshFailed: boolean;
   onRefresh: () => Promise<boolean>;
   onClose: () => void;
@@ -44,9 +46,9 @@ export function AccountSettings({ entry, user, directory, sharedChannels, refres
   const workspace = directory?.workspace;
   const active = section === "general" && !workspace?.canManageSettings
     || (section === "people" || section === "roles") && !workspace?.canManageMembers ? "channels" : section;
-  const personalActive = active === "profile" || active === "appearance" || active === "notifications" || active === "agents";
+  const personalActive = active === "profile" || active === "security" || active === "appearance" || active === "notifications" || active === "agents";
   const profile = useProfileSettings({ user, channels: directory?.channels ?? [], archivedChannels: directory?.archivedChannels ?? [],
-    active: personalActive ? active : undefined, onUpdated: onProfileUpdated, onSignedOut });
+    active: personalActive ? active : undefined, googleSignIn, googleLinkError, onUpdated: onProfileUpdated, onSignedOut });
   const workspaceSettings = useWorkspaceSettings({ workspace,
     active: active === "general" || active === "people" || active === "roles" ? active : undefined,
     onChanged: onWorkspaceChanged, onSessionExpired: onSignedOut });

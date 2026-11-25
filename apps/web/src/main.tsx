@@ -6,15 +6,16 @@ import { api, messageForError } from "./api";
 import { initializeAppearance } from "./appearance";
 import { Brand, Chat } from "./chat";
 import { ShareInviteLink } from "./channel-sharing";
+import { GoogleAction } from "./google-auth";
 import { PasswordRecovery } from "./password-recovery";
 import { InvitationGate, WorkspaceOnboarding, WorkspaceSignupRequest } from "./workspace-onboarding";
 import "./styles.css";
 
-async function authenticate(email: string, password: string): Promise<ChatUser> {
+async function authenticate(email: string, password: string) {
   await api.signIn(email, password);
-  const { user } = await api.session();
-  if (!user) throw new Error("Session unavailable");
-  return user;
+  const session = await api.session();
+  if (!session.user) throw new Error("Session unavailable");
+  return { ...session, user: session.user };
 }
 
 type JoinPage = { kind: "open" } | { kind: "invalid" }
@@ -65,21 +66,25 @@ function SharedChannelInvite() {
   );
 }
 
-function SignIn({ demo, openSignup, notice, onSuccess }: {
+function SignIn({ demo, openSignup, googleSignIn, googleError, notice, onSuccess }: {
   demo: boolean;
   openSignup: boolean;
+  googleSignIn: boolean;
+  googleError?: string;
   notice: string;
   onSuccess: (user: ChatUser) => void;
 }) {
   const [pending, setPending] = useState(false);
+  const [googlePending, setGooglePending] = useState(false);
   const [error, setError] = useState("");
 
   async function signIn(email: string, password: string) {
-    if (pending) return;
+    if (pending || googlePending) return;
     setPending(true);
     setError("");
     try {
-      onSuccess(await authenticate(email, password));
+      const { user } = await authenticate(email, password);
+      onSuccess(user);
     } catch (cause) {
       setError(messageForError(cause, "Could not sign in. Check your connection and try again."));
     } finally {
@@ -99,13 +104,15 @@ function SignIn({ demo, openSignup, notice, onSuccess }: {
         <Brand />
         <h1>Sign in</h1>
         {notice && <p className="input-hint" role="status">{notice}</p>}
+        {googleSignIn && <GoogleAction intent="signin" callbackError={googleError} alternate disabled={pending}
+          onPendingChange={setGooglePending} />}
         <form onSubmit={submit}>
           <label htmlFor="email">Email</label>
           <input id="email" name="email" type="email" autoComplete="username" required />
           <label htmlFor="password">Password</label>
           <input id="password" name="password" type="password" autoComplete="current-password" required />
           {error && <p role="alert" className="form-error">{error}</p>}
-          <button className="primary" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
+          <button className="primary" disabled={pending || googlePending}>{pending ? "Signing in…" : "Sign in"}</button>
         </form>
         {!demo && <div className="gate-heading">
           {openSignup && <a className="gate-link" href="/signup">Create an account</a>}
@@ -128,6 +135,12 @@ function App() {
   const [demo, setDemo] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
   const [openSignup, setOpenSignup] = useState(false);
+  const [emailSignup, setEmailSignup] = useState(true);
+  const [googleSignIn, setGoogleSignIn] = useState(false);
+  const [googleReturn, setGoogleReturn] = useState(() => {
+    const query = new URLSearchParams(window.location.search);
+    return { openSecurity: query.get("settings") === "security", error: query.get("googleError") ?? undefined };
+  });
   const [joinPage, setJoinPage] = useState(currentJoinPage);
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
@@ -135,18 +148,31 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController();
-    api.session(controller.signal).then(({ user: currentUser, demo: isDemo, setupRequired: needsSetup, openSignup: acceptsSignup }) => {
+    api.session(controller.signal).then(({ user: currentUser, demo: isDemo, setupRequired: needsSetup, openSignup: acceptsSignup,
+      googleSignIn: allowsGoogle, emailSignup: allowsEmail }) => {
       if (controller.signal.aborted) return;
       setUser(currentUser);
       setDemo(isDemo);
       setSetupRequired(needsSetup);
       setOpenSignup(!isDemo && !needsSetup && Boolean(acceptsSignup));
+      setGoogleSignIn(!isDemo && !needsSetup && Boolean(allowsGoogle));
+      setEmailSignup(allowsEmail ?? true);
       setStatus("ready");
     }).catch(() => {
       if (!controller.signal.aborted) setStatus("failed");
     });
     return () => controller.abort();
   }, [attempt]);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const cleanSettings = url.searchParams.get("settings") === "security";
+    const cleanError = url.searchParams.has("googleError");
+    if (!cleanSettings && !cleanError) return;
+    if (cleanSettings) url.searchParams.delete("settings");
+    if (cleanError) url.searchParams.delete("googleError");
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  }, []);
 
   useEffect(() => {
     const syncJoinPage = () => setJoinPage(currentJoinPage());
@@ -158,12 +184,15 @@ function App() {
     setUser(null);
     setNotice("");
     setOpenSignup(false);
+    setGoogleReturn({ openSecurity: false, error: undefined });
     setAttempt((previous) => previous + 1);
   }, []);
 
   async function accountCreated(email: string, password: string) {
     try {
-      setUser(await authenticate(email, password));
+      const session = await authenticate(email, password);
+      setUser(session.user);
+      setGoogleSignIn(Boolean(session.googleSignIn));
     } catch {
       setNotice("Your account is ready. Sign in to continue.");
     }
@@ -190,17 +219,23 @@ function App() {
   if (joinPage?.kind === "invalid") return <InvitationGate onSignOut={signedOut} />;
   if (joinPage?.kind === "open") {
     if (user || !openSignup) return <InvitationGate user={user ?? undefined} onSignOut={signedOut} signup />;
-    return <WorkspaceSignupRequest />;
+    return <WorkspaceSignupRequest allowEmail={emailSignup} googleSignIn={googleSignIn} googleError={googleReturn.error} />;
   }
   if (joinPage) {
     if (user) return <InvitationGate user={user} onSignOut={signedOut} signup={joinPage.kind === "verified"} />;
-    if (joinPage.kind === "shareable") return <WorkspaceSignupRequest key={joinPage.token} inviteToken={joinPage.token} />;
+    if (joinPage.kind === "shareable") return emailSignup || googleSignIn
+      ? <WorkspaceSignupRequest key={joinPage.token} inviteToken={joinPage.token} allowEmail={emailSignup}
+        googleSignIn={googleSignIn} googleError={googleReturn.error} />
+      : <InvitationGate onSignOut={signedOut} />;
     return <WorkspaceOnboarding key={joinPage.token}
-      mode={{ kind: joinPage.kind === "verified" ? "verified" : "join", token: joinPage.token }} onCreated={accountCreated} />;
+      mode={{ kind: joinPage.kind === "verified" ? "verified" : "join", token: joinPage.token }}
+      googleSignIn={googleSignIn} googleError={googleReturn.error} onCreated={accountCreated} />;
   }
-  if (user) return <Chat key={user.id} user={user} onProfileUpdated={setUser} onSignOut={signedOut} />;
+  if (user) return <Chat key={user.id} user={user} googleSignIn={googleSignIn} openSecurity={googleReturn.openSecurity}
+    googleLinkError={googleReturn.openSecurity ? googleReturn.error : undefined} onProfileUpdated={setUser} onSignOut={signedOut} />;
   if (setupRequired) return <WorkspaceOnboarding mode={{ kind: "setup" }} onCreated={accountCreated} />;
-  return <SignIn demo={demo} openSignup={openSignup} notice={notice} onSuccess={setUser} />;
+  return <SignIn demo={demo} openSignup={openSignup} googleSignIn={googleSignIn} googleError={googleReturn.error}
+    notice={notice} onSuccess={setUser} />;
 }
 
 initializeAppearance();

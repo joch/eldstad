@@ -1,0 +1,174 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { Account, BetterAuthOptions } from "better-auth";
+import { addOAuthServerContext, APIError, createAuthMiddleware, getOAuthState } from "better-auth/api";
+import { fromNodeHeaders } from "better-auth/node";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { ChatUser } from "@eldstad/protocol";
+import { RequestError, type ChatStore } from "./store.js";
+
+const callbackPath = "/api/auth/callback/google";
+const joinState = new AsyncLocalStorage<{ token?: string }>();
+const invitePattern = /^eld_(?:inv|link)_[A-Za-z0-9_-]{43}$/;
+const conversationPath = /^\/(?:activity\/?|(?:channels|threads|messages|shared|handoffs)\/[\da-f-]+(?:\/threads\/[\da-f-]+)?\/?)?$/i;
+
+export function readGoogleConfig(env: NodeJS.ProcessEnv) {
+  const clientId = env.ELDSTAD_GOOGLE_CLIENT_ID?.trim();
+  const clientSecret = env.ELDSTAD_GOOGLE_CLIENT_SECRET?.trim();
+  if (!clientId && !clientSecret) return undefined;
+  if (!clientId || !clientSecret) throw new Error("Set both ELDSTAD_GOOGLE_CLIENT_ID and ELDSTAD_GOOGLE_CLIENT_SECRET.");
+  return { clientId, clientSecret };
+}
+
+async function omitGoogleTokens<T extends Partial<Account>>(account: T) {
+  if (account.providerId !== "google") return undefined;
+  return { data: { ...account, accessToken: null, refreshToken: null, idToken: null,
+    accessTokenExpiresAt: null, refreshTokenExpiresAt: null } };
+}
+
+export function googleAuthOptions(config: NonNullable<ReturnType<typeof readGoogleConfig>>, store: ChatStore): BetterAuthOptions {
+  return {
+    onAPIError: { errorURL: "/?googleError=1" },
+    account: { accountLinking: { disableImplicitLinking: true }, updateAccountOnSignIn: false },
+    databaseHooks: { account: { create: { before: omitGoogleTokens }, update: { before: omitGoogleTokens } } },
+    hooks: { before: createAuthMiddleware(async (context) => {
+      const join = joinState.getStore();
+      if (join && context.path === "/sign-in/social") await addOAuthServerContext({ googleJoin: join });
+    }) },
+    socialProviders: { google: {
+      ...config, disableSignUp: true, prompt: "select_account", includeGrantedScopes: false,
+      mapProfileToUser: ({ email, email_verified, hd, sub }) => ({
+        googleSubject: sub,
+        // Google is authoritative for Gmail and addresses managed by Google Workspace.
+        googleOwnsEmail: email_verified === true && (email?.toLowerCase().endsWith("@gmail.com")
+          || (typeof hd === "string" && hd.length > 0)),
+      }),
+      async getAccountFields(_tokens, profile) {
+        const oauth = await getOAuthState();
+        if (oauth?.link && !await store.hasActiveWorkspaceMembership(oauth.link.userId)) {
+          throw new APIError("FORBIDDEN", { code: "join_unavailable" });
+        }
+        const join = oauth?.serverContext?.googleJoin as { token?: string } | undefined;
+        if (!join) return undefined;
+        const email = profile.email?.trim().toLowerCase();
+        if (!("googleOwnsEmail" in profile) || profile.googleOwnsEmail !== true
+            || !email || email.length > 254 || !/^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+$/u.test(email)) {
+          throw new APIError("FORBIDDEN", { code: "email_unverified" });
+        }
+        const googleSubject = "googleSubject" in profile && profile.googleSubject;
+        if (typeof googleSubject !== "string" || !googleSubject || googleSubject.length > 255) {
+          throw new APIError("FORBIDDEN", { code: "join_unavailable" });
+        }
+        const name = Array.from((profile.name ?? "").replace(/[\p{Cc}\p{Cs}]/gu, "").trim()).slice(0, 80).join("")
+          || Array.from(email.split("@")[0]).slice(0, 80).join("");
+        try {
+          if (join.token?.startsWith("eld_inv_") && await store.canJoinWithGoogle(join.token)
+              && !await store.canAcceptWorkspaceInvite(join.token, email)) {
+            throw new APIError("FORBIDDEN", { code: "email_mismatch" });
+          }
+          // Let Better Auth issue its usual session after the membership and identity commit.
+          await store.joinWorkspaceWithGoogle({ email, name, googleSubject }, join.token);
+        } catch (error) {
+          if (!(error instanceof RequestError)) throw error;
+          throw new APIError("FORBIDDEN", { code: "join_unavailable" });
+        }
+        return undefined;
+      },
+    } },
+  };
+}
+
+export function isGoogleCallback(request: FastifyRequest) {
+  return request.method === "GET" && request.url.split("?", 1)[0] === callbackPath;
+}
+
+type GoogleStart = { intent: "signin" | "join" | "link"; token?: string; returnTo?: string };
+type AuthHandler = { handler: (request: Request) => Promise<Response> };
+
+function chatDestination(path: string | undefined, origin: string): URL {
+  const url = path?.startsWith("/") && URL.parse(path, origin);
+  if (!url || url.origin !== origin || !conversationPath.test(url.pathname) || url.hash) return new URL("/", origin);
+  url.searchParams.delete("googleError");
+  return url;
+}
+
+function redirectForCallback(location: string | null, origin: string): string {
+  const url = location && URL.parse(location, origin);
+  if (!url || url.origin !== origin) return "/?googleError=1";
+  const error = url.searchParams.get("error");
+  if (error) {
+    const publicCode = error === "account_not_linked" || error === "signup_disabled" ? "link_required"
+      : error === "email_does_not_match" ? "email_mismatch"
+      : ["email_mismatch", "email_unverified", "join_unavailable"].includes(error) ? error : "1";
+    url.searchParams.delete("error");
+    url.searchParams.delete("error_description");
+    url.searchParams.set("googleError", publicCode);
+  }
+  return url.pathname + url.search + url.hash;
+}
+
+function forwardCookies(response: Response, reply: FastifyReply) {
+  const cookies = response.headers.getSetCookie();
+  if (cookies.length) reply.header("Set-Cookie", cookies);
+}
+
+export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, store: ChatStore, origin: string, enabled: boolean,
+  currentUser: (request: FastifyRequest) => Promise<ChatUser | null>) {
+  app.get("/api/auth/google/status", async (request) => {
+    const user = await currentUser(request);
+    if (!user) throw new RequestError(401, "Sign in to continue.");
+    return { available: enabled, linked: enabled && await store.hasGoogleAccount(user.id) };
+  });
+
+  if (!enabled) return;
+  app.post<{ Body: GoogleStart }>("/api/auth/google/start", {
+    bodyLimit: 4_096,
+    schema: { body: { type: "object", required: ["intent"], additionalProperties: false, properties: {
+      intent: { type: "string", enum: ["signin", "join", "link"] },
+      token: { type: "string", pattern: invitePattern.source },
+      returnTo: { type: "string", maxLength: 2_048 },
+    } } },
+  }, async (request, reply) => {
+    const { intent, token, returnTo } = request.body;
+    if (await store.needsWorkspaceSetup()) throw new RequestError(404, "Google sign-in is unavailable.");
+    if (token && intent !== "join") throw new RequestError(400, "Open the invitation to join with Google.");
+    const user = await currentUser(request);
+    if (intent === "link" && !user) throw new RequestError(401, "Sign in to connect Google.");
+    if (intent !== "link" && user) throw new RequestError(409, "You are already signed in.");
+    if (intent === "link" && user && await store.hasGoogleAccount(user.id)) throw new RequestError(409, "Google is already connected.");
+    if (intent === "join" && !await store.canJoinWithGoogle(token)) {
+      throw new RequestError(404, token ? "This invitation is unavailable or has expired." : "This workspace requires an invitation.");
+    }
+
+    const destination = intent === "join" ? new URL("/", origin) : chatDestination(returnTo, origin);
+    const errorURL = intent === "join" ? new URL(token ? "/join" : "/signup", origin) : destination;
+    if (token) errorURL.hash = token;
+    const headers = fromNodeHeaders(request.headers);
+    headers.delete("content-length");
+    const authRequest = new Request(new URL(intent === "link" ? "/api/auth/link-social" : "/api/auth/sign-in/social", origin), {
+      method: "POST", headers, body: JSON.stringify({
+        provider: "google", callbackURL: destination.href, errorCallbackURL: errorURL.href,
+        disableRedirect: true, ...(intent === "link" && { loginHint: user?.email }),
+      }),
+    });
+    const response = intent === "join" ? await joinState.run({ token }, () => auth.handler(authRequest)) : await auth.handler(authRequest);
+    if (!response.ok) {
+      if (response.status === 429) {
+        const retryAfter = response.headers.get("X-Retry-After");
+        if (retryAfter) reply.header("X-Retry-After", retryAfter);
+        throw new RequestError(429, "Try again in a moment.");
+      }
+      if (response.status === 401) throw new RequestError(401, "Sign in again to connect Google.");
+      throw new RequestError(400, "Could not start Google sign-in. Try again.");
+    }
+    const { url } = await response.json() as { url: string };
+    forwardCookies(response, reply);
+    return { url };
+  });
+
+  app.get(callbackPath, async (request, reply) => {
+    reply.header("Referrer-Policy", "no-referrer");
+    const response = await auth.handler(new Request(new URL(request.url, origin), { headers: fromNodeHeaders(request.headers) }));
+    forwardCookies(response, reply);
+    return reply.redirect(redirectForCallback(response.headers.get("Location"), origin));
+  });
+}
