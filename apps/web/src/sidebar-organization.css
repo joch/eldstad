@@ -53,34 +53,7 @@
 .direct-message-dismiss:hover { background: var(--panel); color: var(--ink); }
 .direct-message-dismiss:disabled { opacity: .55; }
 
-.channel-groups-management { display: grid; gap: 12px; min-width: 0; }
-.channel-groups-refresh { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.channel-groups-selector { display: flex; flex-wrap: wrap; gap: 6px; }
-.channel-groups-selector .secondary { min-height: 33px; max-width: 100%; overflow-wrap: anywhere; }
-.channel-groups-selector .secondary[aria-pressed="true"] { background: var(--heat-wash); color: var(--accent); }
-.channel-groups-choices { display: grid; gap: 2px; min-width: 0; margin: 0; padding: 4px 0 0; border: 0; }
-.channel-groups-choices legend { padding: 0; overflow-wrap: anywhere; font-size: 13px; font-weight: 650; }
-.channel-groups-choices p { color: var(--quiet); font-size: 13px; }
-.channel-group-choice {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 4px 6px;
-  border-radius: 6px;
-  font-size: 13px;
-  cursor: pointer;
-}
-.channel-group-choice:has(input:enabled):hover { background: var(--panel); }
-.channel-group-choice:has(input:disabled) { cursor: default; }
-.channel-group-choice input { margin: 0; accent-color: var(--accent); }
-.channel-group-choice span { min-width: 0; overflow-wrap: anywhere; }
-.channel-group-choice small { display: block; color: var(--quiet); font-size: 11px; }
-.channel-group-assigned { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.channel-group-remove { justify-self: start; }
-
 @media (max-width: 680px), (pointer: coarse) {
   .direct-message-dismiss { min-width: 44px; opacity: 1; }
-  .rail-channel-group-toggle, .channel-group-choice { min-height: 44px; }
+  .rail-channel-group-toggle { min-height: 44px; }
 }

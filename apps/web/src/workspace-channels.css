@@ -1,0 +1,76 @@
+.workspace-channel-directory {
+  display: grid;
+  min-width: 0;
+  gap: 17px;
+}
+
+.workspace-channels-heading, .workspace-channel-group-heading, .workspace-channel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  min-width: 0;
+}
+
+.workspace-channels-heading {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  padding-block-end: 15px;
+  border-block-end: 1px solid var(--hair);
+}
+
+.workspace-channels-heading h3 {
+  margin: 0 0 4px;
+  font-size: clamp(23px, 3vw, 28px);
+  line-height: 1.2;
+  letter-spacing: -.03em;
+}
+
+.workspace-channels-heading p, .workspace-channel-empty, .workspace-channel-label small { color: var(--quiet); }
+.workspace-channels-heading .secondary { display: inline-flex; align-items: center; gap: 5px; }
+.workspace-channel-group { min-width: 0; }
+.workspace-channel-group-heading { padding-inline: 8px 2px; margin-block-end: 3px; }
+.workspace-channel-group-heading h4 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.workspace-channel-rows { list-style: none; margin: 0; padding: 0; border-block-start: 1px solid var(--hair); }
+.workspace-channel-rows li, .workspace-channel-empty { border-block-end: 1px solid var(--hair); }
+.workspace-channel-empty { margin: 0; padding: 9px 8px; }
+.workspace-channel-row { padding-inline-end: 2px; gap: 4px; }
+
+.workspace-channel-open, .workspace-channel-label-static {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 43px;
+  padding: 5px 8px;
+  text-align: start;
+}
+
+.workspace-channel-open { border: 0; border-radius: 6px; background: transparent; color: var(--ink); }
+.workspace-channel-open:hover:enabled { background: var(--panel); }
+.workspace-channel-chevron { display: grid; margin-inline-start: auto; color: var(--quiet); transform: rotate(-90deg); }
+.workspace-channel-chevron .chat-icon { width: 14px; height: 14px; }
+.workspace-channel-label { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.workspace-channel-label small { font-size: 11px; }
+.workspace-channel-action.text-button { flex: none; color: var(--quiet); }
+.workspace-channel-action.text-button:hover:enabled { color: var(--ink); }
+
+.workspace-channel-editor {
+  display: grid;
+  min-width: 0;
+  gap: 9px;
+  padding: 12px;
+  margin-block: 6px 9px;
+  border-radius: 8px;
+  background: var(--panel);
+}
+.workspace-channel-editor .members-input-row { display: block; }
+.workspace-channel-editor input { width: 100%; }
+.workspace-channel-editor-actions, .workspace-channel-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.workspace-channel-remove.text-button { margin-inline-start: auto; }
+
+@media (max-width: 680px), (pointer: coarse) {
+  .workspace-channel-action.text-button, .workspace-channel-remove.text-button { min-height: 44px; }
+  .workspace-channel-open, .workspace-channel-label-static { min-height: 44px; }
+}

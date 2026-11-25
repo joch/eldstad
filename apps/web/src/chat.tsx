@@ -6,11 +6,13 @@ import type {
 } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { ConversationLinkKind } from "./api";
+import { AccountSettings } from "./account-settings";
+import type { SettingsEntry } from "./account-settings";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attachments";
 import { Avatar } from "./avatar";
 import { channelGroupKey, groupedChannelKeys } from "./channel-groups";
-import { ChannelSettings, CreateChannel } from "./channel-management";
+import { CreateChannel } from "./channel-management";
 import { JoinSharedChannel } from "./channel-sharing";
 import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
@@ -20,16 +22,14 @@ import { HandoffCard } from "./handoff-card";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
-import { ProfileSettings } from "./profile-settings";
 import { useRecentConversations } from "./recent-conversations";
 import { ReferenceTextarea } from "./reference-textarea";
 import { ResizableColumn } from "./resizable-column";
 import { Search } from "./search";
 import type { SearchDestination } from "./search-destinations";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
-import { ChannelGroupRows, ChannelGroupsDialog, DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-organization";
+import { ChannelGroupRows, DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-organization";
 import { SlackMessage } from "./slack-message";
-import { WorkspaceSettings } from "./workspace-settings";
 
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
@@ -534,10 +534,8 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchRecipients, setSearchRecipients] = useState<readonly string[]>();
-  const [accountPanel, setAccountPanel] = useState<"profile" | "workspace">();
+  const [accountPanel, setAccountPanel] = useState<SettingsEntry>();
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
-  const [channelSettingsOpen, setChannelSettingsOpen] = useState(false);
-  const [channelGroupsOpen, setChannelGroupsOpen] = useState(false);
   const [closingDirect, setClosingDirect] = useState<string>();
   const [sidebarError, setSidebarError] = useState("");
   const [joinOpen, setJoinOpen] = useState(false);
@@ -559,8 +557,8 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const focusConversation = useRef<ConversationTarget>(undefined);
   const activityHeading = useRef<HTMLHeadingElement>(null);
   const accountButton = useRef<HTMLElement>(null);
+  const settingsOpener = useRef<HTMLElement>(null);
   const createChannelButton = useRef<HTMLButtonElement>(null);
-  const organizeChannelsButton = useRef<HTMLButtonElement>(null);
   const channelMenuButton = useRef<HTMLElement>(null);
   const joinButton = useRef<HTMLButtonElement>(null);
   const focusAfterDelete = useRef<{ target: DeleteTarget; route: ChatRoute }>(undefined);
@@ -662,12 +660,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   }, [directory?.defaultChannelId, link]);
 
   useEffect(() => {
-    if (!workspace?.canManageMembers) {
-      setAccountPanel((current) => current === "workspace" ? undefined : current);
-    }
-  }, [workspace?.canManageMembers]);
-
-  useEffect(() => {
     const target = route.link;
     if (!target || target.kind === "activity" || target.kind === "channels" || target.kind === "shared" || route.knownChannelId) return;
     const controller = new AbortController();
@@ -687,8 +679,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       setMobileNav(false);
       setSearchOpen(false);
       setAccountPanel(undefined);
-      setChannelSettingsOpen(false);
-      setChannelGroupsOpen(false);
       setJoinOpen(false);
       setDeleteTarget(undefined);
       setActionError("");
@@ -768,8 +758,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     setRoute({ link: next, knownChannelId: channelId });
     setSearchOpen(false);
     setAccountPanel(undefined);
-    setChannelSettingsOpen(false);
-    setChannelGroupsOpen(false);
     setDeleteTarget(undefined);
     setActionError("");
     setActionNotice("");
@@ -797,19 +785,20 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     requestAnimationFrame(() => channelListButton.current?.focus({ preventScroll: true }));
   }
 
+  function openSettings(entry: SettingsEntry, opener: HTMLElement | null) {
+    settingsOpener.current = opener;
+    setAccountPanel(entry);
+  }
+
   function closeAccountPanel() {
+    const opener = settingsOpener.current;
     setAccountPanel(undefined);
-    requestAnimationFrame(() => accountButton.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => (opener?.isConnected ? opener : accountButton.current)?.focus({ preventScroll: true }));
   }
 
   function closeCreateChannel() {
     setCreateChannelOpen(false);
     requestAnimationFrame(() => createChannelButton.current?.focus({ preventScroll: true }));
-  }
-
-  function closeChannelSettings() {
-    setChannelSettingsOpen(false);
-    requestAnimationFrame(() => channelMenuButton.current?.focus({ preventScroll: true }));
   }
 
   async function closeDirectMessage(id: string) {
@@ -1009,9 +998,9 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           <div className="channel-nav-heading">
             <h2>Channels</h2>
             <div className="channel-nav-actions">
-              {(directory?.canCreateChannel || groups.some(({ canManage }) => canManage))
+              {directory
                 && <button type="button" className="text-button add-channel" aria-label="Organize channels" title="Organize channels"
-                aria-haspopup="dialog" ref={organizeChannelsButton} onClick={() => setChannelGroupsOpen(true)}><ChatIcon name="settings" /></button>}
+                aria-haspopup="dialog" onClick={(event) => openSettings({ section: "channels" }, event.currentTarget)}><ChatIcon name="settings" /></button>}
               {directory?.canCreateChannel && <button type="button" className="text-button add-channel" aria-label="Create channel"
                 aria-haspopup="dialog" ref={createChannelButton} onClick={() => setCreateChannelOpen(true)}>+</button>}
             </div>
@@ -1062,11 +1051,12 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           </>}>{(close) => <>
             <button type="button" aria-haspopup="dialog" onClick={() => {
               close();
-              setAccountPanel("profile");
+              openSettings({ section: "profile" }, accountButton.current);
             }}><ChatIcon name="edit" /> Profile &amp; preferences</button>
-            {workspace?.canManageMembers && <button type="button" aria-haspopup="dialog" onClick={() => {
+            {workspace && <button type="button" aria-haspopup="dialog" onClick={() => {
               close();
-              setAccountPanel("workspace");
+              openSettings({ section: workspace.canManageSettings ? "general" : workspace.canManageMembers ? "people" : "channels" },
+                accountButton.current);
             }}><ChatIcon name="settings" /> Workspace settings</button>}
           </>}</ActionMenu>
         </div>
@@ -1075,31 +1065,35 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   }
 
   function renderAccountPanel() {
-    if (channelGroupsOpen) return <ChannelGroupsDialog groups={groups} canCreate={Boolean(directory?.canCreateChannel)}
-      refreshFailed={directoryFailed} onRefresh={refreshDirectory} onSessionExpired={onSignOut} choices={[
-      ...channels.map((channel) => ({ key: channelGroupKey("channel", channel.id), name: `#${channel.name}`,
-        detail: channel.sharedWith ? `Shared with ${channel.sharedWith}` : undefined })),
-      ...sharedChannels.map((channel) => ({ key: channelGroupKey("shared", channel.id), name: `#${channel.name}`,
-        detail: `Shared from ${channel.workspaceName}` })),
-    ]} onClose={() => {
-      setChannelGroupsOpen(false);
-      requestAnimationFrame(() => organizeChannelsButton.current?.focus({ preventScroll: true }));
-    }} />;
-    if (accountPanel === "workspace" && workspace?.canManageMembers) {
-      return <WorkspaceSettings workspace={workspace} onClose={closeAccountPanel} onSessionExpired={onSignOut} onChanged={() => {
+    if (!accountPanel) return null;
+    return <AccountSettings entry={accountPanel} user={user} directory={directory} sharedChannels={sharedChannels}
+      refreshFailed={directoryFailed} onRefresh={refreshDirectory} onSignedOut={onSignOut} onClose={closeAccountPanel}
+      onProfileUpdated={(profile) => {
+        profileEdits.current += 1;
+        onProfileUpdated(profile);
+        local.refresh();
+        refreshDirectory();
+      }} onWorkspaceChanged={() => {
         refreshDirectory();
         local.refresh();
         refreshActivity();
+      }} onChannelSaved={() => {
+        local.refresh();
+        refreshDirectory();
+      }} onChannelLifecycle={(changed, action) => {
+        if (action === "deleted" && changed.id === selectedLocalId) {
+          openLink(null);
+          setActionNotice("Channel deleted.");
+        } else if (changed.id === selectedLocalId) local.refresh();
+        refreshDirectory();
+        refreshActivity();
+      }} onOwnershipTransferred={(previous, result, newOwner) => {
+        if (previous.id === localChannel?.id) {
+          setOwnershipChange({ route, previous: localChannel, channel: result, newOwnerName: newOwner.name });
+          local.refresh();
+        }
+        refreshDirectory();
       }} />;
-    }
-    if (accountPanel !== "profile") return null;
-    return <ProfileSettings user={user} channels={directory?.channels ?? []} archivedChannels={archivedChannels}
-      onSignedOut={onSignOut} onClose={closeAccountPanel} onUpdated={(profile) => {
-      profileEdits.current += 1;
-      onProfileUpdated(profile);
-      local.refresh();
-      refreshDirectory();
-    }} />;
   }
 
   function renderCreateChannel() {
@@ -1267,7 +1261,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const unreadChannel = firstUnread(roots, channel.id);
   const autoReadScope = parentMessage?.id ?? channel.id;
   const autoRead = !sharedLink && !mobileNav && !unavailableLink && !searchOpen
-    && !accountPanel && !createChannelOpen && !channelSettingsOpen && !channelGroupsOpen && !joinOpen && !deleteTarget
+    && !accountPanel && !createChannelOpen && !joinOpen && !deleteTarget
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
   const sharedWith = local.snapshot?.channel.sharedWith;
   const archived = Boolean(!sharedLink && local.snapshot?.channel.archivedAt);
@@ -1419,7 +1413,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
               <CopyLinkAction url={channelUrl} target="channel" />
               {(channel.canManageSettings || channel.canShare) && <button type="button" aria-haspopup="dialog" onClick={() => {
                 close();
-                setChannelSettingsOpen(true);
+                openSettings({ section: "channels", channelId: channel.id }, channelMenuButton.current);
               }}><ChatIcon name="edit" /> Channel settings</button>}
             </>}</ActionMenu>
           </div>}
@@ -1505,27 +1499,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           </section>
         </ResizableColumn>
       )}
-      {!sharedLink && !direct && channelSettingsOpen && <ChannelSettings key={channel.id}
-        channel={channel} isDefault={directory?.defaultChannelId === channel.id} onClose={closeChannelSettings} onSessionExpired={onSignOut}
-        onLifecycleChanged={(action) => {
-          closeChannelSettings();
-          if (action === "deleted") openLink(null);
-          else local.refresh();
-          refreshDirectory();
-          refreshActivity();
-          setActionNotice(action === "deleted" ? "Channel deleted." : action === "archived" ? "Channel archived." : "Channel restored.");
-        }} onOwnershipTransferred={(result, newOwner) => {
-          setOwnershipChange({ route, previous: channel, channel: result, newOwnerName: newOwner.name });
-          setActionNotice(`${newOwner.name} now owns #${result.name}.`);
-          closeChannelSettings();
-          local.refresh();
-          refreshDirectory();
-        }} onSaved={() => {
-          local.refresh();
-          refreshDirectory();
-          setActionNotice("Channel settings saved.");
-          closeChannelSettings();
-        }} />}
       {renderCreateChannel()}
       {renderJoinChannel()}
       {renderSearch()}

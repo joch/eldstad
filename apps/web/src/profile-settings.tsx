@@ -7,7 +7,7 @@ import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { AgentsPreference } from "./manage-agents";
 import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
-import { SettingsDialog } from "./settings-dialog";
+import type { SettingsSection } from "./settings-dialog";
 
 const avatarTypes = ["image/png", "image/jpeg", "image/webp"];
 const avatarSize = 192;
@@ -45,7 +45,7 @@ async function prepareAvatar(file: File, signal: AbortSignal): Promise<Blob> {
 }
 
 type Change = "name" | "upload" | "remove";
-type ProfileSection = "profile" | "appearance" | "notifications" | "agents";
+export type ProfileSection = "profile" | "appearance" | "notifications" | "agents";
 
 const statusText: Record<Change, { saving: string; saved: string; error: string }> = {
   name: { saving: "Saving…", saved: "Display name saved.", error: "Could not save your display name. Try again." },
@@ -53,11 +53,11 @@ const statusText: Record<Change, { saving: string; saved: string; error: string 
   remove: { saving: "Removing…", saved: "Profile photo removed.", error: "Could not remove your profile photo. Try again." },
 };
 
-export function ProfileSettings({ user, channels, archivedChannels, onClose, onUpdated, onSignedOut }: {
+export function useProfileSettings({ user, channels, archivedChannels, active, onUpdated, onSignedOut }: {
   user: ChatUser;
   channels: ChatChannel[];
   archivedChannels: ChatChannel[];
-  onClose: () => void;
+  active: ProfileSection | undefined;
   onUpdated: (user: ChatUser) => void;
   onSignedOut: () => void;
 }) {
@@ -72,8 +72,7 @@ export function ProfileSettings({ user, channels, archivedChannels, onClose, onU
   const appearanceName = useId();
   const appearanceHint = useId();
   const appearance = useAppearance();
-  const [section, setSection] = useState<ProfileSection>("profile");
-  const [agentsVisited, setAgentsVisited] = useState(false);
+  const [visited, setVisited] = useState<ReadonlySet<ProfileSection>>(() => new Set());
   const [agentPending, setAgentPending] = useState(false);
   const [nameDraft, setNameDraft] = useState<string>();
   const [pending, setPending] = useState<Change | "sign-out">();
@@ -82,6 +81,10 @@ export function ProfileSettings({ user, channels, archivedChannels, onClose, onU
   const name = nameDraft ?? user.name;
   const disabled = Boolean(pending) || agentPending;
   const signingOut = pending === "sign-out";
+
+  useEffect(() => {
+    if (active && !visited.has(active)) setVisited(new Set([...visited, active]));
+  }, [active, visited]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -205,22 +208,20 @@ export function ProfileSettings({ user, channels, archivedChannels, onClose, onU
     <p id={appearanceHint} className="input-hint">Saved in this browser.</p>
   </fieldset>;
 
-  return <SettingsDialog<ProfileSection> title="Profile & preferences" closeLabel="Close profile and preferences"
-    sections={[
-      { id: "profile", label: "Profile", icon: "edit", panel: profilePanel },
-      { id: "appearance", label: "Appearance", icon: "settings", panel: appearancePanel },
-      { id: "notifications", label: "Notifications", icon: "bell",
-        panel: <MentionNotifications userId={user.id} signingOut={signingOut} onSessionExpired={onSignedOut} /> },
-      { id: "agents", label: "Agents", icon: "link", panel: agentsVisited && <AgentsPreference channels={channels}
-        archivedChannels={archivedChannels} onPendingChange={setAgentPending} onSessionExpired={onSignedOut} /> },
-    ]}
-    active={section} onSelect={(next) => { setSection(next); if (next === "agents") setAgentsVisited(true); }}
-    pending={disabled} onClose={() => { if (!changing.current) onClose(); }}
-    footer={<>
+  const sections: SettingsSection<ProfileSection>[] = [
+    { id: "profile", label: "Profile", icon: "edit", panel: profilePanel },
+    { id: "appearance", label: "Appearance", icon: "settings", panel: appearancePanel },
+    { id: "notifications", label: "Notifications", icon: "bell",
+      panel: (visited.has("notifications") || active === "notifications") && <MentionNotifications userId={user.id}
+        signingOut={signingOut} onSessionExpired={onSignedOut} /> },
+    { id: "agents", label: "Agents", icon: "link", panel: (visited.has("agents") || active === "agents") && <AgentsPreference channels={channels}
+      archivedChannels={archivedChannels} onPendingChange={setAgentPending} onSessionExpired={onSignedOut} /> },
+  ];
+  return { sections, pending: disabled, canClose: () => !changing.current, footer: <>
       <button type="button" className="secondary" ref={signOutButton} disabled={disabled} onClick={() => void signOut()}>
         <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
       </button>
       {signingOut && <span className="sr-only" role="status">Signing out…</span>}
       {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
-    </>} />;
+    </> };
 }

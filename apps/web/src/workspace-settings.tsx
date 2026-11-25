@@ -4,7 +4,6 @@ import type { CustomWorkspaceRole, WorkspaceSettings as SettingsData, WorkspaceS
 import { api, ApiError, messageForError } from "./api";
 import { WorkspacePeople } from "./manage-members";
 import { OptionPicker } from "./search-channel-picker";
-import { SettingsDialog } from "./settings-dialog";
 import type { SettingsSection } from "./settings-dialog";
 import { WorkspaceRoles } from "./workspace-roles";
 import type { WorkspaceRoleCatalog } from "./workspace-roles";
@@ -14,7 +13,7 @@ type SettingsCallbacks = {
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 };
-type WorkspaceSection = "general" | "people" | "roles";
+export type WorkspaceSection = "general" | "people" | "roles";
 type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & { name: string };
 const channelCreationOptions = [
   { id: "everyone", label: "Everyone" },
@@ -120,24 +119,24 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
   </form>;
 }
 
-export function WorkspaceSettings({ workspace, onClose, onChanged, onSessionExpired }: {
-  workspace: WorkspaceSummary;
-  onClose: () => void;
+export function useWorkspaceSettings({ workspace, active, onChanged, onSessionExpired }: {
+  workspace: WorkspaceSummary | undefined;
+  active: WorkspaceSection | undefined;
   onChanged: () => void;
   onSessionExpired: () => void;
 }) {
-  const [section, setSection] = useState<WorkspaceSection>();
-  const [peopleVisited, setPeopleVisited] = useState(() => workspace.canManageMembers && !workspace.canManageSettings);
-  const [rolesVisited, setRolesVisited] = useState(false);
+  const [visited, setVisited] = useState<ReadonlySet<WorkspaceSection>>(() => new Set());
   const [peopleRevision, setPeopleRevision] = useState(0);
   const [roles, setRoles] = useState<CustomWorkspaceRole[]>();
   const [rolesError, setRolesError] = useState("");
   const [rolesAttempt, setRolesAttempt] = useState(0);
   const [pending, setPending] = useState(false);
   const sections: SettingsSection<WorkspaceSection>[] = [];
-  const active = section && (section !== "general" || workspace.canManageSettings)
-    ? section : workspace.canManageSettings ? "general" : "people";
-  const needsRoles = workspace.canManageMembers && (peopleVisited || rolesVisited || active === "people" || active === "roles");
+  const needsRoles = workspace?.canManageMembers && (visited.has("people") || visited.has("roles") || active === "people" || active === "roles");
+
+  useEffect(() => {
+    if (active && !visited.has(active)) setVisited(new Set([...visited, active]));
+  }, [active, visited]);
 
   useEffect(() => {
     if (!needsRoles) return;
@@ -164,24 +163,20 @@ export function WorkspaceSettings({ workspace, onClose, onChanged, onSessionExpi
       .sort((left, right) => left.name.localeCompare(right.name))),
     onRoleRetired: (retired) => setRoles((previous = []) => previous.filter(({ id }) => id !== retired)),
   };
-  if (workspace.canManageSettings) {
+  if (workspace?.canManageSettings) {
     sections.push({ id: "general", label: "General", icon: "settings",
-      panel: <WorkspaceGeneral onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
+      panel: (visited.has("general") || active === "general") && <WorkspaceGeneral
+        onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }
-  if (workspace.canManageMembers) {
+  if (workspace?.canManageMembers) {
     sections.push({ id: "people", label: "People", icon: "people",
-      panel: (peopleVisited || active === "people") && <WorkspacePeople workspace={workspace} onChanged={onChanged}
+      panel: (visited.has("people") || active === "people") && <WorkspacePeople workspace={workspace} onChanged={onChanged}
         roleCatalog={roleCatalog} onMemberRevoked={() => { reloadRoles(); setPeopleRevision((previous) => previous + 1); }}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
     sections.push({ id: "roles", label: "Roles", icon: "settings",
-      panel: rolesVisited && <WorkspaceRoles catalog={roleCatalog} peopleRevision={peopleRevision}
+      panel: (visited.has("roles") || active === "roles") && <WorkspaceRoles catalog={roleCatalog} peopleRevision={peopleRevision}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }
 
-  return <SettingsDialog title="Workspace settings" subtitle={workspace.name} closeLabel="Close workspace settings"
-    sections={sections} active={active} pending={pending} onClose={onClose} onSelect={(next) => {
-      setSection(next);
-      if (next === "people") setPeopleVisited(true);
-      if (next === "roles") setRolesVisited(true);
-    }} />;
+  return { sections, pending };
 }

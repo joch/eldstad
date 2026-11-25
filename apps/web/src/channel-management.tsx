@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ChannelMemberChoice, ChannelVisibility, ChatChannel, ChatPerson } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
@@ -6,7 +6,7 @@ import { ChannelLifecyclePanel } from "./channel-lifecycle";
 import { ChannelOwnership } from "./channel-ownership";
 import { ChannelSharing } from "./channel-sharing";
 import { ManageWebhooks } from "./manage-webhooks";
-import { SettingsDialog } from "./settings-dialog";
+import { SettingsSectionView } from "./settings-dialog";
 import type { SettingsSection } from "./settings-dialog";
 
 type DialogCallbacks = { onClose: () => void; onSessionExpired: () => void };
@@ -14,9 +14,12 @@ type DialogCallbacks = { onClose: () => void; onSessionExpired: () => void };
 type ChannelSettingsPage = "general" | "members" | "webhooks" | "sharing" | "ownership";
 type ChannelPanelProps = { channel: ChatChannel; onSessionExpired: () => void; onPendingChange: (pending: boolean) => void };
 
-export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecycleChanged, onOwnershipTransferred, onSessionExpired }: DialogCallbacks & {
+export function ChannelSettings({ channel, isDefault, onBack, onPendingChange, onSaved, onLifecycleChanged, onOwnershipTransferred, onSessionExpired }: {
   channel: ChatChannel;
   isDefault: boolean;
+  onBack: () => void;
+  onPendingChange: (pending: boolean) => void;
+  onSessionExpired: () => void;
   onSaved: () => void;
   onLifecycleChanged: (action: "archived" | "restored" | "deleted") => void;
   onOwnershipTransferred: (channel: ChatChannel, newOwner: ChatPerson) => void;
@@ -25,9 +28,10 @@ export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecy
   const sending = useRef(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   const [page, setPage] = useState<ChannelSettingsPage>(() => channel.canManageSettings ? "general" : "sharing");
   const [visited, setVisited] = useState<ReadonlySet<ChannelSettingsPage>>(() => new Set([page]));
-  const canOpen = channel.canManageSettings || channel.canShare;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -35,9 +39,9 @@ export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecy
     return () => controller.abort();
   }, []);
 
-  useEffect(() => {
-    if (!canOpen && !pending) onClose();
-  }, [canOpen, pending, onClose]);
+  useLayoutEffect(() => heading.current?.focus({ preventScroll: true }), []);
+  useLayoutEffect(() => onPendingChange(pending), [onPendingChange, pending]);
+  useLayoutEffect(() => () => onPendingChange(false), [onPendingChange]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -49,9 +53,13 @@ export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecy
     sending.current = true;
     setPending(true);
     setError("");
+    setSaved(false);
     try {
       await api.updateChannel(channel.id, { name, description }, signal);
-      if (!signal.aborted) onSaved();
+      if (!signal.aborted) {
+        setSaved(true);
+        onSaved();
+      }
     } catch (cause) {
       if (signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
@@ -80,7 +88,7 @@ export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecy
   }
 
   const general = <>
-    {!channel.archivedAt && <form className="channel-form" onSubmit={(event) => void submit(event)}>
+    {!channel.archivedAt && <form className="channel-form" onSubmit={(event) => void submit(event)} onChange={() => setSaved(false)}>
     <label htmlFor="channel-settings-name">Channel name</label>
     <input id="channel-settings-name" name="name" defaultValue={channel.name} maxLength={60} readOnly={pending}
       autoComplete="off" spellCheck={false} pattern="[a-z0-9]+(?:-+[a-z0-9]+)*" aria-describedby="channel-settings-name-hint" required />
@@ -88,6 +96,7 @@ export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecy
     <label htmlFor="channel-settings-description">Description</label>
     <textarea id="channel-settings-description" name="description" defaultValue={channel.description} rows={2} maxLength={240} readOnly={pending} />
     {error && <p className="form-error" role="alert">{error}</p>}
+    {saved && <p className="members-notice" role="status">Channel settings saved.</p>}
     <button type="submit" className="primary" disabled={pending}>{pending ? "Saving…" : "Save changes"}</button>
     </form>}
     <div className={channel.archivedAt ? undefined : "channel-lifecycle"}>
@@ -116,11 +125,22 @@ export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecy
 
   const active = sections.find(({ id }) => id === page)?.id ?? sections[0]?.id;
   if (!active) return null;
-  return <SettingsDialog title="Channel settings" subtitle={`#${channel.name}`} closeLabel="Close channel settings"
-    sections={sections} active={active} pending={pending} onClose={onClose} onSelect={(next) => {
-      setPage(next);
-      if (!visited.has(next)) setVisited(new Set([...visited, next]));
-    }} />;
+  return <>
+    <header className="settings-channel-header">
+      <button type="button" className="text-button settings-channel-back" disabled={pending} onClick={onBack}>
+        <span aria-hidden="true">‹</span> All channels
+      </button>
+      <span className="settings-channel-scope">Channel settings</span>
+      <h2 ref={heading} tabIndex={-1}>#{channel.name}</h2>
+      <p>{channel.archivedAt ? "Archived" : channel.visibility === "private" ? "Private channel" : "Workspace channel"}
+        {channel.sharedWith && ` · Shared with ${channel.sharedWith}`}</p>
+    </header>
+    <SettingsSectionView title={`#${channel.name} settings`} sections={sections} active={active}
+      pending={pending} onSelect={(next) => {
+        setPage(next);
+        if (!visited.has(next)) setVisited(new Set([...visited, next]));
+      }} />
+  </>;
 }
 
 export function CreateChannel({ onClose, onCreated, onSessionExpired }: DialogCallbacks & {
