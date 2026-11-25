@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
+import { BuiltInAgentRuntimeError, runBuiltInAgent, testBuiltInAgentProvider, type BuiltInAgentProvider } from "./built-in-agent-runtime.js";
+
+function streamResponse(...output: object[]): Response {
+  const response = {
+    id: "resp_fixture",
+    object: "response",
+    status: "completed",
+    output,
+    usage: {
+      input_tokens: 10,
+      output_tokens: 3,
+      total_tokens: 13,
+      input_tokens_details: { cached_tokens: 0 },
+      output_tokens_details: { reasoning_tokens: 0 },
+    },
+  };
+  const event = { type: "response.completed", sequence_number: 0, response };
+  return new Response(`event: response.completed\ndata: ${JSON.stringify(event)}\n\n`, {
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
+function modelText(text: string) {
+  return { type: "message", id: "msg_fixture", role: "assistant", status: "completed",
+    content: [{ type: "output_text", text, annotations: [] }] };
+}
+
+function modelTool(name: string, args: object) {
+  return { type: "function_call", id: "fc_fixture", call_id: "call_fixture", status: "completed",
+    name, arguments: JSON.stringify(args) };
+}
+
+const profiles: BuiltInAgentProvider[] = [
+  { kind: "openai", baseUrl: "https://api.openai.com/v1", model: "fixture-model", apiKey: "fixture-key" },
+  { kind: "opper", baseUrl: "https://api.opper.ai/v3/compat", model: "fixture-model", apiKey: "fixture-key" },
+];
+
+for (const provider of profiles) {
+  test(`connection check uses stateless Responses with streamed tool output through ${provider.kind}`, async () => {
+    let requests = 0;
+    const transport: typeof fetch = async (input, options) => {
+      const request = new Request(input, options);
+      assert.equal(request.url, `${provider.baseUrl}/responses`);
+      assert.equal(request.headers.get("authorization"), "Bearer fixture-key");
+      assert.equal(request.redirect, "error");
+      const payload = await request.json();
+      assert.equal(payload.store, false);
+      assert.equal(payload.stream, true);
+      assert.equal(payload.previous_response_id, undefined);
+      assert.equal(payload.model, provider.model);
+      assert.deepEqual(payload.tools.map(({ name }: { name: string }) => name), ["connection_check"]);
+      requests++;
+      if (requests === 1) return streamResponse(modelTool("connection_check", { value: "eldstad" }));
+      assert.ok(payload.input.some(({ type, call_id, output }: { type: string; call_id: string; output: string }) =>
+        type === "function_call_output" && call_id === "call_fixture" && String(output).includes("eldstad-connected")));
+      return streamResponse(modelText("eldstad-connected"));
+    };
+    await testBuiltInAgentProvider(provider, new AbortController().signal, transport);
+    assert.equal(requests, 2);
+  });
+}
+
+test("runtime cannot fetch a permitted page after the requester's access is revoked", async () => {
+  const page = "https://example.com/published";
+  let revoked = false;
+  let requests = 0;
+  const transport: typeof fetch = async (input) => {
+    requests++;
+    assert.equal(String(input), `${profiles[0].baseUrl}/responses`);
+    revoked = true;
+    return streamResponse(modelTool("read_public_page", { url: page }));
+  };
+  await assert.rejects(runBuiltInAgent({
+    provider: profiles[0],
+    name: "Sales",
+    instructions: "Answer from the supplied source.",
+    input: `Read ${page}.`,
+    authorize: async () => { if (revoked) throw new Error("This error is private."); },
+    signal: new AbortController().signal,
+    web: true,
+  }, transport), (error) => error instanceof BuiltInAgentRuntimeError && !error.retryable && /no longer has access/.test(error.message));
+  assert.equal(requests, 1);
+});
+
+test("agent endpoint validation rejects known local addresses and response size is enforced while streaming", async () => {
+  for (const input of [
+    "https://127.0.0.1/", "https://[::ffff:169.254.169.254]/", "https://[::1]/", "https://test.localhost/",
+    "https://intranet/", "https://login:password@example.com/", "http://example.com/", "https://example.com/#fragment",
+  ]) {
+    assert.throws(() => parseBuiltInAgentUrl(input));
+  }
+  const boundedFetch = publicAgentFetch({
+    signal: new AbortController().signal,
+    authorize: async () => {},
+    maxBytes: 12,
+    timeout: 1_000,
+    transport: async () => new Response("A response beyond its allotted size."),
+  });
+  const response = await boundedFetch("https://example.com/");
+  await assert.rejects(response.text(), /too large/);
+});
+
+test("provider messages and credentials are omitted from failure details", async () => {
+  await assert.rejects(testBuiltInAgentProvider(profiles[0], new AbortController().signal, async () =>
+    Response.json({ error: { message: "private credential fixture-key" } }, { status: 401 })),
+  (error) => error instanceof BuiltInAgentRuntimeError && !error.retryable &&
+    /Initial streamed response failed/.test(error.message) && !error.message.includes("fixture-key"));
+});

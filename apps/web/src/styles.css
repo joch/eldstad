@@ -289,6 +289,29 @@ button:disabled { cursor: default; opacity: .6; }
 
 .channel, .thread, .activity { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .thread { flex: 1; border-inline-start: 1px solid var(--hair); background: var(--paper); }
+.thread-agent-runs {
+  flex: 0 1 auto;
+  max-block-size: min(24dvh, 160px);
+  overflow: auto;
+  display: grid;
+  gap: 6px;
+  padding: 0 clamp(12px, 2.1vw, 24px) 7px;
+}
+.thread-agent-run {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.thread-agent-run > .chat-icon { flex: none; color: var(--accent); }
+.thread-agent-run-details { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.thread-agent-run-details p, .thread-agent-state { margin: 0; color: var(--quiet); }
+.thread-agent-run .secondary { flex: none; }
 
 .section-header {
   display: flex;
@@ -761,6 +784,7 @@ button:disabled { cursor: default; opacity: .6; }
 }
 a.message-reference { text-underline-offset: 2px; }
 a.message-reference:hover { background: var(--panel); }
+.agent-source-link { color: var(--accent); text-underline-offset: 2px; }
 .message-copy code {
   padding: .1em .28em;
   border-radius: 4px;
@@ -1354,6 +1378,20 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 }
 .channel-form textarea { resize: vertical; }
 .channel-form .primary { justify-self: start; margin-top: 3px; }
+.built-in-agent-form fieldset {
+  display: grid;
+  gap: 7px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.built-in-agent-form legend { padding: 0 0 8px; font-size: 14px; font-weight: 700; }
+.built-in-agent-form .settings-picker { width: 100%; }
+.built-in-agent-toggle { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.built-in-agent-toggle input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
+.built-in-agent-test { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 3px; }
+.built-in-agent-test p, .built-in-agent-form .input-hint { margin: 0; }
 .settings-panel-stack { display: grid; gap: 16px; min-width: 0; }
 .channel-lifecycle { padding-block-start: 18px; border-block-start: 1px solid var(--hair); }
 :is(.channel-ownership-confirmation, .channel-ownership-notice) { overflow-wrap: anywhere; }

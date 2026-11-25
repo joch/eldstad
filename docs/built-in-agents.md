@@ -8,7 +8,7 @@ A workspace admin can deploy one named agent to one local channel they can manag
 
 ### Set up the agent
 
-1. In **Workspace settings → Model providers**, an admin sets up Opper or OpenAI Direct. Each profile contains a model, an API key saved on the server, and an HTTPS base URL prefilled for the provider and editable by the admin. **Test connection** runs a small tool-call round trip with sample data and reports whether generation, streaming, and the returned tool result work. Errors identify the stage that failed.
+1. In **Workspace settings → Built-in agents**, an admin sets up Opper or OpenAI Direct. The provider settings contain a model, an API key saved on the server, and an HTTPS base URL prefilled for the provider and editable by the admin. **Test connection** runs a small tool-call round trip with sample data and reports whether generation, streaming, and the returned tool result work. Errors identify the stage that failed.
 2. The admin creates `@sales` with a name, instructions, model profile, and the channel where it is available. Public web search and page reading are optional. The admin can also connect one remote MCP server using a credential scoped to its approved read-only tools.
 3. The admin saves and enables the agent. It appears in the mention picker for eligible members of the selected channel. Disabling it removes it from the picker and stops pending runs while preserving attribution on earlier replies.
 
@@ -28,6 +28,12 @@ A workspace admin can deploy one named agent to one local channel they can manag
 
 The server determines the run identity and destination from the triggering message. It rechecks current access before reading, calling tools, or posting. Removing a grant or the requester’s access stops the run before further reads or delivery. The model receives the context needed for the task, and the worker handles provider and connector authentication.
 
+### Configure the pilot
+
+Open **Settings → Built-in agents** as a workspace owner or admin. Choose an unshared local channel you own and enter the provider key and model. The default base URLs are `https://api.openai.com/v1` for OpenAI Direct and `https://api.opper.ai/v3/compat` for Opper. **Test connection** uses a synthetic prompt and one tool call. API keys and connector tokens are encrypted server-side with the instance secret and are write-only in settings.
+
+With **Web** enabled, the agent can read public HTTPS pages linked in its thread or returned by search. Set `OPPER_WEB_SEARCH_API_KEY` in the Compose environment file or on the Eldstad server to enable public search for either model provider. For an MCP connection, use a public HTTPS streamable endpoint and list the exact read-only tool names. Anyone who can read a thread can read its agent replies, so use a connector credential scoped to data appropriate for that channel’s audience.
+
 ## Execution and provider profiles
 
 - Run the TypeScript OpenAI Agents SDK in an Eldstad worker. Eldstad stores the trigger, destination, status, and reply reference, and owns tool execution, permissions, and future approvals. The worker reuses Eldstad’s authorized message operations and posts through the existing agent identity. SDK trace export is disabled by default. [Agents SDK model configuration](https://openai.github.io/openai-agents-js/guides/models/) · [MCP tools](https://openai.github.io/openai-agents-js/guides/mcp/) · [Tracing](https://openai.github.io/openai-agents-js/guides/tracing/)
@@ -36,6 +42,7 @@ The server determines the run identity and destination from the triggering messa
 
 ## What comes after the pilot
 
+- **Channel admins.** Keep one transferable owner per channel. Let the owner appoint multiple existing channel members to manage day-to-day settings, membership, and channel agents using workspace-approved connectors. Reserve ownership transfer and admin appointments for the channel owner.
 - **More channels and workspace availability.** Make the same agent available in multiple channels or offer it workspace-wide. Availability defines where members can invoke it. Each run still uses explicit access grants, connector data approved for the destination audience, and the destination conversation for its reply.
 - **Personal agents.** Open **Ask Eldstad** as a private conversation. Search discussions the user can currently see, including private channels and DMs, through permission-checked retrieval, with links back to source messages. Use connectors authorized by that user. Keep answers private by default. When a user chooses to share an answer, generate a preview from sources the destination audience can access.
 - **Actions and proactivity.** Add approvals for writes such as updating a CRM record or sending an email. A later phase can add opt-in briefings or agent handoff triggers with a defined audience, schedule, and pause control.

@@ -9,7 +9,7 @@ import { isCodeAtEnd } from "./message-code";
 
 type Caret = { start: number; end: number };
 type Token = { kind: "user" | "channel"; start: number; end: number; query: string };
-type ReferenceOption = (ChatPerson & { kind: "user" | "channel" })
+type ReferenceOption = (ChatPerson & { kind: "user" | "channel" | "agent" })
   | (NonNullable<MessageReferenceChoices["roles"]>[number] & { kind: "role" });
 type OptionGroup = { label: string; options: ReferenceOption[] };
 const MAX_DRAFT_LENGTH = 4000;
@@ -39,23 +39,28 @@ function previewText(text: string, references: MessageReference[]) {
   return <>{chips}{text.slice(offset)}{text.endsWith("\n") && "\u200b"}</>;
 }
 
-function optionGroups(choices: MessageReferenceChoices, token: Token): OptionGroup[] {
+function optionGroups(choices: MessageReferenceChoices, token: Token, allowAgentMentions: boolean): OptionGroup[] {
   const term = token.query.toLocaleLowerCase();
   const matches = (name: string) => name.toLocaleLowerCase().includes(term);
   if (token.kind === "channel") return [{ label: "Channels", options: choices.channels.filter(({ name }) => matches(name))
     .slice(0, 8).map((channel) => ({ ...channel, kind: "channel" })) }];
 
   const roles = (choices.roles ?? []).filter(({ name, handle }) => matches(name) || matches(handle));
+  const agents = allowAgentMentions ? (choices.agents ?? []).filter(({ name }) => matches(name)).slice(0, 1) : [];
   const people = choices.users.filter(({ name }) => matches(name));
-  const shownPeople = people.slice(0, 8 - Math.min(roles.length, 3));
-  return [
+  const available = 8 - agents.length;
+  const shownPeople = people.slice(0, available - Math.min(roles.length, 3));
+  const groups: OptionGroup[] = [
     { label: "People", options: shownPeople.map((person) => ({ ...person, kind: "user" })) },
-    { label: "Roles", options: roles.slice(0, 8 - shownPeople.length).map((role) => ({ ...role, kind: "role" })) },
+    { label: "Roles", options: roles.slice(0, available - shownPeople.length).map((role) => ({ ...role, kind: "role" })) },
   ];
+  if (!agents.length) return groups;
+  const agentGroup: OptionGroup = { label: "Agents", options: agents.map((agent) => ({ ...agent, kind: "agent" })) };
+  return agents.some(({ name }) => name.toLocaleLowerCase() === term) ? [agentGroup, ...groups] : [...groups, agentGroup];
 }
 
 export function ReferenceTextarea({ label, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
-  onChange, onSubmit, onSessionExpired, focusAtEnd = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
+  onChange, onSubmit, onSessionExpired, allowAgentMentions = false, focusAtEnd = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
   label: string;
   placeholder?: string;
   text: string;
@@ -65,6 +70,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   onChange: (text: string, references: MessageReference[]) => void;
   onSubmit?: () => void;
   onSessionExpired: () => void;
+  allowAgentMentions?: boolean;
   focusAtEnd?: boolean;
   rows?: number;
   maxLength?: number;
@@ -82,7 +88,8 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   const token = channelId && !readOnly && !composing ? tokenAt(text, caret, references) : undefined;
   const tokenKey = token && String(token.start) + ":" + token.kind + ":" + token.query;
   const opened = Boolean(tokenKey && tokenKey !== dismissed);
-  const groups = opened && token && choices?.channelId === channelId && choices?.values ? optionGroups(choices.values, token) : [];
+  const groups = opened && token && choices?.channelId === channelId && choices?.values
+    ? optionGroups(choices.values, token, allowAgentMentions) : [];
   const options = groups.flatMap(({ options }) => options);
   const active = Math.min(Math.max(0, options.length - 1), highlight?.key === tokenKey ? highlight?.index ?? 0 : 0);
   const showList = opened && options.length > 0;
@@ -219,7 +226,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       onScroll={syncPreview}
       onKeyDown={handleKeys} />
     {showList && <div className="reference-options" ref={list} id={id} role="listbox"
-      aria-label={token?.kind === "user" ? "People and roles to mention" : "Channels to link"}>
+      aria-label={token?.kind === "user" ? "Mentions" : "Channels to link"}>
       {groups.filter(({ options }) => options.length).map((group) => <div key={group.label} role="group" aria-label={group.label}>
         {token?.kind === "user" && <div className="reference-group-label" aria-hidden="true">{group.label}</div>}
         {group.options.map((choice) => {
@@ -227,7 +234,8 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
           return <div key={`${choice.kind}:${choice.id}`} id={id + "-" + index} role="option"
             aria-selected={index === active} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(choice)}>
             {choice.kind === "user" ? <Avatar name={choice.name} avatarId={choice.avatarId} />
-              : choice.kind === "role" ? <ChatIcon name="people" /> : <span aria-hidden="true">#</span>}
+              : choice.kind === "role" ? <ChatIcon name="people" />
+              : choice.kind === "agent" ? <ChatIcon name="agent" /> : <span aria-hidden="true">#</span>}
             <span className="reference-option-name">{choice.name}
               {choice.kind === "role" && <small>@{choice.handle} · {choice.memberCount} {choice.memberCount === 1 ? "member" : "members"}</small>}
             </span>

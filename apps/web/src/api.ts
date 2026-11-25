@@ -4,7 +4,7 @@ import type {
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
-import type { MessageReferenceChoices } from "@eldstad/protocol";
+import type { BuiltInAgentConfigInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -92,6 +92,11 @@ const twoFactorPath = "/api/auth/two-factor";
 const companySsoPath = "/api/auth/company-sso";
 const workspaceSsoPath = "/api/workspace/company-sso";
 const workspaceSignInPolicyPath = "/api/workspace/sign-in-policy";
+const builtInAgentSettingsPath = "/api/workspace/built-in-agent";
+
+function agentRunsPath(channelId: string, threadId: string) {
+  return `${channelPath(channelId)}/threads/${encodeURIComponent(threadId)}/agent-runs`;
+}
 
 function workspaceRolePath(id: string) {
   return `${workspaceRolesPath}/${encodeURIComponent(id)}`;
@@ -238,6 +243,13 @@ export const api = {
     await requestResponse(`/api/workspace/invite-links/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
+  builtInAgentSettings: (signal: AbortSignal) => request<BuiltInAgentSettings>(builtInAgentSettingsPath, { signal }),
+  saveBuiltInAgent: (input: BuiltInAgentConfigInput, signal: AbortSignal) =>
+    request<BuiltInAgentSettings>(builtInAgentSettingsPath, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
+    }),
+  testBuiltInAgentProvider: (provider: BuiltInAgentConfigInput["provider"], signal: AbortSignal) =>
+    post<{ ok: true }>(`${builtInAgentSettingsPath}/test`, provider, signal),
   updateWorkspaceSettings: (input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy }, signal: AbortSignal) =>
     request<WorkspaceSettings>("/api/workspace/settings", {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
@@ -365,6 +377,10 @@ export const api = {
   },
   followThread: (threadId: string, following: boolean) =>
     post<{ following: boolean }>(`/api/chat/threads/${encodeURIComponent(threadId)}/follow`, { following }),
+  threadAgentRuns: (channelId: string, threadId: string, signal: AbortSignal) =>
+    request<{ runs: BuiltInAgentRun[] }>(agentRunsPath(channelId, threadId), { signal }),
+  updateThreadAgentRun: (channelId: string, threadId: string, runId: string, action: "cancel" | "retry", signal: AbortSignal) =>
+    post<{ run: BuiltInAgentRun }>(`${agentRunsPath(channelId, threadId)}/${encodeURIComponent(runId)}/${action}`, {}, signal),
   react: (channelId: string, messageId: string, emoji: MessageReactionEmoji, reacted: boolean) =>
     post<{ reactions: MessageReaction[] }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`, { emoji, reacted }),
   markUnread: (channelId: string, messageId: string) =>

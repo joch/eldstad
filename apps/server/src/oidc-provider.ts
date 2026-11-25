@@ -1,8 +1,7 @@
-import { lookup } from "node:dns/promises";
-import { isIP, type LookupFunction } from "node:net";
-import ipaddr from "ipaddr.js";
+import { isIP } from "node:net";
 import * as oidc from "openid-client";
 import { Agent } from "undici";
+import { isPublicAddress, publicAddressLookup } from "./public-address.js";
 
 export type OidcProviderConfig = { issuer: string; clientId: string; clientSecret: string };
 export type OidcAuthorization = { state: string; nonce: string; verifier: string };
@@ -10,28 +9,7 @@ export type OidcIdentity = { subject: string; email: string; emailVerified?: boo
 
 const timeoutSeconds = 8;
 const maxResponseBytes = 512 * 1024;
-const globalIPv6 = ipaddr.IPv6.parse("2000::");
-
-function isPublicAddress(address: string): boolean {
-  // IPv4-mapped IPv6 addresses need the same checks as native IPv4 addresses.
-  if (!ipaddr.isValid(address)) return false;
-  const parsed = ipaddr.process(address);
-  return parsed.range() === "unicast" && (!(parsed instanceof ipaddr.IPv6) || parsed.match(globalIPv6, 3));
-}
-
-const publicLookup: LookupFunction = (hostname, options, callback) => {
-  void lookup(hostname, { ...options, all: true }).then((addresses) => {
-    const first = addresses[0];
-    if (!first || addresses.some(({ address }) => !isPublicAddress(address))) {
-      callback(new Error("OpenID Connect endpoints must resolve to public IP addresses."), "");
-      return;
-    }
-    // Return the checked DNS answers directly to the socket connector.
-    if (options.all) callback(null, addresses);
-    else callback(null, first.address, first.family);
-  }, (error: NodeJS.ErrnoException) => callback(error, ""));
-};
-
+const publicLookup = publicAddressLookup("OpenID Connect endpoints must resolve to public IP addresses.");
 const dispatcher = new Agent({ connect: { lookup: publicLookup, timeout: timeoutSeconds * 1_000 } });
 
 function publicHttpsUrl(value: string): URL {

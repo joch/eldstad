@@ -250,7 +250,7 @@ export interface ChatAttachment {
 export const messageReferenceLimit = 20;
 
 export interface MessageReference {
-  kind: "user" | "channel" | "role";
+  kind: "user" | "channel" | "role" | "agent";
   id: string;
   /** UTF-16 offsets into the message body, with an exclusive end. */
   start: number;
@@ -261,6 +261,54 @@ export interface MessageReferenceChoices {
   users: ChatPerson[];
   channels: { id: string; name: string }[];
   roles?: { id: string; name: string; handle: string; memberCount: number }[];
+  agents?: { id: string; name: string }[];
+}
+
+export interface BuiltInAgentProviderInput {
+  kind: "openai" | "opper";
+  model: string;
+  baseUrl: string;
+  apiKey?: string;
+}
+
+export interface BuiltInAgentConnectorInput {
+  url: string;
+  tools: string[];
+  token?: string;
+}
+
+export interface BuiltInAgentConfigInput {
+  name: string;
+  instructions: string;
+  channelId: string;
+  enabled: boolean;
+  provider: BuiltInAgentProviderInput;
+  web: boolean;
+  connector?: BuiltInAgentConnectorInput;
+}
+
+export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "provider" | "connector"> {
+  id: string;
+  provider: Omit<BuiltInAgentProviderInput, "apiKey"> & { hasApiKey: boolean };
+  connector?: Omit<BuiltInAgentConnectorInput, "token"> & { hasToken: boolean };
+}
+
+export interface BuiltInAgentSettings {
+  config: BuiltInAgentConfig | null;
+  channels: { id: string; name: string }[];
+  restricted?: true;
+  webSearchAvailable?: boolean;
+}
+
+export interface BuiltInAgentRun {
+  id: string;
+  triggerMessageId: string;
+  name: string;
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  error: string | null;
+  replyMessageId: string | null;
+  canManage: boolean;
+  canRetry?: boolean;
 }
 
 /** Retain references in unchanged text on either side of a single edit. */

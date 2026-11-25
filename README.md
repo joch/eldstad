@@ -281,5 +281,6 @@ The signup integration test exercises verification mail, concurrent redemption, 
 
 - [Team chat specification](docs/team-chat-spec.md)
 - [Agent participation and MCP spec](docs/agent-participation.md)
+- [Built-in channel agent setup](docs/built-in-agents.md#configure-the-pilot)
 
 [AGPL-3.0-only](LICENSE)

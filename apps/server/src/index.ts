@@ -15,6 +15,7 @@ import { registerAgentRoutes } from "./agents.js";
 import { registerAttachmentRoutes } from "./attachments.js";
 import { createAttachmentStorage } from "./attachment-storage.js";
 import { registerBrowserSecurity } from "./browser-security.js";
+import { registerBuiltInAgentRoutes, runBuiltInAgentWorker } from "./built-in-agents.js";
 import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerFederationHome } from "./federation-home.js";
@@ -188,13 +189,16 @@ async function serve(config: Config): Promise<void> {
     () => app.log.warn("Could not send guest verification email."));
   const streams = new Set<AbortController>();
   const pushShutdown = new AbortController();
+  const agentShutdown = new AbortController();
   let pushWorker: Promise<void> | undefined;
+  let agentWorker: Promise<void> | undefined;
   pool.on("error", (error) => app.log.error(error, "Idle PostgreSQL connection failed"));
 
   app.addHook("preClose", async () => {
     for (const stream of streams) stream.abort();
     pushShutdown.abort();
-    await Promise.all([pushWorker, passwordResetMailer?.close(), signupMailer?.close(), guestMailer?.close()]);
+    agentShutdown.abort();
+    await Promise.all([pushWorker, agentWorker, passwordResetMailer?.close(), signupMailer?.close(), guestMailer?.close()]);
   });
   app.addHook("onClose", () => store.close());
   app.addHook("onRequest", async (request, reply) => {
@@ -383,6 +387,7 @@ async function serve(config: Config): Promise<void> {
   registerIncomingWebhooks(app, store);
   registerActivityRoutes(app, store, requireUser);
   registerAgentRoutes(app, store, config.origin, requireUser);
+  if (!config.demo) registerBuiltInAgentRoutes(app, store, config.secret, requireUser);
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
@@ -462,6 +467,10 @@ async function serve(config: Config): Promise<void> {
     }
     await app.listen({ host: config.host, port: config.port });
     startAttachmentCleanup();
+    if (!config.demo) {
+      agentWorker = runBuiltInAgentWorker(store, config.secret, agentShutdown.signal,
+        () => app.log.warn("Could not process a built-in agent run."));
+    }
     if (config.push) {
       pushWorker = runPushWorker(store, config.push, config.origin, pushShutdown.signal,
         () => app.log.warn("Could not process pending push notifications"));

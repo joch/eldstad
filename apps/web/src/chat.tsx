@@ -31,6 +31,7 @@ import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { ChannelGroupRows, DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-organization";
 import { phoneLayoutQuery, useSidebarSwipe } from "./sidebar-swipe";
 import { SlackMessage } from "./slack-message";
+import { ThreadAgentRuns } from "./thread-agent-runs";
 
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
@@ -171,7 +172,8 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
           }} />
           : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
           : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
-          : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel} /> : null}
+          : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel}
+            linkSources={agent && !owner} /> : null}
         {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments} channelId={attachmentChannelId} />}
         {children}
       </div>
@@ -461,7 +463,7 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
         <div className="composer-row">
           {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
           <ReferenceTextarea label={label} placeholder={placeholder} text={draft.text} references={draft.references}
-            channelId={channelId} readOnly={locked} onChange={onChange} onSessionExpired={onSessionExpired}
+            channelId={channelId} readOnly={locked} onChange={onChange} onSessionExpired={onSessionExpired} allowAgentMentions
             onSubmit={() => form.current?.requestSubmit()} />
           <button type="submit" className="send" disabled={!ready}
             aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
@@ -856,9 +858,17 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     };
     outgoing.current.add(scope);
     updateDraft(scope, (previous) => ({ ...previous, attempt, sending: true, error: undefined }));
+    const originalLocation = window.location.pathname + window.location.search;
     try {
       if (sharedLink) await api.sendSharedMessage(selectedChannelId, attempt);
-      else await api.send(selectedChannelId, attempt);
+      else {
+        const { message } = await api.send(selectedChannelId, attempt);
+        if (!parent && message.references?.some(({ kind }) => kind === "agent")
+          && window.location.pathname + window.location.search === originalLocation
+          && !document.querySelector("dialog[open]")) {
+          openLink({ kind: "threads", id: message.id }, selectedChannelId);
+        }
+      }
       clearDraft(scope);
       refresh();
       if (!sharedLink) refreshActivity();
@@ -1497,6 +1507,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               renderControls={(message, onEdit) => renderMessageControls(message, onEdit, true)} renderActions={renderReactions}
               onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
               onRead={(through, automatic) => markRead(parentMessage.id, parentMessage.id, through, automatic)} />
+            {selectedLocalId && !direct && <ThreadAgentRuns key={`${selectedLocalId}:${parentMessage.id}`}
+              channelId={selectedLocalId} threadId={parentMessage.id} latestMessageId={activeReplies.at(-1)?.id ?? parentMessage.id}
+              onSessionExpired={onSignOut} />}
             {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
           </section>
         </ResizableColumn>

@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
+
+export const providerBaseUrl = "https://responses.eldstad.example.test/v1";
+export const sampleAnswer = "Fixture sales answer.";
+export const connectorUrl = "https://crm.eldstad.example.test/mcp";
+export const publicPage = "https://public.eldstad.example.test/about";
+export const connectorAnswer = "Contoso's renewal is in March.";
+export const publicPageAnswer = `Contoso builds wind turbines. ${publicPage}`;
+const searchUrl = "https://api.opper.ai/v3/tools/web/search";
+
+function streamResponse(request, output) {
+  const id = "resp_" + randomUUID().replaceAll("-", "");
+  const response = {
+    id, object: "response", created_at: 1_700_000_000, model: request.model,
+    status: "completed", error: null, incomplete_details: null, output,
+    usage: {
+      input_tokens: 10, input_tokens_details: { cached_tokens: 0 },
+      output_tokens: 7, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 17,
+    },
+  };
+  const event = (type, body, sequence_number) =>
+    `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number, ...body })}\n\n`;
+  return new Response(
+    event("response.created", { response: { ...response, status: "in_progress", output: [] } }, 0)
+    + event("response.output_item.added", { output_index: 0, item: output[0] }, 1)
+    + event("response.output_item.done", { output_index: 0, item: output[0] }, 2)
+    + event("response.completed", { response }, 3),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+}
+
+if (process.env.ELDSTAD_AGENT_FIXTURE_SECRET) {
+  const originalFetch = globalThis.fetch;
+  const fixtureOrigin = new URL(providerBaseUrl).origin;
+  const failed = new Set();
+  globalThis.fetch = async (input, options) => {
+    const request = new Request(input, options);
+    const url = new URL(request.url);
+    if (url.href === searchUrl) {
+      assert.ok(request.headers.get("Authorization") === `Bearer ${process.env.OPPER_WEB_SEARCH_API_KEY}`);
+      assert.equal(request.method, "POST");
+      assert.equal((await request.json()).query, "Contoso official company profile");
+      return Response.json({ results: [{ title: "About Contoso", url: publicPage, snippet: "Contoso profile" }] });
+    }
+    if (url.href === publicPage) {
+      assert.equal(request.headers.get("Authorization"), null, "provider and connector credentials stay on their own origins");
+      return new Response("<head>Skipped metadata</head><p>Contoso builds wind turbines.</p><script>Skipped script</script>",
+        { headers: { "Content-Type": "text/html" } });
+    }
+    if (url.href === connectorUrl) {
+      assert.ok(request.headers.get("Authorization") === `Bearer ${process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN}`);
+      assert.equal(request.method, "POST");
+      const message = await request.json();
+      const respond = (result) => Response.json({ jsonrpc: "2.0", id: message.id, result });
+      if (message.method === "initialize") return respond({
+        protocolVersion: message.params.protocolVersion, serverInfo: { name: "Fixture CRM", version: "1.0.0" },
+        capabilities: { tools: {} },
+      });
+      if (message.method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (message.method === "tools/list") return respond({ tools: [
+        { name: "customer_lookup", inputSchema: { type: "object", properties: { customer: { type: "string" } }, required: ["customer"] },
+          annotations: { readOnlyHint: true } },
+        { name: "customer_delete", inputSchema: { type: "object" }, annotations: { destructiveHint: true } },
+      ] });
+      assert.equal(message.method, "tools/call");
+      assert.deepEqual(message.params, { name: "customer_lookup", arguments: { customer: "Contoso" } });
+      return respond({ content: [{ type: "text", text: connectorAnswer }] });
+    }
+    if (url.origin !== fixtureOrigin) return originalFetch(input, options);
+    assert.equal(url.pathname, "/v1/responses");
+    assert.equal(request.method, "POST");
+    assert.ok(request.headers.get("Authorization") === `Bearer ${process.env.ELDSTAD_AGENT_FIXTURE_SECRET}`);
+    const body = await request.json();
+    assert.equal(body.store, false, "Eldstad owns conversation state");
+    assert.equal(body.stream, true, "the SDK requests a stream");
+    assert.equal(body.previous_response_id, undefined);
+    const transcript = JSON.stringify(body.input);
+    if (transcript.includes("fixture retry") && !failed.has(transcript)) {
+      failed.add(transcript);
+      return Response.json({ error: { message: "Fixture service is temporarily unavailable." } }, { status: 503 });
+    }
+    if (transcript.includes("fixture hold")) await wait(25_000, undefined, { signal: request.signal });
+
+    const toolResults = Array.isArray(body.input) ? body.input.filter(({ type }) => type === "function_call_output") : [];
+    const toolResult = toolResults.at(-1);
+    const probe = body.tools?.some(({ name }) => name === "connection_check");
+    const connector = transcript.includes("fixture connector lookup");
+    const web = transcript.includes("fixture public source");
+    const expectedTool = probe ? { name: "connection_check", arguments: { value: "eldstad" } } :
+      connector ? { name: "connector_1", arguments: { customer: "Contoso" } } :
+      web && toolResults.length === 0 ? { name: "search_public_web", arguments: { query: "Contoso official company profile" } } :
+      web && toolResults.length === 1 ? { name: "read_public_page", arguments: { url: publicPage } } : undefined;
+    let answer = sampleAnswer;
+    if (toolResult) {
+      if (probe) answer = "eldstad-connected";
+      if (connector) {
+        assert.match(JSON.stringify(toolResult.output), /Contoso's renewal is in March/);
+        answer = connectorAnswer;
+      }
+      if (web && toolResults.length === 2) {
+        assert.match(JSON.stringify(toolResult.output), /Contoso builds wind turbines/);
+        assert.doesNotMatch(JSON.stringify(toolResult.output), /Skipped/);
+        answer = publicPageAnswer;
+      }
+    }
+    if (expectedTool && (!toolResult || web)) {
+      const availableTools = web ? ["read_public_page", "search_public_web"] : [expectedTool.name];
+      assert.deepEqual(body.tools.map(({ name }) => name).sort(), availableTools);
+      if (web && toolResult) assert.match(JSON.stringify(toolResult.output), /About Contoso/);
+      return streamResponse(body, [{
+        type: "function_call", id: `fc_fixture_${toolResults.length}`, call_id: `call_fixture_${toolResults.length}`, status: "completed",
+        name: expectedTool.name, arguments: JSON.stringify(expectedTool.arguments),
+      }]);
+    }
+    return streamResponse(body, [{
+      type: "message", id: "msg_" + randomUUID().replaceAll("-", ""), role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: answer, annotations: [] }],
+    }]);
+  };
+}
