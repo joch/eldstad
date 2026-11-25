@@ -71,11 +71,12 @@ type RoleAudience = { id: string; name: string; handle: string; recipients: stri
 
 interface Tables {
   installation: { id: Generated<string> };
-  user: { id: string; name: string; email: string; emailVerified: Generated<boolean>; updatedAt: Generated<Date> };
+  user: { id: string; name: string; email: string; emailVerified: Generated<boolean>; twoFactorEnabled: Generated<boolean>; updatedAt: Generated<Date> };
   user_avatars: { user_id: string; id: string; content_type: string; bytes: Buffer };
   account: { id: string; userId: string; accountId: string; providerId: string; password: string | null; updatedAt: Generated<Date> };
   session: { id: string; userId: string; token: string; userAgent: string | null; createdAt: Date; expiresAt: Date };
   passkey: { id: string; userId: string; credentialID: string };
+  verification: { identifier: string; value: string; expiresAt: Date; passwordProof: string | null };
   password_resets: { user_id: string; source: PasswordResetSource; secret_digest: string; issued_at: Date; expires_at: Date };
   workspaces: {
     id: Generated<string>;
@@ -908,12 +909,39 @@ export class ChatStore {
     });
   }
 
-  async confirmPasswordSession(userId: string, token: string, verifiedHash: string): Promise<boolean> {
+  async passwordTwoFactorStatus(userId: string): Promise<{ available: boolean; enabled: boolean }> {
+    const user = await this.db.selectFrom("user as person").select("twoFactorEnabled")
+      .where("person.id", "=", userId)
+      .where(({ exists, selectFrom }) => exists(selectFrom("account").select("id").where("userId", "=", userId)
+        .where("providerId", "=", "credential").where("accountId", "=", userId).where("password", "is not", null)))
+      .executeTakeFirst();
+    return { available: Boolean(user), enabled: user?.twoFactorEnabled ?? false };
+  }
+
+  async readPasswordChallenge(identifier: string): Promise<{ userId: string; passwordProof: string } | undefined> {
+    const challenge = await this.db.selectFrom("verification as challenge")
+      .innerJoin("user as person", "person.id", "challenge.value")
+      .innerJoin("account as credential", "credential.userId", "person.id")
+      .select(["person.id as userId", "challenge.passwordProof", "credential.password"])
+      .where("challenge.identifier", "=", identifier).where("challenge.expiresAt", ">", sql<Date>`clock_timestamp()`)
+      .where("person.twoFactorEnabled", "=", true).where("credential.providerId", "=", "credential")
+      .whereRef("credential.accountId", "=", "person.id")
+      .where(({ exists, selectFrom }) => exists(selectFrom("workspace_members").select("user_id")
+        .whereRef("user_id", "=", "person.id").where("revoked_at", "is", null))).executeTakeFirst();
+    if (challenge?.password && challenge.passwordProof === digestSecret(challenge.password)) {
+      return { userId: challenge.userId, passwordProof: challenge.passwordProof };
+    }
+  }
+
+  async confirmPasswordSession(userId: string, token: string, proof: string, secondFactor = false): Promise<boolean> {
     return this.db.transaction().execute(async (transaction) => {
-      // A reset may have committed after sign-in verified the old password and before it inserted this session.
-      const account = await transaction.selectFrom("account").select("password").where("userId", "=", userId)
-        .where("accountId", "=", userId).where("providerId", "=", "credential").forShare().executeTakeFirst();
-      if (account?.password !== verifiedHash) {
+      // Password resets or 2FA changes can commit while a sign-in is in flight.
+      const account = await transaction.selectFrom("account as credential").innerJoin("user as person", "person.id", "credential.userId")
+        .select(["credential.password", "person.twoFactorEnabled"]).where("person.id", "=", userId)
+        .where("credential.accountId", "=", userId).where("credential.providerId", "=", "credential")
+        .forShare(["credential", "person"]).executeTakeFirst();
+      const currentProof = account?.password && (secondFactor ? digestSecret(account.password) : account.password);
+      if (currentProof !== proof || account?.twoFactorEnabled !== secondFactor) {
         await transaction.deleteFrom("session").where("userId", "=", userId).where("token", "=", token).execute();
         return false;
       }

@@ -67,6 +67,12 @@ Passkeys use the hostname of the configured workspace HTTPS origin. For a privat
 
 **Active sessions** lists your browser sessions and labels the current one **This device**. Sign out a specific session or all other sessions from this list.
 
+### Protect password sign-in with an authenticator
+
+In **Settings → Security**, choose **Set up** under **Two-factor authentication**. Enter your current password, then scan the QR code with an authenticator app or enter the setup key. Confirm with the six-digit code and save the recovery codes. Each recovery code can substitute for an authenticator code once.
+
+After setup, Eldstad asks for a second factor on every password sign-in, including after a password reset. Google and passkeys keep their own sign-in flows. To replace your recovery codes or turn off password 2FA, use the same Security section and confirm with your password.
+
 ### Reset a password
 
 With email configured, choose **Forgot password?** on the sign-in screen and enter the email address for your account. Eldstad sends a private reset link to active members. The link expires after 30 minutes and works once. A successful reset signs the account out of existing Eldstad sessions.

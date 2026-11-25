@@ -9,11 +9,13 @@ import type { MessageReferenceChoices } from "@eldstad/protocol";
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
 export type SecuritySession = { id: string; userAgent: string | null; createdAt: string; expiresAt: string; current: boolean };
+export type TwoFactorStatus = { available: boolean; enabled: boolean };
+export type TwoFactorSetup = { method: "totp"; totpURI: string; backupCodes: string[] };
 type WorkspaceRoleFields = Pick<CustomWorkspaceRole, "name" | "handle">;
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
     this.name = "ApiError";
   }
@@ -30,7 +32,9 @@ async function requestResponse(path: string, options?: RequestInit): Promise<Res
   if (response.ok) return response;
 
   const payload: unknown = await response.json().catch(() => undefined);
-  throw new ApiError(response.status, apiErrorMessage(payload, "The request could not be completed."));
+  const code = typeof payload === "object" && payload !== null && "code" in payload && typeof payload.code === "string"
+    ? payload.code : undefined;
+  throw new ApiError(response.status, apiErrorMessage(payload, "The request could not be completed."), code);
 }
 
 async function request<Result>(path: string, options?: RequestInit): Promise<Result> {
@@ -68,6 +72,7 @@ function inChannel(path: string, channelId: string) {
 }
 
 const workspaceRolesPath = "/api/workspace/roles";
+const twoFactorPath = "/api/auth/two-factor";
 
 function workspaceRolePath(id: string) {
   return `${workspaceRolesPath}/${encodeURIComponent(id)}`;
@@ -123,7 +128,13 @@ export const api = {
     user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean; openSignup?: boolean;
     googleSignIn?: boolean; passkeySignIn?: boolean; emailSignup?: boolean;
   }>("/api/session", { signal }),
-  signIn: (email: string, password: string) => post("/api/auth/sign-in/email", { email, password }),
+  signIn: (email: string, password: string) => post<{ twoFactorRedirect?: boolean }>("/api/auth/sign-in/email", { email, password }),
+  twoFactorStatus: (signal: AbortSignal) => request<TwoFactorStatus>(`${twoFactorPath}/status`, { signal }),
+  enableTwoFactor: (password: string) => post<TwoFactorSetup>(`${twoFactorPath}/enable`, { password }),
+  confirmTwoFactorSetup: (code: string) => post<{ status: true }>(`${twoFactorPath}/confirm-setup`, { code }),
+  verifyTwoFactor: (code: string, recovery: boolean) => post(`${twoFactorPath}/${recovery ? "verify-backup-code" : "verify-totp"}`, { code }),
+  replaceRecoveryCodes: (password: string) => post<{ backupCodes: string[] }>(`${twoFactorPath}/generate-backup-codes`, { password }),
+  disableTwoFactor: (password: string) => post<{ status: true }>(`${twoFactorPath}/disable`, { password }),
   startGoogle: (input: GoogleAuthInput, signal: AbortSignal) => post<{ url: string }>("/api/auth/google/start", input, signal),
   googleStatus: (signal: AbortSignal) => request<{ available: boolean; linked: boolean }>("/api/auth/google/status", { signal }),
   securitySessions: (signal: AbortSignal) => request<{ sessions: SecuritySession[] }>("/api/auth/sessions", { signal }),

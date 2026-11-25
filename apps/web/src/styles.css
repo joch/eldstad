@@ -106,6 +106,7 @@ button:disabled { cursor: default; opacity: .6; }
 .sign-in-password-hint { margin-top: -8px; margin-bottom: 3px; }
 .gate-link { justify-self: start; color: var(--accent); }
 :is(.google-action, .sign-in-methods) { display: grid; gap: 8px; }
+.sign-in-method-links { display: grid; justify-items: start; gap: 8px; }
 .google-action-divider { display: flex; align-items: center; gap: 10px; color: var(--quiet); font-size: 12px; }
 .google-action-divider::before, .google-action-divider::after { content: ""; flex: 1; border-top: 1px solid var(--hair); }
 
@@ -1503,6 +1504,24 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .security-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .security-confirm { display: grid; justify-items: start; gap: 7px; width: 100%; }
 .security-confirm :is(label, input) { width: 100%; }
+.security-confirm h5 { margin: 0; font-size: 14px; }
+.two-factor-setup { display: grid; gap: 8px; min-width: 0; margin-block-end: 5px; }
+.two-factor-setup img { max-width: 100%; height: auto; border-radius: 8px; background: white; }
+.two-factor-setup summary { cursor: pointer; font-size: 13px; }
+.two-factor-key { display: block; max-width: 100%; margin-block: 5px; overflow-wrap: anywhere; user-select: all; }
+.two-factor-codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 5px 16px;
+  width: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  list-style: none;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+}
+.two-factor-codes code { user-select: text; }
 .appearance-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

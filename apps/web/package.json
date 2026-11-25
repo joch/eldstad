@@ -10,10 +10,12 @@
     "@better-auth/passkey": "1.7.27",
     "@eldstad/protocol": "workspace:*",
     "better-auth": "1.7.27",
+    "qrcode": "1.5.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
+    "@types/qrcode": "1.5.6",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "typescript": "^5.9.3",

@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { once } from "node:events";
 import { isIP } from "node:net";
 import { resolve } from "node:path";
@@ -23,16 +22,17 @@ import { googleAuthOptions, isGoogleCallback, readGoogleConfig, registerGoogleAu
 import { registerMessageActions } from "./message-actions.js";
 import { messageReferenceSchema } from "./message-reference-schema.js";
 import { createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
+import { bindPasswordProof, confirmTwoFactorSetupPath, passwordAttempt, passwordProofField, passwordTwoFactor,
+  registerPasswordTwoFactor, verifyRecoveryCodePath, verifyTotpPath, type PasswordAttempt } from "./password-two-factor.js";
 import { registerProfileRoutes } from "./profile.js";
 import { isLoopback, readPublicOrigin } from "./public-origin.js";
 import { registerSearchRoutes } from "./search.js";
-import { connect, migrate, RequestError } from "./store.js";
+import { connect, migrate, RequestError, type ChatStore } from "./store.js";
 import { readPushConfig, registerPushRoutes, runPushWorker } from "./web-push.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
 
 const demoPassword = "eldstad-demo-password";
-const passwordSignIn = new AsyncLocalStorage<{ verifiedHash?: string }>();
 
 function getConfig() {
   const { DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL, APP_ASSET_DIR, ELDSTAD_DEMO, ELDSTAD_SETUP_TOKEN } = process.env;
@@ -71,7 +71,7 @@ function getConfig() {
 
 type Config = ReturnType<typeof getConfig>;
 
-function makeAuth(pool: Pool, config: Config, allowSignUp = false, isMember?: (userId: string) => Promise<boolean>,
+function makeAuth(pool: Pool, config: Config, allowSignUp = false, store?: ChatStore,
   google?: BetterAuthOptions) {
   return betterAuth({
     ...google,
@@ -79,18 +79,21 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false, isMember?: (u
     baseURL: config.origin,
     secret: config.secret,
     database: pool,
-    plugins: config.passkeys ? [passkey({
-      rpID: config.passkeys, rpName: "Eldstad", origin: config.origin,
-      authenticatorSelection: { residentKey: "required", userVerification: "required" },
-    })] : [],
+    plugins: [
+      ...(config.passkeys ? [passkey({ rpID: config.passkeys, rpName: "Eldstad", origin: config.origin,
+        authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      })] : []),
+      ...(store ? [passwordTwoFactor(store)] : []),
+    ],
+    ...(store && { verification: { additionalFields: { passwordProof: passwordProofField } } }),
     emailAndPassword: {
       enabled: true, disableSignUp: !allowSignUp, autoSignIn: !allowSignUp,
       password: {
         hash: hashPassword,
         async verify(input) {
           const valid = await verifyPassword(input);
-          const attempt = passwordSignIn.getStore();
-          if (valid && attempt) attempt.verifiedHash = input.hash;
+          const attempt = passwordAttempt.getStore();
+          if (valid && attempt?.kind === "password") attempt.verifiedHash = input.hash;
           return valid;
         },
       },
@@ -99,9 +102,12 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false, isMember?: (u
     rateLimit: { enabled: true },
     databaseHooks: {
       ...google?.databaseHooks,
-      ...(isMember && { session: { create: {
-        before: async (session: { userId: string }) => await isMember(session.userId) ? undefined : false,
-      } } }),
+      ...(store && {
+        session: { create: {
+          before: async (session: { userId: string }) => await store.hasActiveWorkspaceMembership(session.userId) ? undefined : false,
+        } },
+        verification: { create: { before: bindPasswordProof } },
+      }),
     },
   });
 }
@@ -159,7 +165,7 @@ async function serve(config: Config): Promise<void> {
     bodyLimit: 48 * 1024,
     ajv: { customOptions: { coerceTypes: false, removeAdditional: false } },
   });
-  const auth = makeAuth(pool, config, false, config.demo ? undefined : (userId) => store.hasActiveWorkspaceMembership(userId),
+  const auth = makeAuth(pool, config, false, config.demo ? undefined : store,
     config.google && googleAuthOptions(config.google, store));
   const passwordResetMailer = config.passwordResetMail && createPasswordResetMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send password reset email."));
@@ -222,26 +228,33 @@ async function serve(config: Config): Promise<void> {
     return result.session;
   }
 
-  async function authHandler(request: FastifyRequest, reply: FastifyReply) {
+  async function authHandler(request: FastifyRequest, reply: FastifyReply, authPath = request.url) {
     const headers = fromNodeHeaders(request.headers);
     headers.delete("content-length");
-    const attempt: { verifiedHash?: string } = {};
-    const authRequest = new Request(new URL(request.url, config.origin), {
+    const authRequest = new Request(new URL(authPath, config.origin), {
       method: request.method,
       headers,
       body: request.body === undefined ? undefined : JSON.stringify(request.body),
     });
-    const checkPassword = !config.demo && request.routeOptions.url === "/api/auth/sign-in/email";
-    const response = checkPassword
-      ? await passwordSignIn.run(attempt, () => auth.handler(authRequest))
-      : await auth.handler(authRequest);
-    if (checkPassword && response.ok) {
-      const { token, user } = await response.clone().json() as { token: string; user: { id: string } };
-      if (!attempt.verifiedHash || !await store.confirmPasswordSession(user.id, token, attempt.verifiedHash)) {
-        throw new RequestError(401, "Invalid email or password.");
+    const route = request.routeOptions.url;
+    const attempt: PasswordAttempt | undefined = !config.demo && route === "/api/auth/sign-in/email" ? { kind: "password" }
+      : route === verifyTotpPath || route === verifyRecoveryCodePath ? { kind: "second-factor" } : undefined;
+    const response = attempt ? await passwordAttempt.run(attempt, () => auth.handler(authRequest)) : await auth.handler(authRequest);
+    if (attempt && response.ok) {
+      const result = await response.clone().json() as { token?: string; user?: { id: string }; twoFactorRedirect?: boolean };
+      if (attempt.kind === "password") {
+        const accepted = attempt.verifiedHash && (result.twoFactorRedirect === true || (result.user && result.token
+          && await store.confirmPasswordSession(result.user.id, result.token, attempt.verifiedHash)));
+        if (!accepted) throw new RequestError(401, "Invalid email or password.");
+      } else {
+        const challenge = attempt.challenge;
+        if (!challenge || result.user?.id !== challenge.userId || !result.token
+            || !await store.confirmPasswordSession(challenge.userId, result.token, challenge.passwordProof, true)) {
+          return reply.code(401).send({ code: "INVALID_TWO_FACTOR_COOKIE", message: "This sign-in attempt expired. Enter your password again." });
+        }
       }
     }
-    if (request.routeOptions.url === "/api/auth/passkey/verify-authentication" && response.ok) {
+    if (route === "/api/auth/passkey/verify-authentication" && response.ok) {
       const { session } = await response.clone().json() as { session: { id: string; userId: string } };
       const { response: credential } = request.body as { response: { id: string } };
       if (!await store.confirmPasskeySession(session.userId, session.id, credential.id)) {
@@ -253,6 +266,7 @@ async function serve(config: Config): Promise<void> {
     }
     const cookies = response.headers.getSetCookie();
     if (cookies.length > 0) reply.header("Set-Cookie", cookies);
+    if (route === confirmTwoFactorSetupPath && response.ok) return reply.send({ status: true });
     return reply.code(response.status).send(await response.text());
   }
 
@@ -260,6 +274,7 @@ async function serve(config: Config): Promise<void> {
   app.post("/api/auth/sign-out", authHandler);
   registerBrowserSecurity(app, store, requireBrowserSession, authHandler,
     { passkeys: Boolean(config.passkeys), google: Boolean(config.google) });
+  registerPasswordTwoFactor(app, store, requireBrowserSession, async (request) => Boolean(await currentSession(request)), authHandler, !config.demo);
   registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser);
   app.get("/api/session", async (request) => {
     const user = await currentUser(request);

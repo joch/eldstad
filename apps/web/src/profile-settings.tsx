@@ -9,6 +9,7 @@ import { GoogleSecurity } from "./google-auth";
 import { AgentsPreference } from "./manage-agents";
 import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
 import { PasskeySettings } from "./passkey-settings";
+import { TwoFactorSettings } from "./two-factor-settings";
 import { SessionSettings } from "./session-settings";
 import type { SettingsSection } from "./settings-dialog";
 
@@ -222,6 +223,7 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
         {passkeySignIn && <PasskeySettings disabled={disabled} onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} />}
         {googleSignIn && <GoogleSecurity email={user.email} disabled={disabled} callbackError={googleLinkError}
           onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} />}
+        <TwoFactorSettings disabled={disabled} onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} />
         <SessionSettings active={active === "security"} disabled={disabled} onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} />
       </> },
     { id: "appearance", label: "Appearance", icon: "settings", panel: appearancePanel },

@@ -9,11 +9,11 @@ import { ShareInviteLink } from "./channel-sharing";
 import { GoogleAction } from "./google-auth";
 import { browserSupportsPasskeys, loadPasskeyAuth, requirePasskeyResult } from "./passkey-auth";
 import { PasswordRecovery } from "./password-recovery";
+import { PasswordSecondFactor } from "./password-second-factor";
 import { InvitationGate, WorkspaceOnboarding, WorkspaceSignupRequest } from "./workspace-onboarding";
 import "./styles.css";
 
-async function authenticate(email: string, password: string) {
-  await api.signIn(email, password);
+async function signedInSession() {
   const session = await api.session();
   if (!session.user) throw new Error("Session unavailable");
   return { ...session, user: session.user };
@@ -79,6 +79,7 @@ function SignIn({ demo, openSignup, googleSignIn, passkeySignIn, googleError, no
   const [pending, setPending] = useState<"password" | "passkey">();
   const [googlePending, setGooglePending] = useState(false);
   const [error, setError] = useState<{ method: "password" | "passkey"; message: string }>();
+  const [twoFactorRequired, setTwoFactorRequired] = useState(false);
   const usePasskey = passkeySignIn && browserSupportsPasskeys();
 
   useEffect(() => {
@@ -90,7 +91,12 @@ function SignIn({ demo, openSignup, googleSignIn, passkeySignIn, googleError, no
     setPending("password");
     setError(undefined);
     try {
-      const { user } = await authenticate(email, password);
+      const result = await api.signIn(email, password);
+      if (result.twoFactorRedirect) {
+        setTwoFactorRequired(true);
+        return;
+      }
+      const { user } = await signedInSession();
       onSuccess(user);
     } catch (cause) {
       setError({ method: "password", message: messageForError(cause, "Could not sign in. Check your connection and try again.") });
@@ -107,8 +113,7 @@ function SignIn({ demo, openSignup, googleSignIn, passkeySignIn, googleError, no
     try {
       const auth = await loadPasskeyAuth();
       requirePasskeyResult(await auth.signIn.passkey(), fallback);
-      const { user } = await api.session();
-      if (!user) throw new Error("Session unavailable");
+      const { user } = await signedInSession();
       onSuccess(user);
     } catch (cause) {
       setError({ method: "passkey", message: messageForError(cause, fallback) });
@@ -122,6 +127,16 @@ function SignIn({ demo, openSignup, googleSignIn, passkeySignIn, googleError, no
     const fields = new FormData(event.currentTarget);
     void signIn(String(fields.get("email") ?? "").trim(), String(fields.get("password") ?? ""));
   }
+
+  if (twoFactorRequired) return <main className="gate">
+    <div className="sign-in">
+      <Brand />
+      <PasswordSecondFactor onBack={() => setTwoFactorRequired(false)} onVerified={async () => {
+        const { user } = await signedInSession();
+        onSuccess(user);
+      }} />
+    </div>
+  </main>;
 
   return (
     <main className="gate">
@@ -223,7 +238,9 @@ function App() {
 
   async function accountCreated(email: string, password: string) {
     try {
-      const session = await authenticate(email, password);
+      const result = await api.signIn(email, password);
+      if (result.twoFactorRedirect) throw new Error("Two-factor verification required");
+      const session = await signedInSession();
       setUser(session.user);
       setGoogleSignIn(Boolean(session.googleSignIn));
       setPasskeySignIn(Boolean(session.passkeySignIn));
