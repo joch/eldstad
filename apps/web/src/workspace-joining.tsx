@@ -252,12 +252,13 @@ export function WorkspaceInviteLinks(props: JoiningProps) {
     }, setLinkError, "Could not revoke the invite link. Try again.");
   }
 
-  if (loadError) return <section className="members-group">
-    <h3>Shareable invite links</h3>
-    <p className="form-error" role="alert">{loadError}</p>
-    <button className="secondary" type="button" disabled={busy} onClick={retry}>Retry invite links</button>
+  if (loadError || !settings) return <section className="members-group" aria-labelledby={`${id}-links`}>
+    <header className="people-section-header"><h3 id={`${id}-links`}>Shareable invite links</h3></header>
+    {loadError ? <div className="members-list-error">
+      <p className="form-error" role="alert">{loadError}</p>
+      <button className="secondary" type="button" disabled={busy} onClick={retry}>Retry invite links</button>
+    </div> : <p className="members-notice" role="status">Loading invite links…</p>}
   </section>;
-  if (!settings) return <p className="members-notice" role="status">Loading invite links…</p>;
 
   return <section className="members-group workspace-invite-links" aria-labelledby={`${id}-links`}
     onKeyDown={(event) => {
@@ -269,7 +270,7 @@ export function WorkspaceInviteLinks(props: JoiningProps) {
         else dismissCreate();
       }
     }}>
-    <header className="workspace-invite-links-header">
+    <header className="people-section-header">
       <h3 id={`${id}-links`} ref={linksHeading} tabIndex={-1}>Shareable invite links</h3>
       <button type="button" className="secondary" ref={startLink} disabled={busy || !canVerifyEmail || Boolean(revokeId)}
         aria-expanded={showCreate} aria-controls={`${id}-new-link`} onClick={() => {
@@ -279,7 +280,7 @@ export function WorkspaceInviteLinks(props: JoiningProps) {
     </header>
     {!canVerifyEmail && <p className="members-notice">Shareable links require email delivery, Google sign-in, or company SSO.</p>}
     {settings.mode === "domains" && <p className="members-notice">Shareable links require a verified address on an approved domain.</p>}
-    {showCreate && <form className="members-form workspace-invite-editor" id={`${id}-new-link`} onSubmit={createLink}>
+    {showCreate && <form className="members-form people-invite-editor" id={`${id}-new-link`} onSubmit={createLink}>
       <div className="workspace-invite-limits">
         <label>Expires after (days)<input ref={daysField} type="number" name="expiresInDays" min={1} max={maxWorkspaceInviteDays}
           step={1} defaultValue={7} required readOnly={busy} /></label>

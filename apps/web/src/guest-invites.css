@@ -21,3 +21,10 @@
 
 .guest-access { border-top: 1px solid var(--hair); padding-top: 14px; }
 .workspace-guest-access .guest-access { border: 0; padding: 0; }
+.workspace-guest-access .people-section-header > div:first-child { flex: 1 1 210px; }
+.workspace-guest-access .people-section-header .settings-picker { flex: 0 1 210px; min-width: 0; }
+.workspace-guest-access .guest-access-heading > button { margin-inline-start: auto; }
+
+@media (max-width: 680px) {
+  .workspace-guest-access .people-section-header .settings-picker { flex-basis: 100%; }
+}

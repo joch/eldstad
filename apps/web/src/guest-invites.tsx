@@ -36,14 +36,18 @@ export function WorkspaceGuestAccess({ channels, pending, ...controls }: GuestAc
   const channel = eligible.find(({ id }) => id === channelId);
 
   return <section className="members-group workspace-guest-access" aria-labelledby={headingId}>
-    <h3 id={headingId}>Guests</h3>
-    {eligible.length ? <>
-      <p className="input-hint">Invite someone to a single private channel.</p>
-      <OptionPicker label="Guest channel" value={channel?.id ?? ""} disabled={controls.blocked || pending}
-        options={eligible.map(({ id, name }) => ({ id, label: `#${name}` }))} onChange={setChannelId} />
-      {channel && <ManageGuestAccess key={channel.id} channelId={channel.id} channelName={channel.name}
-        shared={false} embedded {...controls} />}
-    </> : <p className="input-hint">You can invite guests to private channels you own with sharing turned off.</p>}
+    <header className="people-section-header">
+      <div>
+        <h3 id={headingId}>Guests</h3>
+        <p className="members-notice">{eligible.length
+          ? "Guests can read and post in one private channel from the time they join."
+          : "You can invite guests to private channels you own with sharing turned off."}</p>
+      </div>
+      {eligible.length > 0 && <OptionPicker label="Guest channel" stacked hideLabel value={channel?.id ?? ""} disabled={controls.blocked || pending}
+        options={eligible.map(({ id, name }) => ({ id, label: `#${name}` }))} onChange={setChannelId} />}
+    </header>
+    {channel && <ManageGuestAccess key={channel.id} channelId={channel.id} channelName={channel.name}
+      shared={false} embedded {...controls} />}
   </section>;
 }
 
@@ -72,6 +76,7 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
   const [confirmation, setConfirmation] = useState<GuestChange>();
   const [pending, setPending] = useState(false);
   const busy = blocked || pending;
+  const empty = access && !access.guests.length && !access.invitations.length;
 
   const load = useCallback(async () => {
     if (mutation.current) return;
@@ -223,6 +228,7 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
   }}>
     <div className="guest-access-heading">
       {!embedded && <h3 id={headingId}>Guests</h3>}
+      {embedded && empty && !loadError && <p className="members-notice">No guests or pending guest invitations.</p>}
       {!shared && <button ref={inviteButton} type="button" className="secondary" disabled={busy || !access || Boolean(confirmation)}
         onClick={() => {
           if (editing) closeEditor();
@@ -234,8 +240,8 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
         }} aria-expanded={editing}>{editing ? "Close invite form" : "Invite a guest"}</button>}
     </div>
     {shared ? <p className="input-hint">Guest invitations are available in private channels with sharing turned off.</p> : <>
-      <p className="input-hint">Guests can read and post in this channel from the time they join.</p>
-      {editing && <form className="members-form" onSubmit={(event) => void invite(event)}>
+      {!embedded && <p className="input-hint">Guests can read and post in this channel from the time they join.</p>}
+      {editing && <form className={embedded ? "members-form people-invite-editor" : "members-form"} onSubmit={(event) => void invite(event)}>
         <label htmlFor={inputId}>Guest email</label>
         <div className="members-input-row">
           <input id={inputId} ref={inviteField} type="email" maxLength={254} autoComplete="email" required
@@ -253,7 +259,7 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
         <p className="form-error" role="alert">{loadError}</p>
         <button type="button" className="secondary" disabled={busy} onClick={() => void load()}>Try again</button>
       </div> : !access ? <p className="members-notice" role="status">Loading guests…</p>
-        : !access.guests.length && !access.invitations.length ? <p className="members-notice">No guests or pending guest invitations.</p> : <>
+        : empty ? !embedded && <p className="members-notice">No guests or pending guest invitations.</p> : <>
           {access.guests.length > 0 && <ul className="members-list" aria-label="Guests with access">
             {access.guests.map((entry) => <li key={entry.id}>
               <div className="members-row">

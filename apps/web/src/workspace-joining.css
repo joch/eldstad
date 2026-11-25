@@ -41,8 +41,6 @@
   resize: vertical;
 }
 
-.workspace-invite-links-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.workspace-invite-editor { padding: 10px; border: 1px solid var(--hair); border-radius: 7px; background: var(--panel); }
 .workspace-invite-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr)); gap: 8px; }
 .workspace-invite-limits label { display: grid; align-content: start; gap: 4px; min-width: 0; }
 .workspace-invite-limits input {

@@ -1320,7 +1320,17 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .agent-channel-option small { color: var(--quiet); font-size: 12px; }
 .agent-channel-picker:disabled .agent-channel-option { cursor: default; opacity: .6; }
 .members-group h3 { margin: 0; font-size: 14px; }
-.workspace-people { display: grid; gap: 16px; }
+.workspace-people { display: grid; gap: 18px; }
+.workspace-people > .members-group { min-width: 0; gap: 9px; }
+.workspace-people > .members-group + .members-group { border-top: 1px solid var(--hair); padding-top: 16px; }
+.people-section-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.people-section-header h3 { font-size: 15px; }
+.people-section-header .members-notice { margin-top: 4px; }
+.people-invite-editor { padding: 10px; border: 1px solid var(--hair); border-radius: 7px; background: var(--panel); }
+@media (max-width: 460px) {
+  .people-invite-editor .members-input-row { grid-template-columns: minmax(0, 1fr); }
+  .people-invite-editor .members-input-row button { justify-self: end; }
+}
 .workspace-people .members-row { flex-wrap: wrap; }
 .workspace-people .members-row-actions { flex: 0 1 auto; }
 :is(.members-dialog-header, .members-issued) p { overflow-wrap: anywhere; }

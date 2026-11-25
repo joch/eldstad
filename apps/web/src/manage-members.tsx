@@ -42,6 +42,7 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
   const changing = useRef(false);
   const joiningChanging = useRef(false);
   const guestsChanging = useRef(false);
+  const emailTrigger = useRef<HTMLButtonElement>(null);
   const emailField = useRef<HTMLInputElement>(null);
   const inviteField = useRef<HTMLInputElement>(null);
   const actionTrigger = useRef<HTMLButtonElement>(null);
@@ -51,6 +52,7 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [email, setEmail] = useState("");
+  const [editingInvite, setEditingInvite] = useState(false);
   const [error, setError] = useState("");
   const [accessPending, setAccessPending] = useState(false);
   const [joiningPending, setJoiningPending] = useState(false);
@@ -104,6 +106,10 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
     if (rolesFor) roleEditor.current?.focus();
   }, [rolesFor]);
 
+  useEffect(() => {
+    if (editingInvite) emailField.current?.focus();
+  }, [editingInvite]);
+
   function showConfirmation(trigger: HTMLButtonElement, change: MemberChange) {
     actionTrigger.current = trigger;
     setConfirmation(change);
@@ -123,13 +129,20 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
     requestAnimationFrame(() => actionTrigger.current?.focus({ preventScroll: true }));
   }
 
+  function closeInviteEditor() {
+    setEditingInvite(false);
+    setError("");
+    emailTrigger.current?.focus();
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Escape" || (!confirmation && !rolesFor)) return;
+    if (event.key !== "Escape" || event.nativeEvent.isComposing || (!confirmation && !rolesFor && !editingInvite)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (changing.current) return;
+    if (pending) return;
     if (confirmation) cancelConfirmation();
-    else closeRoleEditor();
+    else if (rolesFor) closeRoleEditor();
+    else closeInviteEditor();
   }
 
   async function changeAccess(change: Change) {
@@ -148,6 +161,7 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
           setIssued(invitation);
           setData({ ...data, invites: [...data.invites.filter((invite) => invite.email !== invitation.invite.email), invitation.invite] });
           setEmail("");
+          setEditingInvite(false);
           requestAnimationFrame(() => inviteField.current?.focus());
           break;
         }
@@ -157,7 +171,7 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
           setIssued((current) => current?.invite.id === change.invite.id ? undefined : current);
           setData({ ...data, invites: data.invites.filter((invite) => invite.id !== change.invite.id) });
           setNotice(`Invitation cancelled for ${change.invite.email}.`);
-          emailField.current?.focus();
+          requestAnimationFrame(() => emailTrigger.current?.focus());
           break;
         case "revoke":
           await api.revokeWorkspaceMember(change.member.id, signal);
@@ -166,7 +180,7 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
           onMemberRevoked();
           setConfirmation(undefined);
           setNotice(`Access revoked for ${change.member.name}.`);
-          requestAnimationFrame(() => emailField.current?.focus());
+          requestAnimationFrame(() => emailTrigger.current?.focus());
           break;
         case "role": {
           const { member: updated } = await api.updateWorkspaceMemberRole(change.member.id, change.role, signal);
@@ -228,33 +242,34 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
         </div>
       ) : data ? (
         <>
-          <section className="members-group" aria-labelledby={`${id}-invite-by-email`}>
-            <h3 id={`${id}-invite-by-email`}>Invite by email</h3>
-            <form className="members-form" onSubmit={inviteMember}>
-              <label htmlFor={`${id}-invite-email`}>Invite email</label>
+          <section className="members-group" aria-labelledby={`${id}-workspace-invites`}>
+            <header className="people-section-header">
+              <h3 id={`${id}-workspace-invites`}>Workspace invitations</h3>
+              <button type="button" ref={emailTrigger} className="secondary" disabled={pending || Boolean(confirmation || rolesFor)}
+                aria-expanded={editingInvite} aria-controls={editingInvite ? `${id}-invite-form` : undefined} onClick={() => {
+                  if (editingInvite) closeInviteEditor();
+                  else { setError(""); setEditingInvite(true); }
+                }}>Invite by email</button>
+            </header>
+            {editingInvite && <form id={`${id}-invite-form`} className="members-form people-invite-editor" onSubmit={inviteMember}>
+              <label htmlFor={`${id}-invite-email`}>Email address</label>
               <div className="members-input-row">
                 <input id={`${id}-invite-email`} ref={emailField} type="email" value={email} maxLength={254} required
-                  onChange={(event) => setEmail(event.currentTarget.value)} />
-                <button className="primary" disabled={pending || Boolean(confirmation) || !email.trim()}>Create invite</button>
+                  readOnly={pending} onChange={(event) => setEmail(event.currentTarget.value)} />
+                <button className="primary" disabled={pending || Boolean(confirmation || rolesFor) || !email.trim()}>Create invite</button>
               </div>
-            </form>
-          </section>
-          {!confirmation && !rolesFor && error && <p role="alert" className="form-error">{error}</p>}
-          {issued && <section className="members-issued" aria-label="New invitation">
-            <p>Share this one-time link with <strong>{issued.invite.email}</strong>.</p>
-            <label htmlFor={`${id}-invite-link`}>Invite link</label>
-            <div className="members-input-row">
-              <input id={`${id}-invite-link`} ref={inviteField} readOnly value={issued.url} type="url" autoComplete="off" spellCheck={false} />
-              <button type="button" className="secondary" onClick={() => void copyInvite(issued.url)}>Copy invite link</button>
-            </div>
-          </section>}
-          {notice && <p className="members-notice" role="status">{notice}</p>}
-          <WorkspaceGuestAccess channels={channels} active={active} pending={guestPending}
-            blocked={accessPending || joiningPending || Boolean(confirmation || rolesFor)}
-            onPendingChange={changeGuestPending} onSessionExpired={onSessionExpired} />
-          <section className="members-group" aria-labelledby={`${id}-pending-invites`}>
-            <h3 id={`${id}-pending-invites`}>Pending invitations</h3>
-            {data.invites.length > 0 ? <ul className="members-list">
+            </form>}
+            {!confirmation && !rolesFor && error && <p role="alert" className="form-error">{error}</p>}
+            {issued && <section className="members-issued" aria-label="New invitation">
+              <p>Share this one-time link with <strong>{issued.invite.email}</strong>.</p>
+              <label htmlFor={`${id}-invite-link`}>Invite link</label>
+              <div className="members-input-row">
+                <input id={`${id}-invite-link`} ref={inviteField} readOnly value={issued.url} type="url" autoComplete="off" spellCheck={false} />
+                <button type="button" className="secondary" onClick={() => void copyInvite(issued.url)}>Copy invite link</button>
+              </div>
+            </section>}
+            {notice && <p className="members-notice" role="status">{notice}</p>}
+            {data.invites.length > 0 ? <ul className="members-list" aria-label="Pending workspace invitations">
               {data.invites.map((invite) => <li key={invite.id}>
                 <div className="members-row">
                   <div><strong>{invite.email}</strong><p>Expires <time dateTime={invite.expiresAt}>{DATE_FORMAT.format(new Date(invite.expiresAt))}</time></p></div>
@@ -266,8 +281,11 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
           </section>
           <WorkspaceInviteLinks active={active} blocked={accessPending || guestPending || Boolean(confirmation || rolesFor)}
             onPendingChange={changeJoiningPending} onSessionExpired={onSessionExpired} />
+          <WorkspaceGuestAccess channels={channels} active={active} pending={guestPending}
+            blocked={accessPending || joiningPending || Boolean(confirmation || rolesFor)}
+            onPendingChange={changeGuestPending} onSessionExpired={onSessionExpired} />
           <section className="members-group" aria-labelledby={`${id}-members`}>
-            <h3 id={`${id}-members`}>Members</h3>
+            <header className="people-section-header"><h3 id={`${id}-members`}>Members</h3></header>
             {roleCatalog.error && <div className="members-list-error">
               <p role="alert" className="form-error">{roleCatalog.error}</p>
               <button type="button" className="secondary" disabled={pending} onClick={roleCatalog.onRetry}>Retry loading roles</button>
