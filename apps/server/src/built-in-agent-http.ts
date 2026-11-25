@@ -1,10 +1,11 @@
 import { isIP } from "node:net";
-import { Agent } from "undici";
+import { Agent, Dispatcher1Wrapper } from "undici";
 import { isPublicAddress, publicAddressLookup } from "./public-address.js";
 
-const dispatcher = new Agent({
+// Node 24's fetch uses the legacy dispatcher callbacks.
+const dispatcher = new Dispatcher1Wrapper(new Agent({
   connect: { lookup: publicAddressLookup("Agent endpoints must resolve to public IP addresses."), timeout: 8_000 },
-});
+}));
 
 export function parseBuiltInAgentUrl(value: string): URL {
   const url = URL.parse(value);

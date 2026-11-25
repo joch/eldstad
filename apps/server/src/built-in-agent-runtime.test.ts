@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import test from "node:test";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import { BuiltInAgentRuntimeError, runBuiltInAgent, testBuiltInAgentProvider, type BuiltInAgentProvider } from "./built-in-agent-runtime.js";
@@ -101,6 +103,24 @@ test("agent endpoint validation rejects known local addresses and response size 
   });
   const response = await boundedFetch("https://example.com/");
   await assert.rejects(response.text(), /too large/);
+});
+
+test("the agent dispatcher works with Node's native fetch", async (t) => {
+  const server = createServer((_request, response) => response.end("ok"));
+  server.listen(0, "127.0.0.1");
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const request = publicAgentFetch({
+    signal: new AbortController().signal,
+    authorize: async () => {},
+    maxBytes: 100,
+    timeout: 2_000,
+    // Redirect only this test transport to a local server to exercise the real dispatcher.
+    transport: (_input, options) => fetch(`http://127.0.0.1:${address.port}/`, options),
+  });
+  assert.equal(await (await request("https://example.com/")).text(), "ok");
 });
 
 test("provider messages and credentials are omitted from failure details", async () => {

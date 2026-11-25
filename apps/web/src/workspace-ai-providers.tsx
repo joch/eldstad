@@ -4,8 +4,8 @@ import type { AiProvider, AiProviderKind } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 
 export const aiProviderLabels = {
-  openai: "OpenAI Direct",
-  opper: "Opper",
+  openai: "OpenAI",
+  opper: "Opper AI",
 } satisfies Record<AiProviderKind, string>;
 
 const keyVariables = {

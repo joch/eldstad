@@ -8,7 +8,7 @@ A workspace admin can deploy one named agent to one local channel they can manag
 
 ### Set up the agent
 
-1. The server operator supplies an API key and optional HTTPS base URL for Opper or OpenAI Direct. In **Workspace settings → AI providers**, a workspace owner or admin can see which providers are configured and use **Test connection** to check a streamed tool call with synthetic data.
+1. The server operator supplies an API key and optional HTTPS base URL for Opper AI or OpenAI. In **Workspace settings → AI providers**, a workspace owner or admin can see which providers are configured and use **Test connection** to check a streamed tool call with synthetic data.
 2. In **Built-in agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channel where it is available. Public web search and page reading are optional. The admin can also connect one remote MCP server using a credential scoped to its approved read-only tools.
 3. The admin saves and enables the agent. It appears in the mention picker for eligible members of the selected channel. Disabling it removes it from the picker and stops pending runs while preserving attribution on earlier replies.
 
@@ -34,8 +34,8 @@ Set the provider key and optional base URL in the server environment or Compose 
 
 | Provider | Key | Override | Default base URL |
 | --- | --- | --- | --- |
-| OpenAI Direct | `OPENAI_API_KEY` | `OPENAI_BASE_URL` | `https://api.openai.com/v1` |
-| Opper | `OPPER_API_KEY` | `OPPER_BASE_URL` | `https://api.opper.ai/v3/compat` |
+| OpenAI | `OPENAI_API_KEY` | `OPENAI_BASE_URL` | `https://api.openai.com/v1` |
+| Opper AI | `OPPER_API_KEY` | `OPPER_BASE_URL` | `https://api.opper.ai/v3/compat` |
 
 Open **Settings → AI providers** as a workspace owner or admin to test a model with synthetic data. Under **Built-in agents**, choose an unshared local channel you own, a provider, and a model. Provider keys stay in the server environment. MCP connector tokens are encrypted separately with the instance secret and are write-only in the agent form.
 
