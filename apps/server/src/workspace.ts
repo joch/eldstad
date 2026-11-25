@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { ChatUser, WorkspaceRole } from "@eldstad/protocol";
+import type { ChannelCreationPolicy, ChatUser, WorkspaceRole } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { RequestError, type ChatStore } from "./store.js";
@@ -9,9 +9,9 @@ type JoinInput = { token: string; name: string; email: string; password: string 
 type SetupInput = JoinInput & { workspaceName: string };
 type PasswordResetInput = Pick<JoinInput, "token" | "password">;
 type WorkspaceConfig = { demo: boolean; origin: string; setupToken?: string };
-type SettingsInput = { name: string; defaultChannelId: string };
+type SettingsInput = { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy };
 type MemberParams = { memberId: string };
-type MemberRoleInput = { role: Exclude<WorkspaceRole, "owner"> };
+type MemberRoleInput = { role: WorkspaceRole };
 
 const name = { type: "string", minLength: 1, maxLength: 80 };
 const email = { type: "string", maxLength: 254, format: "email" };
@@ -117,12 +117,19 @@ export function registerWorkspaceRoutes(
 
   app.get("/api/workspace/settings", async (request) => store.getWorkspaceSettings((await requirePrivateUser(request)).id));
   app.patch<{ Body: SettingsInput }>("/api/workspace/settings", {
-    schema: { body: object({ name, defaultChannelId: uuid }) },
+    schema: { body: {
+      type: "object", additionalProperties: false, required: ["name", "defaultChannelId"],
+      properties: {
+        name, defaultChannelId: uuid,
+        channelCreationPolicy: { type: "string", enum: ["everyone", "admins", "owners"] },
+      },
+    } },
   }, async (request) => {
     const user = await requirePrivateUser(request);
     return store.updateWorkspaceSettings(user.id, {
       name: validName(request.body.name, "Enter a valid workspace name."),
       defaultChannelId: request.body.defaultChannelId.toLowerCase(),
+      channelCreationPolicy: request.body.channelCreationPolicy,
     });
   });
 
@@ -143,7 +150,7 @@ export function registerWorkspaceRoutes(
     return reply.code(204).send();
   });
   app.patch<{ Params: MemberParams; Body: MemberRoleInput }>("/api/workspace/members/:memberId/role", {
-    schema: { params: object({ memberId }), body: object({ role: { type: "string", enum: ["admin", "member"] } }) },
+    schema: { params: object({ memberId }), body: object({ role: { type: "string", enum: ["owner", "admin", "member"] } }) },
   }, async (request) => {
     const user = await requirePrivateUser(request);
     return { member: await store.updateWorkspaceMemberRole(user.id, request.params.memberId, request.body.role) };

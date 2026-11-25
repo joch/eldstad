@@ -180,7 +180,9 @@ test("workspace setup, administration, and access revocation", {
   assert.ok([400, 403, 409].includes(ownerRemoval.status), "the workspace keeps its owner");
 
   const originalChannelId = ownerChat.channel.id;
-  const updateSettings = (cookie, name, defaultChannelId) => ({ method: "PATCH", cookie, body: { name, defaultChannelId } });
+  const updateSettings = (cookie, name, defaultChannelId, channelCreationPolicy) => ({
+    method: "PATCH", cookie, body: { name, defaultChannelId, channelCreationPolicy },
+  });
   const updateRole = (cookie, id, role, status = 200) =>
     expectStatus(`${accountsPath}/${id}/role`, { method: "PATCH", cookie, body: { role } }, status);
   const revokeMember = (cookie, id, status = 204) =>
@@ -195,6 +197,7 @@ test("workspace setup, administration, and access revocation", {
       id: ownerChat.workspace.id, name: workspaceName, role: "owner", canManageMembers: true, canManageSettings: true,
     });
     assert.equal(initial.defaultChannelId, originalChannelId);
+    assert.equal(initial.channelCreationPolicy, "everyone");
     assert.deepEqual(new Set(initial.channels.map(({ id, name }) => `${id}:${name}`)),
       new Set([`${originalChannelId}:releases`, `${shared.id}:engineering`]));
     await expectStatus(settingsPath, { cookie: memberCookie }, 403);
@@ -210,6 +213,7 @@ test("workspace setup, administration, and access revocation", {
       const edited = await json(settingsPath, updateSettings(ownerCookie, `  ${name}  `, shared.id));
       assert.deepEqual(edited.workspace, { ...initial.workspace, name });
       assert.equal(edited.defaultChannelId, shared.id);
+      assert.equal(edited.channelCreationPolicy, "everyone", "older clients can omit the channel policy");
       const directory = await json(channelsPath, { cookie: memberCookie });
       assert.equal(directory.defaultChannelId, shared.id);
       assert.deepEqual(directory.workspace, {
@@ -224,7 +228,7 @@ test("workspace setup, administration, and access revocation", {
 
   await t.test("admins manage regular members while owners control roles and settings", async () => {
     await updateRole(memberCookie, foundMember.id, "admin", 403);
-    await updateRole(ownerCookie, foundMember.id, "owner", 400);
+    await updateRole(memberCookie, foundMember.id, "owner", 403);
     await updateRole(ownerCookie, foundOwner.id, "member", 409);
     const promoted = await (await updateRole(ownerCookie, foundMember.id, "admin")).json();
     assert.deepEqual(promoted.member, { ...foundMember, role: "admin" });
@@ -232,12 +236,11 @@ test("workspace setup, administration, and access revocation", {
     assert.deepEqual(adminDirectory.workspace, {
       id: ownerChat.workspace.id, name: workspaceName, role: "admin", canManageMembers: true, canManageSettings: false,
     });
-    assert.equal(adminDirectory.canCreateChannel, false);
+    assert.equal(adminDirectory.canCreateChannel, true);
     assert.ok(!adminDirectory.channels.some(({ id }) => id === privateChannel.id));
     assert.equal((await json(accountsPath, { cookie: memberCookie })).members.find(({ id }) => id === foundMember.id).role, "admin");
     await expectStatus(settingsPath, { cookie: memberCookie }, 403);
     await expectStatus(settingsPath, updateSettings(memberCookie, "Denied rename", shared.id), 403);
-    await expectStatus(channelsPath, { method: "POST", cookie: memberCookie, body: { name: "admin-created", visibility: "workspace" } }, 403);
     await expectStatus(`/api/chat?channelId=${privateChannel.id}`, { cookie: memberCookie }, 404);
     await expectStatus("/api/chat/webhooks", { cookie: memberCookie }, 403);
     await expectStatus(`${channelsPath}/${shared.id}/share`, { cookie: memberCookie }, 403);
@@ -272,6 +275,103 @@ test("workspace setup, administration, and access revocation", {
       method: "POST", cookie: memberCookie, body: { email: `denied-after-demotion-${suffix}@example.test` },
     }, 403);
     await expectStatus(`/api/chat?channelId=${shared.id}`, { cookie: memberCookie });
+  });
+
+  await t.test("owners can share responsibility and concurrent demotions keep an active owner", async () => {
+    const promoted = await (await updateRole(ownerCookie, foundMember.id, "owner")).json();
+    assert.deepEqual(promoted.member, { ...foundMember, role: "owner" });
+    const coOwnerSettings = await json(settingsPath, { cookie: memberCookie });
+    assert.equal(coOwnerSettings.workspace.role, "owner");
+    await expectStatus(`/api/chat?channelId=${privateChannel.id}`, { cookie: memberCookie }, 404);
+    await revokeMember(memberCookie, foundOwner.id, 409);
+
+    const ownerTask = (cookie, memberId) => request(`${accountsPath}/${memberId}/role`, {
+      method: "PATCH", cookie, body: { role: "admin" },
+    });
+    const [first, second] = await Promise.all([
+      ownerTask(ownerCookie, foundOwner.id), ownerTask(memberCookie, foundMember.id),
+    ]);
+    assert.deepEqual([first.status, second.status].sort(), [200, 409]);
+    const remainingCookie = first.status === 200 ? memberCookie : ownerCookie;
+    const activeOwners = (await json(accountsPath, { cookie: remainingCookie })).members
+      .filter(({ role, revokedAt }) => role === "owner" && !revokedAt);
+    assert.equal(activeOwners.length, 1);
+    await updateRole(remainingCookie, activeOwners[0].id, "member", 409);
+    await updateRole(remainingCookie, foundOwner.id, "owner");
+    await updateRole(ownerCookie, foundMember.id, "member");
+  });
+
+  await t.test("channel creation follows the workspace policy and member-owned channels can be handed over", async () => {
+    const setPolicy = (policy, cookie = ownerCookie, status = 200) =>
+      json(settingsPath, updateSettings(cookie, workspaceName, originalChannelId, policy), status);
+    const createAsMember = (name, visibility) => ({ method: "POST", cookie: memberCookie, body: { name, visibility } });
+    const canCreate = async (cookie = memberCookie) => (await json(channelsPath, { cookie })).canCreateChannel;
+    const snapshot = (channelId, cookie, status = 200) => json(`/api/chat?channelId=${channelId}`, { cookie }, status);
+
+    assert.equal(await canCreate(), true);
+    await setPolicy("owners", memberCookie, 403);
+    await setPolicy("invalid", ownerCookie, 400);
+    assert.equal((await setPolicy("owners")).channelCreationPolicy, "owners");
+    assert.equal((await json(settingsPath, updateSettings(ownerCookie, workspaceName, originalChannelId))).channelCreationPolicy, "owners");
+    assert.equal(await canCreate(), false);
+    assert.equal(await canCreate(ownerCookie), true);
+    await expectStatus(channelsPath, createAsMember("denied-creation", "workspace"), 403);
+    await updateRole(ownerCookie, foundMember.id, "admin");
+    assert.equal(await canCreate(), false);
+    await setPolicy("admins");
+    assert.equal(await canCreate(), true);
+    const { channel: publicRoom } = await json(channelsPath, createAsMember("admin-created", "workspace"), 201);
+    assert.equal(publicRoom.canManageSettings, true);
+    assert.equal(publicRoom.canShare, false);
+    await updateRole(ownerCookie, foundMember.id, "member");
+    assert.equal(await canCreate(), false);
+    await expectStatus(channelsPath, createAsMember("denied-private", "private"), 403);
+
+    await setPolicy("everyone");
+    const { channel: privateRoom } = await json(channelsPath, createAsMember("member-created", "private"), 201);
+    const ownership = (id) => `${channelsPath}/${id}/ownership`;
+    const transfer = (channelId, cookie, memberId, status = 200) =>
+      json(ownership(channelId), { method: "PUT", cookie, body: { memberId } }, status);
+    const send = (channelId) => json(`/api/chat/messages?channelId=${channelId}`, { cookie: memberCookie, method: "POST",
+      body: { body: "History before the handover", threadId: null, idempotencyKey: randomUUID() } });
+
+    assert.equal(privateRoom.canManageMembers, true);
+    assert.equal(privateRoom.canShare, false);
+    await snapshot(privateRoom.id, ownerCookie, 404);
+    await expectStatus(ownership(privateRoom.id), { cookie: ownerCookie }, 404);
+    await expectStatus(`${channelsPath}/${privateRoom.id}/share`, { cookie: memberCookie, method: "POST", body: {} }, 403);
+    await expectStatus(`${channelsPath}/${privateRoom.id}/share`, { cookie: ownerCookie }, 404);
+    assert.deepEqual(await json(ownership(privateRoom.id), { cookie: memberCookie }), { members: [] });
+    await transfer(privateRoom.id, memberCookie, foundOwner.id, 404);
+    const { message } = await send(privateRoom.id);
+
+    await expectStatus(`${channelsPath}/${privateRoom.id}/members/${foundOwner.id}`, { cookie: memberCookie, method: "PUT" }, 204);
+    const before = (await snapshot(privateRoom.id, ownerCookie)).channel;
+    assert.equal(before.canShare, true, "a workspace owner already in the channel can approve sharing");
+    assert.equal(before.canManageSettings, false);
+    await expectStatus(`${channelsPath}/${privateRoom.id}/share`, { cookie: ownerCookie });
+    await expectStatus(`${channelsPath}/${privateRoom.id}/share`, { cookie: ownerCookie, method: "POST" }, 201);
+    await expectStatus(`${channelsPath}/${privateRoom.id}/share`, { cookie: ownerCookie, method: "DELETE" }, 204);
+    await expectStatus(ownership(privateRoom.id), { cookie: ownerCookie }, 403);
+    const { members: choices } = await json(ownership(privateRoom.id), { cookie: memberCookie });
+    assert.deepEqual(choices.map(({ id }) => id), [foundOwner.id]);
+
+    const handedOver = await transfer(privateRoom.id, memberCookie, foundOwner.id);
+    assert.equal(handedOver.channel.canManageSettings, false);
+    const after = await snapshot(privateRoom.id, ownerCookie);
+    assert.equal(after.channel.canManageSettings, true);
+    assert.equal(after.channel.canManageMembers, true);
+    assert.deepEqual(after.messages.find(({ id }) => id === message.id), message);
+    assert.deepEqual((await snapshot(privateRoom.id, memberCookie)).messages.find(({ id }) => id === message.id), message);
+    await transfer(privateRoom.id, memberCookie, foundOwner.id, 403);
+
+    assert.equal((await snapshot(publicRoom.id, ownerCookie)).channel.canShare, true);
+    await expectStatus(`${channelsPath}/${publicRoom.id}/archive`, { method: "PATCH", cookie: memberCookie, body: { archived: true } });
+    await transfer(publicRoom.id, memberCookie, foundOwner.id);
+    const archivedSuccessor = (await snapshot(publicRoom.id, ownerCookie)).channel;
+    assert.equal(archivedSuccessor.canManageSettings, true);
+    assert.ok(archivedSuccessor.archivedAt);
+    await expectStatus(`${channelsPath}/${publicRoom.id}/archive`, { method: "PATCH", cookie: ownerCookie, body: { archived: false } });
   });
 
   let retainedRoleId;

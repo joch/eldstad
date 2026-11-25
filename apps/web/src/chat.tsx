@@ -500,10 +500,16 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const activityBadgeLabel = `${unreadActivityCount} unread ${activityBadgeNoun}${unreadActivityCount === 1 ? "" : "s"}`;
   const workspace = directory?.workspace;
   const { groups, updateGroups } = useChannelGroups(user.id, workspace?.id);
+  const [ownershipChange, setOwnershipChange] = useState<{
+    route: ChatRoute; previous: ChatChannel; channel: ChatChannel; newOwnerName?: string;
+  }>();
+  const currentOwnershipChange = ownershipChange?.route === route ? ownershipChange : undefined;
+  const localChannel = local.snapshot?.channel;
+  const updatedChannel = currentOwnershipChange?.previous === localChannel ? currentOwnershipChange?.channel : undefined;
   const channel = sharedLink ? shared.snapshot && {
     ...shared.snapshot.channel, visibility: "private" as const, canManageSettings: false,
     canManageWebhooks: false, canManageMembers: false, canShare: false,
-  } : local.snapshot?.channel;
+  } : updatedChannel ?? localChannel;
   const direct = sharedLink ? undefined : local.snapshot?.channel.direct;
   const groupParticipants = direct && "participants" in direct ? direct.participants : undefined;
   const directAvatarId = direct && "peerId" in direct ? direct.avatarId : undefined;
@@ -1404,7 +1410,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           {!direct && <div className="channel-actions">
             <ActionMenu key={channel.id} kind="channel" openerRef={channelMenuButton}>{(close) => <>
               <CopyLinkAction url={channelUrl} target="channel" />
-              {channel.canManageSettings && <button type="button" aria-haspopup="dialog" onClick={() => {
+              {(channel.canManageSettings || channel.canShare) && <button type="button" aria-haspopup="dialog" onClick={() => {
                 close();
                 setChannelSettingsOpen(true);
               }}><ChatIcon name="edit" /> Channel settings</button>}
@@ -1412,6 +1418,13 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           </div>}
         </header>
         {status === "offline" && <div className="connection" role="status"><span>{offlineNotice}</span><button type="button" className="text-button" onClick={refresh}>Retry</button></div>}
+        {currentOwnershipChange?.channel.id === channel.id && currentOwnershipChange.newOwnerName && <div className="connection">
+          <p className="channel-ownership-notice">{currentOwnershipChange.newOwnerName} now owns #{channel.name}.</p>
+          <button type="button" className="text-button" aria-label="Dismiss ownership notice" onClick={() => {
+            setOwnershipChange({ ...currentOwnershipChange, newOwnerName: undefined });
+            channelMenuButton.current?.focus({ preventScroll: true });
+          }}>Dismiss</button>
+        </div>}
         {actionError && <p className="connection" role="alert">{actionError}</p>}
         {unavailableLink && (status !== "offline" || !sharedLink) && <div className="connection"><p role="alert">{messageLink?.kind === "handoffs" ? "This handoff is unavailable." : "This conversation link is unavailable."}</p>
           <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
@@ -1485,7 +1498,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           </section>
         </ResizableColumn>
       )}
-      {channel.canManageSettings && channelSettingsOpen && <ChannelSettings key={channel.id}
+      {!sharedLink && !direct && channelSettingsOpen && <ChannelSettings key={channel.id}
         channel={channel} isDefault={directory?.defaultChannelId === channel.id} onClose={closeChannelSettings} onSessionExpired={onSignOut}
         onLifecycleChanged={(action) => {
           closeChannelSettings();
@@ -1494,6 +1507,12 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           refreshDirectory();
           refreshActivity();
           setActionNotice(action === "deleted" ? "Channel deleted." : action === "archived" ? "Channel archived." : "Channel restored.");
+        }} onOwnershipTransferred={(result, newOwner) => {
+          setOwnershipChange({ route, previous: channel, channel: result, newOwnerName: newOwner.name });
+          setActionNotice(`${newOwner.name} now owns #${result.name}.`);
+          closeChannelSettings();
+          local.refresh();
+          refreshDirectory();
         }} onSaved={() => {
           local.refresh();
           refreshDirectory();

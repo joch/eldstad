@@ -14,14 +14,17 @@ export function SearchChannelPicker({ channels, channelId, onChange }: {
   ]} />;
 }
 
-export function OptionPicker({ label, options, value, onChange, disabled = false, descriptionId, stacked = false }: {
+export function OptionPicker<Id extends string>({
+  label, options, value, onChange, disabled = false, descriptionId, stacked = false, hideLabel = false,
+}: {
   label: string;
-  options: { id: string; label: string }[];
-  value: string;
-  onChange: (id: string) => void;
+  options: readonly { id: Id; label: string }[];
+  value: Id;
+  onChange: (id: Id, trigger: HTMLButtonElement) => void;
   disabled?: boolean;
   descriptionId?: string;
   stacked?: boolean;
+  hideLabel?: boolean;
 }) {
   const id = useId();
   const picker = useRef<HTMLDivElement>(null);
@@ -49,9 +52,9 @@ export function OptionPicker({ label, options, value, onChange, disabled = false
     trigger.current?.focus();
   }
 
-  function choose(id: string) {
+  function choose(id: Id) {
     close();
-    if (id !== value) onChange(id);
+    if (id !== value && trigger.current) onChange(id, trigger.current);
   }
 
   function navigate(event: KeyboardEvent<HTMLUListElement>) {
@@ -85,7 +88,7 @@ export function OptionPicker({ label, options, value, onChange, disabled = false
       close();
     }
   }}>
-    <span id={id + "-label"}>{label}</span>
+    <span id={id + "-label"} className={hideLabel ? "sr-only" : undefined}>{label}</span>
     <div className="search-scope-picker">
       <button className="search-scope-trigger" ref={trigger} type="button" aria-haspopup="listbox" aria-expanded={open}
         aria-controls={id + "-options"} aria-labelledby={`${id}-label ${id}-value`} aria-describedby={descriptionId}

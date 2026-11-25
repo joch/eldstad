@@ -258,6 +258,20 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   assert.ok(!receiverDirectory.channels.some(({ name }) => name === privateOnly.name));
   assert.ok(!(await peer.json(peerChannels, { cookie: receiving.member })).channels.some(({ id }) => id === mounted.id));
   await peer.expectStatus(mountedPath, { cookie: receiving.member }, 404);
+  if (localPeer.workspace.canManageSettings) {
+    const { user } = await peer.json("/api/session", { cookie: receiving.member });
+    const changeRole = (role) => peer.expectStatus(`/api/workspace/members/${user.id}/role`, {
+      method: "PATCH", cookie: receiving.owner, body: { role },
+    });
+    await changeRole("owner");
+    try {
+      await peer.expectStatus(peerChannels, { method: "POST", cookie: receiving.member, body: { url } }, 404);
+      await peer.expectStatus(mountedPath, { cookie: receiving.member }, 404);
+      assert.deepEqual(await peer.json(peerChannels, { method: "POST", cookie: receiving.owner, body: { url } }, 201), { channel: mounted });
+    } finally {
+      await changeRole("member");
+    }
+  }
   await home.expectStatus(redeemPath, {
     method: "POST",
     body: { token: invitation.hash.slice(1), peerId: randomUUID(), peerName: "A different workspace", accessToken: token() },

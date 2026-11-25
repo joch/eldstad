@@ -38,7 +38,7 @@ The app binds to loopback. For remote access, route your HTTPS hostname through 
 
 Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. Open the account menu and choose **Workspace settings → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
 
-In **General**, the owner can rename the workspace and select a default channel visible to everyone. In **People**, owners and admins can manage invitations and revoke access for regular members. Owners can grant or remove Admin access. Private channels and direct messages require conversation membership.
+In **General**, workspace owners can rename the workspace, select a default channel, and decide who can create channels. In **People**, owners and admins can manage invitations and revoke access for regular members. Owners can assign Owner, Admin, or Member. At least one active owner must remain. Private channels and direct messages require conversation membership.
 
 In **Roles**, owners and admins can create a custom role such as Engineering, choose its `@engineering` handle, and assign workspace members. They can also edit a teammate’s custom roles in **People**. Custom roles choose the audience for a mention. Owner, Admin, and Member govern workspace permissions.
 
@@ -66,13 +66,13 @@ Send the link privately to the verified account owner. They choose a new passwor
 
 ## Channels
 
-Workspace owners can create channels from the channel list. Workspace channels include current members and people who join later. A private channel initially includes its creator.
+In **Workspace settings → General**, choose whether everyone, owners and admins, or owners only can create channels. New workspaces allow everyone to create them. Upgraded workspaces keep their previous owners-only policy until an owner changes it. Workspace channels include current members and people who join later. A private channel initially includes its creator.
 
-Open the **…** menu in the channel header to copy a link that works for people who already have access. Channel owners can open **Channel settings** to edit channel details in **General** and manage **Webhooks** and **Sharing**. In private channels, use **Members** to add or remove a teammate.
+Open the **…** menu in the channel header to copy a link that works for people who already have access. Channel creators own their channels. Channel owners can edit channel details, manage webhooks, and transfer ownership to a current channel member in **Channel settings**. In private channels, use **Members** to add or remove a teammate. Workspace owners can manage external sharing in channels they already belong to.
 
 Use **Organize channels** next to the channel list heading to create collapsible groups. You can group local and shared channels. Your groups are saved in this browser.
 
-From **Channel settings → General**, the channel owner can archive, restore, or permanently delete a channel. Archive keeps its history available in **Archived channels** and ends federation sharing. Choose a new default channel before archiving or deleting the current default.
+From **Channel settings → General**, the channel owner can archive, restore, or permanently delete a channel. Archive keeps its history available in **Archived channels** and ends federation sharing. Choose a new default channel before archiving or deleting the current default. Ask departing channel owners to hand over their channels before you revoke their access.
 
 Switch channels from the sidebar or the channel list button on mobile. Messages, thread links, and unread positions belong to their channels. Webhooks belong to the channel where you create them. Removing a private-channel member also removes their agents’ access to that channel.
 

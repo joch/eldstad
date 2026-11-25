@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { ChannelMemberChoice, ChannelVisibility, ChatChannel } from "@eldstad/protocol";
+import type { ChannelMemberChoice, ChannelVisibility, ChatChannel, ChatPerson } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ChannelLifecyclePanel } from "./channel-lifecycle";
+import { ChannelOwnership } from "./channel-ownership";
 import { ChannelSharing } from "./channel-sharing";
 import { ManageWebhooks } from "./manage-webhooks";
 import { SettingsDialog } from "./settings-dialog";
@@ -10,27 +11,33 @@ import type { SettingsSection } from "./settings-dialog";
 
 type DialogCallbacks = { onClose: () => void; onSessionExpired: () => void };
 
-type ChannelSettingsPage = "general" | "members" | "webhooks" | "sharing";
+type ChannelSettingsPage = "general" | "members" | "webhooks" | "sharing" | "ownership";
 type ChannelPanelProps = { channel: ChatChannel; onSessionExpired: () => void; onPendingChange: (pending: boolean) => void };
 
-export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecycleChanged, onSessionExpired }: DialogCallbacks & {
+export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecycleChanged, onOwnershipTransferred, onSessionExpired }: DialogCallbacks & {
   channel: ChatChannel;
   isDefault: boolean;
   onSaved: () => void;
   onLifecycleChanged: (action: "archived" | "restored" | "deleted") => void;
+  onOwnershipTransferred: (channel: ChatChannel, newOwner: ChatPerson) => void;
 }) {
   const lifetime = useRef<AbortController>(null);
   const sending = useRef(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const [page, setPage] = useState<ChannelSettingsPage>("general");
-  const [visited, setVisited] = useState<ReadonlySet<ChannelSettingsPage>>(() => new Set(["general"]));
+  const [page, setPage] = useState<ChannelSettingsPage>(() => channel.canManageSettings ? "general" : "sharing");
+  const [visited, setVisited] = useState<ReadonlySet<ChannelSettingsPage>>(() => new Set([page]));
+  const canOpen = channel.canManageSettings || channel.canShare;
 
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!canOpen && !pending) onClose();
+  }, [canOpen, pending, onClose]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -55,6 +62,23 @@ export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecy
     }
   }
 
+  async function transferOwnership(member: ChatPerson) {
+    const signal = lifetime.current?.signal;
+    if (!signal || sending.current) return;
+    sending.current = true;
+    setPending(true);
+    try {
+      const { channel: updatedChannel } = await api.transferChannelOwnership(channel.id, member.id, signal);
+      if (!signal.aborted) onOwnershipTransferred(updatedChannel, member);
+    } catch (cause) {
+      if (!signal.aborted && cause instanceof ApiError && cause.status === 401) onSessionExpired();
+      else throw cause;
+    } finally {
+      sending.current = false;
+      if (!signal.aborted) setPending(false);
+    }
+  }
+
   const general = <>
     {!channel.archivedAt && <form className="channel-form" onSubmit={(event) => void submit(event)}>
     <label htmlFor="channel-settings-name">Channel name</label>
@@ -72,16 +96,26 @@ export function ChannelSettings({ channel, isDefault, onClose, onSaved, onLifecy
     </div>
   </>;
 
-  const sections: SettingsSection<ChannelSettingsPage>[] = [{ id: "general", label: "General", icon: "settings", panel: general }];
+  const sections: SettingsSection<ChannelSettingsPage>[] = [];
   const panelProps = { channel, onSessionExpired, onPendingChange: setPending };
-  if (channel.canManageMembers) sections.push({ id: "members", label: "Members", icon: "people",
-    panel: visited.has("members") && <ManageChannelMembers {...panelProps} /> });
-  if (channel.canManageWebhooks) sections.push({ id: "webhooks", label: "Webhooks", icon: "inbox",
-    panel: visited.has("webhooks") && <ManageWebhooks {...panelProps} /> });
-  if (channel.canShare) sections.push({ id: "sharing", label: "Sharing", icon: "link",
-    panel: visited.has("sharing") && <ChannelSharing {...panelProps} active={page === "sharing"} /> });
+  if (channel.canManageSettings) {
+    sections.push({ id: "general", label: "General", icon: "settings", panel: general });
+    if (channel.canManageMembers) sections.push({ id: "members", label: "Members", icon: "people",
+      panel: visited.has("members") && <ManageChannelMembers {...panelProps} /> });
+    if (channel.canManageWebhooks) sections.push({ id: "webhooks", label: "Webhooks", icon: "inbox",
+      panel: visited.has("webhooks") && <ManageWebhooks {...panelProps} /> });
+  }
+  if (channel.canShare) {
+    const active = page === "sharing" || !channel.canManageSettings;
+    sections.push({ id: "sharing", label: "Sharing", icon: "link",
+      panel: (active || visited.has("sharing")) && <ChannelSharing {...panelProps} active={active} /> });
+  }
+  if (channel.canManageSettings) sections.push({ id: "ownership", label: "Ownership", icon: "people",
+    panel: page === "ownership" && <ChannelOwnership channel={channel} pending={pending}
+      onTransfer={transferOwnership} onSessionExpired={onSessionExpired} /> });
 
-  const active = sections.some(({ id }) => id === page) ? page : "general";
+  const active = sections.find(({ id }) => id === page)?.id ?? sections[0]?.id;
+  if (!active) return null;
   return <SettingsDialog title="Channel settings" subtitle={`#${channel.name}`} closeLabel="Close channel settings"
     sections={sections} active={active} pending={pending} onClose={onClose} onSelect={(next) => {
       setPage(next);

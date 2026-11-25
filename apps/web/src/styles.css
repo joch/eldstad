@@ -1339,6 +1339,7 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .channel-form .primary { justify-self: start; margin-top: 3px; }
 .settings-panel-stack { display: grid; gap: 16px; min-width: 0; }
 .channel-lifecycle { padding-block-start: 18px; border-block-start: 1px solid var(--hair); }
+:is(.channel-ownership-confirmation, .channel-ownership-notice) { overflow-wrap: anywhere; }
 .members-dialog.settings-dialog {
   width: min(700px, calc(100vw - 28px));
   height: min(510px, calc(100dvh - 28px));
@@ -1543,6 +1544,7 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 
 @media (max-width: 380px) {
   .settings-tabs { padding-inline: 7px; }
+  .settings-tabs:has(> :nth-child(5)) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .settings-tabs button { min-width: max-content; padding-inline: 2px; font-size: 12px; }
   :is(.webhook-input-row, .agent-input-row, .members-input-row) { grid-template-columns: minmax(0, 1fr); }
   :is(.webhook-input-row, .agent-input-row, .members-input-row) button { justify-self: start; }

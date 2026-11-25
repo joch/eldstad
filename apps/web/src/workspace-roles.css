@@ -1,6 +1,13 @@
 .workspace-role-settings .members-row { flex-wrap: wrap; }
 .workspace-role-settings .members-row-actions { flex: 0 1 auto; }
 
+.workspace-people .members-row-actions:has(.workspace-role-picker) { align-items: flex-start; }
+.workspace-role-picker { min-width: 108px; }
+.workspace-role-picker .search-scope { display: block; }
+.workspace-role-picker .search-scope-trigger { background: var(--paper); }
+.workspace-role-picker .search-scope-options { position: static; margin-block-start: 5px; }
+.workspace-role-picker .search-scope-options > li { border-top: 0; }
+
 .workspace-role-editor {
   display: grid;
   gap: 8px;

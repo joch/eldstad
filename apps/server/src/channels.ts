@@ -104,6 +104,16 @@ export function registerChannelRoutes(
     const user = await requireUser(request);
     return store.getChannelMembers(user.id, request.params.id.toLowerCase());
   });
+  app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/ownership", { schema: { params: channelParams } }, async (request) => ({
+    members: await store.channelOwnershipCandidates((await requireUser(request)).id, request.params.id.toLowerCase()),
+  }));
+  app.put<{ Params: ChannelParams; Body: { memberId: string } }>("/api/chat/channels/:id/ownership", {
+    schema: { params: channelParams, body: {
+      type: "object", additionalProperties: false, required: ["memberId"], properties: { memberId: userId },
+    } },
+  }, async (request) => ({
+    channel: await store.transferChannelOwnership((await requireUser(request)).id, request.params.id.toLowerCase(), request.body.memberId),
+  }));
   app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/references", { schema: { params: channelParams } }, async (request) => {
     const user = await requireUser(request);
     return store.messageReferenceChoices(user.id, request.params.id.toLowerCase());

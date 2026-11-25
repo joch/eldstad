@@ -15,7 +15,12 @@ type SettingsCallbacks = {
   onSessionExpired: () => void;
 };
 type WorkspaceSection = "general" | "people" | "roles";
-type GeneralFields = { name: string; defaultChannelId: string };
+type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & { name: string };
+const channelCreationOptions = [
+  { id: "everyone", label: "Everyone" },
+  { id: "admins", label: "Owners and admins" },
+  { id: "owners", label: "Owners only" },
+] as const;
 
 function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: SettingsCallbacks) {
   const id = useId();
@@ -30,8 +35,11 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
   const name = draft.name ?? settings?.workspace.name ?? "";
   const selectedId = draft.defaultChannelId ?? settings?.defaultChannelId;
   const defaultChannelId = settings?.channels.find(({ id }) => id === selectedId)?.id ?? "";
+  const savedChannelCreationPolicy = settings?.channelCreationPolicy ?? "owners";
+  const channelCreationPolicy = draft.channelCreationPolicy ?? savedChannelCreationPolicy;
   const canSave = Boolean(name.trim() && defaultChannelId && settings
-    && (name.trim() !== settings.workspace.name || defaultChannelId !== settings.defaultChannelId));
+    && (name.trim() !== settings.workspace.name || defaultChannelId !== settings.defaultChannelId
+      || channelCreationPolicy !== savedChannelCreationPolicy));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -67,7 +75,9 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
     setError("");
     setSaved(false);
     try {
-      const updated = await api.updateWorkspaceSettings({ name: name.trim(), defaultChannelId }, controller.signal);
+      const updated = await api.updateWorkspaceSettings({ name: name.trim(), defaultChannelId,
+        channelCreationPolicy: channelCreationPolicy === savedChannelCreationPolicy ? undefined : channelCreationPolicy,
+      }, controller.signal);
       if (controller.signal.aborted) return;
       setSettings(updated);
       setDraft({});
@@ -102,6 +112,8 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
       options={settings.channels.map(({ id, name }) => ({ id, label: `#${name}` }))}
       onChange={(defaultChannelId) => edit({ defaultChannelId })} />
     <p id={`${id}-channel-hint`} className="input-hint">Members land here when they open the workspace without a conversation link.</p>
+    <OptionPicker label="Who can create channels?" disabled={pending} value={channelCreationPolicy} stacked
+      options={channelCreationOptions} onChange={(channelCreationPolicy) => edit({ channelCreationPolicy })} />
     {error && <p className="form-error" role="alert">{error}</p>}
     {saved && <p className="members-notice" role="status">Workspace settings saved.</p>}
     <button type="submit" className="primary" disabled={pending || !canSave}>{pending ? "Saving…" : "Save changes"}</button>
@@ -123,7 +135,8 @@ export function WorkspaceSettings({ workspace, onClose, onChanged, onSessionExpi
   const [rolesAttempt, setRolesAttempt] = useState(0);
   const [pending, setPending] = useState(false);
   const sections: SettingsSection<WorkspaceSection>[] = [];
-  const active = section ?? (workspace.canManageSettings ? "general" : "people");
+  const active = section && (section !== "general" || workspace.canManageSettings)
+    ? section : workspace.canManageSettings ? "general" : "people";
   const needsRoles = workspace.canManageMembers && (peopleVisited || rolesVisited || active === "people" || active === "roles");
 
   useEffect(() => {

@@ -1,8 +1,8 @@
 import type {
-  ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
+  ChannelCreationPolicy, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
   ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, MarkReadInput, SendMessageInput,
-  CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember, WorkspaceSettings,
+  CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSettings,
 } from "@eldstad/protocol";
 import type { MessageReferenceChoices } from "@eldstad/protocol";
 
@@ -160,7 +160,7 @@ export const api = {
   setupWorkspace: (input: NewAccount & { workspaceName: string }) => post<{ created: true }>("/api/workspace/setup", input),
   joinWorkspace: (input: NewAccount) => post<{ created: true }>("/api/workspace/join", input),
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
-  updateWorkspaceSettings: (input: { name: string; defaultChannelId: string }, signal: AbortSignal) =>
+  updateWorkspaceSettings: (input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy }, signal: AbortSignal) =>
     request<WorkspaceSettings>("/api/workspace/settings", {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
     }),
@@ -172,7 +172,7 @@ export const api = {
   revokeWorkspaceMember: async (id: string, signal: AbortSignal): Promise<void> => {
     await requestResponse(`/api/workspace/members/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
-  updateWorkspaceMemberRole: (id: string, role: "member" | "admin", signal: AbortSignal) =>
+  updateWorkspaceMemberRole: (id: string, role: WorkspaceRole, signal: AbortSignal) =>
     request<{ member: WorkspaceMember }>(`/api/workspace/members/${encodeURIComponent(id)}/role`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }), signal,
     }),
@@ -222,6 +222,12 @@ export const api = {
   },
   channelMembers: (id: string, signal: AbortSignal) =>
     request<{ members: ChannelMemberChoice[] }>(`${channelPath(id)}/members`, { signal }),
+  channelOwnershipChoices: (id: string, signal: AbortSignal) =>
+    request<{ members: ChatPerson[] }>(`${channelPath(id)}/ownership`, { signal }),
+  transferChannelOwnership: (id: string, memberId: string, signal: AbortSignal) =>
+    request<{ channel: ChatChannel }>(`${channelPath(id)}/ownership`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId }), signal,
+    }),
   messageReferenceChoices: (id: string, signal: AbortSignal) =>
     request<MessageReferenceChoices>(`${channelPath(id)}/references`, { signal }),
   setChannelMember: async (channelId: string, memberId: string, allowed: boolean, signal: AbortSignal): Promise<void> => {

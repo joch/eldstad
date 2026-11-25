@@ -9,6 +9,7 @@ export interface ChatUser extends ChatPerson {
 }
 
 export type WorkspaceRole = "owner" | "admin" | "member";
+export type ChannelCreationPolicy = "everyone" | "admins" | "owners";
 
 export interface CustomWorkspaceRole {
   id: string;
@@ -28,6 +29,7 @@ export interface WorkspaceSummary {
 export interface WorkspaceSettings {
   workspace: WorkspaceSummary;
   defaultChannelId: string;
+  channelCreationPolicy: ChannelCreationPolicy;
   channels: { id: string; name: string }[];
 }
 

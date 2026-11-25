@@ -157,7 +157,7 @@ class FederationPeer {
 
   async join(userId: string, url: string) {
     const workspace = await this.workspace(userId);
-    if (!workspace) throw new RequestError(403, "Only the workspace owner can accept shared channel invites.");
+    if (!workspace) throw new RequestError(403, "Only workspace owners can accept shared channel invites.");
     const { origin, token } = inviteOf(url, this.peers);
     const digest = createHash("sha256").update(token).digest("hex");
     const existing = await this.pool.query<JoinedChannel>(
@@ -183,9 +183,11 @@ class FederationPeer {
       `insert into joined_channels (workspace_id, owner_id, home_origin, home_channel_id, invite_digest, name, description, home_workspace_name)
        values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (workspace_id, home_origin, invite_digest) do update set invite_digest = excluded.invite_digest
+       where joined_channels.owner_id = excluded.owner_id and joined_channels.revoked_at is null
        returning *`,
       [workspace.id, userId, origin, result.channel.id, digest, result.channel.name, result.channel.description, result.workspaceName]);
-    return channelOf(rows[0]!);
+    if (!rows[0]) throw new RequestError(404, "This shared channel invite is unavailable.");
+    return channelOf(rows[0]);
   }
 
   private async joined(userId: string, id: string) {
