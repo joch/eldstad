@@ -547,8 +547,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [sidebarError, setSidebarError] = useState("");
   const [joinOpen, setJoinOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
-  const sidebarSwipe = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget,
-    () => setMobileNav(true));
+  const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget, setMobileNav);
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment } = useComposerDrafts(onSignOut);
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
@@ -1171,7 +1170,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
         <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
-        <main className="activity" aria-labelledby="activity-title" {...sidebarSwipe}>
+        <main className="activity" aria-labelledby="activity-title" ref={sidebarSwipeRef}>
           <header className="section-header activity-header">
             {renderChannelListButton()}
             <div className="section-title">
@@ -1200,7 +1199,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
         <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
-        <main className="channel" {...sidebarSwipe}>
+        <main className="channel" ref={sidebarSwipeRef}>
           <header className="section-header">
             {renderChannelListButton()}
             <div className="section-title"><h1>{sharedLink ? "Shared channel" : "Channel"}</h1></div>
@@ -1382,7 +1381,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         else if (threadId) closeThread();
       }}>
       <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>
-      <main className="channel" {...sidebarSwipe}>
+      <main className="channel" ref={sidebarSwipeRef}>
         <header className={direct ? "section-header" : "section-header room-header"}>
           {renderChannelListButton()}
           <div className="section-title">
@@ -1455,7 +1454,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       </main>
       {parentMessage && (
         <ResizableColumn pane="thread">
-          <section className="thread" id="thread-view" aria-labelledby="thread-title" {...sidebarSwipe}>
+          <section className="thread" id="thread-view" aria-labelledby="thread-title" ref={sidebarSwipeRef}>
             <header className="section-header thread-header">
               <button type="button" className="text-button mobile-only" ref={backButton} onClick={closeThread}>
                 ← Back to {groupParticipants ? "conversation" : conversationName}
