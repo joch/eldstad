@@ -34,10 +34,10 @@ function streamResponse(request, output) {
 
 if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
   const originalFetch = globalThis.fetch;
-  const providerKeys = new Map([
-    [`${openaiBaseUrl}/responses`, process.env.OPENAI_API_KEY],
-    [`${opperBaseUrl}/responses`, process.env.OPPER_API_KEY],
-  ]);
+  const providers = [
+    { baseUrl: openaiBaseUrl, key: process.env.OPENAI_API_KEY, models: ["fixture-openai-tools", "fixture-model", "fixture-model"] },
+    { baseUrl: opperBaseUrl, key: process.env.OPPER_API_KEY, models: ["fixture/model-zeta", "fixture/model-alpha"] },
+  ];
   const failed = new Set();
   globalThis.fetch = async (input, options) => {
     const request = new Request(input, options);
@@ -72,11 +72,18 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       assert.deepEqual(message.params, { name: "customer_lookup", arguments: { customer: "Contoso" } });
       return respond({ content: [{ type: "text", text: connectorAnswer }] });
     }
-    if (!providerKeys.has(url.href)) return originalFetch(input, options);
-    const key = providerKeys.get(url.href);
+    const provider = providers.find(({ baseUrl }) => url.href === `${baseUrl}/responses` || url.href === `${baseUrl}/models`);
+    if (!provider) return originalFetch(input, options);
+    const { baseUrl, key, models } = provider;
     assert.ok(key, "the server must not call an unconfigured provider");
-    assert.equal(request.method, "POST");
     assert.ok(request.headers.get("Authorization") === `Bearer ${key}`, "each provider receives its own environment key");
+    if (url.href === `${baseUrl}/models`) {
+      assert.equal(request.method, "GET");
+      return Response.json({ object: "list", data: models.map((id) => ({
+        id, object: "model", created: 1_700_000_000, owned_by: "fixture",
+      })) });
+    }
+    assert.equal(request.method, "POST");
     const body = await request.json();
     assert.equal(body.store, false, "Eldstad owns conversation state");
     assert.equal(body.stream, true, "the SDK requests a stream");

@@ -167,6 +167,13 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   const model = "fixture-model";
   const provider = { kind: "openai", model };
   const testProvider = (kind) => `${providersPath}/${kind}/test`;
+  const providerModels = (kind) => `${providersPath}/${kind}/models`;
+  await write(providerModels("openai"), {}, 401);
+  await write(providerModels("opper"), { cookie: requester.cookie }, 403);
+  const openaiModels = await json(providerModels("openai"), { cookie: owner });
+  assert.deepEqual(openaiModels, { models: ["fixture-model", "fixture-openai-tools"] });
+  assert.deepEqual(await json(providerModels("opper"), { cookie: owner }),
+    { models: ["fixture/model-alpha", "fixture/model-zeta"] });
   await write(testProvider("openai"), post({ model }, requester.cookie), 403);
   assert.deepEqual(await json(testProvider("openai"), post({ model }, owner)), { ok: true });
   assert.deepEqual(await json(testProvider("opper"), post({ model }, owner)), { ok: true });
@@ -277,6 +284,8 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
     { method: "PATCH", body: { role: "admin" }, cookie: restartedOwner });
   const administrator = await signIn("outsider@example.test");
   assert.deepEqual(await json(providersPath, { cookie: administrator }), restartedProviders);
+  assert.deepEqual(await json(providerModels("openai"), { cookie: administrator }), openaiModels);
+  await write(providerModels("opper"), { cookie: restartedOwner }, 422);
   assert.deepEqual(await json(testProvider("openai"), post({ model }, administrator)), { ok: true });
   await write(testProvider("opper"), post({ model }, restartedOwner), 422);
   const unconfigured = { ...setup, provider: { kind: "opper", model } };

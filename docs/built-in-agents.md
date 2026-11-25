@@ -37,7 +37,7 @@ Set the provider key and optional base URL in the server environment or Compose 
 | OpenAI | `OPENAI_API_KEY` | `OPENAI_BASE_URL` | `https://api.openai.com/v1` |
 | Opper AI | `OPPER_API_KEY` | `OPPER_BASE_URL` | `https://api.opper.ai/v3/compat` |
 
-Open **Settings → AI providers** as a workspace owner or admin to test a model with synthetic data. Under **Built-in agents**, choose an unshared local channel you own, a provider, and a model. Provider keys stay in the server environment. MCP connector tokens are encrypted separately with the instance secret and are write-only in the agent form.
+Open **Settings → AI providers** as a workspace owner or admin to test a model with synthetic data. Under **Built-in agents**, choose an unshared local channel you own, a provider, and a model. Both model fields offer searchable suggestions from the provider’s model endpoint and accept a model ID typed directly. Provider keys stay in the server environment. MCP connector tokens are encrypted separately with the instance secret and are write-only in the agent form.
 
 With **Web** enabled, the agent can read public HTTPS pages linked in its thread or returned by search. Set `OPPER_WEB_SEARCH_API_KEY` in the Compose environment file or on the Eldstad server to enable public search for either model provider. For an MCP connection, use a public HTTPS streamable endpoint and list the exact read-only tool names. Anyone who can read a thread can read its agent replies, so use a connector credential scoped to data appropriate for that channel’s audience.
 

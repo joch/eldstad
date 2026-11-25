@@ -3,7 +3,7 @@ import type { ChatUser } from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { describeAiProviders, type AiProviderRegistry } from "./ai-providers.js";
+import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } from "./ai-providers.js";
 import {
   BuiltInAgentRuntimeError, builtInAgentWebSearchAvailable, parseBuiltInAgentUrl, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
@@ -17,6 +17,7 @@ const threadParams = z.object({ channelId: uuid, threadId: uuid });
 const runParams = threadParams.extend({ runId: uuid });
 const secretInput = z.string().min(1).max(4096).regex(/^[\x21-\x7e]+$/);
 const providerKind = z.enum(["openai", "opper"]);
+const providerParams = z.object({ kind: providerKind });
 const providerModel = z.string().trim().min(1).max(200);
 const providerInput = z.strictObject({ kind: providerKind, model: providerModel });
 const providerTestInput = z.strictObject({ model: providerModel });
@@ -60,9 +61,21 @@ export function registerBuiltInAgentRoutes(
     return { providers: descriptions };
   });
 
+  app.get(`${providersPath}/:kind/models`, async (request) => {
+    await store.requireAiProviderAdmin((await requireUser(request)).id);
+    const { kind } = parse(providerParams, request.params, "Choose an AI provider.");
+    const { baseUrl, apiKey } = providers[kind];
+    if (!apiKey) throw new RequestError(422, "Configure the provider’s API key on the server first.");
+    try {
+      return { models: await listAiProviderModels({ baseUrl, apiKey }, AbortSignal.timeout(12_000)) };
+    } catch {
+      throw new RequestError(502, "Could not load the provider’s models. You can enter a model ID manually.");
+    }
+  });
+
   app.post(`${providersPath}/:kind/test`, async (request) => {
     await store.requireAiProviderAdmin((await requireUser(request)).id);
-    const { kind } = parse(z.object({ kind: providerKind }), request.params, "Choose an AI provider.");
+    const { kind } = parse(providerParams, request.params, "Choose an AI provider.");
     const { model } = parse(providerTestInput, request.body, "Enter a model to test.");
     const provider = providers[kind];
     if (!provider.apiKey) throw new RequestError(422, "Configure the provider’s API key on the server first.");

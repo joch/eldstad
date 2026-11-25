@@ -245,6 +245,8 @@ export const api = {
   },
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
   aiProviders: (signal: AbortSignal) => request<{ providers: AiProvider[] }>(aiProvidersPath, { signal }),
+  aiProviderModels: (kind: AiProviderKind, signal: AbortSignal) =>
+    request<{ models: string[] }>(`${aiProvidersPath}/${encodeURIComponent(kind)}/models`, { signal }),
   testAiProvider: (kind: AiProviderKind, model: string, signal: AbortSignal) =>
     post<{ ok: true }>(`${aiProvidersPath}/${encodeURIComponent(kind)}/test`, { model }, signal),
   builtInAgentSettings: (signal: AbortSignal) => request<BuiltInAgentSettings>(builtInAgentSettingsPath, { signal }),

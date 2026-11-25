@@ -1378,6 +1378,23 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 }
 .channel-form textarea { resize: vertical; }
 .channel-form .primary { justify-self: start; margin-top: 3px; }
+.provider-model-picker { position: relative; min-width: 0; }
+.channel-form .provider-model-picker input[role="combobox"] { padding-inline-end: 40px; }
+.provider-model-toggle {
+  position: absolute;
+  inset-block: 1px;
+  inset-inline-end: 1px;
+  display: grid;
+  width: 38px;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--quiet);
+}
+.provider-model-toggle[aria-expanded="true"] .chat-icon { transform: rotate(180deg); }
+.provider-model-toggle .chat-icon { width: 15px; height: 15px; }
+.provider-model-options { font-size: 13px; }
+.provider-model-options ul { margin: 0; padding: 0; list-style: none; }
+.provider-model-options p { margin: 0; padding: 5px 7px; color: var(--quiet); }
 .built-in-agent-form fieldset {
   display: grid;
   gap: 7px;

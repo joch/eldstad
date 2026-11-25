@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { AiProvider, AiProviderKind } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { ProviderModelPicker } from "./provider-model-picker";
 
 export const aiProviderLabels = {
   openai: "OpenAI",
@@ -55,8 +56,11 @@ function ProviderCard({ provider, onSessionExpired }: { provider: AiProvider } &
     </dl>
     {provider.configured ? <form className="channel-form" onSubmit={testConnection}>
       <label htmlFor={id + "-model"}>Model to test</label>
-      <input id={id + "-model"} autoCapitalize="none" spellCheck={false} required maxLength={200}
-        value={model} readOnly={pending} onChange={(event) => { setModel(event.currentTarget.value); setResult(undefined); }} />
+      <ProviderModelPicker id={id + "-model"} kind={provider.kind} configured={provider.configured}
+        value={model} readOnly={pending} onSessionExpired={onSessionExpired} onChange={(modelId) => {
+          setModel(modelId);
+          setResult(undefined);
+        }} />
       <button type="submit" className="secondary" disabled={pending || !model.trim()}>
         {pending ? "Testing…" : "Test connection"}
       </button>

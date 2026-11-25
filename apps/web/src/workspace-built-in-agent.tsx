@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentSettings } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { ProviderModelPicker } from "./provider-model-picker";
 import { OptionPicker } from "./search-channel-picker";
 import { aiProviderLabels } from "./workspace-ai-providers";
 
@@ -167,8 +168,9 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
         onChange={(kind) => edit({ provider: { kind, model: "" } })} />
       {!providerConfigured && <p className="input-hint">Set up this provider under AI providers before enabling the agent.</p>}
       <label htmlFor={id + "-model"}>Model</label>
-      <input id={id + "-model"} autoCapitalize="none" spellCheck={false} required maxLength={200} value={draft.provider.model}
-        onChange={(event) => edit({ provider: { ...draft.provider, model: event.currentTarget.value } })} />
+      <ProviderModelPicker key={provider.kind} id={id + "-model"} kind={provider.kind} configured={Boolean(providerConfigured)}
+        value={draft.provider.model} readOnly={pending} onSessionExpired={onSessionExpired}
+        onChange={(model) => edit({ provider: { kind: provider.kind, model } })} />
     </fieldset>
     <fieldset disabled={pending}>
       <legend>Tools</legend>
