@@ -5,7 +5,7 @@ import type {
   MessageReference, SendMessageInput, ThreadActivityEntry,
 } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
-import type { ConversationLinkKind } from "./api";
+import type { CompanySso, CompanySsoResult, ConversationLinkKind } from "./api";
 import { AccountSettings } from "./account-settings";
 import type { SettingsEntry } from "./account-settings";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
@@ -466,9 +466,12 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
   );
 }
 
-export function Chat({ user, googleSignIn, passkeySignIn, openSecurity, googleLinkError, onProfileUpdated, onSignOut }: {
+export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, googleLinkError, demo, companySsoResult,
+  onCompanySsoChanged, onProfileUpdated, onSignOut }: {
   user: ChatUser; onProfileUpdated: (user: ChatUser) => void; onSignOut: () => void;
-  googleSignIn: boolean; passkeySignIn: boolean; openSecurity: boolean; googleLinkError?: string;
+  googleSignIn: boolean; passkeySignIn: boolean; openSettingsSection?: "security" | "signin"; googleLinkError?: string;
+  demo: boolean; companySsoResult?: CompanySsoResult;
+  onCompanySsoChanged: (provider: CompanySso | undefined) => void;
 }) {
   const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
@@ -534,9 +537,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSecurity, googleLi
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchRecipients, setSearchRecipients] = useState<readonly string[]>();
-  const [accountPanel, setAccountPanel] = useState<SettingsEntry | undefined>(() => openSecurity
-    ? { section: "security" } : undefined);
+  const [accountPanel, setAccountPanel] = useState<SettingsEntry | undefined>(() => openSettingsSection
+    ? { section: openSettingsSection } : undefined);
   const [securityError, setSecurityError] = useState(googleLinkError);
+  const [ssoResult, setSsoResult] = useState(companySsoResult);
   const [closingDirect, setClosingDirect] = useState<string>();
   const [sidebarError, setSidebarError] = useState("");
   const [joinOpen, setJoinOpen] = useState(false);
@@ -794,6 +798,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSecurity, googleLi
     const opener = settingsOpener.current;
     setAccountPanel(undefined);
     setSecurityError(undefined);
+    setSsoResult(undefined);
     requestAnimationFrame(() => (opener?.isConnected ? opener : accountButton.current)?.focus({ preventScroll: true }));
   }
 
@@ -1059,6 +1064,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSecurity, googleLi
     if (!accountPanel) return null;
     return <AccountSettings entry={accountPanel} user={user} directory={directory} sharedChannels={sharedChannels}
       googleSignIn={googleSignIn} passkeySignIn={passkeySignIn} googleLinkError={securityError}
+      demo={demo} companySsoResult={ssoResult} onCompanySsoChanged={onCompanySsoChanged}
       refreshFailed={directoryFailed} onRefresh={refreshDirectory} onSignedOut={onSignOut} onClose={closeAccountPanel}
       onProfileUpdated={(profile) => {
         profileEdits.current += 1;

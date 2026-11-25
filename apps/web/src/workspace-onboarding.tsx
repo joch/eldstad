@@ -2,17 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import type { CompanySso, CompanySsoResult } from "./api";
 import { Brand } from "./chat";
+import { CompanySsoAction } from "./company-sso";
 import { GoogleAction } from "./google-auth";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 
 type OnboardingMode = { kind: "setup" } | { kind: "join" | "verified"; token: string };
 
-export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, googleError }: {
+export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, googleError, companySso, ssoResult }: {
   inviteToken?: string;
   allowEmail: boolean;
   googleSignIn: boolean;
   googleError?: string;
+  companySso?: CompanySso;
+  ssoResult?: CompanySsoResult;
 }) {
   const submitting = useRef(false);
   const title = useRef<HTMLHeadingElement>(null);
@@ -21,7 +25,11 @@ export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, 
   const [sent, setSent] = useState(false);
   const [pending, setPending] = useState(false);
   const [googlePending, setGooglePending] = useState(false);
+  const [ssoPending, setSsoPending] = useState(false);
   const [error, setError] = useState("");
+  const canUseEmail = allowEmail && !companySso?.required;
+  const canUseGoogle = googleSignIn && !companySso?.required;
+  const busy = pending || googlePending || ssoPending;
 
   useEffect(() => {
     if (sent) title.current?.focus();
@@ -29,7 +37,7 @@ export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, 
 
   async function requestLink(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current || googlePending) return;
+    if (submitting.current || busy) return;
     const address = email.trim();
     submitting.current = true;
     setPending(true);
@@ -52,21 +60,25 @@ export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, 
       <div className="gate-heading">
         <h1 ref={title} tabIndex={-1}>{sent ? "Check your email" : "Join workspace"}</h1>
         {sent ? <p>If this address can join, we’ll send a verification link to <strong>{email}</strong>.</p>
-          : <p>{inviteToken ? "You’ve been invited. Verify your email to accept the invitation."
+          : <p>{companySso?.required ? "Use your company account to join this workspace."
+            : inviteToken ? "You’ve been invited. Verify your email to accept the invitation."
             : "Create your account with a verified email address."}</p>}
       </div>
       {sent ? <button type="button" className="secondary" onClick={() => {
         setSent(false);
         requestAnimationFrame(() => emailField.current?.focus());
       }}>Change email</button> : <>
-        {googleSignIn && <GoogleAction intent="join" token={inviteToken} callbackError={googleError} alternate={allowEmail}
-          disabled={pending} onPendingChange={setGooglePending} />}
-        {allowEmail && <form onSubmit={(event) => void requestLink(event)}>
+        {companySso && <CompanySsoAction intent="join" token={inviteToken} name={companySso.name} result={ssoResult} primary={!canUseEmail && !canUseGoogle}
+          disabled={pending || googlePending} onPendingChange={setSsoPending} />}
+        {canUseGoogle && <GoogleAction intent="join" token={inviteToken} callbackError={googleError} alternate={canUseEmail}
+          disabled={pending || ssoPending} onPendingChange={setGooglePending} />}
+        {companySso && canUseEmail && !canUseGoogle && <div className="google-action-divider" aria-hidden="true">or</div>}
+        {canUseEmail && <form onSubmit={(event) => void requestLink(event)}>
           <label htmlFor="workspace-signup-email">Email</label>
           <input id="workspace-signup-email" ref={emailField} type="email" autoComplete="email"
-            maxLength={254} required readOnly={pending || googlePending} value={email} onChange={(event) => setEmail(event.target.value)} />
+            maxLength={254} required readOnly={busy} value={email} onChange={(event) => setEmail(event.target.value)} />
           {error && <p role="alert" className="form-error">{error}</p>}
-          <button className="primary" disabled={pending || googlePending}>{pending ? "Requesting link…" : "Send verification link"}</button>
+          <button className="primary" disabled={busy}>{pending ? "Requesting link…" : "Send verification link"}</button>
         </form>}
       </>}
       <a className="gate-link" href="/">Already a member? Sign in</a>
@@ -74,23 +86,29 @@ export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, 
   </main>;
 }
 
-export function WorkspaceOnboarding({ mode, googleSignIn, googleError, onCreated }: {
+export function WorkspaceOnboarding({ mode, googleSignIn, googleError, companySso, ssoResult, onCreated }: {
   mode: OnboardingMode;
   googleSignIn?: boolean;
   googleError?: string;
+  companySso?: CompanySso;
+  ssoResult?: CompanySsoResult;
   onCreated: (email: string, password: string) => Promise<void>;
 }) {
   const submitting = useRef(false);
   const [pending, setPending] = useState(false);
   const [googlePending, setGooglePending] = useState(false);
+  const [ssoPending, setSsoPending] = useState(false);
   const [error, setError] = useState("");
   const [setupFinished, setSetupFinished] = useState(false);
   const setup = mode.kind === "setup";
   const verified = mode.kind === "verified";
+  const canUsePassword = setup || !companySso?.required;
+  const canUseGoogle = googleSignIn && canUsePassword;
+  const busy = pending || googlePending || ssoPending;
 
   async function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current || googlePending) return;
+    if (submitting.current || busy) return;
     const fields = new FormData(event.currentTarget);
     const name = String(fields.get("name") ?? "").trim();
     let email = String(fields.get("email") ?? "").trim();
@@ -123,12 +141,19 @@ export function WorkspaceOnboarding({ mode, googleSignIn, googleError, onCreated
         <Brand />
         <div className="gate-heading">
           <h1>{setup ? "Create your workspace" : verified ? "Finish creating your account" : "Join workspace"}</h1>
-          <p>{setup ? "Set up the first owner account." : verified ? "Choose a name and password to join the workspace."
-            : "Use the email address your invitation was created for."}</p>
+          <p>{setup ? "Set up the first owner account."
+            : verified ? canUsePassword ? "Choose a name and password to join the workspace."
+              : "Company sign-in is required. Reopen your invitation or ask a workspace owner for a new link."
+            : canUsePassword ? "Use the email address your invitation was created for."
+              : "Use the company account that matches the email address on your invitation."}</p>
         </div>
-        {googleSignIn && mode.kind === "join" && <GoogleAction intent="join" token={mode.token} callbackError={googleError}
-          alternate disabled={pending} onPendingChange={setGooglePending} />}
-        <form onSubmit={(event) => void createAccount(event)}>
+        {companySso && mode.kind === "join" && <CompanySsoAction intent="join" token={mode.token} name={companySso.name}
+          result={ssoResult} primary={!canUsePassword} disabled={pending || googlePending} onPendingChange={setSsoPending} />}
+        {canUseGoogle && mode.kind === "join" && <GoogleAction intent="join" token={mode.token} callbackError={googleError}
+          alternate disabled={pending || ssoPending} onPendingChange={setGooglePending} />}
+        {companySso && mode.kind === "join" && canUsePassword && !canUseGoogle &&
+          <div className="google-action-divider" aria-hidden="true">or</div>}
+        {canUsePassword && <form onSubmit={(event) => void createAccount(event)}>
           {setup && <>
             <label htmlFor="workspace-name">Workspace name</label>
             <input id="workspace-name" name="workspaceName" autoComplete="organization" maxLength={80} required />
@@ -148,11 +173,11 @@ export function WorkspaceOnboarding({ mode, googleSignIn, googleError, onCreated
             <input id="workspace-token" name="token" type="password" autoComplete="off" maxLength={256} required />
           </>}
           {error && <p role="alert" className="form-error">{error}</p>}
-          <button className="primary" disabled={pending || googlePending || setupFinished}>
+          <button className="primary" disabled={busy || setupFinished}>
             {setup ? pending ? "Creating workspace…" : "Create workspace"
               : verified ? pending ? "Creating account…" : "Create account" : pending ? "Joining…" : "Join workspace"}
           </button>
-        </form>
+        </form>}
         {(!setup || setupFinished) && <a className="gate-link" href="/">Go to sign in</a>}
       </div>
     </main>

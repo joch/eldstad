@@ -74,9 +74,10 @@ interface Tables {
   user: { id: string; name: string; email: string; emailVerified: Generated<boolean>; twoFactorEnabled: Generated<boolean>; updatedAt: Generated<Date> };
   user_avatars: { user_id: string; id: string; content_type: string; bytes: Buffer };
   account: { id: string; userId: string; accountId: string; providerId: string; password: string | null; updatedAt: Generated<Date> };
-  session: { id: string; userId: string; token: string; userAgent: string | null; createdAt: Date; expiresAt: Date };
+  session: { id: string; userId: string; token: string; userAgent: string | null; createdAt: Date; expiresAt: Date; oidcProviderId: Generated<string | null> };
   passkey: { id: string; userId: string; credentialID: string };
-  verification: { identifier: string; value: string; expiresAt: Date; passwordProof: string | null };
+  verification: { id: string; identifier: string; value: string; expiresAt: Date; passwordProof: Generated<string | null> };
+  workspace_company_oidc: CompanyOidcRecord;
   password_resets: { user_id: string; source: PasswordResetSource; secret_digest: string; issued_at: Date; expires_at: Date };
   workspaces: {
     id: Generated<string>;
@@ -271,8 +272,14 @@ type AgentReplyInput = { threadId: string; body: string; idempotencyKey: string;
 type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: number | null };
 type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
 type WorkspaceAccount = { name: string; email: string; passwordHash: string };
-type GoogleWorkspaceAccount = { name: string; email: string; googleSubject: string };
-type WorkspaceIdentity = WorkspaceAccount | GoogleWorkspaceAccount;
+type ExternalWorkspaceAccount = { name: string; email: string; providerId: string; subject: string; revision?: string };
+type WorkspaceIdentity = WorkspaceAccount | ExternalWorkspaceAccount;
+export type CompanyOidcRecord = {
+  workspace_id: string; id: string; revision: string; name: string; issuer: string; client_id: string; client_secret: string;
+  tested_by: string | null; required: boolean; emergency_owner_id: string | null;
+};
+type CompanyOidcInput = Pick<CompanyOidcRecord, "issuer" | "name" | "client_id"> & { client_secret?: string };
+type CompanyOidcMember = { id: string; role: WorkspaceRole; linked: boolean; hasPassword: boolean; hasPasskey: boolean; hasGoogle: boolean };
 type WorkspaceRecord = {
   id: string; name: string; demo: boolean; role: WorkspaceRole; default_channel_id: string | null;
   channel_creation_policy: ChannelCreationPolicy; signup_mode: WorkspaceSignupMode;
@@ -518,6 +525,12 @@ function workspaceInviteOf(row: InviteRecord): WorkspaceInvite {
 
 function invitationUnavailable(): RequestError {
   return new RequestError(404, "This invitation is unavailable or has expired.");
+}
+
+function canRequireCompanyOidc(member: CompanyOidcMember, members: CompanyOidcMember[], testedBy: string | null): boolean {
+  return member.role === "owner" && member.id !== testedBy && (member.hasPassword || member.hasPasskey)
+    && members.some((person) => person.id === testedBy && person.role === "owner" && person.linked)
+    && members.every((person) => person.id === member.id || person.linked);
 }
 
 async function activeWorkspaceInvite(database: Database, token: string, email?: string) {
@@ -785,6 +798,169 @@ export class ChatStore {
     return Boolean(membership);
   }
 
+  async isBrowserSessionAllowed(userId: string, oidcId?: string | null): Promise<boolean> {
+    const member = await this.db.selectFrom("workspace_members as member")
+      .leftJoin("workspace_company_oidc as oidc", "oidc.workspace_id", "member.workspace_id")
+      .select(["member.role", "oidc.id", "oidc.required", "oidc.emergency_owner_id"])
+      .where("member.user_id", "=", userId).where("member.revoked_at", "is", null).executeTakeFirst();
+    return Boolean(member && (oidcId ? member.id === oidcId
+      : !member.required || (member.role === "owner" && member.emergency_owner_id === userId)));
+  }
+
+  companyOidc() {
+    return this.db.selectFrom("workspace_company_oidc").selectAll().executeTakeFirst();
+  }
+
+  async ownerCompanyOidc(userId: string) {
+    const workspace = await this.workspaceForRole(this.db, userId, "owner");
+    return this.db.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
+  }
+
+  private companyOidcMembers(database: Database, workspaceId: string, providerId: string) {
+    return database.selectFrom("workspace_members as member").innerJoin("user as person", "person.id", "member.user_id")
+      .select(["person.id", "person.email", "person.name", "member.role"])
+      .select(({ exists, selectFrom }) => {
+        const accounts = selectFrom("account").select("id").whereRef("userId", "=", "person.id");
+        return [exists(accounts.where("providerId", "=", providerId)).$castTo<boolean>().as("linked"),
+          exists(accounts.where("providerId", "=", "credential").whereRef("accountId", "=", "person.id")
+            .where("password", "is not", null)).$castTo<boolean>().as("hasPassword"),
+          exists(accounts.where("providerId", "=", "google")).$castTo<boolean>().as("hasGoogle"),
+          exists(selectFrom("passkey").select("id").whereRef("userId", "=", "person.id")).$castTo<boolean>().as("hasPasskey")];
+      }).where("member.workspace_id", "=", workspaceId).where("member.revoked_at", "is", null).orderBy("person.name").execute();
+  }
+
+  async companyOidcSettings(userId: string) {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, "owner");
+      const record = await transaction.selectFrom("workspace_company_oidc").selectAll()
+        .where("workspace_id", "=", workspace.id).executeTakeFirst();
+      const members = await this.companyOidcMembers(transaction, workspace.id, record?.id ?? "");
+      const eligible = (member: CompanyOidcMember) => canRequireCompanyOidc(member, members, record?.tested_by ?? null);
+      return {
+        ...(record && { provider: { name: record.name, issuer: record.issuer, clientId: record.client_id,
+          hasClientSecret: Boolean(record.client_secret), tested: Boolean(record.tested_by), required: record.required,
+          ...(record.emergency_owner_id && { emergencyOwnerId: record.emergency_owner_id }) } }),
+        owners: members.filter(({ role }) => role === "owner")
+          .map((member) => ({ id: member.id, email: member.email, name: member.name, eligibleForEmergency: eligible(member) })),
+        unlinkedMembers: members.filter(({ linked }) => !linked).length,
+        canRequire: members.some(eligible),
+      };
+    });
+  }
+
+  async saveCompanyOidc(userId: string, input: CompanyOidcInput, revision: string | undefined, googleEnabled: boolean): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
+      const previous = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
+      if (previous?.revision !== revision) throw new RequestError(409, "Company sign-in settings changed. Reload and try again.");
+      const sameIdentity = previous?.issuer === input.issuer && previous.client_id === input.client_id;
+      const changed = !sameIdentity || input.client_secret !== undefined;
+      if (previous?.required && changed) throw new RequestError(409, "Make company sign-in optional before changing the connection.");
+      const secret = input.client_secret ?? previous?.client_secret;
+      if (!secret || (!sameIdentity && input.client_secret === undefined)) throw new RequestError(400, "Enter the connection’s client secret.");
+      if (previous && !sameIdentity) await this.ensureCompanyOidcFallbacks(transaction, previous, googleEnabled);
+      if (sameIdentity && changed) {
+        const owner = (await this.companyOidcMembers(transaction, workspace.id, previous.id)).find(({ id }) => id === userId);
+        if (!(owner?.hasPassword || owner?.hasPasskey)) {
+          throw new RequestError(409, "Set up a password or passkey before rotating the company sign-in secret.");
+        }
+      }
+      const providerId = sameIdentity ? previous.id : `oidc-${randomUUID()}`;
+      const next = { ...input, client_secret: secret, id: providerId, revision: changed ? randomUUID() : previous!.revision,
+        tested_by: changed ? null : previous!.tested_by, required: previous?.required ?? false,
+        emergency_owner_id: changed ? null : previous!.emergency_owner_id };
+      await transaction.insertInto("workspace_company_oidc").values({ ...next, workspace_id: workspace.id })
+        .onConflict((conflict) => conflict.column("workspace_id").doUpdateSet(next)).execute();
+      if (previous && !sameIdentity) await transaction.deleteFrom("session").where("oidcProviderId", "=", previous.id).execute();
+    });
+  }
+
+  private async ensureCompanyOidcFallbacks(database: Database, provider: CompanyOidcRecord, googleEnabled: boolean) {
+    const members = await this.companyOidcMembers(database, provider.workspace_id, provider.id);
+    if (members.some((member) => member.linked && !member.hasPassword && !member.hasPasskey && !(googleEnabled && member.hasGoogle))) {
+      throw new RequestError(409, "Members who rely on this connection need another way to sign in before you remove it.");
+    }
+  }
+
+  async removeCompanyOidc(userId: string, googleEnabled: boolean): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
+      const provider = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
+      if (!provider) return;
+      if (provider.required) throw new RequestError(409, "Make company sign-in optional before removing the connection.");
+      await this.ensureCompanyOidcFallbacks(transaction, provider, googleEnabled);
+      await transaction.deleteFrom("session").where("oidcProviderId", "=", provider.id).execute();
+      await transaction.deleteFrom("workspace_company_oidc").where("workspace_id", "=", workspace.id).execute();
+    });
+  }
+
+  async setCompanyOidcRequired(userId: string, required: boolean, emergencyId?: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
+      const provider = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
+      if (!provider) throw new RequestError(409, "Configure and test company sign-in first.");
+      if (required) {
+        const members = await this.companyOidcMembers(transaction, workspace.id, provider.id);
+        const emergency = members.find(({ id }) => id === emergencyId);
+        if (!emergency || !canRequireCompanyOidc(emergency, members, provider.tested_by)) {
+          throw new RequestError(409, "Test the connection, have members connect their accounts, and select a separate emergency owner with a password or passkey.");
+        }
+        await transaction.deleteFrom("session").where("userId", "in", members.map(({ id }) => id))
+          .where("userId", "!=", emergency.id).where((eb) => eb.or([
+            eb("oidcProviderId", "is", null), eb("oidcProviderId", "!=", provider.id),
+          ])).execute();
+      }
+      await transaction.updateTable("workspace_company_oidc").set({ required, emergency_owner_id: required ? emergencyId! : null })
+        .where("workspace_id", "=", workspace.id).execute();
+    });
+  }
+
+  async hasCompanyOidcAccount(userId: string, providerId: string): Promise<boolean> {
+    return Boolean(await this.db.selectFrom("account").select("id").where("userId", "=", userId)
+      .where("providerId", "=", providerId).executeTakeFirst());
+  }
+
+  async findCompanyOidcUser(providerId: string, subject: string): Promise<string | undefined> {
+    const account = await this.db.selectFrom("account").select("userId").where("providerId", "=", providerId)
+      .where("accountId", "=", subject).executeTakeFirst();
+    return account?.userId;
+  }
+
+  async linkCompanyOidc(userId: string, sessionId: string, provider: CompanyOidcRecord, identity: { email: string; subject: string }, test: boolean) {
+    await this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, test ? "owner" : "member", { lock: true });
+      const latest = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
+      if (!latest || latest.revision !== provider.revision || (!test && !latest.tested_by)) throw unavailable();
+      const session = await transaction.selectFrom("session").select("id").where("id", "=", sessionId).where("userId", "=", userId)
+        .where("expiresAt", ">", sql<Date>`clock_timestamp()`).forShare().executeTakeFirst();
+      if (!session) throw unavailable();
+      const user = await transaction.selectFrom("user").select("email").where("id", "=", userId).executeTakeFirst();
+      if (user?.email !== identity.email) throw new RequestError(403, "Choose the company account matching your Eldstad email.");
+      const existing = await transaction.selectFrom("account").select(["userId", "accountId"]).where("providerId", "=", latest.id)
+        .where((eb) => eb.or([eb("userId", "=", userId), eb("accountId", "=", identity.subject)])).execute();
+      if (existing.some((account) => account.userId !== userId || account.accountId !== identity.subject)) {
+        throw new RequestError(409, "This company identity is already connected to another account.");
+      }
+      if (!existing.length) await transaction.insertInto("account").values({ id: randomUUID(), providerId: latest.id,
+        accountId: identity.subject, userId, password: null }).execute();
+      if (test && !latest.required) await transaction.updateTable("workspace_company_oidc").set({ tested_by: userId })
+        .where("workspace_id", "=", workspace.id).execute();
+    });
+  }
+
+  async saveCompanyOidcState(state: string, value: string): Promise<void> {
+    await this.db.deleteFrom("verification").where("identifier", "like", "company-oidc:%")
+      .where("expiresAt", "<=", sql<Date>`clock_timestamp()`).execute();
+    await this.db.insertInto("verification").values({ id: randomUUID(), identifier: `company-oidc:${digestSecret(state)}`,
+      value, expiresAt: sql<Date>`clock_timestamp() + interval '10 minutes'` }).execute();
+  }
+
+  async takeCompanyOidcState(state: string): Promise<string | undefined> {
+    const pending = await this.db.deleteFrom("verification").where("identifier", "=", `company-oidc:${digestSecret(state)}`)
+      .where("expiresAt", ">", sql<Date>`clock_timestamp()`).returning("value").executeTakeFirst();
+    return pending?.value;
+  }
+
   private async activeProfile(database: Database, userId: string): Promise<ChatUser | null> {
     const person = await database.selectFrom("user as person")
       .leftJoin("user_avatars as avatar", "avatar.user_id", "person.id")
@@ -981,6 +1157,10 @@ export class ChatStore {
 
   async removeBrowserPasskey(userId: string, id: string, googleEnabled: boolean): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, "member", { lock: true });
+      const oidc = await transaction.selectFrom("workspace_company_oidc").select(["id", "required", "emergency_owner_id", "tested_by"])
+        .where("workspace_id", "=", workspace.id).executeTakeFirst();
+      const emergency = oidc?.required && oidc.emergency_owner_id === userId;
       // Serialize removals for this account so parallel requests cannot remove its last sign-in method.
       await transaction.selectFrom("user").select("id").where("id", "=", userId).forUpdate().executeTakeFirstOrThrow();
       const keys = transaction.selectFrom("passkey").select("id").where("userId", "=", userId);
@@ -988,7 +1168,8 @@ export class ChatStore {
       const fallback = await transaction.selectFrom("account").select("id").where("userId", "=", userId)
         .where(({ eb, or, and }) => or([
           and([eb("providerId", "=", "credential"), eb("accountId", "=", userId), eb("password", "is not", null)]),
-          ...(googleEnabled ? [eb("providerId", "=", "google")] : []),
+          ...(!emergency && googleEnabled ? [eb("providerId", "=", "google")] : []),
+          ...(!emergency && oidc?.tested_by ? [eb("providerId", "=", oidc.id)] : []),
         ])).executeTakeFirst();
       if (!fallback && !await keys.where("id", "!=", id).executeTakeFirst()) {
         throw new RequestError(409, "Keep at least one way to sign in.");
@@ -1030,7 +1211,7 @@ export class ChatStore {
     return Boolean(await activeWorkspaceInviteLink(this.db, token));
   }
 
-  async canJoinWithGoogle(token?: string): Promise<boolean> {
+  async canJoinWithExternalIdentity(token?: string): Promise<boolean> {
     if (token === undefined) return this.hasOpenWorkspaceSignup();
     if (workspaceInvitePattern.test(token)) return Boolean(await activeWorkspaceInvite(this.db, token));
     return this.canUseWorkspaceInviteLink(token);
@@ -1041,11 +1222,11 @@ export class ChatStore {
       .where("providerId", "=", "google").executeTakeFirst());
   }
 
-  async joinWorkspaceWithGoogle(input: GoogleWorkspaceAccount, token?: string): Promise<void> {
+  async joinWorkspaceWithExternalIdentity(input: ExternalWorkspaceAccount, token?: string): Promise<string> {
     if (token !== undefined && workspaceInvitePattern.test(token)) {
       return this.acceptWorkspaceInvite({ ...input, token });
     }
-    await this.db.transaction().execute(async (transaction) => {
+    return this.db.transaction().execute(async (transaction) => {
       const matchingLink = token === undefined ? undefined : await activeWorkspaceInviteLink(transaction, token);
       if (token !== undefined && !matchingLink) throw invitationUnavailable();
       const query = transaction.selectFrom("workspaces").select("id")
@@ -1053,12 +1234,23 @@ export class ChatStore {
       const workspace = await (matchingLink ? query.where("id", "=", matchingLink.workspace_id)
         : query.where("signup_mode", "=", "open")).forUpdate().executeTakeFirst();
       if (!workspace) throw invitationUnavailable();
+      await this.ensureSignupMethod(transaction, workspace.id, input);
       const link = token === undefined ? undefined : await activeWorkspaceInviteLink(transaction, token);
       if (token !== undefined && !link) throw invitationUnavailable();
 
-      if (!await this.createWorkspaceMemberAccount(transaction, workspace.id, input, true)) throw invitationUnavailable();
+      const userId = await this.createWorkspaceMemberAccount(transaction, workspace.id, input, true);
+      if (!userId) throw invitationUnavailable();
       if (link && !await redeemWorkspaceInviteLink(transaction, workspace.id, link.id)) throw invitationUnavailable();
+      return userId;
     });
+  }
+
+  private async ensureSignupMethod(database: Database, workspaceId: string, external?: ExternalWorkspaceAccount): Promise<void> {
+    const oidc = await database.selectFrom("workspace_company_oidc").select(["required", "revision", "id", "tested_by"])
+      .where("workspace_id", "=", workspaceId).executeTakeFirst();
+    if (external?.revision) {
+      if (!oidc || oidc.id !== external.providerId || oidc.revision !== external.revision || !oidc.tested_by) throw invitationUnavailable();
+    } else if (oidc?.required) throw new RequestError(403, "This workspace requires company sign-in.");
   }
 
   async issueWorkspaceSignupVerification(email: string, inviteToken?: string): Promise<string | undefined> {
@@ -1072,6 +1264,9 @@ export class ChatStore {
         : workspaceQuery.where("signup_mode", "=", "open");
       const workspace = await workspaceQuery.forUpdate().executeTakeFirst();
       if (!workspace) return undefined;
+      const companyOidc = await transaction.selectFrom("workspace_company_oidc").select("required")
+        .where("workspace_id", "=", workspace.id).executeTakeFirst();
+      if (companyOidc?.required) return undefined;
       // Recheck after the workspace lock so a queued request cannot use a revoked or newly exhausted link.
       const link = inviteToken === undefined ? undefined : await activeWorkspaceInviteLink(transaction, inviteToken);
       if (inviteToken !== undefined && !link) return undefined;
@@ -1115,6 +1310,7 @@ export class ChatStore {
       const workspace = await transaction.selectFrom("workspaces").select("id")
         .where("id", "=", matchingVerification.workspace_id).where("demo", "=", false).forUpdate().executeTakeFirst();
       if (!workspace) throw signupUnavailable();
+      await this.ensureSignupMethod(transaction, workspace.id);
       const verification = await activeWorkspaceSignupVerification(transaction, input.token);
       if (!verification) throw signupUnavailable();
 
@@ -1131,25 +1327,28 @@ export class ChatStore {
     });
   }
 
-  async acceptWorkspaceInvite(input: WorkspaceIdentity & { token: string }): Promise<void> {
+  async acceptWorkspaceInvite(input: WorkspaceIdentity & { token: string }): Promise<string> {
     const email = input.email.toLowerCase();
     if (!workspaceInvitePattern.test(input.token)) throw invitationUnavailable();
-    await this.db.transaction().execute(async (transaction) => {
+    return this.db.transaction().execute(async (transaction) => {
       const matchingInvite = await activeWorkspaceInvite(transaction, input.token, email);
       if (!matchingInvite) throw invitationUnavailable();
       const workspace = await transaction.selectFrom("workspaces").select(["id", "default_channel_id"])
         .where("id", "=", matchingInvite.workspace_id).where("demo", "=", false).forUpdate().executeTakeFirst();
       if (!workspace?.default_channel_id) throw invitationUnavailable();
+      const external = "providerId" in input ? input : undefined;
+      await this.ensureSignupMethod(transaction, workspace.id, external);
       const invite = await activeWorkspaceInvite(transaction, input.token, email);
       if (!invite) throw invitationUnavailable();
 
-      const userId = await this.createWorkspaceMemberAccount(transaction, workspace.id, input, "googleSubject" in input);
+      const userId = await this.createWorkspaceMemberAccount(transaction, workspace.id, input, Boolean(external));
       if (!userId) throw invitationUnavailable();
       const redeemed = await transaction.updateTable("workspace_invites")
         .set({ secret_digest: null, accepted_at: sql<Date>`clock_timestamp()`, accepted_by: userId })
         .where("id", "=", invite.id).where("expires_at", ">", sql<Date>`clock_timestamp()`)
         .returning("id").executeTakeFirst();
       if (!redeemed) throw invitationUnavailable();
+      return userId;
     });
   }
 
@@ -1172,8 +1371,8 @@ export class ChatStore {
       .onConflict((conflict) => conflict.column("email").doNothing()).returning("id").executeTakeFirst();
     if (!row) return undefined;
     // The provider identity, workspace membership, and invite redemption commit together.
-    const identity = "googleSubject" in input
-      ? { providerId: "google", accountId: input.googleSubject, password: null }
+    const identity = "providerId" in input
+      ? { providerId: input.providerId, accountId: input.subject, password: null }
       : { providerId: "credential", accountId: id, password: input.passwordHash };
     const account = await database.insertInto("account").values({ id: randomUUID(), userId: id, ...identity })
       .onConflict((conflict) => conflict.columns(["providerId", "accountId"]).doNothing()).returning("id").executeTakeFirst();
@@ -1352,6 +1551,11 @@ export class ChatStore {
         .where("membership.user_id", "=", memberId).where("membership.revoked_at", "is", null).executeTakeFirst();
       if (!member) throw unavailable();
       if (member.role === "owner" && role !== "owner") {
+        const oidc = await transaction.selectFrom("workspace_company_oidc").select(["tested_by", "emergency_owner_id"])
+          .where("workspace_id", "=", workspaceId).where("required", "=", true).executeTakeFirst();
+        if (oidc && (oidc.emergency_owner_id === memberId || oidc.tested_by === memberId)) {
+          throw new RequestError(409, "Make company sign-in optional before changing this owner’s role.");
+        }
         const otherOwner = await transaction.selectFrom("workspace_members").select("user_id")
           .where("workspace_id", "=", workspaceId).where("role", "=", "owner").where("revoked_at", "is", null)
           .where("user_id", "!=", memberId).executeTakeFirst();

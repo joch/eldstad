@@ -2,9 +2,11 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { CustomWorkspaceRole, WorkspaceSettings as SettingsData, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import type { CompanySso, CompanySsoResult } from "./api";
 import { WorkspacePeople } from "./manage-members";
 import { OptionPicker } from "./search-channel-picker";
 import type { SettingsSection } from "./settings-dialog";
+import { WorkspaceCompanySso } from "./workspace-company-sso";
 import { WorkspaceRoles } from "./workspace-roles";
 import type { WorkspaceRoleCatalog } from "./workspace-roles";
 
@@ -13,7 +15,7 @@ type SettingsCallbacks = {
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 };
-export type WorkspaceSection = "general" | "people" | "roles";
+export type WorkspaceSection = "general" | "people" | "roles" | "signin";
 type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & { name: string };
 const channelCreationOptions = [
   { id: "everyone", label: "Everyone" },
@@ -119,9 +121,11 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
   </form>;
 }
 
-export function useWorkspaceSettings({ workspace, active, onChanged, onSessionExpired }: {
+export function useWorkspaceSettings({ workspace, active, companySsoResult, onCompanySsoChanged, onChanged, onSessionExpired }: {
   workspace: WorkspaceSummary | undefined;
   active: WorkspaceSection | undefined;
+  companySsoResult?: CompanySsoResult;
+  onCompanySsoChanged: (provider: CompanySso | undefined) => void;
   onChanged: () => void;
   onSessionExpired: () => void;
 }) {
@@ -167,6 +171,10 @@ export function useWorkspaceSettings({ workspace, active, onChanged, onSessionEx
     sections.push({ id: "general", label: "General", icon: "settings",
       panel: (visited.has("general") || active === "general") && <WorkspaceGeneral
         onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
+    if (workspace.role === "owner") sections.push({ id: "signin", label: "Sign-in", icon: "lock",
+      panel: (visited.has("signin") || active === "signin") && <WorkspaceCompanySso active={active === "signin"}
+        result={companySsoResult} onPendingChange={setPending} onSessionExpired={onSessionExpired}
+        onCompanySsoChanged={onCompanySsoChanged} /> });
   }
   if (workspace?.canManageMembers) {
     sections.push({ id: "people", label: "People", icon: "people",

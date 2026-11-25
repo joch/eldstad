@@ -3,9 +3,11 @@ import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import type { ChatUser } from "@eldstad/protocol";
 import { api, messageForError } from "./api";
+import type { CompanySso, CompanySsoResult } from "./api";
 import { initializeAppearance } from "./appearance";
 import { Brand, Chat } from "./chat";
 import { ShareInviteLink } from "./channel-sharing";
+import { CompanySsoAction } from "./company-sso";
 import { GoogleAction } from "./google-auth";
 import { browserSupportsPasskeys, loadPasskeyAuth, requirePasskeyResult } from "./passkey-auth";
 import { PasswordRecovery } from "./password-recovery";
@@ -67,27 +69,34 @@ function SharedChannelInvite() {
   );
 }
 
-function SignIn({ demo, openSignup, googleSignIn, passkeySignIn, googleError, notice, onSuccess }: {
+function SignIn({ demo, openSignup, googleSignIn, passkeySignIn, googleError, companySso, ssoResult, notice, onSuccess }: {
   demo: boolean;
   openSignup: boolean;
   googleSignIn: boolean;
   passkeySignIn: boolean;
   googleError?: string;
+  companySso?: CompanySso;
+  ssoResult?: CompanySsoResult;
   notice: string;
   onSuccess: (user: ChatUser) => void;
 }) {
   const [pending, setPending] = useState<"password" | "passkey">();
   const [googlePending, setGooglePending] = useState(false);
+  const [ssoPending, setSsoPending] = useState(false);
+  const [emergencyOpen, setEmergencyOpen] = useState(Boolean(googleError));
   const [error, setError] = useState<{ method: "password" | "passkey"; message: string }>();
   const [twoFactorRequired, setTwoFactorRequired] = useState(false);
   const usePasskey = passkeySignIn && browserSupportsPasskeys();
+  const required = Boolean(companySso?.required);
+  const showFallback = !required || emergencyOpen;
+  const disabled = Boolean(pending) || googlePending || ssoPending;
 
   useEffect(() => {
     if (usePasskey) void loadPasskeyAuth().catch(() => {});
   }, [usePasskey]);
 
   async function signIn(email: string, password: string) {
-    if (pending || googlePending) return;
+    if (disabled) return;
     setPending("password");
     setError(undefined);
     try {
@@ -106,7 +115,7 @@ function SignIn({ demo, openSignup, googleSignIn, passkeySignIn, googleError, no
   }
 
   async function signInWithPasskey() {
-    if (pending || googlePending) return;
+    if (disabled) return;
     const fallback = "Could not sign in with a passkey. Try again or use another sign-in method.";
     setPending("passkey");
     setError(undefined);
@@ -144,25 +153,34 @@ function SignIn({ demo, openSignup, googleSignIn, passkeySignIn, googleError, no
         <Brand />
         <h1>Sign in</h1>
         {notice && <p className="input-hint" role="status">{notice}</p>}
-        {(usePasskey || googleSignIn) && <div className="sign-in-methods">
-          {googleSignIn && <GoogleAction intent="signin" callbackError={googleError} disabled={Boolean(pending)}
-            onPendingChange={setGooglePending} />}
-          {usePasskey && <button type="button" className="secondary" disabled={Boolean(pending) || googlePending}
-            onClick={() => void signInWithPasskey()}>{pending === "passkey" ? "Waiting for your device…" : "Use a passkey"}</button>}
-          {error?.method === "passkey" && <p role="alert" className="form-error">{error.message}</p>}
-          <div className="google-action-divider" aria-hidden="true">or</div>
-        </div>}
-        <form onSubmit={submit}>
-          <label htmlFor="email">Email</label>
-          <input id="email" name="email" type="email" autoComplete="username" required />
-          <label htmlFor="password">Password</label>
-          <input id="password" name="password" type="password" autoComplete="current-password" required />
-          {error?.method === "password" && <p role="alert" className="form-error">{error.message}</p>}
-          <button className="primary" disabled={Boolean(pending) || googlePending}>{pending === "password" ? "Signing in…" : "Sign in"}</button>
-        </form>
-        {!demo && <div className="gate-heading">
+        {companySso && <CompanySsoAction intent="signin" name={companySso.name} result={ssoResult} primary={required}
+          disabled={Boolean(pending) || googlePending} onPendingChange={setSsoPending} />}
+        {required && <button className="gate-link sign-in-emergency" type="button" aria-expanded={emergencyOpen}
+          aria-controls="sign-in-fallback" disabled={disabled} onClick={() => setEmergencyOpen((open) => !open)}>
+          Emergency sign-in
+        </button>}
+        <div id="sign-in-fallback" className="sign-in-fallback" hidden={!showFallback}>
+          {required && <p className="input-hint">Available to the designated workspace owner.</p>}
+          {(usePasskey || googleSignIn || (companySso && !required)) && <div className="sign-in-methods">
+            {googleSignIn && <GoogleAction intent="signin" callbackError={googleError} disabled={Boolean(pending) || ssoPending}
+              onPendingChange={setGooglePending} />}
+            {usePasskey && <button type="button" className="secondary" disabled={disabled}
+              onClick={() => void signInWithPasskey()}>{pending === "passkey" ? "Waiting for your device…" : "Use a passkey"}</button>}
+            {error?.method === "passkey" && <p role="alert" className="form-error">{error.message}</p>}
+            <div className="google-action-divider" aria-hidden="true">or</div>
+          </div>}
+          <form onSubmit={submit}>
+            <label htmlFor="email">Email</label>
+            <input id="email" name="email" type="email" autoComplete="username" required />
+            <label htmlFor="password">Password</label>
+            <input id="password" name="password" type="password" autoComplete="current-password" required />
+            {error?.method === "password" && <p role="alert" className="form-error">{error.message}</p>}
+            <button className="primary" disabled={disabled}>{pending === "password" ? "Signing in…" : "Sign in"}</button>
+          </form>
+        </div>
+        {!demo && (openSignup || showFallback) && <div className="gate-heading">
           {openSignup && <a className="gate-link" href="/signup">Create an account</a>}
-          <a className="gate-link" href="/reset-password">Forgot password?</a>
+          {showFallback && <a className="gate-link" href="/reset-password">Forgot password?</a>}
         </div>}
         {demo && (
           <div className="demo-sign-in" role="group" aria-label="Demo accounts">
@@ -184,9 +202,20 @@ function App() {
   const [emailSignup, setEmailSignup] = useState(true);
   const [googleSignIn, setGoogleSignIn] = useState(false);
   const [passkeySignIn, setPasskeySignIn] = useState(false);
-  const [googleReturn, setGoogleReturn] = useState(() => {
+  const [companySso, setCompanySso] = useState<CompanySso>();
+  const [authReturn, setAuthReturn] = useState<{
+    section?: "security" | "signin";
+    googleError?: string;
+    ssoResult?: CompanySsoResult;
+  }>(() => {
     const query = new URLSearchParams(window.location.search);
-    return { openSecurity: query.get("settings") === "security", error: query.get("googleError") ?? undefined };
+    const section = query.get("settings");
+    const ssoResult = query.get("sso");
+    return {
+      section: section === "security" || section === "signin" ? section : undefined,
+      googleError: query.get("googleError") ?? undefined,
+      ssoResult: ssoResult === "linked" || ssoResult === "tested" || ssoResult === "failed" ? ssoResult : undefined,
+    };
   });
   const [joinPage, setJoinPage] = useState(currentJoinPage);
   const [notice, setNotice] = useState("");
@@ -196,7 +225,7 @@ function App() {
   useEffect(() => {
     const controller = new AbortController();
     api.session(controller.signal).then(({ user: currentUser, demo: isDemo, setupRequired: needsSetup, openSignup: acceptsSignup,
-      googleSignIn: allowsGoogle, passkeySignIn: allowsPasskeys, emailSignup: allowsEmail }) => {
+      googleSignIn: allowsGoogle, passkeySignIn: allowsPasskeys, emailSignup: allowsEmail, companySso: companyProvider }) => {
       if (controller.signal.aborted) return;
       setUser(currentUser);
       setDemo(isDemo);
@@ -205,6 +234,7 @@ function App() {
       setGoogleSignIn(!isDemo && !needsSetup && Boolean(allowsGoogle));
       setPasskeySignIn(!isDemo && !needsSetup && Boolean(allowsPasskeys));
       setEmailSignup(allowsEmail ?? true);
+      setCompanySso(!isDemo && !needsSetup ? companyProvider : undefined);
       setStatus("ready");
     }).catch(() => {
       if (!controller.signal.aborted) setStatus("failed");
@@ -214,11 +244,14 @@ function App() {
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    const cleanSettings = url.searchParams.get("settings") === "security";
+    const settings = url.searchParams.get("settings");
+    const cleanSettings = settings === "security" || settings === "signin";
     const cleanError = url.searchParams.has("googleError");
-    if (!cleanSettings && !cleanError) return;
+    const cleanSso = url.searchParams.has("sso");
+    if (!cleanSettings && !cleanError && !cleanSso) return;
     if (cleanSettings) url.searchParams.delete("settings");
     if (cleanError) url.searchParams.delete("googleError");
+    if (cleanSso) url.searchParams.delete("sso");
     window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
   }, []);
 
@@ -232,7 +265,7 @@ function App() {
     setUser(null);
     setNotice("");
     setOpenSignup(false);
-    setGoogleReturn({ openSecurity: false, error: undefined });
+    setAuthReturn({});
     setAttempt((previous) => previous + 1);
   }, []);
 
@@ -244,6 +277,7 @@ function App() {
       setUser(session.user);
       setGoogleSignIn(Boolean(session.googleSignIn));
       setPasskeySignIn(Boolean(session.passkeySignIn));
+      setCompanySso(session.companySso);
     } catch {
       setNotice("Your account is ready. Sign in to continue.");
     }
@@ -270,23 +304,26 @@ function App() {
   if (joinPage?.kind === "invalid") return <InvitationGate onSignOut={signedOut} />;
   if (joinPage?.kind === "open") {
     if (user || !openSignup) return <InvitationGate user={user ?? undefined} onSignOut={signedOut} signup />;
-    return <WorkspaceSignupRequest allowEmail={emailSignup} googleSignIn={googleSignIn} googleError={googleReturn.error} />;
+    return <WorkspaceSignupRequest allowEmail={emailSignup} googleSignIn={googleSignIn} googleError={authReturn.googleError}
+      companySso={companySso} ssoResult={authReturn.ssoResult} />;
   }
   if (joinPage) {
     if (user) return <InvitationGate user={user} onSignOut={signedOut} signup={joinPage.kind === "verified"} />;
-    if (joinPage.kind === "shareable") return emailSignup || googleSignIn
+    if (joinPage.kind === "shareable") return emailSignup || googleSignIn || companySso
       ? <WorkspaceSignupRequest key={joinPage.token} inviteToken={joinPage.token} allowEmail={emailSignup}
-        googleSignIn={googleSignIn} googleError={googleReturn.error} />
+        googleSignIn={googleSignIn} googleError={authReturn.googleError} companySso={companySso} ssoResult={authReturn.ssoResult} />
       : <InvitationGate onSignOut={signedOut} />;
     return <WorkspaceOnboarding key={joinPage.token}
       mode={{ kind: joinPage.kind === "verified" ? "verified" : "join", token: joinPage.token }}
-      googleSignIn={googleSignIn} googleError={googleReturn.error} onCreated={accountCreated} />;
+      googleSignIn={googleSignIn} googleError={authReturn.googleError} companySso={companySso} ssoResult={authReturn.ssoResult} onCreated={accountCreated} />;
   }
-  if (user) return <Chat key={user.id} user={user} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn} openSecurity={googleReturn.openSecurity}
-    googleLinkError={googleReturn.openSecurity ? googleReturn.error : undefined} onProfileUpdated={setUser} onSignOut={signedOut} />;
+  if (user) return <Chat key={user.id} user={user} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn}
+    openSettingsSection={authReturn.section} googleLinkError={authReturn.section === "security" ? authReturn.googleError : undefined}
+    demo={demo} companySsoResult={authReturn.ssoResult} onCompanySsoChanged={setCompanySso}
+    onProfileUpdated={setUser} onSignOut={signedOut} />;
   if (setupRequired) return <WorkspaceOnboarding mode={{ kind: "setup" }} onCreated={accountCreated} />;
-  return <SignIn demo={demo} openSignup={openSignup} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn} googleError={googleReturn.error}
-    notice={notice} onSuccess={setUser} />;
+  return <SignIn demo={demo} openSignup={openSignup} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn}
+    googleError={authReturn.googleError} companySso={companySso} ssoResult={authReturn.ssoResult} notice={notice} onSuccess={setUser} />;
 }
 
 initializeAppearance();

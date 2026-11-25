@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState } from "react";
 import type { ChatChannel, ChatChannelDirectory, ChatPerson, ChatUser, FederationChannel } from "@eldstad/protocol";
+import type { CompanySso, CompanySsoResult } from "./api";
 import { ChannelSettings, CreateChannel } from "./channel-management";
 import { useProfileSettings } from "./profile-settings";
 import type { ProfileSection } from "./profile-settings";
@@ -14,7 +15,8 @@ type ChannelView = { kind: "details"; id: string } | { kind: "create" };
 export type SettingsEntry = { section: AccountSection; channelView?: ChannelView };
 type LifecycleAction = "archived" | "restored" | "deleted";
 
-export function AccountSettings({ entry, user, directory, sharedChannels, googleSignIn, passkeySignIn, googleLinkError, refreshFailed, onRefresh, onClose,
+export function AccountSettings({ entry, user, directory, sharedChannels, googleSignIn, passkeySignIn, googleLinkError,
+  demo, companySsoResult, onCompanySsoChanged, refreshFailed, onRefresh, onClose,
   onSignedOut, onProfileUpdated, onWorkspaceChanged, onChannelCreated, onChannelSaved, onChannelLifecycle, onOwnershipTransferred,
 }: {
   entry: SettingsEntry;
@@ -24,6 +26,9 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   googleSignIn: boolean;
   passkeySignIn: boolean;
   googleLinkError?: string;
+  demo: boolean;
+  companySsoResult?: CompanySsoResult;
+  onCompanySsoChanged: (provider: CompanySso | undefined) => void;
   refreshFailed: boolean;
   onRefresh: () => Promise<boolean>;
   onClose: () => void;
@@ -45,13 +50,16 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   const channel = directory?.channels.find(({ id }) => id === channelId)
     ?? directory?.archivedChannels?.find(({ id }) => id === channelId);
   const workspace = directory?.workspace;
-  const active = section === "general" && !workspace?.canManageSettings
+  const active = (section === "general" || section === "signin") && !workspace?.canManageSettings
+    || section === "signin" && workspace?.role !== "owner"
     || (section === "people" || section === "roles") && !workspace?.canManageMembers ? "channels" : section;
   const personalActive = active === "profile" || active === "security" || active === "appearance" || active === "notifications" || active === "agents";
   const profile = useProfileSettings({ user, channels: directory?.channels ?? [], archivedChannels: directory?.archivedChannels ?? [],
-    active: personalActive ? active : undefined, googleSignIn, passkeySignIn, googleLinkError, onUpdated: onProfileUpdated, onSignedOut });
-  const workspaceSettings = useWorkspaceSettings({ workspace,
-    active: active === "general" || active === "people" || active === "roles" ? active : undefined,
+    active: personalActive ? active : undefined, googleSignIn, passkeySignIn, googleLinkError, demo,
+    companySsoResult: entry.section === "security" ? companySsoResult : undefined, onUpdated: onProfileUpdated, onSignedOut });
+  const workspaceSettings = useWorkspaceSettings({ workspace, onCompanySsoChanged,
+    active: active === "general" || active === "people" || active === "roles" || active === "signin" ? active : undefined,
+    companySsoResult: entry.section === "signin" ? companySsoResult : undefined,
     onChanged: onWorkspaceChanged, onSessionExpired: onSignedOut });
   const manageable = channel && (channel.canManageSettings || channel.canShare);
   const showingChannel = active === "channels" && manageable;

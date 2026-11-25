@@ -105,6 +105,7 @@ export function registerWorkspaceRoutes(
     },
   }, async (request, reply) => {
     requirePrivateWorkspace();
+    if ((await store.companyOidc())?.required) throw new RequestError(403, "This workspace requires company sign-in.");
     if (!queueSignupEmail) throw new RequestError(404, "Email sign-up is unavailable.");
     const { inviteToken } = request.body;
     if (inviteToken) {
@@ -178,13 +179,14 @@ export function registerWorkspaceRoutes(
   app.get("/api/workspace/joining", async (request) => ({
     ...await store.getWorkspaceJoining((await requirePrivateUser(request)).id), emailConfigured: Boolean(queueSignupEmail),
     ...(googleConfigured && { googleConfigured }),
+    ...((await store.companyOidc())?.tested_by && { companySsoConfigured: true }),
   }));
   app.patch<{ Body: { mode: WorkspaceSignupMode } }>("/api/workspace/joining", {
     schema: { body: object({ mode: { type: "string", enum: ["invite", "open"] } }) },
   }, async (request, reply) => {
     const user = await requirePrivateUser(request);
-    if (request.body.mode === "open" && !queueSignupEmail && !googleConfigured) {
-      throw new RequestError(409, "Configure verification email or Google sign-in before enabling open sign-up.");
+    if (request.body.mode === "open" && !queueSignupEmail && !googleConfigured && !(await store.companyOidc())?.tested_by) {
+      throw new RequestError(409, "Configure verification email, Google, or company sign-in before enabling open sign-up.");
     }
     await store.updateWorkspaceJoining(user.id, request.body.mode);
     return reply.code(204).send();
@@ -196,8 +198,8 @@ export function registerWorkspaceRoutes(
     }) },
   }, async (request, reply) => {
     const user = await requirePrivateUser(request);
-    if (!queueSignupEmail && !googleConfigured) {
-      throw new RequestError(409, "Configure verification email or Google sign-in before creating invite links.");
+    if (!queueSignupEmail && !googleConfigured && !(await store.companyOidc())?.tested_by) {
+      throw new RequestError(409, "Configure verification email, Google, or company sign-in before creating invite links.");
     }
     const { link, token } = await store.createWorkspaceInviteLink(user.id, request.body);
     return reply.code(201).send({ link, url: `${config.origin}/join#${token}` });

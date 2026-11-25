@@ -2,9 +2,11 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ChatChannel, ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import type { CompanySsoResult } from "./api";
 import { setAppearance, useAppearance } from "./appearance";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
+import { CompanySsoSecurity } from "./company-sso";
 import { GoogleSecurity } from "./google-auth";
 import { AgentsPreference } from "./manage-agents";
 import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
@@ -57,7 +59,8 @@ const statusText: Record<Change, { saving: string; saved: string; error: string 
   remove: { saving: "Removing…", saved: "Profile photo removed.", error: "Could not remove your profile photo. Try again." },
 };
 
-export function useProfileSettings({ user, channels, archivedChannels, active, googleSignIn, passkeySignIn, googleLinkError, onUpdated, onSignedOut }: {
+export function useProfileSettings({ user, channels, archivedChannels, active, googleSignIn, passkeySignIn, googleLinkError,
+  demo, companySsoResult, onUpdated, onSignedOut }: {
   user: ChatUser;
   channels: ChatChannel[];
   archivedChannels: ChatChannel[];
@@ -65,6 +68,8 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
   googleSignIn: boolean;
   passkeySignIn: boolean;
   googleLinkError?: string;
+  demo: boolean;
+  companySsoResult?: CompanySsoResult;
   onUpdated: (user: ChatUser) => void;
   onSignedOut: () => void;
 }) {
@@ -220,6 +225,8 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
     { id: "profile", label: "Profile", icon: "edit", panel: profilePanel },
     { id: "security", label: "Security", icon: "lock",
       panel: (visited.has("security") || active === "security") && <>
+        {!demo && <CompanySsoSecurity active={active === "security"} result={companySsoResult} disabled={disabled}
+          onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} />}
         {passkeySignIn && <PasskeySettings disabled={disabled} onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} />}
         {googleSignIn && <GoogleSecurity email={user.email} disabled={disabled} callbackError={googleLinkError}
           onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} />}

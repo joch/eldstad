@@ -15,6 +15,7 @@ import { registerAgentRoutes } from "./agents.js";
 import { registerAttachmentRoutes } from "./attachments.js";
 import { createAttachmentStorage } from "./attachment-storage.js";
 import { registerBrowserSecurity } from "./browser-security.js";
+import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
@@ -83,9 +84,12 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false, store?: ChatS
       ...(config.passkeys ? [passkey({ rpID: config.passkeys, rpName: "Eldstad", origin: config.origin,
         authenticatorSelection: { residentKey: "required", userVerification: "required" },
       })] : []),
-      ...(store ? [passwordTwoFactor(store)] : []),
+      ...(store ? [passwordTwoFactor(store), companyOidcPlugin(store, { ...config, google: Boolean(config.google) })] : []),
     ],
-    ...(store && { verification: { additionalFields: { passwordProof: passwordProofField } } }),
+    ...(store && {
+      verification: { additionalFields: { passwordProof: passwordProofField } },
+      session: { additionalFields: { oidcProviderId: { type: "string", required: false, input: false } } },
+    }),
     emailAndPassword: {
       enabled: true, disableSignUp: !allowSignUp, autoSignIn: !allowSignUp,
       password: {
@@ -104,7 +108,8 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false, store?: ChatS
       ...google?.databaseHooks,
       ...(store && {
         session: { create: {
-          before: async (session: { userId: string }) => await store.hasActiveWorkspaceMembership(session.userId) ? undefined : false,
+          before: async (session) => await store.isBrowserSessionAllowed(session.userId, session.oidcProviderId as string | undefined)
+            ? undefined : false,
         } },
         verification: { create: { before: bindPasswordProof } },
       }),
@@ -190,7 +195,7 @@ async function serve(config: Config): Promise<void> {
     reply.header("Cache-Control", "no-store");
     const origin = request.headers.origin;
     // Google sends the browser back as a top-level navigation. Better Auth checks the state and its cookie.
-    if (config.google && isGoogleCallback(request) && origin === undefined
+    if (((config.google && isGoogleCallback(request)) || (!config.demo && isCompanyOidcCallback(request))) && origin === undefined
         && (request.headers["sec-fetch-mode"] === "navigate" || request.headers["sec-fetch-site"] !== "cross-site")) return;
     if ((origin !== undefined && origin !== config.origin) || request.headers["sec-fetch-site"] === "cross-site") {
       throw new RequestError(403, "This request must come from the Eldstad application.");
@@ -207,8 +212,10 @@ async function serve(config: Config): Promise<void> {
     return reply.code(500).send({ message: "Something went wrong." });
   });
 
-  function currentSession(request: FastifyRequest) {
-    return auth.api.getSession({ headers: fromNodeHeaders(request.headers), query: { disableRefresh: true } });
+  async function currentSession(request: FastifyRequest) {
+    const result = await auth.api.getSession({ headers: fromNodeHeaders(request.headers), query: { disableRefresh: true } });
+    const oidcId = result && "oidcProviderId" in result.session ? result.session.oidcProviderId : undefined;
+    return result && (config.demo || await store.isBrowserSessionAllowed(result.user.id, typeof oidcId === "string" ? oidcId : undefined)) ? result : null;
   }
 
   async function currentUser(request: FastifyRequest): Promise<ChatUser | null> {
@@ -276,15 +283,19 @@ async function serve(config: Config): Promise<void> {
     { passkeys: Boolean(config.passkeys), google: Boolean(config.google) });
   registerPasswordTwoFactor(app, store, requireBrowserSession, async (request) => Boolean(await currentSession(request)), authHandler, !config.demo);
   registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser);
+  if (!config.demo) registerCompanyOidc(app, store, { ...config, google: Boolean(config.google) }, requireBrowserSession, authHandler);
   app.get("/api/session", async (request) => {
     const user = await currentUser(request);
     const setupRequired = !config.demo && await store.needsWorkspaceSetup();
     const googleSignIn = Boolean(config.google) && !setupRequired;
-    const emailSignup = Boolean(signupMailer);
+    const provider = config.demo ? undefined : await store.companyOidc();
+    const companySso = provider?.tested_by ? { name: provider.name, required: provider.required } : undefined;
+    const emailSignup = Boolean(signupMailer) && !provider?.required;
     return {
       user, demo: config.demo, setupRequired, googleSignIn, emailSignup, passkeySignIn: Boolean(config.passkeys) && !setupRequired,
+      companySso,
       passwordResetByEmail: Boolean(passwordResetMailer),
-      openSignup: !user && (emailSignup || googleSignIn) && await store.hasOpenWorkspaceSignup(),
+      openSignup: !user && (emailSignup || googleSignIn || Boolean(companySso)) && await store.hasOpenWorkspaceSignup(),
     };
   });
   app.get("/healthz", async (_request, reply) => {

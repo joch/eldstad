@@ -105,6 +105,9 @@ button:disabled { cursor: default; opacity: .6; }
 .gate-heading p, .input-hint { color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
 .sign-in-password-hint { margin-top: -8px; margin-bottom: 3px; }
 .gate-link { justify-self: start; color: var(--accent); }
+.sign-in-emergency { padding: 0; border: 0; background: none; }
+.sign-in-fallback:not([hidden]) { display: grid; gap: 20px; }
+.company-sso-provider { text-align: center; }
 :is(.google-action, .sign-in-methods) { display: grid; gap: 8px; }
 .sign-in-method-links { display: grid; justify-items: start; gap: 8px; }
 .google-action-divider { display: flex; align-items: center; gap: 10px; color: var(--quiet); font-size: 12px; }
@@ -1496,6 +1499,9 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 }
 .security-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
 .security-section-heading h4 { margin: 0; font-size: 14px; }
+.workspace-company-sso h4 { margin: 0; font-size: 14px; }
+.company-sso-callback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.company-sso-callback code { overflow-wrap: anywhere; }
 .security-list { list-style: none; display: grid; width: 100%; padding: 0; margin: 0; }
 .security-row { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; padding: 9px 0; border-block-start: 1px solid var(--hair); }
 .security-row-details { min-width: 0; overflow-wrap: anywhere; }

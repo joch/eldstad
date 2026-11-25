@@ -4,12 +4,12 @@ import { addOAuthServerContext, APIError, createAuthMiddleware, getOAuthState } 
 import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ChatUser } from "@eldstad/protocol";
+import { chatReturnDestination } from "./public-origin.js";
 import { RequestError, type ChatStore } from "./store.js";
 
 const callbackPath = "/api/auth/callback/google";
 const joinState = new AsyncLocalStorage<{ token?: string }>();
 const invitePattern = /^eld_(?:inv|link)_[A-Za-z0-9_-]{43}$/;
-const conversationPath = /^\/(?:activity\/?|(?:channels|threads|messages|shared|handoffs)\/[\da-f-]+(?:\/threads\/[\da-f-]+)?\/?)?$/i;
 
 export function readGoogleConfig(env: NodeJS.ProcessEnv) {
   const clientId = env.ELDSTAD_GOOGLE_CLIENT_ID?.trim();
@@ -61,12 +61,12 @@ export function googleAuthOptions(config: NonNullable<ReturnType<typeof readGoog
         const name = Array.from((profile.name ?? "").replace(/[\p{Cc}\p{Cs}]/gu, "").trim()).slice(0, 80).join("")
           || Array.from(email.split("@")[0]).slice(0, 80).join("");
         try {
-          if (join.token?.startsWith("eld_inv_") && await store.canJoinWithGoogle(join.token)
+          if (join.token?.startsWith("eld_inv_") && await store.canJoinWithExternalIdentity(join.token)
               && !await store.canAcceptWorkspaceInvite(join.token, email)) {
             throw new APIError("FORBIDDEN", { code: "email_mismatch" });
           }
           // Let Better Auth issue its usual session after the membership and identity commit.
-          await store.joinWorkspaceWithGoogle({ email, name, googleSubject }, join.token);
+          await store.joinWorkspaceWithExternalIdentity({ email, name, providerId: "google", subject: googleSubject }, join.token);
         } catch (error) {
           if (!(error instanceof RequestError)) throw error;
           throw new APIError("FORBIDDEN", { code: "join_unavailable" });
@@ -83,13 +83,6 @@ export function isGoogleCallback(request: FastifyRequest) {
 
 type GoogleStart = { intent: "signin" | "join" | "link"; token?: string; returnTo?: string };
 type AuthHandler = { handler: (request: Request) => Promise<Response> };
-
-function chatDestination(path: string | undefined, origin: string): URL {
-  const url = path?.startsWith("/") && URL.parse(path, origin);
-  if (!url || url.origin !== origin || !conversationPath.test(url.pathname) || url.hash) return new URL("/", origin);
-  url.searchParams.delete("googleError");
-  return url;
-}
 
 function redirectForCallback(location: string | null, origin: string): string {
   const url = location && URL.parse(location, origin);
@@ -135,11 +128,12 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
     if (intent === "link" && !user) throw new RequestError(401, "Sign in to connect Google.");
     if (intent !== "link" && user) throw new RequestError(409, "You are already signed in.");
     if (intent === "link" && user && await store.hasGoogleAccount(user.id)) throw new RequestError(409, "Google is already connected.");
-    if (intent === "join" && !await store.canJoinWithGoogle(token)) {
+    if (intent === "join" && ((await store.companyOidc())?.required || !await store.canJoinWithExternalIdentity(token))) {
       throw new RequestError(404, token ? "This invitation is unavailable or has expired." : "This workspace requires an invitation.");
     }
 
-    const destination = intent === "join" ? new URL("/", origin) : chatDestination(returnTo, origin);
+    const destination = intent === "join" ? new URL("/", origin) : chatReturnDestination(returnTo, origin);
+    destination.searchParams.delete("googleError");
     const errorURL = intent === "join" ? new URL(token ? "/join" : "/signup", origin) : destination;
     if (token) errorURL.hash = token;
     const headers = fromNodeHeaders(request.headers);

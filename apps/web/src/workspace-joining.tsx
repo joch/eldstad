@@ -53,7 +53,7 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
   const [linkNotice, setLinkNotice] = useState("");
   const busy = pending || blocked;
   const mode = draft ?? settings?.mode;
-  const canVerifyEmail = Boolean(settings?.emailConfigured || settings?.googleConfigured);
+  const canVerifyEmail = Boolean(settings?.emailConfigured || settings?.googleConfigured || settings?.companySsoConfigured);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -204,8 +204,9 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
           <strong>{modes.find((option) => option.id === settings.mode)?.label}</strong>
           <p className="members-notice">Workspace owners can change how people join.</p>
         </div>}
-        {!canVerifyEmail && <p className="members-notice">Configure email delivery or Google sign-in to enable open sign-up and create shareable invite links.</p>}
-        {settings.googleConfigured && !settings.emailConfigured && <p className="members-notice">People joining through open sign-up or a shareable invite link verify their address with Google.</p>}
+        {!canVerifyEmail && <p className="members-notice">Configure email delivery, Google sign-in, or company SSO to enable open sign-up and create shareable invite links.</p>}
+        {settings.googleConfigured && !settings.emailConfigured && !settings.companySsoConfigured && <p className="members-notice">People joining through open sign-up or a shareable invite link verify their address with Google.</p>}
+        {settings.companySsoConfigured && !settings.emailConfigured && !settings.googleConfigured && <p className="members-notice">People joining through open sign-up or a shareable invite link use their company accounts.</p>}
       </> : <p className="members-notice" role="status">Loading joining settings…</p>}
     </section>
 

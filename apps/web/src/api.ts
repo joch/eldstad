@@ -8,6 +8,16 @@ import type { MessageReferenceChoices } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
+export type CompanySso = { name: string; required: boolean };
+export type CompanySsoResult = "linked" | "tested" | "failed";
+export type CompanySsoInput = { intent: "signin" | "link" | "test"; returnTo: string } | { intent: "join"; token?: string };
+export type CompanySsoConfiguration = {
+  callbackUrl: string;
+  provider?: CompanySso & { issuer: string; clientId: string; hasClientSecret: boolean; tested: boolean; emergencyOwnerId?: string };
+  owners: { id: string; name: string; email: string; eligibleForEmergency: boolean }[];
+  unlinkedMembers: number;
+  canRequire: boolean;
+};
 export type SecuritySession = { id: string; userAgent: string | null; createdAt: string; expiresAt: string; current: boolean };
 export type TwoFactorStatus = { available: boolean; enabled: boolean };
 export type TwoFactorSetup = { method: "totp"; totpURI: string; backupCodes: string[] };
@@ -73,6 +83,8 @@ function inChannel(path: string, channelId: string) {
 
 const workspaceRolesPath = "/api/workspace/roles";
 const twoFactorPath = "/api/auth/two-factor";
+const companySsoPath = "/api/auth/company-sso";
+const workspaceSsoPath = "/api/workspace/company-sso";
 
 function workspaceRolePath(id: string) {
   return `${workspaceRolesPath}/${encodeURIComponent(id)}`;
@@ -126,7 +138,7 @@ function uploadAttachment(channelId: string, attachmentId: string, file: File, s
 export const api = {
   session: (signal?: AbortSignal) => request<{
     user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean; openSignup?: boolean;
-    googleSignIn?: boolean; passkeySignIn?: boolean; emailSignup?: boolean;
+    googleSignIn?: boolean; passkeySignIn?: boolean; emailSignup?: boolean; companySso?: CompanySso;
   }>("/api/session", { signal }),
   signIn: (email: string, password: string) => post<{ twoFactorRedirect?: boolean }>("/api/auth/sign-in/email", { email, password }),
   twoFactorStatus: (signal: AbortSignal) => request<TwoFactorStatus>(`${twoFactorPath}/status`, { signal }),
@@ -137,6 +149,16 @@ export const api = {
   disableTwoFactor: (password: string) => post<{ status: true }>(`${twoFactorPath}/disable`, { password }),
   startGoogle: (input: GoogleAuthInput, signal: AbortSignal) => post<{ url: string }>("/api/auth/google/start", input, signal),
   googleStatus: (signal: AbortSignal) => request<{ available: boolean; linked: boolean }>("/api/auth/google/status", { signal }),
+  startCompanySso: (input: CompanySsoInput, signal: AbortSignal) => post<{ url: string }>(`${companySsoPath}/start`, input, signal),
+  companySsoStatus: (signal: AbortSignal) => request<{ available: boolean; linked: boolean; name?: string }>(`${companySsoPath}/status`, { signal }),
+  companySsoConfiguration: (signal?: AbortSignal) => request<CompanySsoConfiguration>(workspaceSsoPath, { signal }),
+  saveCompanySso: (input: { name: string; issuer: string; clientId: string; clientSecret?: string }, signal: AbortSignal) =>
+    request<CompanySsoConfiguration>(workspaceSsoPath, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal }),
+  updateCompanySsoPolicy: (input: { required: boolean; emergencyOwnerId?: string }, signal: AbortSignal) =>
+    request<CompanySsoConfiguration>(workspaceSsoPath, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal }),
+  removeCompanySso: async (signal: AbortSignal): Promise<void> => {
+    await requestResponse(workspaceSsoPath, { method: "DELETE", signal });
+  },
   securitySessions: (signal: AbortSignal) => request<{ sessions: SecuritySession[] }>("/api/auth/sessions", { signal }),
   revokeSecuritySession: async (id: string, signal: AbortSignal): Promise<void> => {
     await requestResponse("/api/auth/sessions/revoke", {
@@ -197,7 +219,7 @@ export const api = {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
       credentials: "omit", referrerPolicy: "no-referrer",
     }),
-  workspaceJoining: (signal: AbortSignal) => request<WorkspaceJoining>("/api/workspace/joining", { signal }),
+  workspaceJoining: (signal: AbortSignal) => request<WorkspaceJoining & { companySsoConfigured?: boolean }>("/api/workspace/joining", { signal }),
   updateWorkspaceJoining: async (mode: WorkspaceSignupMode, signal: AbortSignal): Promise<void> => {
     await requestResponse("/api/workspace/joining", {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }), signal,

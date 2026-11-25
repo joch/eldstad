@@ -44,7 +44,7 @@ In **Roles**, owners and admins can create a custom role such as Engineering, ch
 
 ### Control who can join
 
-New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People**, owners and admins can create a one-use invitation tied to an email address. With [email delivery](#reset-a-password) or [Google sign-in](#enable-google-sign-in) configured, they can also create and revoke shareable invite links. Each link has its own expiry and maximum successful joins. The defaults are 7 days and 10 joins. Copy the link when you create it. Visitors verify their email before creating an account through a shareable link or open sign-up.
+New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People**, owners and admins can create a one-use invitation tied to an email address. With [email delivery](#reset-a-password), [Google sign-in](#enable-google-sign-in), or [company sign-in](#enable-company-sign-in-oidc) configured, they can also create and revoke shareable invite links. Each link has its own expiry and maximum successful joins. The defaults are 7 days and 10 joins. Copy the link when you create it. Visitors verify their email before creating an account through a shareable link or open sign-up.
 
 Workspace owners can enable **Open sign-up** in **People → Joining**. New visitors can then create an account from the sign-in page after verifying their email. New members land in the default channel and get access to workspace channels and their existing history. Private channels still require an invitation from the channel owner. Switching back to **Invite only** invalidates pending open sign-ups and leaves existing invitations available until they expire or are revoked.
 
@@ -58,6 +58,14 @@ Create a [Google OAuth web application client](https://better-auth.com/docs/auth
 | `ELDSTAD_GOOGLE_CLIENT_SECRET` | The OAuth web client secret |
 
 Existing members can sign in as usual and choose **Settings → Security → Connect Google** using a Google account with the same email. New members can choose **Continue with Google** on an invitation or the open signup page and use a verified Gmail or Google Workspace address. An email-bound invite requires the same address as the invitation. Password sign-in is also available for members with a password.
+
+### Enable company sign-in (OIDC)
+
+Register an OpenID Connect web application that uses a client secret with your identity provider. Set its redirect URI to `/api/auth/company-sso/callback` on your Eldstad origin. The full URI is shown under **Settings → Workspace → Sign-in**. Enter the provider’s public HTTPS issuer URL, client ID, and client secret in that panel, then select **Test connection** with a company account that matches your Eldstad email. After the test succeeds, company sign-in is available alongside your existing methods. Eldstad encrypts the client secret with `BETTER_AUTH_SECRET`.
+
+Existing members connect their company account under **Settings → Security** while signed in. New members can use company sign-in to accept an invitation or join a workspace with open sign-up. Email-bound invitations require the matching email address. Shareable links and open sign-up require the provider to mark the email as verified.
+
+Owners can require company sign-in once existing members have connected their accounts and a separate owner has been selected for emergency access with a password or passkey. Enabling this policy ends other members’ sessions created with another sign-in method. The emergency owner can use **Emergency owner sign-in** from the sign-in page.
 
 ### Passkeys and signed-in devices
 
