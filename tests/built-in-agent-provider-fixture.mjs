@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { access, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 export const openaiBaseUrl = "https://openai.eldstad.example.test/v1";
@@ -12,8 +14,60 @@ export const publicPage = "https://public.eldstad.example.test/about";
 export const connectorAnswer = "Contoso's renewal is in March.";
 export const secondConnectorAnswer = "Contoso's billing contact is Dana.";
 export const publicPageAnswer = `Contoso builds wind turbines. ${publicPage}`;
+export const steeringFixtures = {
+  running: {
+    request: "fixture steering before a terminal reply",
+    followUp: "put the renewal date first",
+    answer: "Steered sales answer starts with the renewal date.",
+  },
+  queued: {
+    request: "fixture steering before a queued run",
+    followUp: "put the billing contact first",
+    beforeEdit: "put the original title first",
+    deleted: "include this discarded request",
+    answer: "Steered sales answer starts with the billing contact.",
+  },
+  tool: {
+    request: "fixture steering before the next model step",
+    followUp: "include the customer's renewal month",
+    answer: "Steered sales answer uses the CRM lookup.",
+  },
+};
 const searchUrl = new URL("/v3/tools/web/search", opperBaseUrl).href;
 const fetchUrl = new URL("/v3/tools/web/fetch", opperBaseUrl).href;
+
+export async function waitForSteeringSignal(directory, name, signal = AbortSignal.timeout(8_000)) {
+  for (;;) {
+    signal.throwIfAborted();
+    try {
+      await access(join(directory, name));
+      return;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    await wait(20, undefined, { signal });
+  }
+}
+
+function userTexts(input) {
+  if (typeof input === "string") return [input];
+  return input.filter(({ role }) => role === "user").flatMap(({ content }) =>
+    typeof content === "string" ? [content] : content.filter(({ type }) => type === "input_text").map(({ text }) => text));
+}
+
+function steeringCase(input) {
+  const [original, ...updates] = userTexts(input);
+  if (!original?.startsWith("{")) return undefined;
+  const { request } = JSON.parse(original);
+  const match = Object.entries(steeringFixtures).find(([, fixture]) => request === `@sales ${fixture.request}`);
+  if (!match) return undefined;
+  const [kind, fixture] = match;
+  if (kind === "queued") {
+    assert.ok(updates.every((text) => !text.includes(fixture.beforeEdit) && !text.includes(fixture.deleted)),
+      "the model receives the current steering message bodies");
+  }
+  return { kind, answer: fixture.answer, updated: updates.some((text) => text.includes(fixture.followUp)) };
+}
 
 function streamResponse(request, output) {
   const id = "resp_" + randomUUID().replaceAll("-", "");
@@ -49,6 +103,13 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     [alternateConnectorUrl, {}],
   ]);
   const pendingConnectorCalls = new Set();
+  const steeringDirectory = process.env.ELDSTAD_AGENT_FIXTURE_STEERING_DIR;
+  async function holdSteeringRequest(name, request) {
+    assert.ok(steeringDirectory);
+    await writeFile(join(steeringDirectory, `${name}-arrived`), "");
+    await waitForSteeringSignal(steeringDirectory, `${name}-released`,
+      AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]));
+  }
   globalThis.fetch = async (input, options) => {
     const request = new Request(input, options);
     const url = new URL(request.url);
@@ -124,10 +185,17 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
 
     const toolResults = Array.isArray(body.input) ? body.input.filter(({ type }) => type === "function_call_output") : [];
     const toolResult = toolResults.at(-1);
+    const steering = steeringCase(body.input);
+    if (steering?.kind === "running" && !steering.updated) await holdSteeringRequest("running", request);
+    if (steering?.kind === "tool" && !toolResult) {
+      assert.equal(steering.updated, false, "steering should preserve the original model/tool step");
+      await holdSteeringRequest("tool", request);
+    }
     const probe = body.tools?.some(({ name }) => name === "connection_check");
     const connector = transcript.includes("fixture connector lookup");
     const web = transcript.includes("fixture public source");
     const connectorAliases = ["connector_1", "connector_2_1"];
+    const connectorSteps = connector ? connectorAliases.length : steering?.kind === "tool" ? 1 : 0;
     if (transcript.includes("fixture two agents")) {
       const availableTools = body.instructions.includes("Help with sales questions.") ? connectorAliases : [];
       assert.deepEqual((body.tools ?? []).map(({ name }) => name).sort(), availableTools,
@@ -135,11 +203,19 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     }
     if (web) assert.equal(baseUrl, opperBaseUrl, "the web fixture runs through the Opper model endpoint");
     const expectedTool = probe ? { name: "connection_check", arguments: { value: "eldstad" } } :
-      connector && toolResults.length < connectorAliases.length
+      toolResults.length < connectorSteps
         ? { name: connectorAliases[toolResults.length], arguments: { customer: "Contoso" } } :
       web && toolResults.length === 0 ? { name: "search_public_web", arguments: { query: "Contoso official company profile" } } :
       web && toolResults.length === 1 ? { name: "read_public_page", arguments: { url: publicPage } } : undefined;
     let answer = sampleAnswer;
+    if (steering) {
+      if (steering.kind === "queued") assert.ok(steering.updated, "a queued run should include steering in its first model request");
+      if (steering.kind === "tool" && toolResult) {
+        assert.match(JSON.stringify(toolResult.output), /Contoso's renewal is in March/);
+        assert.ok(steering.updated, "the next model step should receive both the tool result and steering");
+      }
+      answer = steering.updated ? steering.answer : "Stale answer before steering.";
+    }
     if (toolResult) {
       if (probe) answer = "eldstad-connected";
       if (connector && toolResults.length === 2) {
@@ -152,11 +228,12 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         answer = publicPageAnswer;
       }
     }
-    if (expectedTool && (!toolResult || web || connector)) {
-      const availableTools = web ? ["read_public_page", "search_public_web"] : connector ? connectorAliases : [expectedTool.name];
+    if (expectedTool && (!toolResult || !probe)) {
+      const availableTools = web ? ["read_public_page", "search_public_web"] :
+        connectorSteps ? connectorAliases : [expectedTool.name];
       assert.deepEqual(body.tools.map(({ name }) => name).sort(), availableTools);
       if (web && toolResult) assert.match(JSON.stringify(toolResult.output), /About Contoso/);
-      if (connector) pendingConnectorCalls.add(toolResults.length === 0 ? connectorUrl : secondConnectorUrl);
+      if (connectorSteps) pendingConnectorCalls.add(toolResults.length === 0 ? connectorUrl : secondConnectorUrl);
       return streamResponse(body, [{
         type: "function_call", id: `fc_fixture_${toolResults.length}`, call_id: `call_fixture_${toolResults.length}`, status: "completed",
         name: expectedTool.name, arguments: JSON.stringify(expectedTool.arguments),

@@ -66,6 +66,7 @@ function GuestMessage({ message, replyCount, onOpenLink }: {
         <GuestAuthorLabels author={message.author} />
         {message.author.kind === "integration" && <span className="integration-label">Webhook</span>}
         {message.author.kind === "agent" && <span className="integration-label agent-label">Agent</span>}
+        {message.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
         <a className="guest-message-date" href={messagePath(message.id)} onClick={onOpenLink}
           aria-label={`Open message from ${message.author.name} at ${timeFormat.format(new Date(message.createdAt))}`}>
           <time dateTime={message.createdAt}>{timeFormat.format(new Date(message.createdAt))}</time>

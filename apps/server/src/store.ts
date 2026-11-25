@@ -94,7 +94,7 @@ function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAg
 type BuiltInAgentRunRecord = {
   id: string; agent_id: string; channel_id: string; thread_id: string; trigger_message_id: string; requester_id: string;
   revision: string; status: BuiltInAgentRun["status"]; error: string | null; reply_message_id: string | null;
-  claim_id: string | null; claim_until: Date | null; retryable: boolean;
+  claim_id: string | null; claim_until: Date | null; retryable: boolean; steering_version: number;
 };
 export type BuiltInAgentJob = Pick<BuiltInAgentRunRecord, "id" | "channel_id" | "thread_id" | "requester_id"> & { claim_id: string };
 
@@ -225,9 +225,11 @@ interface Tables {
   built_in_agent_settings: BuiltInAgentRecord;
   built_in_agent_connectors: BuiltInAgentConnectorRecord;
   built_in_agent_avatars: { agent_id: string; id: string; content_type: string; bytes: Buffer };
-  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "retryable"> & {
+  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "retryable" | "steering_version"> & {
     id: Generated<string>; status: Generated<BuiltInAgentRun["status"]>; created_at: Generated<Date>; retryable: Generated<boolean>;
+    steering_version: Generated<number>;
   };
+  built_in_agent_steering: { channel_id: string; message_id: string; run_id: string };
   agent_handoffs: {
     id: Generated<string>;
     channel_id: string;
@@ -301,6 +303,7 @@ type MessageRecord = {
   thread_id: string | null;
   slack_content: SlackMessageContent | null;
   is_guest: boolean;
+  steered_agent?: boolean;
 };
 
 type StoredWebhook = { id: string; name: string; created_at: Date; rotated_at: Date | null };
@@ -449,6 +452,7 @@ function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: ChatHandoff
     ...(row.deleted_at && { deleted: true as const }),
     sequence: cursorOf(row.sequence),
     threadId: row.thread_id,
+    ...(row.steered_agent && !row.deleted_at && { steeredAgent: true as const }),
     ...(row.slack_content && { slack: row.slack_content }),
     ...(handoff && { handoff }),
   };
@@ -717,6 +721,11 @@ function agentAuthor(id: string, name: string, ownerId: string, ownerName: strin
   return { id, name, kind: "agent", owner: { id: ownerId, name: ownerName } };
 }
 
+const steeredAgent = sql<boolean>`exists (
+  select 1 from built_in_agent_steering as steering
+  where steering.channel_id = messages.channel_id and steering.message_id = messages.id
+)`.as("steered_agent");
+
 function selectMessages(database: Database, includeAvatars: boolean | "agents" = true) {
   return database.selectFrom("messages")
     .leftJoin("user", "user.id", "messages.author_id")
@@ -724,7 +733,7 @@ function selectMessages(database: Database, includeAvatars: boolean | "agents" =
     .leftJoin("agents as agent", "agent.id", "messages.agent_id")
     .leftJoin("user as agent_owner", "agent_owner.id", "agent.owner_id")
     .leftJoin("channel_shares as share", "share.id", "messages.channel_share_id")
-    .selectAll("messages").select([
+    .selectAll("messages").select(steeredAgent).select([
       "user.name as author_name", "channel_webhooks.name as webhook_name", "agent.name as agent_name",
       "agent.built_in as agent_built_in",
       "agent_owner.id as agent_owner_id", "agent_owner.name as agent_owner_name",
@@ -3440,7 +3449,7 @@ export class ChatStore {
     const referenceDigest = references.length ? createHash("sha256").update(JSON.stringify(references)).digest("hex") : null;
     return this.db.transaction().execute(async (transaction) => {
       const { channel_id: channelId, directPeerId, directGroupIds, workspaceId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
-      const existing = await transaction.selectFrom("messages").selectAll()
+      const existing = await transaction.selectFrom("messages").selectAll().select(steeredAgent)
         .where("channel_id", "=", channelId).where("author_id", "=", user.id)
         .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
 
@@ -3496,7 +3505,7 @@ export class ChatStore {
       }
       await this.saveReferences(transaction, channelId, message.id, resolvedReferences);
       const agentIds = [...new Set(resolvedReferences.filter(({ kind }) => kind === "agent").map(({ id }) => id))];
-      if (agentIds.length) await this.enqueueBuiltInAgentRun(transaction, user.id, channelId, message, agentIds);
+      const steered = agentIds.length > 0 && await this.enqueueOrSteerBuiltInAgents(transaction, user.id, channelId, message, agentIds);
       const mentionRecipients = resolvedReferences.length
         ? await this.syncMentionRecipients(transaction, channelId, message.id, resolvedReferences) : [];
       if (this.pushEnabled) {
@@ -3513,14 +3522,14 @@ export class ChatStore {
         await this.queuePush(transaction, channelId, message.id, new Set(recipients), new Set(threadRecipients.map(({ user_id }) => user_id)));
       }
       await this.recordPost(transaction, channelId, sequence, message.id);
-      return withMessageDetails(messageOf(message, chatPerson(user.id, user.name, user.avatarId)), attachments, references);
+      return withMessageDetails(messageOf({ ...message, steered_agent: steered }, chatPerson(user.id, user.name, user.avatarId)), attachments, references);
     });
   }
 
   async editMessage(user: ChatUser, selectedChannelId: string, messageId: string, input: EditMessageInput): Promise<ChatMessage> {
     return this.db.transaction().execute(async (transaction) => {
       const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
-      let message = await transaction.selectFrom("messages").selectAll()
+      let message = await transaction.selectFrom("messages").selectAll().select(steeredAgent)
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("author_id", "=", user.id)
         .where("deleted_at", "is", null)
         .executeTakeFirst();
@@ -3544,13 +3553,15 @@ export class ChatStore {
       if (changed) {
         const resolved = referencesChanged ? await this.resolveReferences(transaction, user.id, channelId, input.body, references,
           { body: message.body, rows: previousRows }) : undefined;
-        message = await transaction.updateTable("messages").set({
+        const edited = await transaction.updateTable("messages").set({
           body: input.body,
           edited_at: sql<Date>`clock_timestamp()`,
           edit_version: message.edit_version + 1,
           // Retries of the original send must still match its original body.
           original_body_digest: message.original_body_digest ?? digestMessageBody(message.body),
         }).where("channel_id", "=", channelId).where("id", "=", messageId).returningAll().executeTakeFirstOrThrow();
+        message = { ...edited, steered_agent: message.steered_agent };
+        if (message.steered_agent) await this.updateBuiltInAgentSteering(transaction, channelId, messageId);
         if (resolved) {
           await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
           await this.saveReferences(transaction, channelId, messageId, resolved);
@@ -3588,6 +3599,7 @@ export class ChatStore {
         edited_at: null, edit_version: 0, original_body_digest: null, original_reference_digest: null,
       }).where("channel_id", "=", channelId).where("id", "=", messageId).execute();
       await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+      await this.updateBuiltInAgentSteering(transaction, channelId, messageId);
       await transaction.deleteFrom("message_mention_recipients").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
       await transaction.deleteFrom("message_reactions").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
       await transaction.deleteFrom("mention_push_jobs").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
@@ -3810,16 +3822,53 @@ export class ChatStore {
     });
   }
 
-  private async enqueueBuiltInAgentRun(database: Database, userId: string, channelId: string,
+  private activeBuiltInAgentConversation(database: Database, userId: string, channelId: string, threadId: string) {
+    return database.selectFrom("built_in_agent_runs as run")
+      .innerJoin("messages as trigger", (join) => join.onRef("trigger.channel_id", "=", "run.channel_id")
+        .onRef("trigger.id", "=", "run.trigger_message_id"))
+      .where("run.channel_id", "=", channelId).where("run.thread_id", "=", threadId).where("run.requester_id", "=", userId)
+      .where("run.status", "in", ["queued", "running"]).where("trigger.deleted_at", "is", null)
+      .where((eb) => eb.exists(eb.selectFrom("message_references as mention").select("mention.agent_id")
+        .whereRef("mention.channel_id", "=", "run.channel_id").whereRef("mention.message_id", "=", "run.trigger_message_id")
+        .whereRef("mention.agent_id", "=", "run.agent_id")));
+  }
+
+  private async enqueueOrSteerBuiltInAgents(database: Database, userId: string, channelId: string,
     message: { id: string; thread_id: string | null }, agentIds: string[]) {
     const agents = await this.builtInAgentChannel(database, channelId).where("agent.id", "in", agentIds)
       .select(["agent.id", "settings.revision"]).execute();
-    if (!agents.length) return;
-    await database.insertInto("built_in_agent_runs").values(agents.map((agent) => ({
-      agent_id: agent.id, channel_id: channelId, thread_id: message.thread_id ?? message.id,
-      trigger_message_id: message.id, requester_id: userId, revision: agent.revision,
-      error: null, claim_id: null, claim_until: null, reply_message_id: null,
-    }))).execute();
+    if (!agents.length) return false;
+    const active = message.thread_id ? await this.activeBuiltInAgentConversation(database, userId, channelId, message.thread_id)
+      .where("run.agent_id", "in", agentIds).select(["run.id", "run.agent_id", "run.revision"])
+      .orderBy("run.created_at").orderBy("run.id").execute() : [];
+    const activeByAgent = new Map(active.map((run) => [run.agent_id, run]));
+    const steer: string[] = [];
+    const start: typeof agents = [];
+    for (const agent of agents) {
+      const run = activeByAgent.get(agent.id);
+      if (run?.revision === agent.revision) steer.push(run.id);
+      else start.push(agent);
+    }
+    if (steer.length) {
+      await database.insertInto("built_in_agent_steering").values(steer.map((runId) => ({
+        channel_id: channelId, message_id: message.id, run_id: runId,
+      }))).execute();
+      await this.updateBuiltInAgentSteering(database, channelId, message.id);
+    }
+    if (start.length) {
+      await database.insertInto("built_in_agent_runs").values(start.map((agent) => ({
+        agent_id: agent.id, channel_id: channelId, thread_id: message.thread_id ?? message.id,
+        trigger_message_id: message.id, requester_id: userId, revision: agent.revision,
+        error: null, claim_id: null, claim_until: null, reply_message_id: null,
+      }))).execute();
+    }
+    return steer.length > 0;
+  }
+
+  private async updateBuiltInAgentSteering(database: Database, channelId: string, messageId: string) {
+    await database.updateTable("built_in_agent_runs").set((eb) => ({ steering_version: eb("steering_version", "+", 1) }))
+      .where("status", "in", ["queued", "running"]).where("id", "in", database.selectFrom("built_in_agent_steering")
+        .where("channel_id", "=", channelId).where("message_id", "=", messageId).select("run_id")).execute();
   }
 
   private builtInAgentRuns(database: Database) {
@@ -3847,8 +3896,13 @@ export class ChatStore {
       if (action === "cancel" ? !cancellable : run.status !== "failed" || !run.retryable) {
         throw new RequestError(409, "This agent run has already changed.");
       }
-      if (action === "retry" && !await this.authorizedBuiltInAgentRun(transaction, run)) {
-        throw new RequestError(409, "This agent or its original mention is no longer available.");
+      if (action === "retry") {
+        if (!await this.authorizedBuiltInAgentRun(transaction, run)) {
+          throw new RequestError(409, "This agent or its original mention is no longer available.");
+        }
+        const active = await this.activeBuiltInAgentConversation(transaction, userId, channelId, threadId)
+          .where("run.agent_id", "=", run.agent_id).where("run.revision", "=", run.revision).select("run.id").executeTakeFirst();
+        if (active) throw new RequestError(409, "This agent already has an active run in this thread. Mention it again to steer it.");
       }
       const updated = await transaction.updateTable("built_in_agent_runs").where("id", "=", run.id).set({
         status: action === "cancel" ? "cancelled" : "queued", error: null, retryable: false, claim_id: null, claim_until: null,
@@ -3916,11 +3970,37 @@ export class ChatStore {
         request: agent.trigger_body.slice(0, 8_000),
       });
       const connectors = await this.builtInAgentConnectors(transaction).where("agent_id", "=", run.agent_id).execute();
-      return { agent, input, connectors };
+      return { agent, input, connectors, steeringVersion: run.steering_version };
     });
   }
 
-  async finishBuiltInAgentRun(job: BuiltInAgentJob, output: { body: string } | { error: string; retryable: boolean } | "requeue") {
+  async readBuiltInAgentSteering(job: BuiltInAgentJob) {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const run = await this.currentBuiltInAgentJob(transaction, job);
+      if (!run) throw unavailable();
+      const requests = run.steering_version === 0 ? [] : await transaction.selectFrom("built_in_agent_steering as steering")
+        .innerJoin("messages as message", (join) => join.onRef("message.channel_id", "=", "steering.channel_id")
+          .onRef("message.id", "=", "steering.message_id"))
+        .where("steering.run_id", "=", run.id).where("steering.channel_id", "=", run.channel_id)
+        .where("message.thread_id", "=", run.thread_id).where("message.author_id", "=", run.requester_id)
+        .where("message.deleted_at", "is", null)
+        .where((eb) => eb.exists(eb.selectFrom("message_references as mention").select("mention.agent_id")
+          .whereRef("mention.channel_id", "=", "message.channel_id").whereRef("mention.message_id", "=", "message.id")
+          .where("mention.agent_id", "=", run.agent_id)))
+        .select("message.body").orderBy("message.sequence", "desc").limit(20).execute();
+      const input: string[] = [];
+      let remaining = 40_000;
+      for (const { body } of requests) {
+        if (body.length > remaining) break;
+        input.push(body);
+        remaining -= body.length;
+      }
+      return { version: run.steering_version, requests: input.reverse() };
+    });
+  }
+
+  async finishBuiltInAgentRun(job: BuiltInAgentJob, output: { body: string } | { error: string; retryable: boolean } | "requeue",
+    steeringVersion?: number) {
     await this.db.transaction().execute(async (transaction) => {
       // Use the same channel lock as posts and channel access changes. The claim is
       // checked again under a row lock immediately before the reply is written.
@@ -3942,9 +4022,11 @@ export class ChatStore {
       const agent = await this.authorizedBuiltInAgentRun(transaction, run);
       const result = transaction.updateTable("built_in_agent_runs").where("id", "=", run.id);
       const release = { claim_id: null, claim_until: null } as const;
-      if (!agent || output === "requeue" || "error" in output) {
+      // A follow-up can commit during the final model call. Keep the same run queued with that input.
+      const requeue = output === "requeue" || (steeringVersion !== undefined && steeringVersion !== run.steering_version);
+      if (!agent || requeue || "error" in output) {
         const update = !agent ? { status: "cancelled", error: "The agent or conversation is no longer available." } as const
-          : output !== "requeue" && "error" in output ? { status: "failed", ...output } as const
+          : !requeue && "error" in output ? { status: "failed", ...output } as const
           : { status: "queued", error: null } as const;
         await result.set({ ...release, ...update }).execute();
         return;

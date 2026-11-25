@@ -355,6 +355,7 @@ export interface ChatMessage {
   deleted?: true;
   sequence: number;
   threadId: string | null;
+  steeredAgent?: true;
   slack?: SlackMessageContent;
   handoff?: ChatHandoff;
   reactions?: MessageReaction[];

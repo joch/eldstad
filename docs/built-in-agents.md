@@ -14,8 +14,8 @@ A workspace admin can set up multiple named agents, each in a local channel they
 
 ### Ask and follow the reply
 
-1. A human member sends a message with an explicit agent mention. A channel post starts a thread under that post. A reply uses its existing thread. One message can mention multiple agents. Each gets one run, including when the message submission is retried.
-2. The thread shows **Queued**, then **Running**. The member can leave and reopen the thread while the server continues the run. The requester can cancel a run and prevent further work or delivery. A new mention starts another run.
+1. A human member sends a message with an explicit agent mention. A channel post starts a thread under that post. A reply uses its existing thread. A message can mention multiple agents and each mention is handled independently.
+2. The thread shows **Queued**, then **Running**. The requester can mention the same agent again in that thread to steer the active run. Eldstad labels the follow-up **Steered agent** and includes recent steering messages in the next model call. Mentions from other members, in other threads, or after the run completes start separate runs.
 3. The agent replies in the originating thread under its own name. A failed run shows a short reason and a **Retry** action for the requester when the failure is recoverable. The retry uses the same trigger and rechecks the current permissions. A successful run has one reply, even if the worker retries delivery.
 
 ## What a run can access

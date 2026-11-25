@@ -29,14 +29,7 @@ function namedPageUrl(value: string): string | undefined {
   return candidateUrl(bareDomain.test(value) ? "https://" + value : value);
 }
 
-export function opperWebTools(input: string, provider: { baseUrl: string; apiKey: string }, access: ToolAccess): Tool[] {
-  const base = parseBuiltInAgentUrl(provider.baseUrl);
-  const prefix = base.pathname.match(/^(.*)\/v3\/compat\/?$/)?.[1] ?? "";
-  const searchEndpoint = new URL(base.origin);
-  searchEndpoint.pathname = `${prefix}/v3/tools/web/search`;
-  const fetchEndpoint = new URL(base.origin);
-  fetchEndpoint.pathname = `${prefix}/v3/tools/web/fetch`;
-  const headers = { authorization: `Bearer ${provider.apiKey}`, "content-type": "application/json" };
+function publicAddresses(input: string) {
   const addresses = new Set<string>();
   for (const match of input.matchAll(/https:\/\/[^\s<>"()[\]\\]+/gi)) {
     const url = candidateUrl(match[0].replace(/[.,!?]+$/, ""));
@@ -48,6 +41,19 @@ export function opperWebTools(input: string, provider: { baseUrl: string; apiKey
     const url = namedPageUrl(address);
     if (url) addresses.add(url);
   }
+  return addresses;
+}
+
+export function opperWebTools(input: string, provider: { baseUrl: string; apiKey: string }, access: ToolAccess,
+  steering?: () => string[]): Tool[] {
+  const base = parseBuiltInAgentUrl(provider.baseUrl);
+  const prefix = base.pathname.match(/^(.*)\/v3\/compat\/?$/)?.[1] ?? "";
+  const searchEndpoint = new URL(base.origin);
+  searchEndpoint.pathname = `${prefix}/v3/tools/web/search`;
+  const fetchEndpoint = new URL(base.origin);
+  fetchEndpoint.pathname = `${prefix}/v3/tools/web/fetch`;
+  const headers = { authorization: `Bearer ${provider.apiKey}`, "content-type": "application/json" };
+  const addresses = publicAddresses(input);
   const pageFetch = publicAgentFetch({ ...access, endpoint: fetchEndpoint, timeout: toolTimeout, maxBytes: 512 * 1024 });
   const searchFetch = publicAgentFetch({ ...access, endpoint: searchEndpoint, timeout: searchTimeout, maxBytes: 64 * 1024 });
   return [
@@ -57,7 +63,9 @@ export function opperWebTools(input: string, provider: { baseUrl: string; apiKey
       parameters: z.object({ url: z.string().max(2_000) }),
       execute: async ({ url }) => {
         const address = namedPageUrl(url);
-        if (!address || !addresses.has(address)) return "Choose a public page or domain named in the conversation or returned by public web search.";
+        if (!address || (!addresses.has(address) && !steering?.().some((message) => publicAddresses(message).has(address)))) {
+          return "Choose a public page or domain named in the conversation or returned by public web search.";
+        }
         const response = await pageFetch(fetchEndpoint, {
           method: "POST", headers, body: JSON.stringify({ url: address, max_chars: outputLimit }),
         });

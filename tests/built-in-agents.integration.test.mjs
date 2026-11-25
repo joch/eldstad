@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +12,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
-  sampleAnswer, secondConnectorAnswer, secondConnectorUrl,
+  sampleAnswer, secondConnectorAnswer, secondConnectorUrl, steeringFixtures, waitForSteeringSignal,
 } from "./built-in-agent-provider-fixture.mjs";
 
 const databaseSetting = process.env.ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL;
@@ -35,6 +35,8 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
   await new Promise((resolve, reject) => socket.close((error) => error ? reject(error) : resolve()));
   const origin = `http://127.0.0.1:${port}`;
   const uploads = await mkdtemp(join(tmpdir(), "eldstad-built-in-agent-test-"));
+  const steeringDirectory = join(uploads, "steering-fixture");
+  await mkdir(steeringDirectory);
   const app = spawn(process.execPath, ["--import", fixture, server], {
     env: {
       PATH: process.env.PATH, NODE_ENV: "test", HOST: "127.0.0.1", PORT: String(port),
@@ -44,6 +46,7 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
       OPPER_BASE_URL: opperBaseUrl, ...(opperKey && { OPPER_API_KEY: opperKey }),
       ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN: connectorToken,
       ELDSTAD_AGENT_FIXTURE_SECOND_CONNECTOR_TOKEN: secondConnectorToken,
+      ELDSTAD_AGENT_FIXTURE_STEERING_DIR: steeringDirectory,
     }, stdio: ["ignore", "pipe", "pipe"],
   });
   let logs = "";
@@ -64,7 +67,11 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
     if (app.exitCode !== null || app.signalCode !== null || !app.pid) break;
     const health = await fetch(`${origin}/healthz`, { signal: AbortSignal.timeout(500) }).catch(() => undefined);
     await health?.body.cancel();
-    if (health?.ok) return { origin, logs: () => logs, close };
+    if (health?.ok) return {
+      origin, logs: () => logs, close,
+      waitForSteeringRequest: (kind) => waitForSteeringSignal(steeringDirectory, `${kind}-arrived`),
+      releaseSteeringRequest: (kind) => writeFile(join(steeringDirectory, `${kind}-released`), ""),
+    };
     await wait(100);
   }
   assert.fail(`Disposable Eldstad server failed to start.\n${logs}`);
@@ -232,7 +239,7 @@ test("channel agents can run independently with separate MCP credentials", {
     body, threadId, idempotencyKey: randomUUID(),
     references: reference ? [{ kind: "agent", id: agentId, start: 0, end: "@sales".length }] : [],
   });
-  const send = async (input) => (await json(messagePath, post(input, requester.cookie))).message;
+  const send = async (input, cookie = requester.cookie) => (await json(messagePath, post(input, cookie))).message;
 
   const text = await send(draft("@sales a plain-text mention", null, false));
   assert.deepEqual(await getRuns(text.id), []);
@@ -280,6 +287,60 @@ test("channel agents can run independently with separate MCP credentials", {
   const retried = await status(root.id, "succeeded", recovery.id);
   assert.equal(retried.id, failed.id);
   assert.equal((await getThread(root.id)).filter(({ id }) => id === retried.replyMessageId).length, 1);
+
+  await t.test("steers running and queued runs with the same requester and thread", async () => {
+    const { running, queued } = steeringFixtures;
+    const active = await send(draft(`@sales ${running.request}`));
+    await app.waitForSteeringRequest("running");
+    const activeRun = await status(active.id, "running");
+
+    let pending, pendingRun, otherRequester;
+    try {
+      const plain = await send(draft("@sales this is an ordinary reply with no agent reference", active.id, false));
+      assert.equal(plain.steeredAgent, undefined);
+      const followUp = draft(`@sales ${running.followUp}`, active.id);
+      const steering = await send(followUp);
+      assert.equal(steering.steeredAgent, true);
+      assert.equal((await send(followUp)).steeredAgent, true, "an idempotent replay preserves the label");
+      assert.equal((await getThread(active.id)).find(({ id }) => id === steering.id)?.steeredAgent, true);
+      assert.deepEqual((await getRuns(active.id)).map(({ id }) => id), [activeRun.id]);
+
+      otherRequester = await send(draft("@sales answer my separate question", active.id), owner);
+      assert.equal(otherRequester.steeredAgent, undefined);
+      assert.equal((await status(active.id, "queued", otherRequester.id, owner)).canManage, true);
+
+      pending = await send(draft(`@sales ${queued.request}`));
+      assert.equal(pending.steeredAgent, undefined, "a new channel post starts work in another thread");
+      pendingRun = await status(pending.id, "queued");
+      const queuedSteering = await send(draft(`@sales ${queued.beforeEdit}`, pending.id));
+      const removed = await send(draft(`@sales ${queued.deleted}`, pending.id));
+      const messageActions = (id) => `${channelPath}/messages/${id}`;
+      const { message: edited } = await json(messageActions(queuedSteering.id), { method: "PATCH", cookie: requester.cookie,
+        body: { body: `@sales ${queued.followUp}`, expectedVersion: 0, references: queuedSteering.references } });
+      assert.equal(edited.steeredAgent, true, "the steering label survives editing");
+      await write(messageActions(removed.id), { method: "DELETE", cookie: requester.cookie }, 204);
+      assert.deepEqual((await getRuns(pending.id)).map(({ id }) => id), [pendingRun.id]);
+    } finally {
+      await app.releaseSteeringRequest("running");
+    }
+
+    const finished = await status(active.id, "succeeded");
+    assert.equal(finished.id, activeRun.id);
+    const otherFinished = await status(active.id, "succeeded", otherRequester.id, owner);
+    assert.notEqual(otherFinished.id, activeRun.id);
+    assert.deepEqual((await getThread(active.id)).filter(({ author }) => author.kind === "agent").map(({ body }) => body).sort(),
+      [running.answer, sampleAnswer].sort(), "no stale answer is delivered when steering arrives before the reply is committed");
+
+    const finishedPending = await status(pending.id, "succeeded");
+    assert.equal(finishedPending.id, pendingRun.id);
+    assert.deepEqual((await getThread(pending.id)).filter(({ author }) => author.kind === "agent").map(({ body }) => body),
+      [queued.answer], "the queued run receives steering on its first model request");
+
+    const after = await send(draft("@sales answer a new question after your reply", active.id));
+    assert.equal(after.steeredAgent, undefined);
+    assert.notEqual((await status(active.id, "succeeded", after.id)).id, activeRun.id);
+    assert.equal((await getRuns(active.id)).length, 3);
+  });
 
   const hold = await send(draft("@sales fixture hold"));
   const running = await status(hold.id, "running");
@@ -344,6 +405,23 @@ test("channel agents can run independently with separate MCP credentials", {
   const connectorRun = await status(lookup.id, "succeeded");
   assert.equal((await getThread(lookup.id)).find(({ id }) => id === connectorRun.replyMessageId)?.body,
     `${connectorAnswer} ${secondConnectorAnswer}`);
+
+  await t.test("delivers steering alongside the tool result on the next model call", async () => {
+    const { tool } = steeringFixtures;
+    const active = await send(draft(`@sales ${tool.request}`));
+    await app.waitForSteeringRequest("tool");
+    const started = await status(active.id, "running");
+    try {
+      const steering = await send(draft(`@sales ${tool.followUp}`, active.id));
+      assert.equal(steering.steeredAgent, true);
+    } finally {
+      await app.releaseSteeringRequest("tool");
+    }
+    const finished = await status(active.id, "succeeded");
+    assert.equal(finished.id, started.id);
+    assert.deepEqual((await getRuns(active.id)).map(({ id }) => id), [started.id]);
+    assert.equal((await getThread(active.id)).find(({ id }) => id === finished.replyMessageId)?.body, tool.answer);
+  });
 
   const bothDraft = draft("@sales @support @sales fixture two agents");
   const supportStart = bothDraft.body.indexOf("@support");

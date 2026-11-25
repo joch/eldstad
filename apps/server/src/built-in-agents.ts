@@ -176,6 +176,7 @@ async function handleJob(store: ChatStore, secret: string, providers: AiProvider
   const monitor = monitorJob(store, job, AbortSignal.any([signal, stopMonitor.signal]), revoke)
     .catch(() => revoke.abort());
   let output: { body: string } | { error: string; retryable: boolean };
+  let steeringVersion: number | undefined;
   try {
     const work = await store.readBuiltInAgentJob(job);
     if (!work) {
@@ -183,6 +184,7 @@ async function handleJob(store: ChatStore, secret: string, providers: AiProvider
       return;
     }
     const { agent, input, connectors } = work;
+    steeringVersion = work.steeringVersion;
     const provider = providers[agent.provider_kind];
     if (!provider.apiKey) throw new BuiltInAgentRuntimeError("The agent’s model provider needs an API key on the server.", false);
     const body = await runBuiltInAgent({
@@ -191,6 +193,11 @@ async function handleJob(store: ChatStore, secret: string, providers: AiProvider
       input,
       web: agent.web,
       signal,
+      steering: async () => {
+        const { version, requests } = await store.readBuiltInAgentSteering(job);
+        steeringVersion = version;
+        return requests;
+      },
       authorize: async () => {
         signal.throwIfAborted();
         if (!await store.mayRunBuiltInAgent(job)) throw new Error("The agent run is no longer available.");
@@ -211,7 +218,7 @@ async function handleJob(store: ChatStore, secret: string, providers: AiProvider
     stopMonitor.abort();
     await monitor;
   }
-  await store.finishBuiltInAgentRun(job, shutdown.aborted ? "requeue" : output);
+  await store.finishBuiltInAgentRun(job, shutdown.aborted ? "requeue" : output, steeringVersion);
 }
 
 export async function runBuiltInAgentWorker(

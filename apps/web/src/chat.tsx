@@ -155,6 +155,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
             {integration && <span className="integration-label">Webhook</span>}
             {agent && <span className="integration-label agent-label">Agent</span>}
             <GuestAuthorLabels author={message.author} />
+            {content.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
             <time dateTime={message.createdAt}>{TIME_FORMAT.format(new Date(message.createdAt))}</time>
             {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
               Edited<span className="sr-only"> {editedLabel}</span>

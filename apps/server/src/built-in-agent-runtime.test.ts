@@ -193,6 +193,7 @@ test("Opper page reading accepts a named domain and keeps unrelated addresses ou
   const provider = profiles[1];
   const input = JSON.stringify({ request: "Can you check what the opper.ai website says? Email hello@unrelated.example." });
   const requests: string[] = [];
+  let steering: string[] = [];
   const tools = opperWebTools(input, provider, {
     signal: new AbortController().signal,
     authorize: async () => {},
@@ -203,7 +204,7 @@ test("Opper page reading accepts a named domain and keeps unrelated addresses ou
       requests.push(url);
       return Response.json({ url, content: "Public website content." });
     },
-  });
+  }, () => steering);
   const read = tools.find((tool) => tool.type === "function" && tool.name === "read_public_page");
   assert.ok(read?.type === "function");
   const context = new RunContext();
@@ -215,6 +216,13 @@ test("Opper page reading accepts a named domain and keeps unrelated addresses ou
   assert.deepEqual(result, { url: "https://opper.ai/", text: "Public website content." });
   assert.deepEqual(await read.invoke(context, JSON.stringify({ url: "opper.ai" })), result);
   assert.deepEqual(requests, ["https://opper.ai/", "https://opper.ai/"]);
+
+  steering = ["Also read example.org/about, please."];
+  const steeredUrl = JSON.stringify({ url: "example.org/about" });
+  await read.invoke(context, steeredUrl);
+  steering = [];
+  await read.invoke(context, steeredUrl);
+  assert.deepEqual(requests, ["https://opper.ai/", "https://opper.ai/", "https://example.org/about"]);
 });
 
 test("OpenAI uses hosted web search and includes clickable links from provider citations", async () => {
