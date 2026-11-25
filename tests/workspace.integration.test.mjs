@@ -9,6 +9,7 @@ const invitesPath = "/api/workspace/invites";
 const settingsPath = "/api/workspace/settings";
 const rolesPath = "/api/workspace/roles";
 const channelsPath = "/api/chat/channels";
+const channelGroupsPath = "/api/chat/channel-groups";
 const agentTools = "/api/v1/agent/tools";
 
 function workspaceClient(config) {
@@ -372,6 +373,142 @@ test("workspace setup, administration, and access revocation", {
     assert.equal(archivedSuccessor.canManageSettings, true);
     assert.ok(archivedSuccessor.archivedAt);
     await expectStatus(`${channelsPath}/${publicRoom.id}/archive`, { method: "PATCH", cookie: ownerCookie, body: { archived: false } });
+  });
+
+  await t.test("workspace channel groups share assignments while respecting channel access and group ownership", async () => {
+    const groupPath = (id) => `${channelGroupsPath}/${id}`;
+    const groupList = async (cookie) => {
+      const { channelGroups } = await json(channelsPath, { cookie });
+      return channelGroups.map((group) => ({ ...group, channels: group.channels.toSorted() }))
+        .sort((left, right) => left.id.localeCompare(right.id));
+    };
+    const createGroup = (cookie, name, status = 201) =>
+      json(channelGroupsPath, { method: "POST", cookie, body: { name } }, status);
+    const renameGroup = (id, cookie, name, status = 200) =>
+      json(groupPath(id), { method: "PATCH", cookie, body: { name } }, status);
+    const assign = (id, cookie, channelKey, assigned = true, status = 204) =>
+      expectStatus(`${groupPath(id)}/channels`, { method: "PUT", cookie, body: { channelKey, assigned } }, status);
+    const setArchived = (archived) => expectStatus(`${channelsPath}/${shared.id}/archive`, {
+      method: "PATCH", cookie: ownerCookie, body: { archived },
+    });
+    const channelKey = ({ id }) => `channel:${id}`;
+    const defaultKey = `channel:${originalChannelId}`;
+    const sharedKey = channelKey(shared);
+    const privateKey = channelKey(privateChannel);
+
+    assert.deepEqual(await groupList(ownerCookie), []);
+    await createGroup(undefined, "Unauthenticated", 401);
+    await createGroup(ownerCookie, "   ", 400);
+    const { group: ownerGroup } = await createGroup(ownerCookie, "  Delivery  ");
+    assert.deepEqual(ownerGroup, { id: ownerGroup.id, name: "Delivery", canManage: true, channels: [] });
+    await createGroup(memberCookie, "delivery", 409);
+    const { group: memberGroup } = await createGroup(memberCookie, "Planning");
+    await renameGroup(memberGroup.id, memberCookie, "DELIVERY", 409);
+    const { channel: memberPrivate } = await json(channelsPath, {
+      method: "POST", cookie: memberCookie, body: { name: "member-group-private", visibility: "private" },
+    }, 201);
+    const memberPrivateKey = channelKey(memberPrivate);
+    const { channel: dm } = await json("/api/chat/direct-messages", {
+      method: "POST", cookie: ownerCookie, body: { userId: foundMember.id },
+    });
+
+    await expectStatus(settingsPath, updateSettings(ownerCookie, workspaceName, originalChannelId, "owners"));
+    try {
+      assert.equal((await json(channelsPath, { cookie: memberCookie })).canCreateChannel, false);
+      await createGroup(memberCookie, "Denied by policy", 403);
+      assert.equal((await renameGroup(memberGroup.id, memberCookie, "Project planning")).group.name, "Project planning");
+    } finally {
+      await expectStatus(settingsPath, updateSettings(ownerCookie, workspaceName, originalChannelId, "everyone"));
+    }
+
+    await renameGroup(ownerGroup.id, memberCookie, "Denied rename", 403);
+    await expectStatus(groupPath(ownerGroup.id), { method: "DELETE", cookie: memberCookie }, 403);
+    await assign(ownerGroup.id, memberCookie, sharedKey, true, 403);
+    await assign(memberGroup.id, memberCookie, privateKey, true, 404);
+    await assign(memberGroup.id, ownerCookie, memberPrivateKey, true, 404);
+    await assign(ownerGroup.id, ownerCookie, channelKey(dm), true, 404);
+    await assign(ownerGroup.id, ownerCookie, `shared:${shared.id}`, true, 404);
+    await assign(ownerGroup.id, ownerCookie, `dm:${dm.id}`, true, 400);
+
+    await Promise.all([
+      assign(ownerGroup.id, ownerCookie, defaultKey),
+      assign(ownerGroup.id, ownerCookie, sharedKey),
+      assign(ownerGroup.id, ownerCookie, privateKey),
+      assign(memberGroup.id, memberCookie, memberPrivateKey),
+    ]);
+    const ownerView = await groupList(ownerCookie);
+    assert.deepEqual(new Set(ownerView.find(({ id }) => id === ownerGroup.id).channels), new Set([defaultKey, sharedKey, privateKey]));
+    assert.deepEqual((await json(channelsPath, { cookie: ownerCookie })).channelGroups.find(({ id }) => id === ownerGroup.id).channels,
+      [sharedKey, privateKey, defaultKey], "channels appear in alphabetical order within the group");
+    assert.deepEqual(ownerView.find(({ id }) => id === memberGroup.id),
+      { id: memberGroup.id, name: "Project planning", canManage: true, channels: [] });
+    const memberView = await groupList(memberCookie);
+    assert.deepEqual(memberView.find(({ id }) => id === ownerGroup.id),
+      { ...ownerGroup, canManage: false, channels: [sharedKey, defaultKey].sort() });
+    assert.deepEqual(memberView.find(({ id }) => id === memberGroup.id),
+      { id: memberGroup.id, name: "Project planning", canManage: true, channels: [memberPrivateKey] });
+
+    await assign(memberGroup.id, memberCookie, sharedKey, true, 403);
+    await assign(memberGroup.id, memberCookie, sharedKey, false);
+    assert.deepEqual(await groupList(memberCookie), memberView, "unassign only affects the named group");
+    const renamed = (await renameGroup(memberGroup.id, ownerCookie, "Roadmap")).group;
+    assert.deepEqual(renamed, { id: memberGroup.id, name: "Roadmap", canManage: true, channels: [] },
+      "rename responses also respect private channel visibility");
+    await assign(memberGroup.id, ownerCookie, sharedKey);
+    await assign(memberGroup.id, memberCookie, sharedKey);
+    const afterMove = await groupList(memberCookie);
+    assert.deepEqual(afterMove.find(({ id }) => id === ownerGroup.id).channels, [defaultKey]);
+    assert.deepEqual(afterMove.find(({ id }) => id === memberGroup.id),
+      { ...renamed, channels: [memberPrivateKey, sharedKey].sort() });
+    assert.deepEqual(new Set((await groupList(ownerCookie)).find(({ id }) => id === ownerGroup.id).channels),
+      new Set([defaultKey, privateKey]), "the move preserves other assignments in the source group");
+
+    await setArchived(true);
+    try {
+      assert.deepEqual((await groupList(memberCookie)).find(({ id }) => id === memberGroup.id).channels, [memberPrivateKey]);
+      await assign(memberGroup.id, ownerCookie, sharedKey, true, 404);
+    } finally {
+      await setArchived(false);
+    }
+    assert.deepEqual(await groupList(memberCookie), afterMove, "restoring a channel restores its group assignment");
+
+    await assign(memberGroup.id, memberCookie, sharedKey, false);
+    assert.deepEqual((await groupList(memberCookie)).find(({ id }) => id === memberGroup.id).channels, [memberPrivateKey]);
+    await expectStatus(groupPath(memberGroup.id), { method: "DELETE", cookie: memberCookie }, 204);
+    assert.deepEqual(await groupList(memberCookie), afterMove.filter(({ id }) => id !== memberGroup.id));
+    const afterDelete = await json(channelsPath, { cookie: memberCookie });
+    assert.ok(afterDelete.channels.some(({ id }) => id === shared.id), "deleting a group leaves its channels accessible");
+    assert.ok(afterDelete.channels.some(({ id }) => id === memberPrivate.id));
+    await expectStatus(groupPath(ownerGroup.id), { method: "DELETE", cookie: ownerCookie }, 204);
+  });
+
+  await t.test("an inactive local channel shows unread messages until that member marks the channel read", async () => {
+    const { channel: background } = await createChannel("unread-background", "workspace");
+    const unread = async (cookie) =>
+      (await json(channelsPath, { cookie })).channels.find(({ id }) => id === background.id).unread;
+    const send = async (body, threadId = null) => (await json(`/api/chat/messages?channelId=${background.id}`, {
+      method: "POST", cookie: ownerCookie, body: { body, threadId, idempotencyKey: randomUUID() },
+    })).message;
+    const markRead = (message) => json(`/api/chat/read?channelId=${background.id}`, {
+      method: "POST", cookie: memberCookie, body: { threadId: null, through: message.sequence },
+    });
+
+    assert.equal((await json("/api/chat", { cookie: memberCookie })).channel.id, originalChannelId);
+    assert.equal(await unread(memberCookie), false);
+    const root = await send("A new message in a background channel.");
+    assert.equal(await unread(memberCookie), true);
+    assert.equal(await unread(ownerCookie), false, "a member's own post does not make the channel unread");
+    assert.equal((await json(`/api/chat?channelId=${background.id}`, { cookie: memberCookie })).readPositions[background.id], undefined);
+    assert.equal(await unread(memberCookie), true, "loading a channel snapshot does not mark it read");
+    assert.equal((await markRead(root)).through, root.sequence);
+    assert.equal(await unread(memberCookie), false);
+
+    await send("A reply inside the thread.", root.id);
+    assert.equal(await unread(memberCookie), false, "thread replies do not set the top-level unread marker");
+    const nextRoot = await send("The channel receives another top-level message.");
+    assert.equal(await unread(memberCookie), true);
+    await markRead(nextRoot);
+    assert.equal(await unread(memberCookie), false);
   });
 
   let retainedRoleId;

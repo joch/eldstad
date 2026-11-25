@@ -2,7 +2,7 @@ import type {
   ChannelCreationPolicy, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
   ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, MarkReadInput, SendMessageInput,
-  CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSettings,
+  CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSettings,
 } from "@eldstad/protocol";
 import type { MessageReferenceChoices } from "@eldstad/protocol";
 
@@ -190,6 +190,20 @@ export const api = {
     request<{ role: CustomWorkspaceRole }>(`${workspaceRolePath(roleId)}/members/${encodeURIComponent(memberId)}`,
       { method: assigned ? "PUT" : "DELETE", signal }),
   listChannels: (signal: AbortSignal) => request<ChatChannelDirectory>("/api/chat/channels", { signal }),
+  createChannelGroup: (name: string, signal: AbortSignal) =>
+    post<{ group: WorkspaceChannelGroup }>("/api/chat/channel-groups", { name }, signal),
+  renameChannelGroup: (id: string, name: string, signal: AbortSignal) =>
+    request<{ group: WorkspaceChannelGroup }>(`/api/chat/channel-groups/${encodeURIComponent(id)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }), signal,
+    }),
+  removeChannelGroup: async (id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(`/api/chat/channel-groups/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+  },
+  setChannelGroupAssignment: async (id: string, channelKey: string, assigned: boolean, signal: AbortSignal): Promise<void> => {
+    await requestResponse(`/api/chat/channel-groups/${encodeURIComponent(id)}/channels`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ channelKey, assigned }), signal,
+    });
+  },
   directMessagePeople: (signal: AbortSignal) =>
     request<{ people: ChatPerson[] }>("/api/chat/direct-messages/people", { signal }),
   openDirectMessage: (recipient: string | string[], signal: AbortSignal) =>

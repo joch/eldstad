@@ -14,38 +14,48 @@ export function useActivity(onSessionExpired: () => void) {
 function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>, onSessionExpired: () => void) {
   const [data, setData] = useState<Result>();
   const [failed, setFailed] = useState(false);
-  const refreshRef = useRef<() => void>(() => {});
+  const refreshRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
   const refresh = useCallback(() => refreshRef.current(), []);
 
   useEffect(() => {
     const controller = new AbortController();
     let refreshing = false;
-    let queued = false;
+    const waiting: ((refreshed: boolean) => void)[] = [];
 
-    async function reload() {
-      queued = true;
-      if (refreshing || controller.signal.aborted) return;
+    async function drain() {
       refreshing = true;
-      try {
-        while (queued && !controller.signal.aborted) {
-          queued = false;
+      while (waiting.length) {
+        const requests = waiting.splice(0);
+        let refreshed = false;
+        if (!controller.signal.aborted) {
           try {
             const next = await load(controller.signal);
-            if (controller.signal.aborted) return;
-            setData(next);
-            setFailed(false);
+            if (!controller.signal.aborted) {
+              setData(next);
+              setFailed(false);
+              refreshed = true;
+            }
           } catch (error) {
-            if (controller.signal.aborted) return;
-            if (error instanceof ApiError && error.status === 401) onSessionExpired();
-            else {
-              if (error instanceof ApiError && error.status === 403) setData(undefined);
-              setFailed(true);
+            if (!controller.signal.aborted) {
+              if (error instanceof ApiError && error.status === 401) onSessionExpired();
+              else {
+                if (error instanceof ApiError && error.status === 403) setData(undefined);
+                setFailed(true);
+              }
             }
           }
         }
-      } finally {
-        refreshing = false;
+        for (const resolve of requests) resolve(refreshed);
       }
+      refreshing = false;
+    }
+
+    function reload() {
+      if (controller.signal.aborted) return Promise.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        waiting.push(resolve);
+        if (!refreshing) void drain();
+      });
     }
 
     const refreshWhileVisible = () => { if (document.visibilityState === "visible") void reload(); };

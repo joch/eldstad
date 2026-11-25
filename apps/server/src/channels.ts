@@ -34,6 +34,22 @@ const createChannelSchema = {
 const updateChannelSchema = {
   type: "object", additionalProperties: false, required: ["name", "description"], properties: channelDetails,
 };
+const groupNameSchema = {
+  type: "object", additionalProperties: false, required: ["name"], properties: { name: channelDetails.name },
+};
+const groupAssignmentSchema = {
+  type: "object", additionalProperties: false, required: ["channelKey", "assigned"],
+  properties: {
+    channelKey: { type: "string", pattern: "^(channel|shared):[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$" },
+    assigned: { type: "boolean" },
+  },
+};
+
+function groupName(input: string): string {
+  const name = input.trim();
+  if (!name || /\p{Cc}/u.test(input)) throw new RequestError(400, "Enter a valid group name.");
+  return name;
+}
 
 function normalizeChannelDetails(body: { name: string; description?: string }): ChannelSettingsInput {
   const name = body.name.trim().toLowerCase();
@@ -51,6 +67,28 @@ export function registerChannelRoutes(
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
 ) {
   app.get("/api/chat/channels", async (request) => store.listChannels((await requireUser(request)).id));
+  app.post<{ Body: { name: string } }>("/api/chat/channel-groups", {
+    schema: { body: groupNameSchema },
+  }, async (request, reply) => {
+    const group = await store.createChannelGroup((await requireUser(request)).id, groupName(request.body.name));
+    return reply.code(201).send({ group });
+  });
+  app.patch<{ Params: ChannelParams; Body: { name: string } }>("/api/chat/channel-groups/:id", {
+    schema: { params: channelParams, body: groupNameSchema },
+  }, async (request) => ({
+    group: await store.renameChannelGroup((await requireUser(request)).id, request.params.id.toLowerCase(), groupName(request.body.name)),
+  }));
+  app.delete<{ Params: ChannelParams }>("/api/chat/channel-groups/:id", { schema: { params: channelParams } }, async (request, reply) => {
+    await store.deleteChannelGroup((await requireUser(request)).id, request.params.id.toLowerCase());
+    return reply.code(204).send();
+  });
+  app.put<{ Params: ChannelParams; Body: { channelKey: string; assigned: boolean } }>("/api/chat/channel-groups/:id/channels", {
+    schema: { params: channelParams, body: groupAssignmentSchema },
+  }, async (request, reply) => {
+    const user = await requireUser(request);
+    await store.setChannelGroupAssignment(user.id, request.params.id.toLowerCase(), request.body.channelKey.toLowerCase(), request.body.assigned);
+    return reply.code(204).send();
+  });
   app.get("/api/chat/direct-messages/people", async (request) => store.listDirectMessagePeople((await requireUser(request)).id));
   app.post<{ Body: DirectMessageInput }>("/api/chat/direct-messages", {
     schema: { body: {

@@ -258,6 +258,21 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   assert.ok(!receiverDirectory.channels.some(({ name }) => name === privateOnly.name));
   assert.ok(!(await peer.json(peerChannels, { cookie: receiving.member })).channels.some(({ id }) => id === mounted.id));
   await peer.expectStatus(mountedPath, { cookie: receiving.member }, 404);
+
+  const groupsPath = `${localChat}/channel-groups`;
+  const { group } = await peer.json(groupsPath, {
+    method: "POST", cookie: receiving.owner, body: { name: "Federated planning" },
+  }, 201);
+  const groupPath = `${groupsPath}/${group.id}`;
+  cleanups.push(async () => peer.expectStatus(groupPath, { method: "DELETE", cookie: receiving.owner }, 204));
+  const assignMount = (cookie, status = 204) => peer.expectStatus(`${groupPath}/channels`, {
+    method: "PUT", cookie, body: { channelKey: `shared:${mounted.id}`, assigned: true },
+  }, status);
+  const mountedGroup = async (cookie) => (await peer.json(localChannels, { cookie })).channelGroups.find(({ id }) => id === group.id);
+  await assignMount(receiving.owner);
+  assert.deepEqual(await mountedGroup(receiving.owner), { ...group, channels: [`shared:${mounted.id}`] });
+  assert.deepEqual(await mountedGroup(receiving.member), { ...group, canManage: false, channels: [] });
+
   if (localPeer.workspace.canManageSettings) {
     const { user } = await peer.json("/api/session", { cookie: receiving.member });
     const changeRole = (role) => peer.expectStatus(`/api/workspace/members/${user.id}/role`, {
@@ -267,6 +282,8 @@ test("a workspace channel shares two-way threads only after an owner invite and 
     try {
       await peer.expectStatus(peerChannels, { method: "POST", cookie: receiving.member, body: { url } }, 404);
       await peer.expectStatus(mountedPath, { cookie: receiving.member }, 404);
+      await assignMount(receiving.member, 404);
+      assert.deepEqual(await mountedGroup(receiving.member), { ...group, canManage: true, channels: [] });
       assert.deepEqual(await peer.json(peerChannels, { method: "POST", cookie: receiving.owner, body: { url } }, 201), { channel: mounted });
     } finally {
       await changeRole("member");

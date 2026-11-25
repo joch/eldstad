@@ -6,7 +6,7 @@ import type {
   AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
-  CustomWorkspaceRole, ThreadActivityEntry, WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSummary,
+  CustomWorkspaceRole, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSummary,
 } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import { type ColumnType, type Expression, type Generated, Kysely, PostgresDialect, sql } from "kysely";
@@ -113,7 +113,10 @@ interface Tables {
     accepted_by: string | null;
     cancelled_at: Date | null;
   };
+  channel_groups: { id: Generated<string>; workspace_id: string; creator_id: string; name: string };
+  joined_channels: { id: string; workspace_id: string; owner_id: string; revoked_at: Date | null; group_id: string | null };
   channels: {
+    group_id: Generated<string | null>;
     id: Generated<string>;
     workspace_id: string;
     name: string;
@@ -259,7 +262,7 @@ type ChannelRecord = {
   id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member";
   workspace_role: WorkspaceRole; archived_at?: Date | null;
   shared_with?: string | null; is_direct?: boolean; direct_peer_id?: string | null; direct_peer_avatar_id?: string | null; direct_unread?: boolean;
-  direct_sidebar_closed?: boolean;
+  room_unread?: boolean; direct_sidebar_closed?: boolean;
   direct_group_participants?: ChatPerson[] | null;
 };
 type ChannelLinkKind = "threads" | "messages" | "handoffs";
@@ -314,6 +317,18 @@ function unreadConversation(userId: string) {
     where unread.channel_id = channel.id and unread.author_id is distinct from ${userId}
       and unread.deleted_at is null
       and unread.sequence > coalesce(position.through_sequence, 0)
+  )`;
+}
+
+function unreadRoom(userId: string) {
+  return sql<boolean>`channel.archived_at is null and exists (
+    select 1 from messages as unread
+    where unread.channel_id = channel.id and unread.thread_id is null
+      and unread.sequence > coalesce((
+        select position.through_sequence from read_positions as position
+        where position.channel_id = channel.id and position.user_id = ${userId} and position.topic_id = channel.id
+      ), 0)
+      and unread.author_id is distinct from ${userId} and unread.deleted_at is null
   )`;
 }
 
@@ -401,7 +416,7 @@ function requireWritableChannel({ archived_at }: { archived_at: Date | null }): 
 }
 
 function channelOf({ id, name, description, visibility, role, workspace_role, archived_at, shared_with, is_direct, direct_peer_id, direct_peer_avatar_id,
-  direct_group_participants, direct_unread, direct_sidebar_closed }: ChannelRecord): ChatChannel {
+  direct_group_participants, direct_unread, room_unread, direct_sidebar_closed }: ChannelRecord): ChatChannel {
   const isOwner = ownsRoom({ role, is_direct });
   const sidebar = { unread: direct_unread ?? false, ...(direct_sidebar_closed && { sidebarClosed: true }) };
   const direct = direct_peer_id ? { peerId: direct_peer_id, ...sidebar, ...(direct_peer_avatar_id && { avatarId: direct_peer_avatar_id }) }
@@ -414,12 +429,20 @@ function channelOf({ id, name, description, visibility, role, workspace_role, ar
     canShare: workspace_role === "owner" && !is_direct && !archived_at,
     ...(archived_at && { archivedAt: archived_at.toISOString() }),
     ...(shared_with && { sharedWith: shared_with }),
+    ...(room_unread !== undefined && !archived_at && { unread: room_unread }),
     ...(direct && { direct }),
   };
 }
 
 function workspaceSummary({ id, name, demo, role }: Pick<WorkspaceRecord, "id" | "name" | "demo" | "role">): WorkspaceSummary {
   return { id, name, role, canManageMembers: !demo && (role === "owner" || role === "admin"), canManageSettings: !demo && role === "owner" };
+}
+
+function handleGroupNameConflict(error: unknown): never {
+  if (error instanceof DatabaseError && error.code === "23505" && error.constraint === "channel_group_name") {
+    throw new RequestError(409, "That group name is already in use.");
+  }
+  throw error;
 }
 
 function canCreateChannel(role: WorkspaceRole, policy: ChannelCreationPolicy): boolean {
@@ -1189,29 +1212,111 @@ export class ChatStore {
   }
 
   async listChannels(userId: string): Promise<ChatChannelDirectory> {
-    const visible = this.visibleChannels(this.db, userId);
-    const rooms = await visible.where(isRoomChannel)
-      .orderBy("channel.name").orderBy("channel.id").execute();
-    const channels = rooms.filter((channel) => channel.archived_at === null);
-    const archivedChannels = rooms.filter((channel) => channel.archived_at !== null);
-    const first = channels.find((channel) => channel.id === channel.default_channel_id) ?? channels[0];
-    if (!first) throw new RequestError(403, "You do not have access to a channel.");
-    const directMessages = await visible.where(isDirectChannel)
-      .innerJoinLateral((join) => join.selectFrom("messages as recent").select(["recent.created_at", "recent.id"])
-        .whereRef("recent.channel_id", "=", "channel.id").where("recent.deleted_at", "is", null)
-        .orderBy("recent.sequence", "desc").limit(1).as("recent"), (join) => join.onTrue())
-      .select(unreadConversation(userId).as("direct_unread"))
-      .select(sql<boolean>`membership.dm_closed_through is not null and not exists (
-        select 1 from messages as incoming where incoming.channel_id = channel.id
-          and incoming.sequence > membership.dm_closed_through
-      )`.as("direct_sidebar_closed"))
-      .orderBy("recent.created_at", "desc").orderBy("recent.id", "desc").execute();
-    return {
-      workspace: workspaceOfChannel(first), channels: channels.map(channelOf), defaultChannelId: first.id,
-      ...(archivedChannels.length > 0 && { archivedChannels: archivedChannels.map(channelOf) }),
-      canCreateChannel: canCreateChannel(first.workspace_role, first.channel_creation_policy),
-      directMessages: directMessages.map(channelOf), profileVersion: first.profile_version,
-    };
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const visible = this.visibleChannels(transaction, userId);
+      const rooms = await visible.where(isRoomChannel)
+        .select(unreadRoom(userId).as("room_unread"))
+        .orderBy("channel.name").orderBy("channel.id").execute();
+      const channels = rooms.filter((channel) => channel.archived_at === null);
+      const archivedChannels = rooms.filter((channel) => channel.archived_at !== null);
+      const first = channels.find((channel) => channel.id === channel.default_channel_id) ?? channels[0];
+      if (!first) throw new RequestError(403, "You do not have access to a channel.");
+      const directMessages = await visible.where(isDirectChannel)
+        .innerJoinLateral((join) => join.selectFrom("messages as recent").select(["recent.created_at", "recent.id"])
+          .whereRef("recent.channel_id", "=", "channel.id").where("recent.deleted_at", "is", null)
+          .orderBy("recent.sequence", "desc").limit(1).as("recent"), (join) => join.onTrue())
+        .select(unreadConversation(userId).as("direct_unread"))
+        .select(sql<boolean>`membership.dm_closed_through is not null and not exists (
+          select 1 from messages as incoming where incoming.channel_id = channel.id
+            and incoming.sequence > membership.dm_closed_through
+        )`.as("direct_sidebar_closed"))
+        .orderBy("recent.created_at", "desc").orderBy("recent.id", "desc").execute();
+      return {
+        workspace: workspaceOfChannel(first), channels: channels.map(channelOf), defaultChannelId: first.id,
+        ...(archivedChannels.length > 0 && { archivedChannels: archivedChannels.map(channelOf) }),
+        canCreateChannel: canCreateChannel(first.workspace_role, first.channel_creation_policy),
+        channelGroups: await this.channelGroups(transaction, userId, { id: first.workspace_id, role: first.workspace_role }).execute(),
+        directMessages: directMessages.map(channelOf), profileVersion: first.profile_version,
+      };
+    });
+  }
+
+  // The caller has verified active workspace membership in the same directory snapshot or write transaction.
+  private channelGroups(database: Database, userId: string, workspace: Pick<WorkspaceRecord, "id" | "role">, groupId?: string) {
+    let groups = database.selectFrom("channel_groups as g")
+      .where("g.workspace_id", "=", workspace.id)
+      .select(["g.id", "g.name", sql<boolean>`(${workspace.role === "owner"} or g.creator_id = ${userId})`.as("canManage")])
+      .select(sql<string[]>`array(
+        select rooms.key from (
+          select 'channel:' || channel.id as key, channel.name from channels as channel
+          join channel_members as member on member.channel_id = channel.id and member.user_id = ${userId}
+          where channel.group_id = g.id and channel.archived_at is null and ${isRoomChannel}
+          union all
+          select 'shared:' || joined.id, joined.name from joined_channels as joined
+          where joined.group_id = g.id and joined.owner_id = ${userId} and ${workspace.role === "owner"} and joined.revoked_at is null
+        ) as rooms order by rooms.name, rooms.key
+      )`.as("channels"));
+    if (groupId) groups = groups.where("g.id", "=", groupId);
+    return groups.orderBy(sql`lower(g.name)`).orderBy("g.id");
+  }
+
+  private async requireGroupManager(database: Database, userId: string, workspace: WorkspaceRecord, groupId: string) {
+    const group = await database.selectFrom("channel_groups").select("creator_id")
+      .where("workspace_id", "=", workspace.id).where("id", "=", groupId).executeTakeFirst();
+    if (!group) throw unavailable();
+    if (workspace.role !== "owner" && group.creator_id !== userId) {
+      throw new RequestError(403, "Only the group creator or a workspace owner can manage this group.");
+    }
+  }
+
+  async createChannelGroup(userId: string, name: string): Promise<WorkspaceChannelGroup> {
+    return this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      if (!canCreateChannel(workspace.role, workspace.channel_creation_policy)) {
+        throw new RequestError(403, "Your workspace role cannot create channel groups.");
+      }
+      const group = await transaction.insertInto("channel_groups").values({ workspace_id: workspace.id, creator_id: userId, name })
+        .returning(["id", "name"]).executeTakeFirstOrThrow();
+      return { ...group, canManage: true, channels: [] };
+    }).catch(handleGroupNameConflict);
+  }
+
+  async renameChannelGroup(userId: string, groupId: string, name: string): Promise<WorkspaceChannelGroup> {
+    return this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      await this.requireGroupManager(transaction, userId, workspace, groupId);
+      await transaction.updateTable("channel_groups").set({ name }).where("id", "=", groupId).execute();
+      return this.channelGroups(transaction, userId, workspace, groupId).executeTakeFirstOrThrow();
+    }).catch(handleGroupNameConflict);
+  }
+
+  async deleteChannelGroup(userId: string, groupId: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      await this.requireGroupManager(transaction, userId, workspace, groupId);
+      await transaction.deleteFrom("channel_groups").where("id", "=", groupId).execute();
+    });
+  }
+
+  async setChannelGroupAssignment(userId: string, groupId: string, channelKey: string, assigned: boolean): Promise<void> {
+    const local = channelKey.startsWith("channel:");
+    const id = channelKey.slice(channelKey.indexOf(":") + 1);
+    await this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      await this.requireGroupManager(transaction, userId, workspace, groupId);
+      const room = local
+        ? await this.visibleChannels(transaction, userId).clearSelect().select("channel.group_id")
+          .where("workspace.id", "=", workspace.id).where("channel.id", "=", id)
+          .where(isRoomChannel).where("channel.archived_at", "is", null).executeTakeFirst()
+        : workspace.role === "owner" && await transaction.selectFrom("joined_channels").select("group_id")
+          .where("id", "=", id).where("workspace_id", "=", workspace.id).where("owner_id", "=", userId)
+          .where("revoked_at", "is", null).forUpdate().executeTakeFirst();
+      if (!room) throw unavailable();
+      if (assigned ? room.group_id === groupId : room.group_id !== groupId) return;
+      if (assigned && room.group_id) await this.requireGroupManager(transaction, userId, workspace, room.group_id);
+      await transaction.updateTable(local ? "channels" : "joined_channels").set({ group_id: assigned ? groupId : null })
+        .where("id", "=", id).where("workspace_id", "=", workspace.id).execute();
+    });
   }
 
   private activeWorkspaceMembers(database: Database, workspaceId: string) {

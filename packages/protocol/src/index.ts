@@ -62,6 +62,7 @@ export interface ChatChannel {
   canManageWebhooks: boolean;
   canManageMembers: boolean;
   canShare: boolean;
+  unread?: boolean;
   archivedAt?: string;
   sharedWith?: string;
   direct?: ({ peerId: string; avatarId?: string } | { participants: ChatPerson[] }) & {
@@ -70,9 +71,17 @@ export interface ChatChannel {
   };
 }
 
+export interface WorkspaceChannelGroup {
+  id: string;
+  name: string;
+  canManage: boolean;
+  channels: string[];
+}
+
 export interface ChatChannelDirectory {
   workspace: WorkspaceSummary;
   channels: ChatChannel[];
+  channelGroups: WorkspaceChannelGroup[];
   archivedChannels?: ChatChannel[];
   directMessages?: ChatChannel[];
   defaultChannelId: string;

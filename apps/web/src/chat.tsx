@@ -27,7 +27,7 @@ import { ResizableColumn } from "./resizable-column";
 import { Search } from "./search";
 import type { SearchDestination } from "./search-destinations";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
-import { ChannelGroupRows, ChannelGroupsDialog, DismissibleDirectMessage, useChannelGroups } from "./sidebar-organization";
+import { ChannelGroupRows, ChannelGroupsDialog, DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-organization";
 import { SlackMessage } from "./slack-message";
 import { WorkspaceSettings } from "./workspace-settings";
 
@@ -499,7 +499,8 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const activityBadgeNoun = unreadMentions.length ? "item" : "thread";
   const activityBadgeLabel = `${unreadActivityCount} unread ${activityBadgeNoun}${unreadActivityCount === 1 ? "" : "s"}`;
   const workspace = directory?.workspace;
-  const { groups, updateGroups } = useChannelGroups(user.id, workspace?.id);
+  const groups = directory?.channelGroups ?? [];
+  const { collapsedGroups, toggleGroup } = useCollapsedChannelGroups(user.id, workspace?.id);
   const [ownershipChange, setOwnershipChange] = useState<{
     route: ChatRoute; previous: ChatChannel; channel: ChatChannel; newOwnerName?: string;
   }>();
@@ -515,6 +516,8 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const directAvatarId = direct && "peerId" in direct ? direct.avatarId : undefined;
   const messages = sharedLink ? shared.snapshot?.messages : local.snapshot?.messages;
   const status = sharedLink ? shared.status : local.status;
+  const channels = (directory?.channels ?? []).filter(({ id }) => local.status !== "unavailable" || id !== selectedLocalId);
+  const sharedChannels = (sharedDirectory?.channels ?? []).filter(({ id }) => status !== "unavailable" || id !== sharedLink?.id);
   const refresh = sharedLink ? shared.refresh : local.refresh;
   const loadedChannelId = local.snapshot?.channel.id;
   const listedChannel = loadedChannelId && visibleChannelIds.has(loadedChannelId);
@@ -898,7 +901,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       refresh();
       if (options.activity) {
         refreshActivity();
-        if (direct) refreshDirectory();
+        refreshDirectory();
       }
       if (options.notice) setActionNotice(options.notice);
     } catch (error) {
@@ -937,23 +940,24 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     </button>;
   }
 
-  function renderRail(unreadChannel = false) {
-    const channels = (directory?.channels ?? []).filter(({ id }) => local.status !== "unavailable" || id !== selectedLocalId);
-    const sharedChannels = (sharedDirectory?.channels ?? []).filter(({ id }) => status !== "unavailable" || id !== sharedLink?.id);
+  function renderRail(unreadChannel?: boolean) {
     const grouped = groupedChannelKeys(groups);
     const selectedGroupKey = sharedLink ? channelGroupKey("shared", sharedLink.id)
       : selectedLocalId ? channelGroupKey("channel", selectedLocalId) : undefined;
+    const hasUnread = (channel: ChatChannel) => (channel.id === selectedLocalId ? unreadChannel : undefined) ?? channel.unread ?? false;
 
     function localRow(channel: ChatChannel) {
       const selected = channel.id === selectedLocalId;
+      const unread = hasUnread(channel);
       return <button type="button" className="channel-entry" key={channel.id} aria-current={selected ? "page" : undefined}
+        data-unread={unread || undefined}
         ref={selected ? activeChannel : undefined} onClick={() => selectChannel(channel.id)}>
         <span className="channel-entry-mark" title={channel.sharedWith ? `Shared with ${channel.sharedWith}` : undefined}>
           {channel.sharedWith ? <ChatIcon name="link" />
             : channel.visibility === "private" ? <span aria-hidden="true" className="private-lock" /> : <span aria-hidden="true" className="hash">#</span>}
         </span>
         <span className="channel-label" title={channel.name}>{channel.name}</span>
-        {selected && unreadChannel && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
+        {unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
       </button>;
     }
 
@@ -972,11 +976,11 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       </button>;
     }
 
-    const groupRows = new Map<string, ReactNode>([
+    const groupRows = new Map<string, { content: ReactNode; unread?: boolean }>([
       ...channels.filter(({ id }) => grouped.has(channelGroupKey("channel", id)))
-        .map((entry): [string, ReactNode] => [channelGroupKey("channel", entry.id), localRow(entry)]),
+        .map((entry) => [channelGroupKey("channel", entry.id), { content: localRow(entry), unread: hasUnread(entry) }] as const),
       ...sharedChannels.filter(({ id }) => grouped.has(channelGroupKey("shared", id)))
-        .map((entry): [string, ReactNode] => [channelGroupKey("shared", entry.id), sharedRow(entry)]),
+        .map((entry) => [channelGroupKey("shared", entry.id), { content: sharedRow(entry) }] as const),
     ]);
     const ungroupedShared = sharedChannels.filter(({ id }) => !grouped.has(channelGroupKey("shared", id)));
     return (
@@ -1005,13 +1009,15 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           <div className="channel-nav-heading">
             <h2>Channels</h2>
             <div className="channel-nav-actions">
-              {directory && <button type="button" className="text-button add-channel" aria-label="Organize channels" title="Organize channels"
+              {(directory?.canCreateChannel || groups.some(({ canManage }) => canManage))
+                && <button type="button" className="text-button add-channel" aria-label="Organize channels" title="Organize channels"
                 aria-haspopup="dialog" ref={organizeChannelsButton} onClick={() => setChannelGroupsOpen(true)}><ChatIcon name="settings" /></button>}
               {directory?.canCreateChannel && <button type="button" className="text-button add-channel" aria-label="Create channel"
                 aria-haspopup="dialog" ref={createChannelButton} onClick={() => setCreateChannelOpen(true)}>+</button>}
             </div>
           </div>
-          <ChannelGroupRows groups={groups} rows={groupRows} selectedKey={selectedGroupKey} onChange={updateGroups} />
+          <ChannelGroupRows groups={groups} rows={groupRows} collapsedGroups={collapsedGroups} selectedKey={selectedGroupKey}
+            currentRef={activeChannel} onToggle={toggleGroup} />
           {channels.filter(({ id }) => !grouped.has(channelGroupKey("channel", id))).map(localRow)}
           {archivedChannels.length > 0 && <details className="archived-channel-list" open={archivedChannels.some(({ id }) => id === selectedLocalId)}>
             <summary>Archived channels</summary>
@@ -1069,10 +1075,11 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   }
 
   function renderAccountPanel() {
-    if (channelGroupsOpen) return <ChannelGroupsDialog groups={groups} onChange={updateGroups} choices={[
-      ...(directory?.channels ?? []).map((channel) => ({ key: channelGroupKey("channel", channel.id), name: `#${channel.name}`,
+    if (channelGroupsOpen) return <ChannelGroupsDialog groups={groups} canCreate={Boolean(directory?.canCreateChannel)}
+      refreshFailed={directoryFailed} onRefresh={refreshDirectory} onSessionExpired={onSignOut} choices={[
+      ...channels.map((channel) => ({ key: channelGroupKey("channel", channel.id), name: `#${channel.name}`,
         detail: channel.sharedWith ? `Shared with ${channel.sharedWith}` : undefined })),
-      ...(sharedDirectory?.channels ?? []).map((channel) => ({ key: channelGroupKey("shared", channel.id), name: `#${channel.name}`,
+      ...sharedChannels.map((channel) => ({ key: channelGroupKey("shared", channel.id), name: `#${channel.name}`,
         detail: `Shared from ${channel.workspaceName}` })),
     ]} onClose={() => {
       setChannelGroupsOpen(false);
