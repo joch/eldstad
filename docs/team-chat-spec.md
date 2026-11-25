@@ -68,7 +68,7 @@ Build agent participation into the existing conversation model. Keep message aut
 
 ## Custom roles and mentions
 
-In **Workspace settings → Roles**, owners and admins can create a named role such as Engineering, choose a unique mention handle such as `@engineering`, and assign workspace members. **People** shows each member’s roles and lets administrators update them. A person can hold several custom roles. The first version uses these roles to choose audiences for mentions. Owner, Admin, and Member continue to govern workspace permissions. Channel membership governs who can read a channel.
+In **Settings → Workspace → Roles**, owners and admins can create a named role such as Engineering, choose a unique mention handle such as `@engineering`, and assign workspace members. **People** shows each member’s roles and lets administrators update them. A person can hold several custom roles. The first version uses these roles to choose audiences for mentions. Owner, Admin, and Member continue to govern workspace permissions. Channel membership governs who can read a channel.
 
 The `@` picker can show people and roles in separate sections. A role option can show the number of its members who can read the current conversation. On send, resolve the role by its stable ID and notify its current members who can read the channel or DM. Deduplicate recipients who are also mentioned by name or through another role in the same message. Store the role reference and the resolved notification recipients with the message event so retries and membership changes preserve who the original message notified. An edit can notify newly mentioned recipients while preserving deduplication for people who already received a notification for that message.
 

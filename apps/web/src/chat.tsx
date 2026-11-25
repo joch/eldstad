@@ -1048,17 +1048,12 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           <ActionMenu kind="account" openerRef={accountButton} trigger={<>
             <Avatar name={user.name} avatarId={user.avatarId} own /><strong title={user.name}>{user.name}</strong>
             <ChatIcon name="chevronDown" />
-          </>}>{(close) => <>
+          </>}>{(close) =>
             <button type="button" aria-haspopup="dialog" onClick={() => {
               close();
               openSettings({ section: "profile" }, accountButton.current);
-            }}><ChatIcon name="edit" /> Profile &amp; preferences</button>
-            {workspace && <button type="button" aria-haspopup="dialog" onClick={() => {
-              close();
-              openSettings({ section: workspace.canManageSettings ? "general" : workspace.canManageMembers ? "people" : "channels" },
-                accountButton.current);
-            }}><ChatIcon name="settings" /> Workspace settings</button>}
-          </>}</ActionMenu>
+            }}><ChatIcon name="settings" /> Settings</button>
+          }</ActionMenu>
         </div>
       </aside>
     );

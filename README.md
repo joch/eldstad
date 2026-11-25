@@ -36,7 +36,7 @@ docker compose --env-file .env.pilot -f compose.yaml -f compose.pilot.yaml up --
 
 The app binds to loopback. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and stream `text/event-stream` responses.
 
-Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. Open the account menu and choose **Workspace settings → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
+Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. Open the account menu and choose **Settings → Workspace → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
 
 In **General**, workspace owners can rename the workspace, select a default channel, and decide who can create channels. In **People**, owners and admins can manage invitations and revoke access for regular members. Owners can assign Owner, Admin, or Member. At least one active owner must remain. Private channels and direct messages require conversation membership.
 
@@ -66,11 +66,11 @@ Send the link privately to the verified account owner. They choose a new passwor
 
 ## Channels
 
-In **Workspace settings → General**, choose whether everyone, owners and admins, or owners only can create channels. New workspaces allow everyone to create them. Upgraded workspaces keep their previous owners-only policy until an owner changes it. Workspace channels include current members and people who join later. A private channel initially includes its creator.
+In **Settings → Workspace → General**, choose whether everyone, owners and admins, or owners only can create channels. New workspaces allow everyone to create them. Upgraded workspaces keep their previous owners-only policy until an owner changes it. Workspace channels include current members and people who join later. A private channel initially includes its creator.
 
 Open the **…** menu in the channel header to copy a link that works for people who already have access. Channel creators own their channels. Channel owners can edit channel details, manage webhooks, and transfer ownership to a current channel member in **Channel settings**. In private channels, use **Members** to add or remove a teammate. Workspace owners can manage external sharing in channels they already belong to.
 
-Open **Workspace settings → Channels**, or use **Organize channels** next to the channel list heading. Select a channel to open its settings, or use **Move** to put it in a different sidebar group. The workspace’s channel-creation policy also controls who can create groups. Group creators and workspace owners can change the groups they manage. Members see only the channels they can access. Each browser remembers which groups you collapsed, and unread local channels stay visible in collapsed groups.
+Open **Settings → Workspace → Channels**, or use **Organize channels** next to the channel list heading. Select a channel to open its settings, or use **Move** to put it in a different sidebar group. The workspace’s channel-creation policy also controls who can create groups. Group creators and workspace owners can change the groups they manage. Members see only the channels they can access. Each browser remembers which groups you collapsed, and unread local channels stay visible in collapsed groups.
 
 From **Channel settings → General**, the channel owner can archive, restore, or permanently delete a channel. Archive keeps its history available in **Archived channels** and ends federation sharing. Choose a new default channel before archiving or deleting the current default. Ask departing channel owners to hand over their channels before you revoke their access.
 
@@ -104,15 +104,15 @@ Eldstad connects to the workspace when you open it. A saved message or thread li
 
 ### Profile & preferences
 
-Open **Profile & preferences → Profile** from the account menu to change your display name or profile photo. Eldstad crops PNG, JPEG, and WebP photos to a square and shows initials when a photo is unavailable.
+Open **Settings → Personal → Profile** from the account menu to change your display name or profile photo. Eldstad crops PNG, JPEG, and WebP photos to a square and shows initials when a photo is unavailable.
 
 Under **Appearance**, choose **Light**, **Dark**, or **System** to follow your device’s setting. The choice is saved in the current browser.
 
-Use **Sign out** at the bottom of **Profile & preferences** to end your session.
+Use **Sign out** at the bottom of the personal settings to end your session.
 
 ### Message notifications
 
-On a workspace with push configured, open **Profile & preferences → Notifications** to turn push on or off for this device. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages.
+On a workspace with push configured, open **Settings → Personal → Notifications** to turn push on or off for this device. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages.
 
 Enable **Replies in followed threads** to also receive push for new replies in local channel threads you follow. This account setting starts off and applies to every device where you have turned on Eldstad notifications. A reply that also mentions you sends one notification. Notification previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
 
@@ -190,7 +190,7 @@ Senders that control retries can set `Idempotency-Key` to a stable delivery ID o
 
 ## Agent handoffs
 
-Open **Profile & preferences → Agents**, name the agent you already use, and select the local channels it can access. Copy the MCP URL and save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
+Open **Settings → Personal → Agents**, name the agent you already use, and select the local channels it can access. Copy the MCP URL and save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
 
 Use **Edit channels** on an agent to update its access. The same token and agent identity work across every granted channel you can still access. Existing agents keep their tokens and current channels. Removing a grant takes effect immediately and preserves attribution on earlier messages and handoffs.
 
