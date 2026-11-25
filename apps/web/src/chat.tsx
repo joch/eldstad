@@ -29,6 +29,7 @@ import { Search } from "./search";
 import type { SearchDestination } from "./search-destinations";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { ChannelGroupRows, DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-organization";
+import { phoneLayoutQuery, useSidebarSwipe } from "./sidebar-swipe";
 import { SlackMessage } from "./slack-message";
 
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -546,6 +547,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [sidebarError, setSidebarError] = useState("");
   const [joinOpen, setJoinOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
+  const sidebarSwipe = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget,
+    () => setMobileNav(true));
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment } = useComposerDrafts(onSignOut);
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
@@ -701,7 +704,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       return;
     }
     if (!threadId) return;
-    if (window.matchMedia("(max-width: 680px)").matches) backButton.current?.focus({ preventScroll: true });
+    if (window.matchMedia(phoneLayoutQuery).matches) backButton.current?.focus({ preventScroll: true });
     else threadHeading.current?.focus({ preventScroll: true });
   }, [focusId, threadId, route]);
 
@@ -748,7 +751,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, [mobileNav]);
 
   useEffect(() => {
-    const phoneLayout = window.matchMedia("(max-width: 680px)");
+    const phoneLayout = window.matchMedia(phoneLayoutQuery);
     const onChange = (event: MediaQueryListEvent) => {
       if (!event.matches) setMobileNav(false);
     };
@@ -787,7 +790,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   function closeChannels() {
     setMobileNav(false);
-    requestAnimationFrame(() => channelListButton.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => (backButton.current ?? channelListButton.current)?.focus({ preventScroll: true }));
   }
 
   function openSettings(entry: SettingsEntry, opener: HTMLElement | null) {
@@ -1168,7 +1171,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
         <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
-        <main className="activity" aria-labelledby="activity-title">
+        <main className="activity" aria-labelledby="activity-title" {...sidebarSwipe}>
           <header className="section-header activity-header">
             {renderChannelListButton()}
             <div className="section-title">
@@ -1197,7 +1200,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
         <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
-        <main className="channel">
+        <main className="channel" {...sidebarSwipe}>
           <header className="section-header">
             {renderChannelListButton()}
             <div className="section-title"><h1>{sharedLink ? "Shared channel" : "Channel"}</h1></div>
@@ -1379,7 +1382,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         else if (threadId) closeThread();
       }}>
       <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>
-      <main className="channel">
+      <main className="channel" {...sidebarSwipe}>
         <header className={direct ? "section-header" : "section-header room-header"}>
           {renderChannelListButton()}
           <div className="section-title">
@@ -1452,7 +1455,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       </main>
       {parentMessage && (
         <ResizableColumn pane="thread">
-          <section className="thread" id="thread-view" aria-labelledby="thread-title">
+          <section className="thread" id="thread-view" aria-labelledby="thread-title" {...sidebarSwipe}>
             <header className="section-header thread-header">
               <button type="button" className="text-button mobile-only" ref={backButton} onClick={closeThread}>
                 ← Back to {groupParticipants ? "conversation" : conversationName}
