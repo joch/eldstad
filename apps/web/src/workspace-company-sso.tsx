@@ -28,6 +28,7 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
   const [signInPolicy, setSignInPolicy] = useState<WorkspaceSignInPolicy>();
   const [methodDraft, setMethodDraft] = useState<Partial<SignInMethods>>({});
   const [draft, setDraft] = useState<Partial<ProviderDraft>>({});
+  const [setupOpen, setSetupOpen] = useState(false);
   const [emergencyOwnerId, setEmergencyOwnerId] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -127,6 +128,7 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
       available: { ...current.available, companySso: Boolean(updated?.provider?.tested) },
     });
     setDraft({});
+    setSetupOpen(false);
     setConfirmation(undefined);
   }
 
@@ -149,6 +151,15 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
     setError("");
     setNotice("");
     setConfirmation(undefined);
+  }
+
+  function toggleSetup() {
+    if (setupOpen) {
+      setDraft({});
+      setError("");
+      setCopyNotice("");
+    }
+    setSetupOpen(!setupOpen);
   }
 
   function save(event: FormEvent<HTMLFormElement>) {
@@ -237,34 +248,42 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
     <div className="security-section">
       <h4>Company SSO (OIDC)</h4>
       <p className="input-hint">Connect an OpenID Connect provider to let members sign in with their company accounts.</p>
-      <h4>Callback URL</h4>
-      <p className="input-hint">Add this as an allowed redirect URI in your identity provider.</p>
-      <div className="company-sso-callback">
-        <code>{configuration.callbackUrl}</code>
-        <button type="button" className="secondary" disabled={busy} onClick={() => void copyCallbackUrl()}>Copy URL</button>
-      </div>
-      {copyNotice && <p className="input-hint" role="status">{copyNotice}</p>}
+      {!provider && <button type="button" className="secondary" aria-expanded={setupOpen}
+        aria-controls={setupOpen ? `${id}-setup` : undefined} disabled={busy} onClick={toggleSetup}>
+        {setupOpen ? "Cancel setup" : "Set up company SSO"}
+      </button>}
     </div>
-    {provider?.required ? <div className="security-section">
-      <h4>OpenID Connect provider</h4>
-      <p>{provider.name}</p>
-      <p className="input-hint">{provider.issuer}</p>
-      <p className="input-hint">Make company sign-in optional to edit provider settings.</p>
-    </div> : <form className="channel-form" onSubmit={save}>
-      <label htmlFor={`${id}-name`}>Provider name</label>
-      <input id={`${id}-name`} value={values.name} maxLength={80} required readOnly={busy} onChange={(event) => edit("name", event.currentTarget.value)} />
-      <label htmlFor={`${id}-issuer`}>Issuer URL</label>
-      <input id={`${id}-issuer`} type="url" value={values.issuer} maxLength={2048} required readOnly={busy}
-        autoCapitalize="none" spellCheck={false} onChange={(event) => edit("issuer", event.currentTarget.value)} />
-      <label htmlFor={`${id}-client`}>Client ID</label>
-      <input id={`${id}-client`} value={values.clientId} maxLength={256} required readOnly={busy}
-        autoCapitalize="none" spellCheck={false} onChange={(event) => edit("clientId", event.currentTarget.value)} />
-      <label htmlFor={`${id}-secret`}>Client secret</label>
-      <input id={`${id}-secret`} type="password" autoComplete="new-password" value={values.clientSecret} maxLength={4096}
-        required={!provider?.hasClientSecret || connectionChanged} readOnly={busy} onChange={(event) => edit("clientSecret", event.currentTarget.value)} />
-      {provider?.hasClientSecret && <p className="input-hint">Enter the client secret when changing the issuer or client ID.</p>}
-      <button type="submit" className="primary" disabled={busy || !readyToSave}>{pending === "provider" ? "Saving…" : "Save provider"}</button>
-    </form>}
+    {(provider || setupOpen) && <div className="settings-panel-stack" id={`${id}-setup`}>
+      <div className="security-section">
+        <h4>Callback URL</h4>
+        <p className="input-hint">Add this as an allowed redirect URI in your identity provider.</p>
+        <div className="company-sso-callback">
+          <code>{configuration.callbackUrl}</code>
+          <button type="button" className="secondary" disabled={busy} onClick={() => void copyCallbackUrl()}>Copy URL</button>
+        </div>
+        {copyNotice && <p className="input-hint" role="status">{copyNotice}</p>}
+      </div>
+      {provider?.required ? <div className="security-section">
+        <h4>OpenID Connect provider</h4>
+        <p>{provider.name}</p>
+        <p className="input-hint">{provider.issuer}</p>
+        <p className="input-hint">Make company sign-in optional to edit provider settings.</p>
+      </div> : <form className="channel-form" onSubmit={save}>
+        <label htmlFor={`${id}-name`}>Provider name</label>
+        <input id={`${id}-name`} value={values.name} maxLength={80} required readOnly={busy} onChange={(event) => edit("name", event.currentTarget.value)} />
+        <label htmlFor={`${id}-issuer`}>Issuer URL</label>
+        <input id={`${id}-issuer`} type="url" value={values.issuer} maxLength={2048} required readOnly={busy}
+          autoCapitalize="none" spellCheck={false} onChange={(event) => edit("issuer", event.currentTarget.value)} />
+        <label htmlFor={`${id}-client`}>Client ID</label>
+        <input id={`${id}-client`} value={values.clientId} maxLength={256} required readOnly={busy}
+          autoCapitalize="none" spellCheck={false} onChange={(event) => edit("clientId", event.currentTarget.value)} />
+        <label htmlFor={`${id}-secret`}>Client secret</label>
+        <input id={`${id}-secret`} type="password" autoComplete="new-password" value={values.clientSecret} maxLength={4096}
+          required={!provider?.hasClientSecret || connectionChanged} readOnly={busy} onChange={(event) => edit("clientSecret", event.currentTarget.value)} />
+        {provider?.hasClientSecret && <p className="input-hint">Enter the client secret when changing the issuer or client ID.</p>}
+        <button type="submit" className="primary" disabled={busy || !readyToSave}>{pending === "provider" ? "Saving…" : "Save provider"}</button>
+      </form>}
+    </div>}
     {provider && <div className="security-section">
       <h4>Connection test</h4>
       <p className="input-hint">{provider.tested ? "Connection verified."

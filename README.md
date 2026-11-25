@@ -69,7 +69,7 @@ New members can accept invitations with an allowed password or a configured exte
 
 ### Enable company sign-in (OIDC)
 
-Register an OpenID Connect web application that uses a client secret with your identity provider. Set its redirect URI to `/api/auth/company-sso/callback` on your Eldstad origin. The full URI is shown under **Settings → Workspace → Sign-in**. Enter the provider’s public HTTPS issuer URL, client ID, and client secret in that panel, then select **Test connection** with a company account that matches your Eldstad email. After the test succeeds, company sign-in is available alongside your existing methods. Eldstad encrypts the client secret with `BETTER_AUTH_SECRET`.
+Select **Set up company SSO** under **Settings → Workspace → Sign-in** to find the callback URL. Register an OpenID Connect web application that uses a client secret with your identity provider and add that URL as an allowed redirect URI. Enter the provider’s public HTTPS issuer URL, client ID, and client secret in Eldstad, then select **Test connection** with a company account that matches your Eldstad email. After the test succeeds, company sign-in is available alongside your existing methods. Eldstad encrypts the client secret with `BETTER_AUTH_SECRET`.
 
 Existing members connect their company account under **Settings → Security** while signed in. New members can use company sign-in to accept an invitation or join a workspace with open sign-up. Email-bound invitations require the matching email address. Shareable links and open sign-up require the provider to mark the email as verified.
 
