@@ -8,6 +8,7 @@ import type { MessageReferenceChoices } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
+export type SecuritySession = { id: string; userAgent: string | null; createdAt: string; expiresAt: string; current: boolean };
 type WorkspaceRoleFields = Pick<CustomWorkspaceRole, "name" | "handle">;
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
 
@@ -120,11 +121,22 @@ function uploadAttachment(channelId: string, attachmentId: string, file: File, s
 export const api = {
   session: (signal?: AbortSignal) => request<{
     user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean; openSignup?: boolean;
-    googleSignIn?: boolean; emailSignup?: boolean;
+    googleSignIn?: boolean; passkeySignIn?: boolean; emailSignup?: boolean;
   }>("/api/session", { signal }),
   signIn: (email: string, password: string) => post("/api/auth/sign-in/email", { email, password }),
   startGoogle: (input: GoogleAuthInput, signal: AbortSignal) => post<{ url: string }>("/api/auth/google/start", input, signal),
   googleStatus: (signal: AbortSignal) => request<{ available: boolean; linked: boolean }>("/api/auth/google/status", { signal }),
+  securitySessions: (signal: AbortSignal) => request<{ sessions: SecuritySession[] }>("/api/auth/sessions", { signal }),
+  revokeSecuritySession: async (id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse("/api/auth/sessions/revoke", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }), signal,
+    });
+  },
+  revokeOtherSecuritySessions: async (signal: AbortSignal): Promise<void> => {
+    await requestResponse("/api/auth/sessions/revoke-others", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal,
+    });
+  },
   signOut: () => post("/api/auth/sign-out", {}),
   updateProfileName: (name: string, signal: AbortSignal) => request<{ user: ChatUser }>("/api/profile", {
     method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }), signal,

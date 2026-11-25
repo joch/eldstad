@@ -466,9 +466,9 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
   );
 }
 
-export function Chat({ user, googleSignIn, openSecurity, googleLinkError, onProfileUpdated, onSignOut }: {
+export function Chat({ user, googleSignIn, passkeySignIn, openSecurity, googleLinkError, onProfileUpdated, onSignOut }: {
   user: ChatUser; onProfileUpdated: (user: ChatUser) => void; onSignOut: () => void;
-  googleSignIn: boolean; openSecurity: boolean; googleLinkError?: string;
+  googleSignIn: boolean; passkeySignIn: boolean; openSecurity: boolean; googleLinkError?: string;
 }) {
   const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
@@ -534,7 +534,7 @@ export function Chat({ user, googleSignIn, openSecurity, googleLinkError, onProf
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchRecipients, setSearchRecipients] = useState<readonly string[]>();
-  const [accountPanel, setAccountPanel] = useState<SettingsEntry | undefined>(() => googleSignIn && openSecurity
+  const [accountPanel, setAccountPanel] = useState<SettingsEntry | undefined>(() => openSecurity
     ? { section: "security" } : undefined);
   const [securityError, setSecurityError] = useState(googleLinkError);
   const [closingDirect, setClosingDirect] = useState<string>();
@@ -1058,7 +1058,7 @@ export function Chat({ user, googleSignIn, openSecurity, googleLinkError, onProf
   function renderAccountPanel() {
     if (!accountPanel) return null;
     return <AccountSettings entry={accountPanel} user={user} directory={directory} sharedChannels={sharedChannels}
-      googleSignIn={googleSignIn} googleLinkError={securityError}
+      googleSignIn={googleSignIn} passkeySignIn={passkeySignIn} googleLinkError={securityError}
       refreshFailed={directoryFailed} onRefresh={refreshDirectory} onSignedOut={onSignOut} onClose={closeAccountPanel}
       onProfileUpdated={(profile) => {
         profileEdits.current += 1;

@@ -7,6 +7,7 @@ import { initializeAppearance } from "./appearance";
 import { Brand, Chat } from "./chat";
 import { ShareInviteLink } from "./channel-sharing";
 import { GoogleAction } from "./google-auth";
+import { browserSupportsPasskeys, loadPasskeyAuth, requirePasskeyResult } from "./passkey-auth";
 import { PasswordRecovery } from "./password-recovery";
 import { InvitationGate, WorkspaceOnboarding, WorkspaceSignupRequest } from "./workspace-onboarding";
 import "./styles.css";
@@ -66,29 +67,53 @@ function SharedChannelInvite() {
   );
 }
 
-function SignIn({ demo, openSignup, googleSignIn, googleError, notice, onSuccess }: {
+function SignIn({ demo, openSignup, googleSignIn, passkeySignIn, googleError, notice, onSuccess }: {
   demo: boolean;
   openSignup: boolean;
   googleSignIn: boolean;
+  passkeySignIn: boolean;
   googleError?: string;
   notice: string;
   onSuccess: (user: ChatUser) => void;
 }) {
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"password" | "passkey">();
   const [googlePending, setGooglePending] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ method: "password" | "passkey"; message: string }>();
+  const usePasskey = passkeySignIn && browserSupportsPasskeys();
+
+  useEffect(() => {
+    if (usePasskey) void loadPasskeyAuth().catch(() => {});
+  }, [usePasskey]);
 
   async function signIn(email: string, password: string) {
     if (pending || googlePending) return;
-    setPending(true);
-    setError("");
+    setPending("password");
+    setError(undefined);
     try {
       const { user } = await authenticate(email, password);
       onSuccess(user);
     } catch (cause) {
-      setError(messageForError(cause, "Could not sign in. Check your connection and try again."));
+      setError({ method: "password", message: messageForError(cause, "Could not sign in. Check your connection and try again.") });
     } finally {
-      setPending(false);
+      setPending(undefined);
+    }
+  }
+
+  async function signInWithPasskey() {
+    if (pending || googlePending) return;
+    const fallback = "Could not sign in with a passkey. Try again or use another sign-in method.";
+    setPending("passkey");
+    setError(undefined);
+    try {
+      const auth = await loadPasskeyAuth();
+      requirePasskeyResult(await auth.signIn.passkey(), fallback);
+      const { user } = await api.session();
+      if (!user) throw new Error("Session unavailable");
+      onSuccess(user);
+    } catch (cause) {
+      setError({ method: "passkey", message: messageForError(cause, fallback) });
+    } finally {
+      setPending(undefined);
     }
   }
 
@@ -104,15 +129,21 @@ function SignIn({ demo, openSignup, googleSignIn, googleError, notice, onSuccess
         <Brand />
         <h1>Sign in</h1>
         {notice && <p className="input-hint" role="status">{notice}</p>}
-        {googleSignIn && <GoogleAction intent="signin" callbackError={googleError} alternate disabled={pending}
-          onPendingChange={setGooglePending} />}
+        {(usePasskey || googleSignIn) && <div className="sign-in-methods">
+          {googleSignIn && <GoogleAction intent="signin" callbackError={googleError} disabled={Boolean(pending)}
+            onPendingChange={setGooglePending} />}
+          {usePasskey && <button type="button" className="secondary" disabled={Boolean(pending) || googlePending}
+            onClick={() => void signInWithPasskey()}>{pending === "passkey" ? "Waiting for your device…" : "Use a passkey"}</button>}
+          {error?.method === "passkey" && <p role="alert" className="form-error">{error.message}</p>}
+          <div className="google-action-divider" aria-hidden="true">or</div>
+        </div>}
         <form onSubmit={submit}>
           <label htmlFor="email">Email</label>
           <input id="email" name="email" type="email" autoComplete="username" required />
           <label htmlFor="password">Password</label>
           <input id="password" name="password" type="password" autoComplete="current-password" required />
-          {error && <p role="alert" className="form-error">{error}</p>}
-          <button className="primary" disabled={pending || googlePending}>{pending ? "Signing in…" : "Sign in"}</button>
+          {error?.method === "password" && <p role="alert" className="form-error">{error.message}</p>}
+          <button className="primary" disabled={Boolean(pending) || googlePending}>{pending === "password" ? "Signing in…" : "Sign in"}</button>
         </form>
         {!demo && <div className="gate-heading">
           {openSignup && <a className="gate-link" href="/signup">Create an account</a>}
@@ -121,8 +152,8 @@ function SignIn({ demo, openSignup, googleSignIn, googleError, notice, onSuccess
         {demo && (
           <div className="demo-sign-in" role="group" aria-label="Demo accounts">
             <p>Demo accounts</p>
-            <button type="button" className="secondary" disabled={pending} onClick={() => void signIn("johnny@example.test", "eldstad-demo-password")}>Try as Johnny</button>
-            <button type="button" className="secondary" disabled={pending} onClick={() => void signIn("nora@example.test", "eldstad-demo-password")}>Try as Nora</button>
+            <button type="button" className="secondary" disabled={Boolean(pending)} onClick={() => void signIn("johnny@example.test", "eldstad-demo-password")}>Try as Johnny</button>
+            <button type="button" className="secondary" disabled={Boolean(pending)} onClick={() => void signIn("nora@example.test", "eldstad-demo-password")}>Try as Nora</button>
           </div>
         )}
       </div>
@@ -137,6 +168,7 @@ function App() {
   const [openSignup, setOpenSignup] = useState(false);
   const [emailSignup, setEmailSignup] = useState(true);
   const [googleSignIn, setGoogleSignIn] = useState(false);
+  const [passkeySignIn, setPasskeySignIn] = useState(false);
   const [googleReturn, setGoogleReturn] = useState(() => {
     const query = new URLSearchParams(window.location.search);
     return { openSecurity: query.get("settings") === "security", error: query.get("googleError") ?? undefined };
@@ -149,13 +181,14 @@ function App() {
   useEffect(() => {
     const controller = new AbortController();
     api.session(controller.signal).then(({ user: currentUser, demo: isDemo, setupRequired: needsSetup, openSignup: acceptsSignup,
-      googleSignIn: allowsGoogle, emailSignup: allowsEmail }) => {
+      googleSignIn: allowsGoogle, passkeySignIn: allowsPasskeys, emailSignup: allowsEmail }) => {
       if (controller.signal.aborted) return;
       setUser(currentUser);
       setDemo(isDemo);
       setSetupRequired(needsSetup);
       setOpenSignup(!isDemo && !needsSetup && Boolean(acceptsSignup));
       setGoogleSignIn(!isDemo && !needsSetup && Boolean(allowsGoogle));
+      setPasskeySignIn(!isDemo && !needsSetup && Boolean(allowsPasskeys));
       setEmailSignup(allowsEmail ?? true);
       setStatus("ready");
     }).catch(() => {
@@ -193,6 +226,7 @@ function App() {
       const session = await authenticate(email, password);
       setUser(session.user);
       setGoogleSignIn(Boolean(session.googleSignIn));
+      setPasskeySignIn(Boolean(session.passkeySignIn));
     } catch {
       setNotice("Your account is ready. Sign in to continue.");
     }
@@ -231,10 +265,10 @@ function App() {
       mode={{ kind: joinPage.kind === "verified" ? "verified" : "join", token: joinPage.token }}
       googleSignIn={googleSignIn} googleError={googleReturn.error} onCreated={accountCreated} />;
   }
-  if (user) return <Chat key={user.id} user={user} googleSignIn={googleSignIn} openSecurity={googleReturn.openSecurity}
+  if (user) return <Chat key={user.id} user={user} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn} openSecurity={googleReturn.openSecurity}
     googleLinkError={googleReturn.openSecurity ? googleReturn.error : undefined} onProfileUpdated={setUser} onSignOut={signedOut} />;
   if (setupRequired) return <WorkspaceOnboarding mode={{ kind: "setup" }} onCreated={accountCreated} />;
-  return <SignIn demo={demo} openSignup={openSignup} googleSignIn={googleSignIn} googleError={googleReturn.error}
+  return <SignIn demo={demo} openSignup={openSignup} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn} googleError={googleReturn.error}
     notice={notice} onSuccess={setUser} />;
 }
 

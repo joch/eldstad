@@ -105,7 +105,7 @@ button:disabled { cursor: default; opacity: .6; }
 .gate-heading p, .input-hint { color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
 .sign-in-password-hint { margin-top: -8px; margin-bottom: 3px; }
 .gate-link { justify-self: start; color: var(--accent); }
-.google-action { display: grid; gap: 8px; }
+:is(.google-action, .sign-in-methods) { display: grid; gap: 8px; }
 .google-action-divider { display: flex; align-items: center; gap: 10px; color: var(--quiet); font-size: 12px; }
 .google-action-divider::before, .google-action-divider::after { content: ""; flex: 1; border-top: 1px solid var(--hair); }
 
@@ -1488,6 +1488,21 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .security-sign-in { display: grid; justify-items: start; gap: 7px; }
 .security-sign-in h4 { margin: 0; font-size: 14px; }
 .security-sign-in .google-action button { justify-self: start; }
+.security-section { display: grid; justify-items: start; gap: 8px; min-width: 0; }
+.security-section + :is(.security-section, .security-sign-in), .security-sign-in + .security-section {
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--hair);
+}
+.security-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.security-section-heading h4 { margin: 0; font-size: 14px; }
+.security-list { list-style: none; display: grid; width: 100%; padding: 0; margin: 0; }
+.security-row { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; padding: 9px 0; border-block-start: 1px solid var(--hair); }
+.security-row-details { min-width: 0; overflow-wrap: anywhere; }
+.security-row-details strong { font-weight: 650; }
+.security-current { margin-inline-start: 6px; color: var(--accent); font-size: 12px; font-weight: 650; }
+.security-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.security-confirm { display: grid; justify-items: start; gap: 7px; width: 100%; }
+.security-confirm :is(label, input) { width: 100%; }
 .appearance-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

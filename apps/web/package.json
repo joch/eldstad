@@ -7,7 +7,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@better-auth/passkey": "1.7.27",
     "@eldstad/protocol": "workspace:*",
+    "better-auth": "1.7.27",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

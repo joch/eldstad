@@ -59,6 +59,14 @@ Create a [Google OAuth web application client](https://better-auth.com/docs/auth
 
 Existing members can sign in as usual and choose **Settings → Security → Connect Google** using a Google account with the same email. New members can choose **Continue with Google** on an invitation or the open signup page and use a verified Gmail or Google Workspace address. An email-bound invite requires the same address as the invitation. Password sign-in is also available for members with a password.
 
+### Passkeys and signed-in devices
+
+Open **Settings → Security** and choose **Add passkey** from a recent sign-in. Your browser can save the passkey to a passkey manager or a compatible security key. Add a name to recognize it later, then select **Use a passkey** on the sign-in page. You can keep several passkeys and rename or remove them in Security.
+
+Passkeys use the hostname of the configured workspace HTTPS origin. For a private development workspace, use `http://localhost:<port>` as the workspace origin. Set a stable hostname before enrolling passkeys.
+
+**Active sessions** lists your browser sessions and labels the current one **This device**. Sign out a specific session or all other sessions from this list.
+
 ### Reset a password
 
 With email configured, choose **Forgot password?** on the sign-in screen and enter the email address for your account. Eldstad sends a private reset link to active members. The link expires after 30 minutes and works once. A successful reset signs the account out of existing Eldstad sessions.

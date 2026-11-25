@@ -74,7 +74,8 @@ interface Tables {
   user: { id: string; name: string; email: string; emailVerified: Generated<boolean>; updatedAt: Generated<Date> };
   user_avatars: { user_id: string; id: string; content_type: string; bytes: Buffer };
   account: { id: string; userId: string; accountId: string; providerId: string; password: string | null; updatedAt: Generated<Date> };
-  session: { userId: string; token: string };
+  session: { id: string; userId: string; token: string; userAgent: string | null; createdAt: Date; expiresAt: Date };
+  passkey: { id: string; userId: string; credentialID: string };
   password_resets: { user_id: string; source: PasswordResetSource; secret_digest: string; issued_at: Date; expires_at: Date };
   workspaces: {
     id: Generated<string>;
@@ -919,6 +920,52 @@ export class ChatStore {
       const session = await transaction.selectFrom("session").select("token")
         .where("userId", "=", userId).where("token", "=", token).executeTakeFirst();
       return Boolean(session);
+    });
+  }
+
+  async listBrowserSessions(userId: string, currentId: string) {
+    const sessions = await this.db.selectFrom("session").select(["id", "userAgent", "createdAt", "expiresAt"])
+      .where("userId", "=", userId).where("expiresAt", ">", sql<Date>`clock_timestamp()`)
+      .orderBy(sql<boolean>`id = ${currentId}`, "desc").orderBy("createdAt", "desc").orderBy("id").execute();
+    return sessions.map((session) => ({ ...session, current: session.id === currentId }));
+  }
+
+  async revokeBrowserSessions(userId: string, currentId: string, targetId?: string): Promise<void> {
+    const deletion = this.db.deleteFrom("session").where("userId", "=", userId).where("id", "!=", currentId)
+      .where(({ exists, selectFrom }) => exists(selectFrom("session as current").select("current.id")
+        .where("current.id", "=", currentId).where("current.userId", "=", userId)
+        .where("current.expiresAt", ">", sql<Date>`clock_timestamp()`)));
+    await (targetId === undefined ? deletion : deletion.where("id", "=", targetId)).execute();
+  }
+
+  async confirmPasskeySession(userId: string, sessionId: string, credentialId: string): Promise<boolean> {
+    return this.db.transaction().execute(async (transaction) => {
+      const passkey = await transaction.selectFrom("passkey").select("id")
+        .where("credentialID", "=", credentialId).where("userId", "=", userId).forShare().executeTakeFirst();
+      if (!passkey) {
+        await transaction.deleteFrom("session").where("id", "=", sessionId).where("userId", "=", userId).execute();
+        return false;
+      }
+      return Boolean(await transaction.selectFrom("session").select("id").where("id", "=", sessionId)
+        .where("userId", "=", userId).executeTakeFirst());
+    });
+  }
+
+  async removeBrowserPasskey(userId: string, id: string, googleEnabled: boolean): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      // Serialize removals for this account so parallel requests cannot remove its last sign-in method.
+      await transaction.selectFrom("user").select("id").where("id", "=", userId).forUpdate().executeTakeFirstOrThrow();
+      const keys = transaction.selectFrom("passkey").select("id").where("userId", "=", userId);
+      if (!await keys.where("id", "=", id).executeTakeFirst()) throw new RequestError(404, "Passkey unavailable.");
+      const fallback = await transaction.selectFrom("account").select("id").where("userId", "=", userId)
+        .where(({ eb, or, and }) => or([
+          and([eb("providerId", "=", "credential"), eb("accountId", "=", userId), eb("password", "is not", null)]),
+          ...(googleEnabled ? [eb("providerId", "=", "google")] : []),
+        ])).executeTakeFirst();
+      if (!fallback && !await keys.where("id", "!=", id).executeTakeFirst()) {
+        throw new RequestError(409, "Keep at least one way to sign in.");
+      }
+      await transaction.deleteFrom("passkey").where("id", "=", id).where("userId", "=", userId).execute();
     });
   }
 

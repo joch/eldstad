@@ -8,6 +8,8 @@ import { ChatIcon } from "./chat-icons";
 import { GoogleSecurity } from "./google-auth";
 import { AgentsPreference } from "./manage-agents";
 import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
+import { PasskeySettings } from "./passkey-settings";
+import { SessionSettings } from "./session-settings";
 import type { SettingsSection } from "./settings-dialog";
 
 const avatarTypes = ["image/png", "image/jpeg", "image/webp"];
@@ -54,12 +56,13 @@ const statusText: Record<Change, { saving: string; saved: string; error: string 
   remove: { saving: "Removing…", saved: "Profile photo removed.", error: "Could not remove your profile photo. Try again." },
 };
 
-export function useProfileSettings({ user, channels, archivedChannels, active, googleSignIn, googleLinkError, onUpdated, onSignedOut }: {
+export function useProfileSettings({ user, channels, archivedChannels, active, googleSignIn, passkeySignIn, googleLinkError, onUpdated, onSignedOut }: {
   user: ChatUser;
   channels: ChatChannel[];
   archivedChannels: ChatChannel[];
   active: ProfileSection | undefined;
   googleSignIn: boolean;
+  passkeySignIn: boolean;
   googleLinkError?: string;
   onUpdated: (user: ChatUser) => void;
   onSignedOut: () => void;
@@ -214,6 +217,13 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
 
   const sections: SettingsSection<ProfileSection>[] = [
     { id: "profile", label: "Profile", icon: "edit", panel: profilePanel },
+    { id: "security", label: "Security", icon: "lock",
+      panel: (visited.has("security") || active === "security") && <>
+        {passkeySignIn && <PasskeySettings disabled={disabled} onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} />}
+        {googleSignIn && <GoogleSecurity email={user.email} disabled={disabled} callbackError={googleLinkError}
+          onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} />}
+        <SessionSettings active={active === "security"} disabled={disabled} onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} />
+      </> },
     { id: "appearance", label: "Appearance", icon: "settings", panel: appearancePanel },
     { id: "notifications", label: "Notifications", icon: "bell",
       panel: (visited.has("notifications") || active === "notifications") && <MentionNotifications userId={user.id}
@@ -221,10 +231,6 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
     { id: "agents", label: "Agents", icon: "link", panel: (visited.has("agents") || active === "agents") && <AgentsPreference channels={channels}
       archivedChannels={archivedChannels} onPendingChange={setAgentPending} onSessionExpired={onSignedOut} /> },
   ];
-  if (googleSignIn) sections.splice(1, 0, { id: "security", label: "Security", icon: "lock",
-    panel: (visited.has("security") || active === "security") && <GoogleSecurity email={user.email} disabled={disabled}
-      callbackError={googleLinkError} onPendingChange={setSecurityPending} onSessionExpired={onSignedOut} /> });
-
   return { sections, pending: disabled, canClose: () => !changing.current && !securityPending, footer: <>
       <button type="button" className="secondary" ref={signOutButton} disabled={disabled} onClick={() => void signOut()}>
         <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}

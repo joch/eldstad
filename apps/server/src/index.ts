@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { once } from "node:events";
+import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { passkey } from "@better-auth/passkey";
 import { attachmentMaxPerMessage, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
 import fastifyStatic from "@fastify/static";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
@@ -13,6 +15,7 @@ import { registerActivityRoutes } from "./activity.js";
 import { registerAgentRoutes } from "./agents.js";
 import { registerAttachmentRoutes } from "./attachments.js";
 import { createAttachmentStorage } from "./attachment-storage.js";
+import { registerBrowserSecurity } from "./browser-security.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
@@ -38,6 +41,7 @@ function getConfig() {
     throw new Error("BETTER_AUTH_SECRET must contain at least 32 characters.");
   }
   const base = readPublicOrigin(BETTER_AUTH_URL);
+  const hostname = base.hostname.replace(/^\[|\]$/g, "");
   const demo = ELDSTAD_DEMO === "true";
   if (demo && !isLoopback(base.hostname)) throw new Error("Demo accounts require a loopback BETTER_AUTH_URL.");
   if (ELDSTAD_SETUP_TOKEN && (ELDSTAD_SETUP_TOKEN.length < 32 || ELDSTAD_SETUP_TOKEN.length > 256)) {
@@ -60,6 +64,7 @@ function getConfig() {
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, isLoopback(base.hostname)),
     passwordResetMail: demo ? undefined : readPasswordResetMailConfig(process.env, base),
     google: demo ? undefined : readGoogleConfig(process.env),
+    passkeys: !demo && (hostname === "localhost" || (base.protocol === "https:" && isIP(hostname) === 0)) ? hostname : undefined,
     push: readPushConfig(process.env),
   };
 }
@@ -74,6 +79,10 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false, isMember?: (u
     baseURL: config.origin,
     secret: config.secret,
     database: pool,
+    plugins: config.passkeys ? [passkey({
+      rpID: config.passkeys, rpName: "Eldstad", origin: config.origin,
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
+    })] : [],
     emailAndPassword: {
       enabled: true, disableSignUp: !allowSignUp, autoSignIn: !allowSignUp,
       password: {
@@ -192,8 +201,12 @@ async function serve(config: Config): Promise<void> {
     return reply.code(500).send({ message: "Something went wrong." });
   });
 
+  function currentSession(request: FastifyRequest) {
+    return auth.api.getSession({ headers: fromNodeHeaders(request.headers), query: { disableRefresh: true } });
+  }
+
   async function currentUser(request: FastifyRequest): Promise<ChatUser | null> {
-    const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers), query: { disableRefresh: true } });
+    const session = await currentSession(request);
     return session ? store.profile(session.user.id) : null;
   }
 
@@ -201,6 +214,12 @@ async function serve(config: Config): Promise<void> {
     const user = await currentUser(request);
     if (!user) throw new RequestError(401, "Sign in to continue.");
     return user;
+  }
+
+  async function requireBrowserSession(request: FastifyRequest) {
+    const result = await currentSession(request);
+    if (!result || !await store.hasActiveWorkspaceMembership(result.user.id)) throw new RequestError(401, "Sign in to continue.");
+    return result.session;
   }
 
   async function authHandler(request: FastifyRequest, reply: FastifyReply) {
@@ -222,6 +241,13 @@ async function serve(config: Config): Promise<void> {
         throw new RequestError(401, "Invalid email or password.");
       }
     }
+    if (request.routeOptions.url === "/api/auth/passkey/verify-authentication" && response.ok) {
+      const { session } = await response.clone().json() as { session: { id: string; userId: string } };
+      const { response: credential } = request.body as { response: { id: string } };
+      if (!await store.confirmPasskeySession(session.userId, session.id, credential.id)) {
+        throw new RequestError(401, "This passkey is unavailable. Try another way to sign in.");
+      }
+    }
     for (const [name, value] of response.headers) {
       if (name !== "set-cookie") reply.header(name, value);
     }
@@ -232,6 +258,8 @@ async function serve(config: Config): Promise<void> {
 
   app.post("/api/auth/sign-in/email", authHandler);
   app.post("/api/auth/sign-out", authHandler);
+  registerBrowserSecurity(app, store, requireBrowserSession, authHandler,
+    { passkeys: Boolean(config.passkeys), google: Boolean(config.google) });
   registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser);
   app.get("/api/session", async (request) => {
     const user = await currentUser(request);
@@ -239,7 +267,7 @@ async function serve(config: Config): Promise<void> {
     const googleSignIn = Boolean(config.google) && !setupRequired;
     const emailSignup = Boolean(signupMailer);
     return {
-      user, demo: config.demo, setupRequired, googleSignIn, emailSignup,
+      user, demo: config.demo, setupRequired, googleSignIn, emailSignup, passkeySignIn: Boolean(config.passkeys) && !setupRequired,
       passwordResetByEmail: Boolean(passwordResetMailer),
       openSignup: !user && (emailSignup || googleSignIn) && await store.hasOpenWorkspaceSignup(),
     };
