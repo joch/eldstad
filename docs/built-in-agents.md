@@ -9,7 +9,7 @@ A workspace admin can deploy one named agent to one local channel they can manag
 ### Set up the agent
 
 1. The server operator supplies an API key and optional HTTPS base URL for Opper AI or OpenAI. In **Workspace settings → AI providers**, a workspace owner or admin can see which providers are configured and use **Test connection** to check a streamed tool call with synthetic data.
-2. In **Built-in agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channel where it is available. Public web search and page reading are optional. The admin can also connect one remote MCP server using a credential scoped to its approved read-only tools.
+2. In **Workspace settings → Agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channel where it is available. Public web search and page reading are optional. The admin can also connect one remote MCP server using a credential scoped to its approved read-only tools.
 3. The admin saves and enables the agent. It appears in the mention picker for eligible members of the selected channel. Disabling it removes it from the picker and stops pending runs while preserving attribution on earlier replies.
 
 ### Ask and follow the reply
@@ -37,7 +37,7 @@ Set the provider key and optional base URL in the server environment or Compose 
 | OpenAI | `OPENAI_API_KEY` | `OPENAI_BASE_URL` | `https://api.openai.com/v1` |
 | Opper AI | `OPPER_API_KEY` | `OPPER_BASE_URL` | `https://api.opper.ai/v3/compat` |
 
-Open **Settings → AI providers** as a workspace owner or admin to test a model with synthetic data. Under **Built-in agents**, choose an unshared local channel you own, a provider, and a model. Both model fields offer searchable suggestions from the provider’s model endpoint and accept a model ID typed directly. Provider keys stay in the server environment. MCP connector tokens are encrypted separately with the instance secret and are write-only in the agent form.
+Open **Settings → AI providers** as a workspace owner or admin to test a model with synthetic data. Under **Workspace → Agents**, choose an unshared local channel you own, a provider, and a model. Both model fields offer searchable suggestions from the provider’s model endpoint and accept a model ID typed directly. Provider keys stay in the server environment. MCP connector tokens are encrypted separately with the instance secret and are write-only in the agent form.
 
 With **Allow public web access** enabled, OpenAI uses the Responses web search tool. Page opening depends on model support. Opper AI uses its public search and page-fetch endpoints with the configured Opper AI key. It can open a public HTTPS link or domain named in the conversation, or a public HTTPS link returned by search. For an MCP connection, use a public HTTPS streamable endpoint and list the exact read-only tool names. Anyone who can read a thread can read its agent replies, so use a connector credential scoped to data appropriate for that channel’s audience.
 

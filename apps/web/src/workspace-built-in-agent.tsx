@@ -62,7 +62,7 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
     }).catch((cause: unknown) => {
       if (controller.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
-      else setError(messageForError(cause, "Could not load built-in agent settings."));
+      else setError(messageForError(cause, "Could not load workspace agent settings."));
     });
     return () => controller.abort();
   }, [attempt, onSessionExpired]);

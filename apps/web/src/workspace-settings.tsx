@@ -183,7 +183,7 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
     sections.push({ id: "ai-providers", label: "AI providers", icon: "link",
       panel: (visited.has("ai-providers") || active === "ai-providers") && <WorkspaceAiProviders
         onSessionExpired={onSessionExpired} /> });
-    sections.push({ id: "built-in-agent", label: "Built-in agents", icon: "agent",
+    sections.push({ id: "built-in-agent", label: "Agents", icon: "agent",
       panel: (visited.has("built-in-agent") || active === "built-in-agent") && <WorkspaceBuiltInAgent
         onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
     sections.push({ id: "people", label: "People", icon: "people",
