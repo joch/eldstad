@@ -5,7 +5,7 @@ import { carryMessageReferences, maxDirectMessageRecipients, maxWorkspaceInviteD
 import type {
   AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
-  EditMessageInput, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
+  EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
   CustomWorkspaceRole, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
 } from "@eldstad/protocol";
@@ -726,13 +726,17 @@ function pendingHandoff(row: HandoffRecord): ChatHandoff {
   };
 }
 
+function handoffState(row: Pick<HandoffRecord, "reply_message_id" | "picked_up_agent_id">): ChatHandoff["state"] {
+  return row.reply_message_id ? "replied" : row.picked_up_agent_id ? "picked_up" : "pending";
+}
+
 function handoffOf(row: HandoffRecord): ChatHandoff {
   const pickedUpBy = row.picked_up_agent_id && row.claimant_name !== null && row.claimant_owner_id && row.claimant_owner_name !== null
     ? agentAuthor(row.picked_up_agent_id, row.claimant_name, row.claimant_owner_id, row.claimant_owner_name)
     : undefined;
   return {
     ...pendingHandoff(row),
-    state: row.reply_message_id ? "replied" : row.picked_up_agent_id ? "picked_up" : "pending",
+    state: handoffState(row),
     ...(pickedUpBy && { pickedUpBy }),
     ...(row.picked_up_at && { pickedUpAt: row.picked_up_at.toISOString() }),
     ...(row.reply_message_id && { replyMessageId: row.reply_message_id }),
@@ -2743,10 +2747,32 @@ export class ChatStore {
     }));
   }
 
-  async activity(userId: string): Promise<{ threads: ThreadActivityEntry[]; mentions: MentionActivityEntry[] }> {
+  private async handoffActivity(database: Database, userId: string): Promise<HandoffActivityEntry[]> {
+    const visible = this.visibleChannelLabels(database, userId);
+    const rows = await selectMessages(database, false)
+      .innerJoin(visible.as("activity_channel"), "activity_channel.id", "messages.channel_id")
+      .innerJoin("agent_handoffs as handoff", (join) => join
+        .onRef("handoff.channel_id", "=", "messages.channel_id").onRef("handoff.message_id", "=", "messages.id")
+        .onRef("handoff.thread_id", "=", "messages.thread_id").on("handoff.recipient_id", "=", userId))
+      .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "handoff.channel_id")
+        .onRef("position.topic_id", "=", "handoff.thread_id").on("position.user_id", "=", userId))
+      .where("messages.deleted_at", "is", null)
+      .select(["handoff.id as handoff_id", "handoff.thread_id as handoff_thread_id", "handoff.summary",
+        "handoff.picked_up_agent_id", "handoff.reply_message_id", "activity_channel.name as channel_name"])
+      .select(sql<boolean>`messages.sequence > coalesce(position.through_sequence, 0)`.as("unread"))
+      .orderBy("messages.created_at", "desc").orderBy("messages.id").execute();
+    return rows.map((row) => ({
+      handoffId: row.handoff_id, threadId: row.handoff_thread_id, channelId: row.channel_id, channelName: row.channel_name,
+      author: savedAuthor(row), summary: activityPreview(row.summary, 160), createdAt: row.created_at.toISOString(),
+      state: handoffState(row), unread: row.unread,
+    }));
+  }
+
+  async activity(userId: string): Promise<{ threads: ThreadActivityEntry[]; mentions: MentionActivityEntry[]; handoffs: HandoffActivityEntry[] }> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => ({
       threads: await this.threadActivity(transaction, userId),
       mentions: await this.mentionActivity(transaction, userId),
+      handoffs: await this.handoffActivity(transaction, userId),
     }));
   }
 

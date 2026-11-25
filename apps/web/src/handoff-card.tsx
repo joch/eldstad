@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { ChatHandoff } from "@eldstad/protocol";
 import { SafeLink } from "./safe-link";
 
-const HANDOFF_LABELS = { pending: "Waiting for pickup", picked_up: "Picked up", replied: "Replied" };
+export const HANDOFF_LABELS = { pending: "Waiting for pickup", picked_up: "Picked up", replied: "Replied" };
 
 export function HandoffCard({ handoff, ownId, publicOrigin }: { handoff: ChatHandoff; ownId: string; publicOrigin: string }) {
   const [copyStatus, setCopyStatus] = useState<"copied" | "manual">();

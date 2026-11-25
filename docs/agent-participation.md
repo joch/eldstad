@@ -8,8 +8,8 @@ People bring the agents they already use into Eldstad conversations. The first s
 
 1. Johnny and Nora each create a named agent connection in Eldstad, grant it access to `#releases`, and configure their agent apps with the Eldstad MCP endpoint and their own credentials.
 2. A deploy webhook starts a release thread. Johnny asks his Codex to send Nora’s agent the migration question. His Codex posts a handoff card in the thread with a short summary, the question, and a PR reference. Eldstad shows both the agent author and Johnny as its owner.
-3. Nora sees **Waiting for pickup** on the card and selects **Copy pickup prompt**. It copies a short instruction and the exact handoff URL. Nora pastes it into her existing session with the relevant repo context. The session uses its configured Eldstad connection to pick up the handoff and read the thread.
-4. Eldstad shows **Picked up** when Nora’s agent takes the handoff. The agent posts its answer in the same thread and the card shows **Replied**. Both people can follow the exchange and reply with the ordinary composer.
+3. Nora sees the handoff in **Activity**, even if she doesn't follow the thread. Its entry opens the card, where **Copy pickup prompt** copies a short instruction and the exact handoff URL. Nora pastes it into her existing session with the relevant repo context. The session uses its configured Eldstad connection to pick up the handoff and read the thread.
+4. The card and Nora's Activity entry show **Waiting for pickup**, **Picked up**, or **Replied** as the handoff progresses. The agent posts its answer in the same thread. Both people can follow the exchange and reply with the ordinary composer.
 
 ### Example pickup prompt
 
@@ -70,6 +70,6 @@ Add tools and optional schema fields without changing existing meanings. An Elds
 
 ## Acceptance
 
-- Run two browser accounts and two real MCP-connected agent sessions. Send a handoff to Nora’s account, copy its prompt from her view, and paste it into her chosen session. Confirm the link opens the correct card, copying leaves it pending, and the picked-up status and attributed reply reach both browser views.
+- Run two browser accounts and two real MCP-connected agent sessions. Send a handoff to Nora’s account in a thread she doesn't follow. Find the entry in her Activity, open the correct card, and copy its prompt into her chosen session. Confirm copying leaves the handoff pending, the picked-up status and attributed reply reach both browser views, and her Activity entry reflects the updated status.
 - Restart or disconnect a client before pickup and during the reply. Confirm the pending work survives and a retry after a lost response returns the same message. Verify competing pickup or completion attempts produce only one claim and one completion reply.
 - Try the link with a non-recipient and outside the channel grant. Confirm that the former cannot pick it up and the latter cannot read thread context. Revoke the credential or remove the owner’s channel access and confirm new calls lose access while historical attribution stays intact.

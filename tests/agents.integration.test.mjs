@@ -7,6 +7,7 @@ const toolPath = "/api/v1/agent/tools";
 const origin = new URL(process.env.ELDSTAD_TEST_URL ?? "http://localhost:4178").origin;
 const accept = "application/json, text/event-stream";
 const protocolVersion = "2025-11-25";
+const activity = (cookie) => json("/api/chat/activity", { cookie });
 
 function agentRequest(path, { token, body, headers } = {}) {
   const url = new URL(path, origin);
@@ -256,7 +257,12 @@ test("one agent credential follows its owner's channel grants without changing i
     assert.equal(toolResult(await mcp.call("eldstad_read_thread", thread)).root.id, thread.threadRef);
   }
 
+  const { handoff: toNora } = await callApi(receivingAgent.token, "eldstad_create_handoff", {
+    ...handoffInput, recipientId: owner.id, idempotencyKey: randomUUID(),
+  });
+  assert.ok((await activity(nora)).handoffs.some(({ handoffId }) => handoffId === toNora.id));
   assert.equal((await request(membership, { method: "DELETE", cookie: johnny })).status, 204);
+  assert.ok(!(await activity(nora)).handoffs.some(({ handoffId }) => handoffId === toNora.id));
   await read(token, privateThread, 404);
   assert.equal((await read(token, workspaceThread)).root.id, workspaceThread.threadRef);
   await edit(channelIds, 404);
@@ -338,6 +344,15 @@ test("two MCP-connected agents can hand off work and reply in one deploy thread"
   const card = pendingSnapshot.messages.find(({ id }) => id === pending.messageId);
   assert.equal(card.handoff.state, "pending");
   assert.deepEqual(card.author, { id: pip.agent.id, name: pip.agent.name, kind: "agent", owner: { id: sender.id, name: sender.name } });
+  const incoming = await activity(nora);
+  assert.ok(!pendingSnapshot.followedThreadIds.includes(thread.id));
+  assert.ok(!incoming.threads.some(({ threadId }) => threadId === thread.id));
+  const entry = incoming.handoffs.find(({ handoffId }) => handoffId === pending.id);
+  assert.deepEqual(entry, {
+    handoffId: pending.id, threadId: thread.id, channelId: channel.id, channelName: channel.name,
+    author: card.author, summary: send.summary, createdAt: card.createdAt, state: "pending", unread: true,
+  });
+  assert.ok(!(await activity(johnny)).handoffs.some(({ handoffId }) => handoffId === pending.id));
   const deepLink = await agentRequest(handoffUrl, { headers: { Accept: "text/html", Cookie: nora } });
   assert.equal(deepLink.status, 200);
   assert.match(deepLink.headers.get("content-type") ?? "", /^text\/html/);
@@ -369,6 +384,12 @@ test("two MCP-connected agents can hand off work and reply in one deploy thread"
   const replay = await request(`/api/chat/events?after=${pendingSnapshot.cursor}`, { cookie: nora });
   assert.equal(replay.status, 200);
   await readSse(replay, ({ cursor }) => cursor >= picked.cursor);
+  const incomingHandoff = async () => (await activity(nora)).handoffs.find(({ handoffId }) => handoffId === pending.id);
+  assert.deepEqual(await incomingHandoff(), { ...entry, state: "picked_up" });
+  await json(`/api/chat/read?channelId=${channel.id}`, {
+    method: "POST", cookie: nora, body: { threadId: thread.id, through: card.sequence },
+  });
+  assert.deepEqual(await incomingHandoff(), { ...entry, state: "picked_up", unread: false });
 
   const ownerAgentPath = `${settings}/${winner.connection.agent.id}`;
   const newConnection = await json(`${ownerAgentPath}/rotate`, { method: "POST", body: {}, cookie: nora });
@@ -397,6 +418,7 @@ test("two MCP-connected agents can hand off work and reply in one deploy thread"
   assert.equal((await request(ownerAgentPath, { method: "DELETE", cookie: nora })).status, 204);
   await callApi(newConnection.token, "eldstad_read_thread", { threadRef }, 401);
 
+  assert.deepEqual(await incomingHandoff(), { ...entry, state: "replied", unread: false });
   for (const cookie of [johnny, nora]) {
     const history = await json("/api/chat", { cookie });
     const handoffs = history.messages.filter(({ handoff }) => handoff?.id === pending.id);

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type {
-  ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, MentionActivityEntry, MessageReactionEmoji,
+  ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, HandoffActivityEntry, MentionActivityEntry, MessageReactionEmoji,
   MessageReference, SendMessageInput, ThreadActivityEntry,
 } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
@@ -18,7 +18,7 @@ import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
 import { GuestAuthorLabels } from "./guest-chat";
-import { HandoffCard } from "./handoff-card";
+import { HANDOFF_LABELS, HandoffCard } from "./handoff-card";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
@@ -367,9 +367,10 @@ function Timeline({
   );
 }
 
-function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId }: {
+function ActivityInbox({ threads, mentions, handoffs, failed, onRetry, onOpen, ownId }: {
   threads: ThreadActivityEntry[] | undefined; mentions: MentionActivityEntry[] | undefined; failed: boolean; onRetry: () => void;
-  onOpen: (kind: "threads" | "messages", id: string, channelId: string) => void; ownId: string;
+  handoffs: HandoffActivityEntry[] | undefined;
+  onOpen: (kind: ConversationLinkKind, id: string, channelId: string) => void; ownId: string;
 }) {
   const entries = [
     ...(threads ?? []).map(({ threadId, channelId, channelName, direct, subject, latestReply, unreadCount }) => ({
@@ -379,6 +380,10 @@ function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId }: {
     ...(mentions ?? []).map(({ messageId, channelId, channelName, direct, author, body, createdAt, unread }) => ({
       kind: "messages" as const, id: messageId, channelId, channelName, direct, subject: undefined, author, body, createdAt, unread,
       detail: unread ? "New mention" : "Mention",
+    })),
+    ...(handoffs ?? []).map(({ handoffId, channelId, channelName, author, summary, createdAt, state, unread }) => ({
+      kind: "handoffs" as const, id: handoffId, channelId, channelName, direct: false, subject: undefined,
+      author, body: summary, createdAt, unread, detail: HANDOFF_LABELS[state],
     })),
   ].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 
@@ -395,7 +400,7 @@ function ActivityInbox({ threads, mentions, failed, onRetry, onOpen, ownId }: {
               key={kind + ":" + id} onClick={() => onOpen(kind, id, channelId)}>
               <Avatar name={author.name} avatarId={author.avatarId} own={(author.owner?.id ?? author.id) === ownId} kind={author.kind} />
               <span className="activity-content">
-                <span className="activity-context">{direct ? channelName : "#" + channelName}
+                <span className="activity-context">{kind === "handoffs" && "Handoff · "}{direct ? channelName : "#" + channelName}
                   {(!direct || channelName !== author.name) && <> · {author.name}</>}</span>
                 <strong>{subject ?? body}</strong>
                 {subject !== undefined && <span className="activity-preview">{body}</span>}
@@ -497,11 +502,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const unreadDirectCount = visibleDirectMessages.filter(({ direct }) => direct?.unread).length;
   const activityThreads = activityData?.threads.filter(({ channelId }) => visibleChannelIds.has(channelId));
   const activityMentions = activityData?.mentions?.filter(({ channelId }) => visibleChannelIds.has(channelId));
+  const activityHandoffs = activityData?.handoffs?.filter(({ channelId }) => visibleChannelIds.has(channelId));
   const unreadMentions = activityMentions?.filter(({ unread }) => unread) ?? [];
-  const mentionedThreads = new Set(unreadMentions.map(({ threadId }) => threadId));
-  const unreadActivityCount = unreadMentions.length
-    + (activityThreads?.filter(({ unreadCount, threadId }) => unreadCount > 0 && !mentionedThreads.has(threadId)).length ?? 0);
-  const activityBadgeNoun = unreadMentions.length ? "item" : "thread";
+  const unreadHandoffs = activityHandoffs?.filter(({ unread }) => unread) ?? [];
+  const unreadTargetedActivity = [...unreadMentions, ...unreadHandoffs];
+  const targetedThreads = new Set(unreadTargetedActivity.map(({ threadId }) => threadId));
+  const unreadActivityCount = unreadTargetedActivity.length
+    + (activityThreads?.filter(({ unreadCount, threadId }) => unreadCount > 0 && !targetedThreads.has(threadId)).length ?? 0);
+  const activityBadgeNoun = unreadTargetedActivity.length ? "item" : "thread";
   const activityBadgeLabel = `${unreadActivityCount} unread ${activityBadgeNoun}${unreadActivityCount === 1 ? "" : "s"}`;
   const workspace = directory?.workspace;
   const groups = directory?.channelGroups ?? [];
@@ -1175,11 +1183,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             {renderChannelListButton()}
             <div className="section-title">
               <h1 id="activity-title" tabIndex={-1} ref={activityHeading}>Activity</h1>
-              <p>Mentions and replies in followed threads</p>
+              <p>Handoffs, mentions, and replies in followed threads</p>
             </div>
             {renderSearchButton()}
           </header>
-          <ActivityInbox threads={activityThreads} mentions={activityMentions} failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
+          <ActivityInbox threads={activityThreads} mentions={activityMentions} handoffs={activityHandoffs}
+            failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
             onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)} />
         </main>
         {renderJoinChannel()}

@@ -335,6 +335,18 @@ export interface MentionActivityEntry {
   unread: boolean;
 }
 
+export interface HandoffActivityEntry {
+  handoffId: string;
+  threadId: string;
+  channelId: string;
+  channelName: string;
+  author: ChatAuthor;
+  summary: string;
+  createdAt: string;
+  state: ChatHandoff["state"];
+  unread: boolean;
+}
+
 export interface ChatPushPreferences {
   followedThreads: boolean;
 }
