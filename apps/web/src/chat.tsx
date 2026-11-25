@@ -5,7 +5,7 @@ import type {
   MessageReference, SendMessageInput, ThreadActivityEntry,
 } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
-import type { CompanySso, CompanySsoResult, ConversationLinkKind } from "./api";
+import type { BrowserSession, CompanySsoResult, ConversationLinkKind } from "./api";
 import { AccountSettings } from "./account-settings";
 import type { SettingsEntry } from "./account-settings";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
@@ -467,11 +467,11 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
 }
 
 export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, googleLinkError, demo, companySsoResult,
-  onCompanySsoChanged, onProfileUpdated, onSignOut }: {
+  onSignInOptionsChanged, onProfileUpdated, onSignOut }: {
   user: ChatUser; onProfileUpdated: (user: ChatUser) => void; onSignOut: () => void;
   googleSignIn: boolean; passkeySignIn: boolean; openSettingsSection?: "security" | "signin"; googleLinkError?: string;
   demo: boolean; companySsoResult?: CompanySsoResult;
-  onCompanySsoChanged: (provider: CompanySso | undefined) => void;
+  onSignInOptionsChanged: (session: BrowserSession) => void;
 }) {
   const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
@@ -1064,7 +1064,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (!accountPanel) return null;
     return <AccountSettings entry={accountPanel} user={user} directory={directory} sharedChannels={sharedChannels}
       googleSignIn={googleSignIn} passkeySignIn={passkeySignIn} googleLinkError={securityError}
-      demo={demo} companySsoResult={ssoResult} onCompanySsoChanged={onCompanySsoChanged}
+      demo={demo} companySsoResult={ssoResult} onSignInOptionsChanged={onSignInOptionsChanged}
       refreshFailed={directoryFailed} onRefresh={refreshDirectory} onSignedOut={onSignOut} onClose={closeAccountPanel}
       onProfileUpdated={(profile) => {
         profileEdits.current += 1;

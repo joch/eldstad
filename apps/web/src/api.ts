@@ -18,6 +18,12 @@ export type CompanySsoConfiguration = {
   unlinkedMembers: number;
   canRequire: boolean;
 };
+export type SignInMethods = { password: boolean; passkey: boolean; google: boolean; companySso: boolean };
+export type WorkspaceSignInPolicy = { allowed: SignInMethods; available: SignInMethods; required: boolean };
+export type BrowserSession = {
+  user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean; openSignup?: boolean;
+  passwordSignIn?: boolean; googleSignIn?: boolean; passkeySignIn?: boolean; emailSignup?: boolean; companySso?: CompanySso;
+};
 export type SecuritySession = { id: string; userAgent: string | null; createdAt: string; expiresAt: string; current: boolean };
 export type TwoFactorStatus = { available: boolean; enabled: boolean };
 export type TwoFactorSetup = { method: "totp"; totpURI: string; backupCodes: string[] };
@@ -85,6 +91,7 @@ const workspaceRolesPath = "/api/workspace/roles";
 const twoFactorPath = "/api/auth/two-factor";
 const companySsoPath = "/api/auth/company-sso";
 const workspaceSsoPath = "/api/workspace/company-sso";
+const workspaceSignInPolicyPath = "/api/workspace/sign-in-policy";
 
 function workspaceRolePath(id: string) {
   return `${workspaceRolesPath}/${encodeURIComponent(id)}`;
@@ -136,10 +143,7 @@ function uploadAttachment(channelId: string, attachmentId: string, file: File, s
 }
 
 export const api = {
-  session: (signal?: AbortSignal) => request<{
-    user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean; openSignup?: boolean;
-    googleSignIn?: boolean; passkeySignIn?: boolean; emailSignup?: boolean; companySso?: CompanySso;
-  }>("/api/session", { signal }),
+  session: (signal?: AbortSignal) => request<BrowserSession>("/api/session", { signal }),
   signIn: (email: string, password: string) => post<{ twoFactorRedirect?: boolean }>("/api/auth/sign-in/email", { email, password }),
   twoFactorStatus: (signal: AbortSignal) => request<TwoFactorStatus>(`${twoFactorPath}/status`, { signal }),
   enableTwoFactor: (password: string) => post<TwoFactorSetup>(`${twoFactorPath}/enable`, { password }),
@@ -152,6 +156,9 @@ export const api = {
   startCompanySso: (input: CompanySsoInput, signal: AbortSignal) => post<{ url: string }>(`${companySsoPath}/start`, input, signal),
   companySsoStatus: (signal: AbortSignal) => request<{ available: boolean; linked: boolean; name?: string }>(`${companySsoPath}/status`, { signal }),
   companySsoConfiguration: (signal?: AbortSignal) => request<CompanySsoConfiguration>(workspaceSsoPath, { signal }),
+  workspaceSignInPolicy: (signal?: AbortSignal) => request<WorkspaceSignInPolicy>(workspaceSignInPolicyPath, { signal }),
+  updateWorkspaceSignInPolicy: (input: SignInMethods, signal: AbortSignal) =>
+    request<WorkspaceSignInPolicy>(workspaceSignInPolicyPath, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal }),
   saveCompanySso: (input: { name: string; issuer: string; clientId: string; clientSecret?: string }, signal: AbortSignal) =>
     request<CompanySsoConfiguration>(workspaceSsoPath, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal }),
   updateCompanySsoPolicy: (input: { required: boolean; emergencyOwnerId?: string }, signal: AbortSignal) =>

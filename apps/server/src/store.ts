@@ -12,6 +12,7 @@ import type {
 import { hashPassword } from "better-auth/crypto";
 import { type ColumnType, type Expression, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
+import { signInMethodFlags, signInMethods, type SignInCapabilities, type SignInMethod, type SignInMethods } from "./sign-in-methods.js";
 
 type Sequence = ColumnType<string, string | number | bigint, string | number | bigint>;
 type PasswordResetSource = "operator" | "email";
@@ -88,6 +89,7 @@ interface Tables {
     default_channel_id: string | null;
     channel_creation_policy: Generated<ChannelCreationPolicy>;
     signup_mode: Generated<WorkspaceSignupMode>;
+    sign_in_methods: Generated<SignInMethod[]>;
     profile_version: Generated<string>;
   };
   workspace_members: {
@@ -280,6 +282,7 @@ export type CompanyOidcRecord = {
 };
 type CompanyOidcInput = Pick<CompanyOidcRecord, "issuer" | "name" | "client_id"> & { client_secret?: string };
 type CompanyOidcMember = { id: string; role: WorkspaceRole; linked: boolean; hasPassword: boolean; hasPasskey: boolean; hasGoogle: boolean };
+type SignInState = { sign_in_methods: SignInMethod[]; providerId: string | null; name: string | null; tested: string | null; required: boolean | null };
 type WorkspaceRecord = {
   id: string; name: string; demo: boolean; role: WorkspaceRole; default_channel_id: string | null;
   channel_creation_policy: ChannelCreationPolicy; signup_mode: WorkspaceSignupMode;
@@ -527,10 +530,20 @@ function invitationUnavailable(): RequestError {
   return new RequestError(404, "This invitation is unavailable or has expired.");
 }
 
-function canRequireCompanyOidc(member: CompanyOidcMember, members: CompanyOidcMember[], testedBy: string | null): boolean {
-  return member.role === "owner" && member.id !== testedBy && (member.hasPassword || member.hasPasskey)
+function canRequireCompanyOidc(member: CompanyOidcMember, members: CompanyOidcMember[], testedBy: string | null, passkeys: boolean): boolean {
+  return member.role === "owner" && member.id !== testedBy && (member.hasPassword || (passkeys && member.hasPasskey))
     && members.some((person) => person.id === testedBy && person.role === "owner" && person.linked)
     && members.every((person) => person.id === member.id || person.linked);
+}
+
+function signInPolicy(state: SignInState | undefined, capabilities: SignInCapabilities) {
+  return { allowed: signInMethodFlags(state?.sign_in_methods ?? signInMethods),
+    available: { password: true, ...capabilities, companySso: Boolean(state?.tested) }, required: Boolean(state?.required) };
+}
+
+function memberCanSignIn(member: CompanyOidcMember, methods: SignInMethods): boolean {
+  return (methods.password && member.hasPassword) || (methods.passkey && member.hasPasskey)
+    || (methods.google && member.hasGoogle) || (methods.companySso && member.linked);
 }
 
 async function activeWorkspaceInvite(database: Database, token: string, email?: string) {
@@ -798,13 +811,61 @@ export class ChatStore {
     return Boolean(membership);
   }
 
-  async isBrowserSessionAllowed(userId: string, oidcId?: string | null): Promise<boolean> {
+  private signInState(database: Database, workspaceId?: string) {
+    let query = database.selectFrom("workspaces as workspace")
+      .leftJoin("workspace_company_oidc as oidc", "oidc.workspace_id", "workspace.id")
+      .select(["workspace.sign_in_methods", "oidc.id as providerId", "oidc.name", "oidc.tested_by as tested", "oidc.required"])
+      .where("workspace.demo", "=", false);
+    if (workspaceId) query = query.where("workspace.id", "=", workspaceId);
+    return query.executeTakeFirst();
+  }
+
+  async workspaceSignInPolicy(userId: string, capabilities: SignInCapabilities) {
+    const workspace = await this.workspaceForRole(this.db, userId, "owner");
+    return signInPolicy(await this.signInState(this.db, workspace.id), capabilities);
+  }
+
+  async updateWorkspaceSignInPolicy(userId: string, allowed: SignInMethods, capabilities: SignInCapabilities) {
+    return this.db.transaction().execute(async (transaction) => {
+      const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
+      const state = await this.signInState(transaction, workspace.id);
+      const { available, required } = signInPolicy(state, capabilities);
+      if (required) throw new RequestError(409, "Make company sign-in optional before changing allowed methods.");
+      const effective = { password: allowed.password, passkey: allowed.passkey && available.passkey,
+        google: allowed.google && available.google, companySso: allowed.companySso && available.companySso };
+      if (!signInMethods.some((method) => effective[method])) throw new RequestError(409, "Keep at least one available sign-in method enabled.");
+      const members = await this.companyOidcMembers(transaction, workspace.id, state?.providerId ?? "");
+      const blocked = members.filter((member) => !memberCanSignIn(member, effective)).length;
+      if (blocked) throw new RequestError(409, `${blocked} ${blocked === 1 ? "member needs" : "members need"} an enabled sign-in method before you can save.`);
+      await transaction.updateTable("workspaces").set({ sign_in_methods: signInMethods.filter((method) => allowed[method]) })
+        .where("id", "=", workspace.id).execute();
+      return { allowed, available, required };
+    });
+  }
+
+  async publicSignInMethods(capabilities: SignInCapabilities) {
+    const state = await this.signInState(this.db);
+    const { allowed, available, required } = signInPolicy(state, capabilities);
+    return { passwordSignIn: required || allowed.password, passkeySignIn: available.passkey && (required || allowed.passkey),
+      googleSignIn: available.google && allowed.google && !required, passwordSignup: allowed.password && !required,
+      companySso: state?.name && available.companySso && allowed.companySso ? { name: state.name, required } : undefined };
+  }
+
+  async allowsSignInMethod(method: SignInMethod): Promise<boolean> {
+    const state = await this.signInState(this.db);
+    if (state?.required) return method !== "google";
+    return (state?.sign_in_methods ?? signInMethods).includes(method);
+  }
+
+  async isBrowserSessionAllowed(userId: string, oidcId?: string | null, method?: SignInMethod): Promise<boolean> {
     const member = await this.db.selectFrom("workspace_members as member")
+      .innerJoin("workspaces as workspace", "workspace.id", "member.workspace_id")
       .leftJoin("workspace_company_oidc as oidc", "oidc.workspace_id", "member.workspace_id")
-      .select(["member.role", "oidc.id", "oidc.required", "oidc.emergency_owner_id"])
+      .select(["member.role", "workspace.sign_in_methods", "oidc.id", "oidc.required", "oidc.emergency_owner_id"])
       .where("member.user_id", "=", userId).where("member.revoked_at", "is", null).executeTakeFirst();
-    return Boolean(member && (oidcId ? member.id === oidcId
-      : !member.required || (member.role === "owner" && member.emergency_owner_id === userId)));
+    if (!member || (oidcId && member.id !== oidcId)) return false;
+    if (member.required && !oidcId) return method !== "google" && member.role === "owner" && member.emergency_owner_id === userId;
+    return !method || member.sign_in_methods.includes(method);
   }
 
   companyOidc() {
@@ -829,13 +890,13 @@ export class ChatStore {
       }).where("member.workspace_id", "=", workspaceId).where("member.revoked_at", "is", null).orderBy("person.name").execute();
   }
 
-  async companyOidcSettings(userId: string) {
+  async companyOidcSettings(userId: string, passkeys: boolean) {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const workspace = await this.workspaceForRole(transaction, userId, "owner");
       const record = await transaction.selectFrom("workspace_company_oidc").selectAll()
         .where("workspace_id", "=", workspace.id).executeTakeFirst();
       const members = await this.companyOidcMembers(transaction, workspace.id, record?.id ?? "");
-      const eligible = (member: CompanyOidcMember) => canRequireCompanyOidc(member, members, record?.tested_by ?? null);
+      const eligible = (member: CompanyOidcMember) => canRequireCompanyOidc(member, members, record?.tested_by ?? null, passkeys);
       return {
         ...(record && { provider: { name: record.name, issuer: record.issuer, clientId: record.client_id,
           hasClientSecret: Boolean(record.client_secret), tested: Boolean(record.tested_by), required: record.required,
@@ -848,7 +909,7 @@ export class ChatStore {
     });
   }
 
-  async saveCompanyOidc(userId: string, input: CompanyOidcInput, revision: string | undefined, googleEnabled: boolean): Promise<void> {
+  async saveCompanyOidc(userId: string, input: CompanyOidcInput, revision: string | undefined, capabilities: SignInCapabilities): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
       const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
       const previous = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
@@ -858,11 +919,12 @@ export class ChatStore {
       if (previous?.required && changed) throw new RequestError(409, "Make company sign-in optional before changing the connection.");
       const secret = input.client_secret ?? previous?.client_secret;
       if (!secret || (!sameIdentity && input.client_secret === undefined)) throw new RequestError(400, "Enter the connection’s client secret.");
-      if (previous && !sameIdentity) await this.ensureCompanyOidcFallbacks(transaction, previous, googleEnabled);
+      if (previous && !sameIdentity) await this.ensureCompanyOidcFallbacks(transaction, previous, capabilities);
       if (sameIdentity && changed) {
+        const allowed = signInMethodFlags((await this.signInState(transaction, workspace.id))?.sign_in_methods ?? signInMethods);
         const owner = (await this.companyOidcMembers(transaction, workspace.id, previous.id)).find(({ id }) => id === userId);
-        if (!(owner?.hasPassword || owner?.hasPasskey)) {
-          throw new RequestError(409, "Set up a password or passkey before rotating the company sign-in secret.");
+        if (!((allowed.password && owner?.hasPassword) || (allowed.passkey && capabilities.passkey && owner?.hasPasskey))) {
+          throw new RequestError(409, "Keep an enabled password or passkey for your account before rotating the company sign-in secret.");
         }
       }
       const providerId = sameIdentity ? previous.id : `oidc-${randomUUID()}`;
@@ -875,34 +937,40 @@ export class ChatStore {
     });
   }
 
-  private async ensureCompanyOidcFallbacks(database: Database, provider: CompanyOidcRecord, googleEnabled: boolean) {
+  private async ensureCompanyOidcFallbacks(database: Database, provider: CompanyOidcRecord, capabilities: SignInCapabilities) {
+    const allowed = signInMethodFlags((await this.signInState(database, provider.workspace_id))?.sign_in_methods ?? signInMethods);
+    const fallback = { password: allowed.password, passkey: allowed.passkey && capabilities.passkey,
+      google: allowed.google && capabilities.google, companySso: false };
     const members = await this.companyOidcMembers(database, provider.workspace_id, provider.id);
-    if (members.some((member) => member.linked && !member.hasPassword && !member.hasPasskey && !(googleEnabled && member.hasGoogle))) {
+    if (members.some((member) => !memberCanSignIn(member, fallback))) {
       throw new RequestError(409, "Members who rely on this connection need another way to sign in before you remove it.");
     }
   }
 
-  async removeCompanyOidc(userId: string, googleEnabled: boolean): Promise<void> {
+  async removeCompanyOidc(userId: string, capabilities: SignInCapabilities): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
       const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
       const provider = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
       if (!provider) return;
       if (provider.required) throw new RequestError(409, "Make company sign-in optional before removing the connection.");
-      await this.ensureCompanyOidcFallbacks(transaction, provider, googleEnabled);
+      await this.ensureCompanyOidcFallbacks(transaction, provider, capabilities);
       await transaction.deleteFrom("session").where("oidcProviderId", "=", provider.id).execute();
       await transaction.deleteFrom("workspace_company_oidc").where("workspace_id", "=", workspace.id).execute();
     });
   }
 
-  async setCompanyOidcRequired(userId: string, required: boolean, emergencyId?: string): Promise<void> {
+  async setCompanyOidcRequired(userId: string, required: boolean, passkeys: boolean, emergencyId?: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
       const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
       const provider = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
       if (!provider) throw new RequestError(409, "Configure and test company sign-in first.");
       if (required) {
+        if (!(await this.signInState(transaction, workspace.id))?.sign_in_methods.includes("companySso")) {
+          throw new RequestError(409, "Allow company sign-in before making it required.");
+        }
         const members = await this.companyOidcMembers(transaction, workspace.id, provider.id);
         const emergency = members.find(({ id }) => id === emergencyId);
-        if (!emergency || !canRequireCompanyOidc(emergency, members, provider.tested_by)) {
+        if (!emergency || !canRequireCompanyOidc(emergency, members, provider.tested_by, passkeys)) {
           throw new RequestError(409, "Test the connection, have members connect their accounts, and select a separate emergency owner with a password or passkey.");
         }
         await transaction.deleteFrom("session").where("userId", "in", members.map(({ id }) => id))
@@ -930,7 +998,8 @@ export class ChatStore {
     await this.db.transaction().execute(async (transaction) => {
       const workspace = await this.workspaceForRole(transaction, userId, test ? "owner" : "member", { lock: true });
       const latest = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
-      if (!latest || latest.revision !== provider.revision || (!test && !latest.tested_by)) throw unavailable();
+      const allowed = (await this.signInState(transaction, workspace.id))?.sign_in_methods.includes("companySso");
+      if (!latest || latest.revision !== provider.revision || (!test && (!latest.tested_by || !allowed))) throw unavailable();
       const session = await transaction.selectFrom("session").select("id").where("id", "=", sessionId).where("userId", "=", userId)
         .where("expiresAt", ">", sql<Date>`clock_timestamp()`).forShare().executeTakeFirst();
       if (!session) throw unavailable();
@@ -1161,15 +1230,17 @@ export class ChatStore {
       const oidc = await transaction.selectFrom("workspace_company_oidc").select(["id", "required", "emergency_owner_id", "tested_by"])
         .where("workspace_id", "=", workspace.id).executeTakeFirst();
       const emergency = oidc?.required && oidc.emergency_owner_id === userId;
+      const allowed = signInMethodFlags((await this.signInState(transaction, workspace.id))?.sign_in_methods ?? signInMethods);
       // Serialize removals for this account so parallel requests cannot remove its last sign-in method.
       await transaction.selectFrom("user").select("id").where("id", "=", userId).forUpdate().executeTakeFirstOrThrow();
       const keys = transaction.selectFrom("passkey").select("id").where("userId", "=", userId);
       if (!await keys.where("id", "=", id).executeTakeFirst()) throw new RequestError(404, "Passkey unavailable.");
       const fallback = await transaction.selectFrom("account").select("id").where("userId", "=", userId)
         .where(({ eb, or, and }) => or([
-          and([eb("providerId", "=", "credential"), eb("accountId", "=", userId), eb("password", "is not", null)]),
-          ...(!emergency && googleEnabled ? [eb("providerId", "=", "google")] : []),
-          ...(!emergency && oidc?.tested_by ? [eb("providerId", "=", oidc.id)] : []),
+          ...(emergency || (!oidc?.required && allowed.password)
+            ? [and([eb("providerId", "=", "credential"), eb("accountId", "=", userId), eb("password", "is not", null)])] : []),
+          ...(!oidc?.required && allowed.google && googleEnabled ? [eb("providerId", "=", "google")] : []),
+          ...(!emergency && allowed.companySso && oidc?.tested_by ? [eb("providerId", "=", oidc.id)] : []),
         ])).executeTakeFirst();
       if (!fallback && !await keys.where("id", "!=", id).executeTakeFirst()) {
         throw new RequestError(409, "Keep at least one way to sign in.");
@@ -1248,9 +1319,12 @@ export class ChatStore {
   private async ensureSignupMethod(database: Database, workspaceId: string, external?: ExternalWorkspaceAccount): Promise<void> {
     const oidc = await database.selectFrom("workspace_company_oidc").select(["required", "revision", "id", "tested_by"])
       .where("workspace_id", "=", workspaceId).executeTakeFirst();
+    const method = external?.revision ? "companySso" : external ? "google" : "password";
+    const allowed = (await this.signInState(database, workspaceId))?.sign_in_methods.includes(method);
     if (external?.revision) {
-      if (!oidc || oidc.id !== external.providerId || oidc.revision !== external.revision || !oidc.tested_by) throw invitationUnavailable();
+      if (!allowed || !oidc || oidc.id !== external.providerId || oidc.revision !== external.revision || !oidc.tested_by) throw invitationUnavailable();
     } else if (oidc?.required) throw new RequestError(403, "This workspace requires company sign-in.");
+    else if (!allowed) throw new RequestError(403, "This sign-in method is disabled for the workspace.");
   }
 
   async issueWorkspaceSignupVerification(email: string, inviteToken?: string): Promise<string | undefined> {
@@ -1266,7 +1340,7 @@ export class ChatStore {
       if (!workspace) return undefined;
       const companyOidc = await transaction.selectFrom("workspace_company_oidc").select("required")
         .where("workspace_id", "=", workspace.id).executeTakeFirst();
-      if (companyOidc?.required) return undefined;
+      if (companyOidc?.required || !(await this.signInState(transaction, workspace.id))?.sign_in_methods.includes("password")) return undefined;
       // Recheck after the workspace lock so a queued request cannot use a revoked or newly exhausted link.
       const link = inviteToken === undefined ? undefined : await activeWorkspaceInviteLink(transaction, inviteToken);
       if (inviteToken !== undefined && !link) return undefined;

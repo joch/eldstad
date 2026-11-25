@@ -1500,6 +1500,18 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .security-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
 .security-section-heading h4 { margin: 0; font-size: 14px; }
 .workspace-company-sso h4 { margin: 0; font-size: 14px; }
+.sign-in-policy-methods { display: grid; width: 100%; }
+.sign-in-policy-method {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 9px;
+  border-block-end: 1px solid var(--hair);
+}
+.sign-in-policy-method:first-child { border-block-start: 1px solid var(--hair); }
+.sign-in-policy-method small { display: block; color: var(--quiet); font-size: 12px; }
+.sign-in-policy-method input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .company-sso-callback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .company-sso-callback code { overflow-wrap: anywhere; }
 .security-list { list-style: none; display: grid; width: 100%; padding: 0; margin: 0; }

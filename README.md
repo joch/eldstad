@@ -59,6 +59,12 @@ Create a [Google OAuth web application client](https://better-auth.com/docs/auth
 
 Existing members can sign in as usual and choose **Settings → Security → Connect Google** using a Google account with the same email. New members can choose **Continue with Google** on an invitation or the open signup page and use a verified Gmail or Google Workspace address. An email-bound invite requires the same address as the invitation. Password sign-in is also available for members with a password.
 
+### Choose which sign-in methods members can use
+
+Workspace owners can allow passwords, passkeys, Google, and company SSO under **Settings → Workspace → Sign-in**. Google and company SSO are available after provider setup. Every active member needs a credential for at least one enabled method before you can save. Turning off a method blocks new sign-ins through that method and leaves existing sessions active.
+
+New members can accept invitations with an allowed password or a configured external provider. Members set up passkeys after joining. In required company SSO mode, the designated emergency owner can still sign in with a password or passkey.
+
 ### Enable company sign-in (OIDC)
 
 Register an OpenID Connect web application that uses a client secret with your identity provider. Set its redirect URI to `/api/auth/company-sso/callback` on your Eldstad origin. The full URI is shown under **Settings → Workspace → Sign-in**. Enter the provider’s public HTTPS issuer URL, client ID, and client secret in that panel, then select **Test connection** with a company account that matches your Eldstad email. After the test succeeds, company sign-in is available alongside your existing methods. Eldstad encrypts the client secret with `BETTER_AUTH_SECRET`.

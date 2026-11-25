@@ -1,33 +1,44 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api, ApiError, messageForError } from "./api";
-import type { CompanySso, CompanySsoConfiguration, CompanySsoResult } from "./api";
+import type { BrowserSession, CompanySsoConfiguration, CompanySsoResult, SignInMethods, WorkspaceSignInPolicy } from "./api";
 import { CompanySsoAction } from "./company-sso";
 import { OptionPicker } from "./search-channel-picker";
 
 type ProviderDraft = { name: string; issuer: string; clientId: string; clientSecret: string };
 
-export function WorkspaceCompanySso({ active, result, onPendingChange, onSessionExpired, onCompanySsoChanged }: {
+const signInMethods = [
+  { id: "password", label: "Email and password", unavailable: "Unavailable" },
+  { id: "passkey", label: "Passkeys", unavailable: "Requires a secure workspace URL" },
+  { id: "google", label: "Google", unavailable: "Google credentials are not configured" },
+  { id: "companySso", label: "Company SSO", unavailable: "Set up and test a provider below" },
+] as const;
+
+export function WorkspaceCompanySso({ active, result, onPendingChange, onSessionExpired, onSignInOptionsChanged }: {
   active: boolean;
   result?: CompanySsoResult;
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
-  onCompanySsoChanged: (provider: CompanySso | undefined) => void;
+  onSignInOptionsChanged: (session: BrowserSession) => void;
 }) {
   const id = useId();
   const request = useRef<AbortController | null>(null);
   const [configuration, setConfiguration] = useState<CompanySsoConfiguration>();
+  const [signInPolicy, setSignInPolicy] = useState<WorkspaceSignInPolicy>();
+  const [methodDraft, setMethodDraft] = useState<Partial<SignInMethods>>({});
   const [draft, setDraft] = useState<Partial<ProviderDraft>>({});
   const [emergencyOwnerId, setEmergencyOwnerId] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [pending, setPending] = useState<"provider" | "policy" | "remove">();
+  const [pending, setPending] = useState<"methods" | "provider" | "policy" | "remove">();
   const [testPending, setTestPending] = useState(false);
   const [confirmation, setConfirmation] = useState<"require" | "remove">();
   const [notice, setNotice] = useState(() => result === "tested" ? "Connection tested. Your owner account is connected." : "");
   const [error, setError] = useState(() => result === "failed"
     ? "The connection test didn’t finish. Check the provider settings and try again." : "");
   const [copyNotice, setCopyNotice] = useState("");
+  const [methodsNotice, setMethodsNotice] = useState("");
+  const [methodsError, setMethodsError] = useState("");
   const provider = configuration?.provider;
   const configuredValues = { name: provider?.name ?? "", issuer: provider?.issuer ?? "", clientId: provider?.clientId ?? "", clientSecret: "" };
   const values = { ...configuredValues, ...draft };
@@ -39,17 +50,24 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
   const selectedOwner = eligibleOwners.find(({ id: ownerId }) => ownerId === (emergencyOwnerId || provider?.emergencyOwnerId));
   const savedEmergencyOwner = configuration?.owners.find(({ id: ownerId }) => ownerId === provider?.emergencyOwnerId);
   const busy = loading || Boolean(pending) || testPending;
+  const methods = signInPolicy && { ...signInPolicy.allowed, ...methodDraft };
+  const methodsChanged = signInMethods.some(({ id }) => methods?.[id] !== signInPolicy?.allowed[id]);
+  const hasAllowedMethod = signInMethods.some(({ id }) => signInPolicy?.available[id] && methods?.[id]);
 
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
     setLoading(true);
-    api.companySsoConfiguration(controller.signal).then((value) => {
-      if (!controller.signal.aborted) setConfiguration(value);
+    Promise.all([api.companySsoConfiguration(controller.signal), api.workspaceSignInPolicy(controller.signal)]).then(([value, policy]) => {
+      if (!controller.signal.aborted) {
+        setConfiguration(value);
+        setSignInPolicy(policy);
+        setMethodDraft({});
+      }
     }).catch((cause: unknown) => {
       if (controller.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
-      else setError(messageForError(cause, "Could not load company sign-in settings. Try again."));
+      else setError(messageForError(cause, "Could not load sign-in settings. Try again."));
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
@@ -62,30 +80,31 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
     onPendingChange(false);
   }, [onPendingChange]);
 
-  async function change(kind: NonNullable<typeof pending>, run: (signal: AbortSignal) => Promise<CompanySsoConfiguration | void>,
-    success: string, fallback: string) {
+  async function change<T>(kind: NonNullable<typeof pending>, run: (signal: AbortSignal) => Promise<T>,
+    apply: (updated: T) => void, success: string, fallback: string) {
     if (!configuration || busy || request.current) return;
     const controller = new AbortController();
     request.current = controller;
-    setError("");
-    setNotice("");
+    const showError = kind === "methods" ? setMethodsError : setError;
+    const showNotice = kind === "methods" ? setMethodsNotice : setNotice;
+    showError("");
+    showNotice("");
     setPending(kind);
     onPendingChange(true);
     try {
       const updated = await run(controller.signal);
       if (controller.signal.aborted) return;
-      setDraft({});
-      setConfirmation(undefined);
-      setNotice(success);
-      setConfiguration(updated ?? { ...configuration, provider: undefined, canRequire: false });
-      const companyProvider = updated?.provider;
-      onCompanySsoChanged(companyProvider?.tested ? { name: companyProvider.name, required: companyProvider.required } : undefined);
+      apply(updated);
+      showNotice(success);
       const session = await api.session(controller.signal).catch(() => undefined);
-      if (!controller.signal.aborted && session && !session.user) onSessionExpired();
+      if (!controller.signal.aborted && session) {
+        onSignInOptionsChanged(session);
+        if (!session.user) onSessionExpired();
+      }
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
-      else setError(messageForError(cause, fallback));
+      else showError(messageForError(cause, fallback));
     } finally {
       request.current = null;
       if (!controller.signal.aborted) {
@@ -93,6 +112,31 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
         setPending(undefined);
       }
     }
+  }
+
+  function applyConfiguration(updated?: CompanySsoConfiguration) {
+    setConfiguration((current) => updated ?? (current && { ...current, provider: undefined, canRequire: false }));
+    setSignInPolicy((current) => current && {
+      ...current,
+      required: Boolean(updated?.provider?.required),
+      available: { ...current.available, companySso: Boolean(updated?.provider?.tested) },
+    });
+    setDraft({});
+    setConfirmation(undefined);
+  }
+
+  function saveMethods(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!methods || !methodsChanged || !hasAllowedMethod || signInPolicy?.required) return;
+    void change("methods", async (signal) => {
+      const policy = await api.updateWorkspaceSignInPolicy(methods, signal);
+      const oidc = await api.companySsoConfiguration(signal).catch(() => undefined);
+      return { policy, oidc };
+    }, ({ policy, oidc }) => {
+      setSignInPolicy(policy);
+      setMethodDraft({});
+      if (oidc) setConfiguration(oidc);
+    }, "Sign-in methods saved.", "Could not save the allowed sign-in methods. Try again.");
   }
 
   function edit(key: keyof ProviderDraft, value: string) {
@@ -108,13 +152,13 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
     void change("provider", (signal) => api.saveCompanySso({
       name: values.name.trim(), issuer: values.issuer.trim(), clientId: values.clientId.trim(),
       clientSecret: values.clientSecret || undefined,
-    }, signal), "Provider saved.", "Could not save the provider. Check its settings and try again.");
+    }, signal), applyConfiguration, "Provider saved.", "Could not save the provider. Check its settings and try again.");
   }
 
   function requireSso(required: boolean) {
     if (required && (!configuration?.canRequire || !selectedOwner)) return;
     void change("policy", (signal) => api.updateCompanySsoPolicy({ required, emergencyOwnerId: required ? selectedOwner?.id : undefined }, signal),
-      required ? "Company sign-in is required." : "Company sign-in is optional.", "Could not change the sign-in requirement. Try again.");
+      applyConfiguration, required ? "Company sign-in is required." : "Company sign-in is optional.", "Could not change the sign-in requirement. Try again.");
   }
 
   async function copyCallbackUrl() {
@@ -132,17 +176,56 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
     onPendingChange(value);
   }, [onPendingChange]);
 
-  if (!configuration) return error && !loading ? <div className="members-list-error">
+  if (!configuration || !signInPolicy || !methods) return error && !loading ? <div className="members-list-error">
     <p className="form-error" role="alert">{error}</p>
     <button type="button" className="secondary" onClick={() => {
       setError("");
       setAttempt((previous) => previous + 1);
     }}>Try again</button>
-  </div> : <p role="status">Loading company sign-in…</p>;
+  </div> : <p role="status">Loading sign-in settings…</p>;
 
   return <div className="settings-panel-stack workspace-company-sso">
-    <p className="input-hint">Connect an OpenID Connect provider to let members sign in with their company accounts.</p>
+    <form className="security-section" aria-label="Allowed sign-in methods" onSubmit={saveMethods}>
+      <h4>Allowed sign-in methods</h4>
+      <p className="input-hint">{signInPolicy.required
+        ? "Members use company SSO. The designated emergency owner can use a password or passkey."
+        : "Choose which methods members can use to sign in to this workspace."}</p>
+      <div className="sign-in-policy-methods">
+        {signInMethods.map(({ id: method, label, unavailable }) => {
+          const labelId = `${id}-${method}-label`;
+          const descriptionId = `${id}-${method}-description`;
+          const available = signInPolicy.available[method];
+          const emergencyMethod = method === "password" || method === "passkey";
+          let status: string | undefined = available ? undefined : unavailable;
+          if (available && signInPolicy.required && method !== "companySso") {
+            status = emergencyMethod ? "Emergency owner only" : "Off while company SSO is required";
+          }
+          return <label className="sign-in-policy-method" key={method}>
+            <span><span id={labelId}>{label}</span>{status && <small id={descriptionId}>{status}</small>}</span>
+            <input type="checkbox" checked={available && (signInPolicy.required ? method === "companySso" : methods[method])}
+              aria-labelledby={labelId}
+              aria-describedby={status ? descriptionId : undefined}
+              disabled={busy || signInPolicy.required || !available} onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setMethodDraft((previous) => ({ ...previous, [method]: checked }));
+                setMethodsNotice("");
+                setMethodsError("");
+              }} />
+          </label>;
+        })}
+      </div>
+      {!signInPolicy.required && <>
+        {methodsChanged && !hasAllowedMethod && <p className="form-error" role="alert">Keep at least one sign-in method available.</p>}
+        {methodsError && <p className="form-error" role="alert">{methodsError}</p>}
+        {methodsNotice && <p className="members-notice" role="status">{methodsNotice}</p>}
+        <button type="submit" className="primary" disabled={busy || !methodsChanged || !hasAllowedMethod}>
+          {pending === "methods" ? "Saving…" : "Save sign-in methods"}
+        </button>
+      </>}
+    </form>
     <div className="security-section">
+      <h4>Company SSO</h4>
+      <p className="input-hint">Connect an OpenID Connect provider to let members sign in with their company accounts.</p>
       <h4>Callback URL</h4>
       <p className="input-hint">Add this as an allowed redirect URI in your identity provider.</p>
       <div className="company-sso-callback">
@@ -175,12 +258,14 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
       <h4>Connection test</h4>
       <p className="input-hint">{provider.tested ? "Connection verified."
         : "Sign in with a company account that uses your Eldstad email. This tests the connection and links your owner account."}</p>
+      {provider.tested && !signInPolicy.allowed.companySso &&
+        <p className="input-hint">Enable Company SSO under Allowed sign-in methods to make it available to members.</p>}
       <CompanySsoAction intent="test" disabled={Boolean(pending) || loading || changed} onPendingChange={testChange}
         onSessionExpired={onSessionExpired} />
     </div>}
-    {provider?.tested && <div className="security-section">
+    {provider?.tested && (signInPolicy.allowed.companySso || provider.required) && <div className="security-section">
       <div className="security-section-heading">
-        <h4>Sign-in policy</h4>
+        <h4>Require company SSO</h4>
         <button type="button" className="secondary" disabled={busy} onClick={() => setAttempt((previous) => previous + 1)}>Refresh</button>
       </div>
       {provider.required ? <>
@@ -212,7 +297,7 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
         <p>Remove this company sign-in provider?</p>
         <div className="security-actions">
           <button type="button" className="secondary" disabled={busy} onClick={() => void change("remove", api.removeCompanySso,
-            "Provider removed.", "Could not remove the provider. Try again.")}>Remove provider</button>
+            () => applyConfiguration(), "Provider removed.", "Could not remove the provider. Try again.")}>Remove provider</button>
           <button type="button" className="secondary" disabled={busy} onClick={() => setConfirmation(undefined)}>Cancel</button>
         </div>
       </div> : <button type="button" className="secondary" disabled={busy} onClick={() => setConfirmation("remove")}>Remove provider</button>}

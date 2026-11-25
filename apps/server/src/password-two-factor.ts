@@ -36,7 +36,7 @@ export function passwordTwoFactor(store: ChatStore) {
         const cookie = context.context.createAuthCookie("two_factor");
         const identifier = await context.getSignedCookie(cookie.name, context.context.secret);
         const challenge = identifier && await store.readPasswordChallenge(identifier);
-        if (!challenge || !await store.isBrowserSessionAllowed(challenge.userId)) throw new APIError("UNAUTHORIZED", {
+        if (!challenge || !await store.isBrowserSessionAllowed(challenge.userId, undefined, "password")) throw new APIError("UNAUTHORIZED", {
           code: "INVALID_TWO_FACTOR_COOKIE", message: "This sign-in attempt expired. Enter your password again.",
         });
         attempt.challenge = challenge;

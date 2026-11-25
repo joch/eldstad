@@ -86,8 +86,9 @@ export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, 
   </main>;
 }
 
-export function WorkspaceOnboarding({ mode, googleSignIn, googleError, companySso, ssoResult, onCreated }: {
+export function WorkspaceOnboarding({ mode, passwordSignIn = true, googleSignIn, googleError, companySso, ssoResult, onCreated }: {
   mode: OnboardingMode;
+  passwordSignIn?: boolean;
   googleSignIn?: boolean;
   googleError?: string;
   companySso?: CompanySso;
@@ -102,13 +103,13 @@ export function WorkspaceOnboarding({ mode, googleSignIn, googleError, companySs
   const [setupFinished, setSetupFinished] = useState(false);
   const setup = mode.kind === "setup";
   const verified = mode.kind === "verified";
-  const canUsePassword = setup || !companySso?.required;
-  const canUseGoogle = googleSignIn && canUsePassword;
+  const canUsePassword = setup || (passwordSignIn && !companySso?.required);
+  const canUseGoogle = googleSignIn && !companySso?.required;
   const busy = pending || googlePending || ssoPending;
 
   async function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current || busy) return;
+    if (submitting.current || busy || !canUsePassword) return;
     const fields = new FormData(event.currentTarget);
     const name = String(fields.get("name") ?? "").trim();
     let email = String(fields.get("email") ?? "").trim();
@@ -143,14 +144,14 @@ export function WorkspaceOnboarding({ mode, googleSignIn, googleError, companySs
           <h1>{setup ? "Create your workspace" : verified ? "Finish creating your account" : "Join workspace"}</h1>
           <p>{setup ? "Set up the first owner account."
             : verified ? canUsePassword ? "Choose a name and password to join the workspace."
-              : "Company sign-in is required. Reopen your invitation or ask a workspace owner for a new link."
-            : canUsePassword ? "Use the email address your invitation was created for."
-              : "Use the company account that matches the email address on your invitation."}</p>
+              : "This sign-up link is unavailable. Reopen your invitation or ask a workspace owner for a new link."
+            : canUsePassword || canUseGoogle || companySso ? "Use the email address your invitation was created for."
+              : "Ask a workspace owner how to join."}</p>
         </div>
         {companySso && mode.kind === "join" && <CompanySsoAction intent="join" token={mode.token} name={companySso.name}
           result={ssoResult} primary={!canUsePassword} disabled={pending || googlePending} onPendingChange={setSsoPending} />}
         {canUseGoogle && mode.kind === "join" && <GoogleAction intent="join" token={mode.token} callbackError={googleError}
-          alternate disabled={pending || ssoPending} onPendingChange={setGooglePending} />}
+          alternate={canUsePassword} disabled={pending || ssoPending} onPendingChange={setGooglePending} />}
         {companySso && mode.kind === "join" && canUsePassword && !canUseGoogle &&
           <div className="google-action-divider" aria-hidden="true">or</div>}
         {canUsePassword && <form onSubmit={(event) => void createAccount(event)}>

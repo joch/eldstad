@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from "react";
 import type { ChatChannel, ChatChannelDirectory, ChatPerson, ChatUser, FederationChannel } from "@eldstad/protocol";
-import type { CompanySso, CompanySsoResult } from "./api";
+import type { BrowserSession, CompanySsoResult } from "./api";
 import { ChannelSettings, CreateChannel } from "./channel-management";
 import { useProfileSettings } from "./profile-settings";
 import type { ProfileSection } from "./profile-settings";
@@ -16,7 +16,7 @@ export type SettingsEntry = { section: AccountSection; channelView?: ChannelView
 type LifecycleAction = "archived" | "restored" | "deleted";
 
 export function AccountSettings({ entry, user, directory, sharedChannels, googleSignIn, passkeySignIn, googleLinkError,
-  demo, companySsoResult, onCompanySsoChanged, refreshFailed, onRefresh, onClose,
+  demo, companySsoResult, onSignInOptionsChanged, refreshFailed, onRefresh, onClose,
   onSignedOut, onProfileUpdated, onWorkspaceChanged, onChannelCreated, onChannelSaved, onChannelLifecycle, onOwnershipTransferred,
 }: {
   entry: SettingsEntry;
@@ -28,7 +28,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   googleLinkError?: string;
   demo: boolean;
   companySsoResult?: CompanySsoResult;
-  onCompanySsoChanged: (provider: CompanySso | undefined) => void;
+  onSignInOptionsChanged: (session: BrowserSession) => void;
   refreshFailed: boolean;
   onRefresh: () => Promise<boolean>;
   onClose: () => void;
@@ -57,7 +57,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   const profile = useProfileSettings({ user, channels: directory?.channels ?? [], archivedChannels: directory?.archivedChannels ?? [],
     active: personalActive ? active : undefined, googleSignIn, passkeySignIn, googleLinkError, demo,
     companySsoResult: entry.section === "security" ? companySsoResult : undefined, onUpdated: onProfileUpdated, onSignedOut });
-  const workspaceSettings = useWorkspaceSettings({ workspace, onCompanySsoChanged,
+  const workspaceSettings = useWorkspaceSettings({ workspace, onSignInOptionsChanged,
     active: active === "general" || active === "people" || active === "roles" || active === "signin" ? active : undefined,
     companySsoResult: entry.section === "signin" ? companySsoResult : undefined,
     onChanged: onWorkspaceChanged, onSessionExpired: onSignedOut });

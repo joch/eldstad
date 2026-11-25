@@ -5,6 +5,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ChatUser } from "@eldstad/protocol";
 import { chatReturnDestination } from "./public-origin.js";
+import { browserSignInMethod } from "./sign-in-methods.js";
 import { RequestError, type ChatStore } from "./store.js";
 
 const callbackPath = "/api/auth/callback/google";
@@ -43,6 +44,7 @@ export function googleAuthOptions(config: NonNullable<ReturnType<typeof readGoog
           || (typeof hd === "string" && hd.length > 0)),
       }),
       async getAccountFields(_tokens, profile) {
+        if (!await store.allowsSignInMethod("google")) throw new APIError("FORBIDDEN", { code: "join_unavailable" });
         const oauth = await getOAuthState();
         if (oauth?.link && !await store.hasActiveWorkspaceMembership(oauth.link.userId)) {
           throw new APIError("FORBIDDEN", { code: "join_unavailable" });
@@ -109,7 +111,8 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
   app.get("/api/auth/google/status", async (request) => {
     const user = await currentUser(request);
     if (!user) throw new RequestError(401, "Sign in to continue.");
-    return { available: enabled, linked: enabled && await store.hasGoogleAccount(user.id) };
+    const available = enabled && await store.allowsSignInMethod("google");
+    return { available, linked: available && await store.hasGoogleAccount(user.id) };
   });
 
   if (!enabled) return;
@@ -123,12 +126,13 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
   }, async (request, reply) => {
     const { intent, token, returnTo } = request.body;
     if (await store.needsWorkspaceSetup()) throw new RequestError(404, "Google sign-in is unavailable.");
+    if (!await store.allowsSignInMethod("google")) throw new RequestError(403, "Google sign-in is disabled for the workspace.");
     if (token && intent !== "join") throw new RequestError(400, "Open the invitation to join with Google.");
     const user = await currentUser(request);
     if (intent === "link" && !user) throw new RequestError(401, "Sign in to connect Google.");
     if (intent !== "link" && user) throw new RequestError(409, "You are already signed in.");
     if (intent === "link" && user && await store.hasGoogleAccount(user.id)) throw new RequestError(409, "Google is already connected.");
-    if (intent === "join" && ((await store.companyOidc())?.required || !await store.canJoinWithExternalIdentity(token))) {
+    if (intent === "join" && !await store.canJoinWithExternalIdentity(token)) {
       throw new RequestError(404, token ? "This invitation is unavailable or has expired." : "This workspace requires an invitation.");
     }
 
@@ -161,7 +165,9 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
 
   app.get(callbackPath, async (request, reply) => {
     reply.header("Referrer-Policy", "no-referrer");
-    const response = await auth.handler(new Request(new URL(request.url, origin), { headers: fromNodeHeaders(request.headers) }));
+    if (!await store.allowsSignInMethod("google")) return reply.redirect("/?googleError=1");
+    const authRequest = new Request(new URL(request.url, origin), { headers: fromNodeHeaders(request.headers) });
+    const response = await browserSignInMethod.run("google", () => auth.handler(authRequest));
     forwardCookies(response, reply);
     return reply.redirect(redirectForCallback(response.headers.get("Location"), origin));
   });

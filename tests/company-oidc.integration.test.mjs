@@ -18,6 +18,7 @@ const { Pool } = createRequire(new URL("../apps/server/package.json", import.met
 const serverEntry = fileURLToPath(new URL("../apps/server/dist/index.js", import.meta.url));
 const fixtureEntry = fileURLToPath(new URL("./company-oidc-provider-fixture.mjs", import.meta.url));
 const managementPath = "/api/workspace/company-sso";
+const policyPath = "/api/workspace/sign-in-policy";
 const startPath = "/api/auth/company-sso/start";
 const statusPath = "/api/auth/company-sso/status";
 const navigation = { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" };
@@ -144,6 +145,9 @@ test("company OIDC verifies identities and enforces optional and required sign-i
     return JSON.parse(value);
   };
   const status = async (cookie) => (await request(statusPath, { cookie })).json();
+  const policy = async (cookie) => (await request(policyPath, { cookie })).json();
+  const originalPolicy = { password: true, passkey: true, google: true, companySso: true };
+  const changePolicy = (allowed, cookie, expected = 200) => write(policyPath, operation("PATCH", allowed, cookie), expected);
   async function passwordSignIn(email) {
     const response = await request("/api/auth/sign-in/email", post({ email, password }));
     await response.body.cancel();
@@ -211,6 +215,16 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   const emergency = await addPasswordMember("emergency@example.test", "Emergency Owner");
   await write(`/api/workspace/members/${emergency.user.id}/role`, operation("PATCH", { role: "owner" }, ownerCookie));
 
+  await write(policyPath, {}, 401);
+  await write(policyPath, { cookie: member.cookie }, 403);
+  await changePolicy(originalPolicy, member.cookie, 403);
+  assert.deepEqual(await policy(ownerCookie), {
+    allowed: originalPolicy, available: { password: true, passkey: false, google: false, companySso: false }, required: false,
+  });
+  await changePolicy({ password: false, passkey: false, google: false, companySso: false }, ownerCookie, 409);
+  await changePolicy({ ...originalPolicy, password: false }, ownerCookie, 409);
+  assert.equal((await session()).passwordSignIn, true);
+
   assert.equal((await session()).companySso, undefined);
   const configuration = { name, issuer: oidcIssuer, clientId: oidcClientId, clientSecret };
   await write(managementPath, { cookie: member.cookie }, 403);
@@ -238,6 +252,8 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   assert.equal((await session(tested.cookie)).user.id, ownerId);
   assert.equal((await management(ownerCookie)).provider.tested, true);
   assert.deepEqual((await session()).companySso, { name, required: false });
+  assert.equal((await policy(ownerCookie)).available.companySso, true);
+  await changePolicy({ ...originalPolicy, password: false }, ownerCookie, 409);
   assert.equal((await status(ownerCookie)).linked, true);
   assert.equal((await status(member.cookie)).linked, false);
   await write(managementPath, required(ownerCookie, emergency.user.id), rejectedStatuses);
@@ -267,6 +283,15 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   await blockedCallback.body.cancel();
   const missing = await fails(blockedFlow, memberIdentity, { cookie: "" });
   assert.equal((await session(missing.cookie)).user, null);
+  const withoutCompany = { ...originalPolicy, companySso: false };
+  await changePolicy(withoutCompany, ownerCookie);
+  assert.deepEqual((await policy(ownerCookie)).allowed, withoutCompany);
+  assert.equal((await policy(ownerCookie)).available.companySso, true);
+  assert.equal((await session()).companySso, undefined);
+  await write(startPath, post({ intent: "signin" }), rejectedStatuses);
+  const disabledCompanyCallback = await fails(blockedFlow, memberIdentity);
+  assert.equal((await session(disabledCompanyCallback.cookie)).user, null);
+  await changePolicy(originalPolicy, ownerCookie);
   for (const check of [
     { claims: memberIdentity, options: { state: randomUUID() } },
     { claims: { ...memberIdentity, nonce: "different-nonce" } },
@@ -289,6 +314,8 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   const ownerSso = await finish(await start({ intent: "signin" }), ownerIdentity);
   await write(managementPath, required(ownerSso.cookie, emergency.user.id));
   assert.deepEqual((await session()).companySso, { name, required: true });
+  assert.equal((await policy(ownerSso.cookie)).required, true);
+  await changePolicy(withoutCompany, ownerSso.cookie, 409);
   assert.equal((await management(ownerSso.cookie)).provider.emergencyOwnerId, emergency.user.id);
   await write(`/api/workspace/members/${emergency.user.id}/role`, operation("PATCH", { role: "admin" }, ownerSso.cookie), 409);
   assert.equal((await session(member.cookie)).user, null, "Required SSO ends old password sessions");
@@ -312,7 +339,8 @@ test("company OIDC verifies identities and enforces optional and required sign-i
 
   await write(managementPath, operation("PATCH", { required: false }, emergencyCookie));
   assert.deepEqual((await session()).companySso, { name, required: false });
-  assert.equal((await session(await passwordSignIn(member.user.email))).user.id, member.user.id);
+  const survivingPasswordSession = await passwordSignIn(member.user.email);
+  assert.equal((await session(survivingPasswordSession)).user.id, member.user.id);
 
   await write(managementPath, { method: "DELETE", cookie: ownerSso.cookie }, 409);
   await write(managementPath, operation("PUT", configuration, ownerSso.cookie));
@@ -326,4 +354,29 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   const accounts = await pool.query('select "accessToken", "refreshToken", "idToken" from account where "providerId" <> \'credential\'');
   assert.equal(accounts.rowCount, 3, "Only explicit links and the admitted member persist a company identity");
   for (const row of accounts.rows) assert.deepEqual(Object.values(row), [null, null, null]);
+
+  const emergencyIdentity = profile(emergency.user.email);
+  const emergencyLink = await finish(await start({ intent: "link" }, emergencyCookie), emergencyIdentity);
+  assert.equal(emergencyLink.redirect.searchParams.get("sso"), "linked");
+  const pendingInviteEmail = "optional-policy-invite@example.test";
+  const pendingInvite = await inviteEmail(pendingInviteEmail, ownerSso.cookie);
+  const companyOnly = { password: false, passkey: false, google: false, companySso: true };
+  await changePolicy(companyOnly, ownerSso.cookie);
+  assert.deepEqual((await policy(ownerSso.cookie)).allowed, companyOnly);
+  assert.equal((await policy(ownerSso.cookie)).required, false);
+  const publicPolicy = await session();
+  assert.equal(publicPolicy.passwordSignIn, false);
+  assert.equal(publicPolicy.emailSignup, false);
+  assert.equal(publicPolicy.passwordResetByEmail, false);
+  assert.deepEqual(publicPolicy.companySso, { name, required: false });
+  assert.equal((await session(survivingPasswordSession)).user.id, member.user.id, "Changing allowed methods leaves active sessions signed in");
+  const disabledPassword = await request("/api/auth/sign-in/email", post({ email: member.user.email, password }), rejectedStatuses);
+  assert.equal((await session(cookiesFrom(disabledPassword))).user, null);
+  await disabledPassword.body.cancel();
+  await write("/api/workspace/join", post({ token: pendingInvite, name: "Pending", email: pendingInviteEmail, password }), rejectedStatuses);
+  await changePolicy(withoutCompany, ownerSso.cookie, 409);
+
+  await write(managementPath, required(ownerSso.cookie, emergency.user.id));
+  const emergencyBypass = await passwordSignIn(emergency.user.email);
+  assert.equal((await session(emergencyBypass)).user.id, emergency.user.id, "Required SSO keeps emergency owner access even when the optional policy disabled passwords");
 });

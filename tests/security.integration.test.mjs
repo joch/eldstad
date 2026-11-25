@@ -196,6 +196,20 @@ test("members register and use passkeys, and revoke only their other sessions", 
   assert.equal((await session(passkeyCookie)).user.id, ownerId);
   await reject(`${passkeyPath}/verify-authentication`, firstAssertion);
 
+  const signInPolicyPath = "/api/workspace/sign-in-policy";
+  const { allowed } = await json(signInPolicyPath, { cookie: ownerCookie });
+  const updateSignInPolicy = (body) => json(signInPolicyPath, { method: "PATCH", body, cookie: ownerCookie });
+  const pendingPasskey = await authentication(secondKey);
+  const disabledPasskeys = await updateSignInPolicy({ ...allowed, passkey: false });
+  assert.equal(disabledPasskeys.available.passkey, true);
+  assert.equal(disabledPasskeys.allowed.passkey, false);
+  assert.equal((await session()).passkeySignIn, false);
+  await reject(`${passkeyPath}/generate-authenticate-options`);
+  await reject(`${passkeyPath}/verify-authentication`, pendingPasskey);
+  assert.equal((await session(passkeyCookie)).user.id, ownerId, "A passkey session survives disabling new passkey sign-ins");
+  await updateSignInPolicy(allowed);
+  assert.equal((await session()).passkeySignIn, true);
+
   const ownerSessions = await sessions(ownerCookie);
   assert.equal(ownerSessions.length, 2);
   assert.equal(ownerSessions.find(({ current }) => current).userAgent, "Security test owner browser");

@@ -32,6 +32,7 @@ import { connect, migrate, RequestError, type ChatStore } from "./store.js";
 import { readPushConfig, registerPushRoutes, runPushWorker } from "./web-push.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
+import { browserSignInMethod } from "./sign-in-methods.js";
 
 const demoPassword = "eldstad-demo-password";
 
@@ -84,7 +85,9 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false, store?: ChatS
       ...(config.passkeys ? [passkey({ rpID: config.passkeys, rpName: "Eldstad", origin: config.origin,
         authenticatorSelection: { residentKey: "required", userVerification: "required" },
       })] : []),
-      ...(store ? [passwordTwoFactor(store), companyOidcPlugin(store, { ...config, google: Boolean(config.google) })] : []),
+      ...(store ? [passwordTwoFactor(store), companyOidcPlugin(store, {
+        ...config, google: Boolean(config.google), passkey: Boolean(config.passkeys),
+      })] : []),
     ],
     ...(store && {
       verification: { additionalFields: { passwordProof: passwordProofField } },
@@ -108,8 +111,11 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false, store?: ChatS
       ...google?.databaseHooks,
       ...(store && {
         session: { create: {
-          before: async (session) => await store.isBrowserSessionAllowed(session.userId, session.oidcProviderId as string | undefined)
-            ? undefined : false,
+          before: async (session) => {
+            const oidcId = typeof session.oidcProviderId === "string" ? session.oidcProviderId : undefined;
+            return await store.isBrowserSessionAllowed(session.userId, oidcId, oidcId ? "companySso" : browserSignInMethod.getStore())
+              ? undefined : false;
+          },
         } },
         verification: { create: { before: bindPasswordProof } },
       }),
@@ -236,6 +242,14 @@ async function serve(config: Config): Promise<void> {
   }
 
   async function authHandler(request: FastifyRequest, reply: FastifyReply, authPath = request.url) {
+    const route = request.routeOptions.url;
+    const attempt: PasswordAttempt | undefined = !config.demo && route === "/api/auth/sign-in/email" ? { kind: "password" }
+      : route === verifyTotpPath || route === verifyRecoveryCodePath ? { kind: "second-factor" } : undefined;
+    const signInMethod = attempt ? "password" : route === "/api/auth/passkey/verify-authentication"
+      || route === "/api/auth/passkey/generate-authenticate-options" ? "passkey" : undefined;
+    if (signInMethod && !await store.allowsSignInMethod(signInMethod)) {
+      throw new RequestError(403, "This sign-in method is disabled for the workspace.");
+    }
     const headers = fromNodeHeaders(request.headers);
     headers.delete("content-length");
     const authRequest = new Request(new URL(authPath, config.origin), {
@@ -243,10 +257,8 @@ async function serve(config: Config): Promise<void> {
       headers,
       body: request.body === undefined ? undefined : JSON.stringify(request.body),
     });
-    const route = request.routeOptions.url;
-    const attempt: PasswordAttempt | undefined = !config.demo && route === "/api/auth/sign-in/email" ? { kind: "password" }
-      : route === verifyTotpPath || route === verifyRecoveryCodePath ? { kind: "second-factor" } : undefined;
-    const response = attempt ? await passwordAttempt.run(attempt, () => auth.handler(authRequest)) : await auth.handler(authRequest);
+    const run = () => attempt ? passwordAttempt.run(attempt, () => auth.handler(authRequest)) : auth.handler(authRequest);
+    const response = await (signInMethod ? browserSignInMethod.run(signInMethod, run) : run());
     if (attempt && response.ok) {
       const result = await response.clone().json() as { token?: string; user?: { id: string }; twoFactorRedirect?: boolean };
       if (attempt.kind === "password") {
@@ -283,19 +295,18 @@ async function serve(config: Config): Promise<void> {
     { passkeys: Boolean(config.passkeys), google: Boolean(config.google) });
   registerPasswordTwoFactor(app, store, requireBrowserSession, async (request) => Boolean(await currentSession(request)), authHandler, !config.demo);
   registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser);
-  if (!config.demo) registerCompanyOidc(app, store, { ...config, google: Boolean(config.google) }, requireBrowserSession, authHandler);
+  const signInCapabilities = { passkey: Boolean(config.passkeys), google: Boolean(config.google) };
+  if (!config.demo) registerCompanyOidc(app, store, { ...config, ...signInCapabilities }, requireBrowserSession, authHandler);
   app.get("/api/session", async (request) => {
     const user = await currentUser(request);
     const setupRequired = !config.demo && await store.needsWorkspaceSetup();
-    const googleSignIn = Boolean(config.google) && !setupRequired;
-    const provider = config.demo ? undefined : await store.companyOidc();
-    const companySso = provider?.tested_by ? { name: provider.name, required: provider.required } : undefined;
-    const emailSignup = Boolean(signupMailer) && !provider?.required;
+    const { passwordSignIn, passkeySignIn, googleSignIn, passwordSignup, companySso } = await store.publicSignInMethods(signInCapabilities);
+    const emailSignup = Boolean(signupMailer) && passwordSignup;
     return {
-      user, demo: config.demo, setupRequired, googleSignIn, emailSignup, passkeySignIn: Boolean(config.passkeys) && !setupRequired,
-      companySso,
-      passwordResetByEmail: Boolean(passwordResetMailer),
-      openSignup: !user && (emailSignup || googleSignIn || Boolean(companySso)) && await store.hasOpenWorkspaceSignup(),
+      user, demo: config.demo, setupRequired, passwordSignIn, emailSignup, companySso,
+      googleSignIn: googleSignIn && !setupRequired, passkeySignIn: passkeySignIn && !setupRequired,
+      passwordResetByEmail: Boolean(passwordResetMailer) && passwordSignIn,
+      openSignup: !user && Boolean(emailSignup || googleSignIn || companySso) && await store.hasOpenWorkspaceSignup(),
     };
   });
   app.get("/healthz", async (_request, reply) => {
@@ -365,7 +376,7 @@ async function serve(config: Config): Promise<void> {
   registerProfileRoutes(app, store, requireUser);
   registerPushRoutes(app, store, config.push, requireUser);
   registerSearchRoutes(app, store, requireUser);
-  registerWorkspaceRoutes(app, store, config, requireUser, passwordResetMailer?.enqueue, signupMailer?.enqueue, Boolean(config.google));
+  registerWorkspaceRoutes(app, store, config, requireUser, signInCapabilities, passwordResetMailer?.enqueue, signupMailer?.enqueue);
   registerFederationHome(app, store, config.origin, requireUser);
   registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
 

@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { discoverOidcProvider, finishOidcAuthorization, normalizeOidcIssuer, startOidcAuthorization } from "./oidc-provider.js";
 import { chatReturnDestination } from "./public-origin.js";
+import type { SignInCapabilities } from "./sign-in-methods.js";
 import { RequestError, type ChatStore, type CompanyOidcRecord } from "./store.js";
 
 const providerPath = "/api/workspace/company-sso";
@@ -20,7 +21,7 @@ type PendingOidc = Pick<z.infer<typeof startSchema>, "intent" | "token"> & {
   revision: string; nonce: string; verifier: string; returnTo: string;
   source?: { userId: string; sessionId: string };
 };
-type Config = { origin: string; secret: string; google: boolean };
+type Config = { origin: string; secret: string } & SignInCapabilities;
 
 function companyCookie(context: Parameters<typeof getSessionFromCtx>[0]["context"]) {
   return context.createAuthCookie("company_sso", { maxAge: 600 });
@@ -72,6 +73,9 @@ export function companyOidcPlugin(store: ChatStore, config: Config) {
         if (!provider || (intent !== "test" && !provider.tested_by)) {
           throw new APIError("NOT_FOUND", { message: "Company sign-in is unavailable." });
         }
+        if (intent !== "test" && !await store.allowsSignInMethod("companySso")) {
+          throw new APIError("FORBIDDEN", { message: "Company sign-in is disabled for the workspace." });
+        }
         if (intent === "join" && !await store.canJoinWithExternalIdentity(token)) {
           throw new APIError("NOT_FOUND", { message: "This invitation is unavailable or the workspace requires an invitation." });
         }
@@ -104,7 +108,8 @@ export function companyOidcPlugin(store: ChatStore, config: Config) {
         let result: "linked" | "tested" | "failed" | undefined;
         try {
           const provider = await store.companyOidc();
-          if (!provider || provider.revision !== pending.revision || (pending.intent !== "test" && !provider.tested_by)) {
+          if (!provider || provider.revision !== pending.revision
+              || (pending.intent !== "test" && (!provider.tested_by || !await store.allowsSignInMethod("companySso")))) {
             throw new Error("Company sign-in was changed before the callback completed.");
           }
           const identity = await finishOidcAuthorization(await discover(provider, config.secret), url, { ...pending, state });
@@ -158,10 +163,10 @@ export function registerCompanyOidc(app: FastifyInstance, store: ChatStore, conf
   app.get(statusPath, async (request) => {
     const { userId } = await requireSession(request);
     const provider = await store.companyOidc();
-    if (!provider?.tested_by) return { available: false, linked: false };
+    if (!provider?.tested_by || !await store.allowsSignInMethod("companySso")) return { available: false, linked: false };
     return { available: true, linked: await store.hasCompanyOidcAccount(userId, provider.id), name: provider.name };
   });
-  app.get(providerPath, async (request) => ({ callbackUrl, ...await store.companyOidcSettings((await requireSession(request)).userId) }));
+  app.get(providerPath, async (request) => ({ callbackUrl, ...await store.companyOidcSettings((await requireSession(request)).userId, config.passkey) }));
   app.put<{ Body: ProviderInput }>(providerPath, { schema: schema({ name: str(80), issuer: str(2048), clientId: str(256), clientSecret: str(4096) }, ["name", "issuer", "clientId"]) },
     async (request, reply) => {
       const { userId } = await requireSession(request);
@@ -183,18 +188,18 @@ export function registerCompanyOidc(app: FastifyInstance, store: ChatStore, conf
         catch { throw new RequestError(400, "Could not validate OIDC discovery metadata at this issuer."); }
       }
       const clientSecret = providedSecret === undefined ? undefined : await symmetricEncrypt({ key: config.secret, data: providedSecret });
-      await store.saveCompanyOidc(userId, { name, issuer, client_id: clientId, client_secret: clientSecret }, current?.revision, config.google);
-      return reply.code(200).send({ callbackUrl, ...await store.companyOidcSettings(userId) });
+      await store.saveCompanyOidc(userId, { name, issuer, client_id: clientId, client_secret: clientSecret }, current?.revision, config);
+      return reply.code(200).send({ callbackUrl, ...await store.companyOidcSettings(userId, config.passkey) });
     });
   app.patch<{ Body: { required: boolean; emergencyOwnerId?: string } }>(providerPath, {
     schema: schema({ required: { type: "boolean" }, emergencyOwnerId: str(128) }, ["required"]),
   }, async (request, reply) => {
     const { userId } = await requireSession(request);
-    await store.setCompanyOidcRequired(userId, request.body.required, request.body.emergencyOwnerId);
-    return reply.code(200).send({ callbackUrl, ...await store.companyOidcSettings(userId) });
+    await store.setCompanyOidcRequired(userId, request.body.required, config.passkey, request.body.emergencyOwnerId);
+    return reply.code(200).send({ callbackUrl, ...await store.companyOidcSettings(userId, config.passkey) });
   });
   app.delete(providerPath, async (request, reply) => {
-    await store.removeCompanyOidc((await requireSession(request)).userId, config.google);
+    await store.removeCompanyOidc((await requireSession(request)).userId, config);
     return reply.code(204).send();
   });
 }

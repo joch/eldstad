@@ -220,6 +220,25 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
   checkError(replay);
   assert.equal((await session(replay.cookie)).user, null);
 
+  const signInPolicyPath = "/api/workspace/sign-in-policy";
+  const { allowed } = await (await request(signInPolicyPath, { cookie: ownerCookie }, 200)).json();
+  const updateSignInPolicy = async (body) => (await request(signInPolicyPath, { method: "PATCH", body, cookie: ownerCookie }, 200)).json();
+  const pendingGoogle = await start({ intent: "signin" });
+  const disabledGoogle = await updateSignInPolicy({ ...allowed, google: false });
+  assert.equal(disabledGoogle.available.google, true);
+  assert.equal(disabledGoogle.allowed.google, false);
+  assert.equal((await session()).googleSignIn, false);
+  const googleDisabled = await request(startPath, post({ intent: "signin" }));
+  assert.ok([400, 401, 403, 404, 409].includes(googleDisabled.status));
+  await googleDisabled.body.cancel();
+  const pendingCallback = await callbackRequest(origin + pendingGoogle.callback(ownerGoogle), { ...googleNavigation, Cookie: pendingGoogle.cookie });
+  assert.ok([302, 400, 401, 403, 404, 409].includes(pendingCallback.status));
+  assert.equal((await session(cookiesFrom(pendingCallback))).user, null);
+  await pendingCallback.body.cancel();
+  assert.equal((await session(signedIn.cookie)).user.id, ownerId, "A Google session survives disabling new Google sign-ins");
+  await updateSignInPolicy(allowed);
+  assert.equal((await session()).googleSignIn, true);
+
   const invited = profile("teammate@example.test", { hd: "example.test" });
   const emailInvite = await (await request("/api/workspace/invites", post({ email: invited.email }, ownerCookie), 201)).json();
   const emailToken = new URL(emailInvite.url).hash.slice(1);

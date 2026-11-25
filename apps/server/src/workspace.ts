@@ -5,6 +5,7 @@ import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { RequestError, type ChatStore } from "./store.js";
 import { registerWorkspaceRoleRoutes } from "./workspace-roles.js";
+import { signInMethods, type SignInCapabilities, type SignInMethods } from "./sign-in-methods.js";
 
 type JoinInput = { token: string; name: string; email: string; password: string };
 type SetupInput = JoinInput & { workspaceName: string };
@@ -47,9 +48,9 @@ export function registerWorkspaceRoutes(
   store: ChatStore,
   config: WorkspaceConfig,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+  signInCapabilities: SignInCapabilities,
   queuePasswordResetEmail?: (email: string) => void,
   queueSignupEmail?: (email: string, inviteToken?: string) => void,
-  googleConfigured = false,
 ) {
   const setupDigest = config.setupToken && digest(config.setupToken);
 
@@ -64,6 +65,18 @@ export function registerWorkspaceRoutes(
   }
 
   registerWorkspaceRoleRoutes(app, store, requirePrivateUser);
+
+  app.get("/api/workspace/sign-in-policy", async (request) =>
+    store.workspaceSignInPolicy((await requirePrivateUser(request)).id, signInCapabilities));
+  app.patch<{ Body: SignInMethods }>("/api/workspace/sign-in-policy", {
+    schema: { body: object(Object.fromEntries(signInMethods.map((method) => [method, { type: "boolean" }]))) },
+  }, async (request) => store.updateWorkspaceSignInPolicy((await requirePrivateUser(request)).id, request.body, signInCapabilities));
+
+  async function signupMethods() {
+    const { passwordSignup, googleSignIn, companySso } = await store.publicSignInMethods(signInCapabilities);
+    return { emailConfigured: passwordSignup && Boolean(queueSignupEmail), googleConfigured: googleSignIn,
+      companySsoConfigured: Boolean(companySso) };
+  }
 
   app.post<{ Body: SetupInput }>("/api/workspace/setup", {
     schema: { body: object({ ...account, workspaceName: name }) },
@@ -105,7 +118,7 @@ export function registerWorkspaceRoutes(
     },
   }, async (request, reply) => {
     requirePrivateWorkspace();
-    if ((await store.companyOidc())?.required) throw new RequestError(403, "This workspace requires company sign-in.");
+    if (!(await store.publicSignInMethods(signInCapabilities)).passwordSignup) throw new RequestError(403, "Password sign-up is disabled for the workspace.");
     if (!queueSignupEmail) throw new RequestError(404, "Email sign-up is unavailable.");
     const { inviteToken } = request.body;
     if (inviteToken) {
@@ -121,6 +134,7 @@ export function registerWorkspaceRoutes(
     schema: { body: object({ token: account.token, name, password: account.password }) },
   }, async (request, reply) => {
     requirePrivateWorkspace();
+    if (!(await store.publicSignInMethods(signInCapabilities)).passwordSignup) throw new RequestError(403, "Password sign-up is disabled for the workspace.");
     const { token, password } = request.body;
     const memberName = validName(request.body.name, "Enter a valid name.");
     if (!await store.canFinishWorkspaceSignup(token)) {
@@ -135,6 +149,7 @@ export function registerWorkspaceRoutes(
     schema: { body: object({ token: account.token, password: account.password }) },
   }, async (request, reply) => {
     requirePrivateWorkspace();
+    if (!await store.allowsSignInMethod("password")) throw new RequestError(403, "Password sign-in is disabled for the workspace.");
     const { token, password } = request.body;
     if (password.length > account.password.maxLength) {
       throw new RequestError(400, "Use a password with 12 to 128 characters.");
@@ -153,6 +168,7 @@ export function registerWorkspaceRoutes(
     },
   }, async (_request, reply) => {
     requirePrivateWorkspace();
+    if (!await store.allowsSignInMethod("password")) throw new RequestError(403, "Password sign-in is disabled for the workspace.");
     if (!queuePasswordResetEmail) throw new RequestError(404, "Email password reset is unavailable.");
     return reply.code(202).send();
   });
@@ -176,16 +192,16 @@ export function registerWorkspaceRoutes(
   });
 
   app.get("/api/workspace/members", async (request) => store.listWorkspaceMembers((await requirePrivateUser(request)).id));
-  app.get("/api/workspace/joining", async (request) => ({
-    ...await store.getWorkspaceJoining((await requirePrivateUser(request)).id), emailConfigured: Boolean(queueSignupEmail),
-    ...(googleConfigured && { googleConfigured }),
-    ...((await store.companyOidc())?.tested_by && { companySsoConfigured: true }),
-  }));
+  app.get("/api/workspace/joining", async (request) => {
+    const joining = await store.getWorkspaceJoining((await requirePrivateUser(request)).id);
+    const { emailConfigured, googleConfigured, companySsoConfigured } = await signupMethods();
+    return { ...joining, emailConfigured, ...(googleConfigured && { googleConfigured }), ...(companySsoConfigured && { companySsoConfigured }) };
+  });
   app.patch<{ Body: { mode: WorkspaceSignupMode } }>("/api/workspace/joining", {
     schema: { body: object({ mode: { type: "string", enum: ["invite", "open"] } }) },
   }, async (request, reply) => {
     const user = await requirePrivateUser(request);
-    if (request.body.mode === "open" && !queueSignupEmail && !googleConfigured && !(await store.companyOidc())?.tested_by) {
+    if (request.body.mode === "open" && !Object.values(await signupMethods()).some(Boolean)) {
       throw new RequestError(409, "Configure verification email, Google, or company sign-in before enabling open sign-up.");
     }
     await store.updateWorkspaceJoining(user.id, request.body.mode);
@@ -198,7 +214,7 @@ export function registerWorkspaceRoutes(
     }) },
   }, async (request, reply) => {
     const user = await requirePrivateUser(request);
-    if (!queueSignupEmail && !googleConfigured && !(await store.companyOidc())?.tested_by) {
+    if (!Object.values(await signupMethods()).some(Boolean)) {
       throw new RequestError(409, "Configure verification email, Google, or company sign-in before creating invite links.");
     }
     const { link, token } = await store.createWorkspaceInviteLink(user.id, request.body);
