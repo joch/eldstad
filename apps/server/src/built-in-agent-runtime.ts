@@ -15,7 +15,7 @@ export type BuiltInAgentRequest = {
   instructions: string;
   input: string;
   web: boolean;
-  connector?: BuiltInAgentConnector;
+  connectors?: BuiltInAgentConnector[];
   authorize: () => Promise<void>;
   signal: AbortSignal;
 };
@@ -141,21 +141,23 @@ export async function runBuiltInAgent(request: BuiltInAgentRequest, transport?: 
   };
   const access = { authorize, signal, transport };
   const tools: Tool[] = [];
-  let connector: Awaited<ReturnType<typeof openBuiltInAgentConnector>> | undefined;
+  const connectors: Awaited<ReturnType<typeof openBuiltInAgentConnector>>[] = [];
   try {
     await authorize();
     if (request.web) {
       if (request.provider.kind === "openai") tools.push(webSearchTool({ searchContextSize: "low" }));
       else tools.push(...opperWebTools(request.input, request.provider, access));
     }
-    if (request.connector) {
-      try {
-        connector = await openBuiltInAgentConnector(request.connector, access);
-        tools.push(...connector.tools);
-      } catch {
-        throw new BuiltInAgentRuntimeError("The connector or a selected read-only tool was unavailable.", true);
-      }
+    const connections = await Promise.allSettled(
+      (request.connectors ?? []).map((config, index) => openBuiltInAgentConnector(config, access, index + 1)),
+    );
+    for (const connection of connections) {
+      if (connection.status === "fulfilled") connectors.push(connection.value);
     }
+    if (connectors.length !== connections.length) {
+      throw new BuiltInAgentRuntimeError("An MCP server or a selected read-only tool was unavailable.", true);
+    }
+    for (const connector of connectors) tools.push(...connector.tools);
     const response = await modelRun({
       ...request,
       ...access,
@@ -172,7 +174,7 @@ export async function runBuiltInAgent(request: BuiltInAgentRequest, transport?: 
     if (timeout.aborted) throw new BuiltInAgentRuntimeError("The agent run timed out.", true);
     throw modelError(error);
   } finally {
-    await connector?.close();
+    await Promise.allSettled(connectors.map((connector) => connector.close()));
   }
 }
 

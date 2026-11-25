@@ -4,7 +4,10 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { RunContext } from "@openai/agents";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
-import { BuiltInAgentRuntimeError, runBuiltInAgent, testBuiltInAgentProvider, type BuiltInAgentProvider } from "./built-in-agent-runtime.js";
+import {
+  BuiltInAgentRuntimeError, runBuiltInAgent, testBuiltInAgentProvider,
+  type BuiltInAgentConnector, type BuiltInAgentProvider,
+} from "./built-in-agent-runtime.js";
 import { opperWebTools } from "./built-in-agent-tools.js";
 
 function streamResponse(...output: object[]): Response {
@@ -32,8 +35,8 @@ function modelText(text: string) {
     content: [{ type: "output_text", text, annotations: [] }] };
 }
 
-function modelTool(name: string, args: object) {
-  return { type: "function_call", id: "fc_fixture", call_id: "call_fixture", status: "completed",
+function modelTool(name: string, args: object, id = "fixture") {
+  return { type: "function_call", id: `fc_${id}`, call_id: `call_${id}`, status: "completed",
     name, arguments: JSON.stringify(args) };
 }
 
@@ -66,6 +69,103 @@ for (const provider of profiles) {
     assert.equal(requests, 2);
   });
 }
+
+function mcpFixture(label: string, annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } = { readOnlyHint: true }) {
+  const config = { url: `https://mcp.example.com/${label}`, token: `token-${label}`, tools: ["lookup"] };
+  const calls: unknown[] = [];
+  let closed = false;
+  return {
+    config,
+    calls,
+    get closed() { return closed; },
+    async respond(request: Request) {
+      assert.equal(request.headers.get("authorization"), `Bearer ${config.token}`);
+      assert.equal(request.redirect, "error");
+      if (request.method === "GET") return new Response(null, { status: 405 });
+      if (request.method === "DELETE") {
+        assert.equal(request.headers.get("mcp-session-id"), label);
+        closed = true;
+        return new Response(null, { status: 204 });
+      }
+      assert.equal(request.method, "POST");
+      const message = await request.json();
+      const reply = (result: unknown, headers?: HeadersInit) => Response.json({ jsonrpc: "2.0", id: message.id, result }, { headers });
+      switch (message.method) {
+        case "initialize":
+          return reply({
+            protocolVersion: message.params.protocolVersion,
+            serverInfo: { name: label, version: "1.0.0" },
+            capabilities: { tools: {} },
+          }, { "mcp-session-id": label });
+        case "notifications/initialized":
+          return new Response(null, { status: 202 });
+        case "tools/list":
+          return reply({ tools: [{ name: "lookup", inputSchema: { type: "object" }, annotations }] });
+        case "tools/call":
+          calls.push(message.params);
+          return reply({ content: [{ type: "text", text: `${label} result` }] });
+        default:
+          throw new Error(`Unexpected MCP method ${message.method}`);
+      }
+    },
+  };
+}
+
+function connectorRun(...connectors: BuiltInAgentConnector[]) {
+  return {
+    provider: profiles[0], name: "Sales", instructions: "Compare the two sources.", input: "Which record matches?",
+    authorize: async () => {}, signal: new AbortController().signal, web: false, connectors,
+  };
+}
+
+test("runtime routes same-named tools to their selected MCP servers and closes both sessions", async () => {
+  const crm = mcpFixture("crm");
+  const catalog = mcpFixture("catalog");
+  let modelRequests = 0;
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url === crm.config.url) return crm.respond(request);
+    if (request.url === catalog.config.url) return catalog.respond(request);
+    assert.equal(request.url, `${profiles[0].baseUrl}/responses`);
+    assert.equal(request.headers.get("authorization"), "Bearer fixture-key");
+    const payload = await request.json();
+    assert.deepEqual(payload.tools.map(({ name }: { name: string }) => name), ["connector_1", "connector_2_1"]);
+    modelRequests++;
+    if (modelRequests === 1) return streamResponse(modelTool("connector_1", {}, "crm"));
+    if (modelRequests === 2) return streamResponse(modelTool("connector_2_1", {}, "catalog"));
+    const outputs = payload.input.filter(({ type }: { type: string }) => type === "function_call_output");
+    assert.deepEqual(outputs.map(({ call_id, output }: { call_id: string; output: string }) => [call_id, JSON.parse(output)]), [
+      ["call_crm", ["crm result"]],
+      ["call_catalog", ["catalog result"]],
+    ]);
+    return streamResponse(modelText("Both records match."));
+  };
+
+  assert.equal(await runBuiltInAgent(connectorRun(crm.config, catalog.config), transport), "Both records match.");
+  assert.equal(modelRequests, 3);
+  for (const connector of [crm, catalog]) {
+    assert.deepEqual(connector.calls, [{ name: "lookup", arguments: {} }]);
+    assert.ok(connector.closed);
+  }
+});
+
+test("runtime closes open MCP sessions and skips the model when a selected tool is unsafe", async () => {
+  const crm = mcpFixture("crm");
+  const catalog = mcpFixture("catalog", { readOnlyHint: true, destructiveHint: true });
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url === crm.config.url) return crm.respond(request);
+    if (request.url === catalog.config.url) return catalog.respond(request);
+    assert.fail("A failed MCP tool check must stop the run before the model is called.");
+  };
+
+  await assert.rejects(runBuiltInAgent(connectorRun(crm.config, catalog.config), transport),
+    (error) => error instanceof BuiltInAgentRuntimeError && error.retryable && /selected read-only tool/.test(error.message));
+  for (const connector of [crm, catalog]) {
+    assert.deepEqual(connector.calls, []);
+    assert.ok(connector.closed);
+  }
+});
 
 test("runtime cannot fetch a permitted page after the requester's access is revoked", async () => {
   const page = "https://example.com/published";

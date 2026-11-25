@@ -1395,6 +1395,35 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .provider-model-options { font-size: 13px; }
 .provider-model-options ul { margin: 0; padding: 0; list-style: none; }
 .provider-model-options p { margin: 0; padding: 5px 7px; color: var(--quiet); }
+.built-in-agent-directory-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.built-in-agent-directory-heading .input-hint { margin: 0; }
+.built-in-agent-directory-heading .primary, .built-in-agent-add-connector, .built-in-agent-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.built-in-agent-directory { margin: 0; padding: 0; list-style: none; border-block-start: 1px solid var(--hair); }
+.built-in-agent-directory li { border-block-end: 1px solid var(--hair); }
+.built-in-agent-directory li > button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 49px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+}
+.built-in-agent-directory li > button:hover { background: var(--panel); }
+.built-in-agent-directory small { color: var(--quiet); font-size: 12px; }
+.built-in-agent-row-label { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.built-in-agent-chevron { display: grid; color: var(--quiet); transform: rotate(-90deg); }
+.built-in-agent-back, .built-in-agent-add-connector { justify-self: start; }
+.built-in-agent-back .chat-icon { transform: rotate(90deg); }
+.built-in-agent-photo { margin-block-end: 8px; }
 .built-in-agent-form fieldset {
   display: grid;
   gap: 7px;
@@ -1408,6 +1437,15 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .built-in-agent-toggle { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 :is(.built-in-agent-toggle, .connector-tool-choice) input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
 .built-in-agent-form .input-hint, .ai-providers-intro { margin: 0; }
+.built-in-agent-connector {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 10px;
+  margin-block: 4px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+}
 .connector-tool-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .connector-tool-header h4 { margin: 0; font-size: 13px; }
 .connector-tool-list {

@@ -1,3 +1,4 @@
+import type { BuiltInAgentConnectorTool } from "@eldstad/protocol";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { tool, type Tool } from "@openai/agents";
 import { z } from "zod";
@@ -142,8 +143,13 @@ export async function discoverBuiltInAgentConnector(config: ConnectorConnection,
   }
 }
 
-export async function openBuiltInAgentConnector(config: BuiltInAgentConnector, access: ToolAccess): Promise<{ tools: Tool[]; close: () => Promise<void> }> {
+export async function openBuiltInAgentConnector(
+  config: BuiltInAgentConnector,
+  access: ToolAccess,
+  connectionNumber: number,
+): Promise<{ tools: Tool[]; close: () => Promise<void> }> {
   const { client, entries, close } = await loadConnectorTools(config, access);
+  const toolPrefix = connectionNumber === 1 ? "connector" : `connector_${connectionNumber}`;
   try {
     const tools: Tool[] = config.tools.map((name, index) => {
       const entry = entries.get(name);
@@ -157,8 +163,8 @@ export async function openBuiltInAgentConnector(config: BuiltInAgentConnector, a
         additionalProperties: true as const,
       };
       return tool<typeof parameters>({
-        name: `connector_${index + 1}`,
-        description: `Read-only connector tool ${entry.name}. ${entry.description ?? ""}`.slice(0, 600),
+        name: `${toolPrefix}_${index + 1}`,
+        description: `Read-only tool ${entry.name} from MCP server ${connectionNumber}. ${entry.description ?? ""}`.slice(0, 600),
         parameters,
         strict: false,
         execute: async (args) => {
@@ -176,4 +182,3 @@ export async function openBuiltInAgentConnector(config: BuiltInAgentConnector, a
     throw error;
   }
 }
-import type { BuiltInAgentConnectorTool } from "@eldstad/protocol";

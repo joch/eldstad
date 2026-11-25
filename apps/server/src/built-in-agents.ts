@@ -1,5 +1,5 @@
 import { setTimeout as wait } from "node:timers/promises";
-import type { ChatUser } from "@eldstad/protocol";
+import { maxBuiltInAgentConnectors, type ChatUser } from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -16,6 +16,8 @@ const runPath = "/api/chat/channels/:channelId/threads/:threadId/agent-runs";
 const uuid = z.uuid().transform((id) => id.toLowerCase());
 const threadParams = z.object({ channelId: uuid, threadId: uuid });
 const runParams = threadParams.extend({ runId: uuid });
+const agentParams = z.object({ agentId: uuid });
+const configBodyLimit = 128 * 1024;
 const secretInput = z.string().min(1).max(4096).regex(/^[\x21-\x7e]+$/);
 const providerKind = z.enum(["openai", "opper"]);
 const providerParams = z.object({ kind: providerKind });
@@ -26,7 +28,7 @@ const connectorConnectionInput = z.strictObject({
   url: z.string().trim().min(1).max(2048),
   token: secretInput.optional(),
 });
-const connectorToolCatalogInput = connectorConnectionInput.extend({ channelId: uuid });
+const connectorToolCatalogInput = connectorConnectionInput.extend({ channelId: uuid, agentId: uuid.optional() });
 const configInput = z.strictObject({
   name: z.string().trim().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/),
   instructions: z.string().trim().min(1).max(8_000),
@@ -34,9 +36,9 @@ const configInput = z.strictObject({
   enabled: z.boolean(),
   provider: providerInput,
   web: z.boolean(),
-  connector: connectorConnectionInput.extend({
+  connectors: z.array(connectorConnectionInput.extend({
     tools: z.array(z.string().regex(connectorToolName)).min(1).max(12),
-  }).optional(),
+  })).max(maxBuiltInAgentConnectors),
 });
 
 function parse<T>(schema: z.ZodType<T>, input: unknown, message: string): T {
@@ -101,7 +103,7 @@ export function registerBuiltInAgentRoutes(
     const user = await requireUser(request);
     const input = parse(connectorToolCatalogInput, request.body, "Check the channel, MCP server URL, and token.");
     const url = connectorEndpoint(input.url);
-    const saved = await store.builtInAgentConnectorToken(user.id, input.channelId, url);
+    const saved = await store.builtInAgentConnectorToken(user.id, input.channelId, url, input.agentId);
     try {
       const token = input.token ?? (saved && await symmetricDecrypt({ key: secret, data: saved }));
       const tools = await discoverBuiltInAgentConnector({ url, token }, {
@@ -114,19 +116,31 @@ export function registerBuiltInAgentRoutes(
     }
   });
 
-  app.put(path, async (request) => {
+  async function saveAgent(request: FastifyRequest, agentId?: string) {
     const user = await requireUser(request);
     await store.requireAiProviderAdmin(user.id);
     const input = parse(configInput, request.body, "Check the agent name, instructions, provider, and channel.");
     if (input.enabled && !providers[input.provider.kind].configured) {
       throw new RequestError(422, "Configure the selected provider’s API key on the server before enabling the agent.");
     }
-    const connector = input.connector && {
-      url: connectorEndpoint(input.connector.url),
-      tools: [...new Set(input.connector.tools)],
-      token: input.connector.token ? await symmetricEncrypt({ key: secret, data: input.connector.token }) : undefined,
-    };
-    return { ...await store.setBuiltInAgent(user.id, { ...input, connector }), providers: descriptions };
+    const connections = input.connectors.map((connector) => ({ ...connector, url: connectorEndpoint(connector.url) }));
+    if (new Set(connections.map(({ url }) => url)).size !== connections.length) {
+      throw new RequestError(400, "Add each MCP server only once per agent.");
+    }
+    const connectors = await Promise.all(connections.map(async ({ url, tools, token }) => ({
+      url, tools: [...new Set(tools)],
+      ...(token && { token: await symmetricEncrypt({ key: secret, data: token }) }),
+    })));
+    return { agent: await store.setBuiltInAgent(user.id, { ...input, connectors }, agentId) };
+  }
+
+  app.post(path, { bodyLimit: configBodyLimit }, async (request, reply) => {
+    const result = await saveAgent(request);
+    return reply.code(201).send(result);
+  });
+  app.put(`${path}/:agentId`, { bodyLimit: configBodyLimit }, async (request) => {
+    const { agentId } = parse(agentParams, request.params, "Choose an agent.");
+    return saveAgent(request, agentId);
   });
 
   app.get(runPath, async (request) => {
@@ -168,7 +182,7 @@ async function handleJob(store: ChatStore, secret: string, providers: AiProvider
       await store.finishBuiltInAgentRun(job, { error: "The agent or conversation is no longer available.", retryable: false });
       return;
     }
-    const { agent, input } = work;
+    const { agent, input, connectors } = work;
     const provider = providers[agent.provider_kind];
     if (!provider.apiKey) throw new BuiltInAgentRuntimeError("The agent’s model provider needs an API key on the server.", false);
     const body = await runBuiltInAgent({
@@ -184,10 +198,9 @@ async function handleJob(store: ChatStore, secret: string, providers: AiProvider
       provider: {
         kind: provider.kind, model: agent.provider_model, baseUrl: provider.baseUrl, apiKey: provider.apiKey,
       },
-      ...(agent.connector_url && { connector: {
-        url: agent.connector_url, tools: agent.connector_tools,
-        token: agent.connector_token ? await symmetricDecrypt({ key: secret, data: agent.connector_token }) : undefined,
-      } }),
+      connectors: await Promise.all(connectors.map(async ({ url, tools, token }) => ({
+        url, tools, token: token ? await symmetricDecrypt({ key: secret, data: token }) : undefined,
+      }))),
     });
     output = { body: body.trim().slice(0, 16_000) };
     if (!output.body) output = { error: "The model returned an empty reply.", retryable: true };

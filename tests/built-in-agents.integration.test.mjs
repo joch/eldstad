@@ -11,11 +11,13 @@ import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
-  alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer, sampleAnswer,
+  alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
+  sampleAnswer, secondConnectorAnswer, secondConnectorUrl,
 } from "./built-in-agent-provider-fixture.mjs";
 
 const databaseSetting = process.env.ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL;
-const { Pool } = createRequire(new URL("../apps/server/package.json", import.meta.url))("pg");
+const requireServer = createRequire(new URL("../apps/server/package.json", import.meta.url));
+const { Pool } = requireServer("pg");
 const server = fileURLToPath(new URL("../apps/server/dist/index.js", import.meta.url));
 const fixture = fileURLToPath(new URL("./built-in-agent-provider-fixture.mjs", import.meta.url));
 const secret = () => randomBytes(32).toString("base64url");
@@ -23,8 +25,9 @@ const settingsPath = "/api/workspace/built-in-agent";
 const connectorToolsPath = `${settingsPath}/connector/tools`;
 const providersPath = "/api/workspace/ai-providers";
 const channelsPath = "/api/chat/channels";
+const avatarImage = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf9sAAAAASUVORK5CYII=", "base64");
 
-async function startApp(t, database, { setupToken, authSecret, openaiKey, opperKey, connectorToken }) {
+async function startApp(t, database, { setupToken, authSecret, openaiKey, opperKey, connectorToken, secondConnectorToken }) {
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
   await once(socket, "listening");
@@ -40,6 +43,7 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
       OPENAI_BASE_URL: openaiBaseUrl, OPENAI_API_KEY: openaiKey,
       OPPER_BASE_URL: opperBaseUrl, ...(opperKey && { OPPER_API_KEY: opperKey }),
       ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN: connectorToken,
+      ELDSTAD_AGENT_FIXTURE_SECOND_CONNECTOR_TOKEN: secondConnectorToken,
     }, stdio: ["ignore", "pipe", "pipe"],
   });
   let logs = "";
@@ -66,7 +70,7 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
   assert.fail(`Disposable Eldstad server failed to start.\n${logs}`);
 }
 
-test("a member can invoke a private channel agent and recover or cancel a run", {
+test("channel agents can run independently with separate MCP credentials", {
   skip: !databaseSetting && "Set ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL to a fresh disposable loopback PostgreSQL database.",
   timeout: 70_000,
 }, async (t) => {
@@ -84,7 +88,8 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   const openaiKey = secret();
   const opperKey = secret();
   const connectorToken = secret();
-  const launch = (opperKey) => startApp(t, database, { setupToken, authSecret, openaiKey, opperKey, connectorToken });
+  const secondConnectorToken = secret();
+  const launch = (opperKey) => startApp(t, database, { setupToken, authSecret, openaiKey, opperKey, connectorToken, secondConnectorToken });
   let app = await launch(opperKey);
   const logs = () => app.logs();
 
@@ -92,13 +97,14 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
     const { origin } = app;
     const target = new URL(path, origin);
     assert.equal(target.origin, origin);
+    const raw = Buffer.isBuffer(body);
     const response = await fetch(target, {
       method, redirect: "error", signal: AbortSignal.timeout(8_000),
       headers: {
         Origin: origin, ...(cookie && { Cookie: cookie }),
-        ...(body !== undefined && { "Content-Type": "application/json" }),
+        ...(body !== undefined && { "Content-Type": raw ? "application/octet-stream" : "application/json" }),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: raw || body === undefined ? body : JSON.stringify(body),
     });
     const statuses = Array.isArray(expected) ? expected : [expected];
     if (!statuses.includes(response.status)) {
@@ -143,10 +149,11 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   const getThread = async (threadId) => (await json(`/api/chat?channelId=${channel.id}`, { cookie: requester.cookie })).messages
     .filter((message) => message.threadId === threadId);
   const action = (threadId, runId, name) => `${runPath(threadId)}/${runId}/${name}`;
-  async function status(threadId, wanted, triggerMessageId = threadId, cookie = requester.cookie) {
+  async function status(threadId, wanted, triggerMessageId = threadId, cookie = requester.cookie, name) {
     let last;
     for (let attempt = 0; attempt < 60; attempt += 1) {
-      last = (await getRuns(threadId, cookie)).find((run) => run.triggerMessageId === triggerMessageId);
+      last = (await getRuns(threadId, cookie)).find((run) =>
+        run.triggerMessageId === triggerMessageId && (name === undefined || run.name === name));
       if (last?.status === wanted) return last;
       if (["succeeded", "failed", "cancelled"].includes(last?.status)) break;
       await wait(100);
@@ -174,7 +181,7 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
     name: "customer_lookup", title: "Look up a customer", description: "Read a customer record.", readOnly: true,
   });
   assert.ok(!JSON.stringify(connectorCatalog).includes(connectorToken), "discovery never exposes credentials");
-  assert.deepEqual((await json(settingsPath, { cookie: owner })).config, null);
+  assert.deepEqual((await json(settingsPath, { cookie: owner })).agents, []);
   await write(providersPath, {}, 401);
   await write(providersPath, { cookie: requester.cookie }, 403);
   const providerList = await json(providersPath, { cookie: owner });
@@ -201,21 +208,23 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
 
   const setup = {
     name: "sales", instructions: "Help with sales questions.", channelId: channel.id, enabled: true, provider, web: false,
+    connectors: [],
   };
-  await write(settingsPath, put(setup, requester.cookie), 403);
-  await write(settingsPath, put({ ...setup, provider: { ...provider, baseUrl: opperBaseUrl } }, owner), 400);
-  await write(settingsPath, put({ ...setup, provider: { ...provider, apiKey: "unexpected-client-key" } }, owner), 400);
-  const configResult = await json(settingsPath, put(setup, owner));
-  assert.deepEqual(configResult.config.provider, provider);
-  assert.deepEqual(configResult.providers.toSorted(byKind), providerList.providers.toSorted(byKind));
+  await write(settingsPath, post(setup, requester.cookie), 403);
+  await write(settingsPath, post({ ...setup, provider: { ...provider, baseUrl: opperBaseUrl } }, owner), 400);
+  await write(settingsPath, post({ ...setup, provider: { ...provider, apiKey: "unexpected-client-key" } }, owner), 400);
+  const configResult = await json(settingsPath, post(setup, owner), 201);
+  const agentId = configResult.agent.id;
+  const agentPath = `${settingsPath}/${agentId}`;
+  assert.deepEqual(configResult.agent, { ...setup, id: agentId });
   const savedSettings = await json(settingsPath, { cookie: owner });
+  assert.deepEqual(savedSettings.providers.toSorted(byKind), providerList.providers.toSorted(byKind));
+  assert.deepEqual(savedSettings.agents, [configResult.agent]);
+  assert.ok(savedSettings.channels.some(({ id }) => id === channel.id));
   for (const payload of [providerList, configResult, savedSettings]) {
     assert.ok(!JSON.stringify(payload).includes(openaiKey) && !JSON.stringify(payload).includes(opperKey),
       "workspace settings only expose public provider metadata");
   }
-  assert.ok(configResult.channels.some(({ id }) => id === channel.id));
-
-  const agentId = configResult.config.id;
   assert.deepEqual((await choices(requester.cookie)).agents, [{ id: agentId, name: "sales" }]);
   assert.equal((await choices(requester.cookie, defaultChannelId)).agents?.length ?? 0, 0);
   await write(`${channelPath}/references`, { cookie: outsider.cookie }, 404);
@@ -243,6 +252,26 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
     { id: first.replyMessageId, body: sampleAnswer, name: "sales", kind: "agent" },
   ]);
 
+  const avatarSettingsPath = `${agentPath}/avatar`;
+  const uploadAvatar = { method: "PUT", body: avatarImage, cookie: owner };
+  await write(avatarSettingsPath, { ...uploadAvatar, cookie: requester.cookie }, 403);
+  await write(avatarSettingsPath, { ...uploadAvatar, body: Buffer.from("<svg/>") }, 415);
+  const { avatarId } = await json(avatarSettingsPath, uploadAvatar);
+  assert.match(avatarId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(await json(avatarSettingsPath, uploadAvatar), { avatarId });
+  assert.equal((await json(settingsPath, { cookie: owner })).agents[0].avatarId, avatarId);
+  assert.equal((await getThread(root.id))[0].author.avatarId, avatarId, "existing replies show the agent’s current avatar");
+  const avatarPath = `/api/profile/avatars/${avatarId}`;
+  await write(avatarPath, {}, 401);
+  await write(avatarPath, { cookie: outsider.cookie }, 404);
+  const image = await request(avatarPath, { cookie: requester.cookie });
+  assert.equal(image.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), avatarImage);
+
+  assert.deepEqual(await json(avatarSettingsPath, { method: "DELETE", cookie: owner }), {});
+  await write(avatarPath, { cookie: requester.cookie }, 404);
+  assert.equal((await getThread(root.id))[0].author.avatarId, undefined);
+
   const recovery = await send(draft("@sales fixture retry", root.id));
   const failed = await status(root.id, "failed", recovery.id);
   assert.ok(failed.error && !failed.error.includes(openaiKey));
@@ -260,8 +289,8 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
 
   const paused = await send(draft("@sales fixture hold before disabling"));
   await status(paused.id, "running");
-  const disabled = await json(settingsPath, put({ ...setup, enabled: false }, owner));
-  assert.deepEqual(disabled.config.provider, provider);
+  const disabled = await json(agentPath, put({ ...setup, enabled: false }, owner));
+  assert.deepEqual(disabled.agent.provider, provider);
   await status(paused.id, "cancelled");
   assert.equal((await choices(requester.cookie)).agents?.length ?? 0, 0);
   await write(messagePath, post(draft("@sales disabled"), requester.cookie), [400, 422]);
@@ -269,24 +298,70 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
     "disabling the agent preserves its existing replies");
 
   const opperProvider = { kind: "opper", model };
-  const connected = await json(settingsPath, put({
-    ...setup, provider: opperProvider,
-    connector: { url: connectorUrl, token: connectorToken, tools: ["customer_lookup"] },
-  }, owner));
-  assert.equal(connected.config.connector.hasToken, true);
-  assert.ok(!JSON.stringify(connected).includes(connectorToken));
-  assert.deepEqual(await json(connectorToolsPath, post({ channelId: channel.id, url: connectorUrl }, owner)), connectorCatalog);
-  assert.deepEqual(await json(connectorToolsPath, post({ channelId: channel.id, url: alternateConnectorUrl }, owner)), connectorCatalog);
-  const stored = (await pool.query("select * from built_in_agent_settings")).rows[0];
+  const connections = [
+    { url: connectorUrl, tools: ["customer_lookup"] },
+    { url: secondConnectorUrl, tools: ["customer_lookup"] },
+  ];
+  const connected = await json(agentPath, put({ ...setup, provider: opperProvider, connectors: [
+    { ...connections[0], token: connectorToken }, { ...connections[1], token: secondConnectorToken },
+  ] }, owner));
+  assert.deepEqual(connected.agent.connectors, connections.map((connector) => ({ ...connector, hasToken: true })));
+  assert.deepEqual((await json(agentPath, put({ ...setup, provider: opperProvider, connectors: connections }, owner))).agent,
+    connected.agent, "editing connectors can retain the stored credentials for their exact URLs");
+  const supportSetup = { ...setup, name: "support", instructions: "Help with support questions." };
+  const { agent: support } = await json(settingsPath, post(supportSetup, owner), 201);
+  await write(settingsPath, post(supportSetup, owner), 409);
+  await write(agentPath, put(supportSetup, owner), 409);
+  await write(agentPath, put({ ...setup, connectors: [connections[0], connections[0]] }, owner), 400);
+  assert.notEqual(support.id, agentId);
+  const list = await json(settingsPath, { cookie: owner });
+  const byName = (left, right) => left.name.localeCompare(right.name);
+  assert.deepEqual(list.agents.toSorted(byName), [connected.agent, support]);
+  for (const payload of [connected, list]) {
+    const serialized = JSON.stringify(payload);
+    assert.ok(!serialized.includes(connectorToken) && !serialized.includes(secondConnectorToken));
+  }
+  assert.deepEqual((await choices(requester.cookie)).agents.toSorted(byName), [
+    { id: agentId, name: "sales" }, { id: support.id, name: "support" },
+  ]);
+
+  const discover = (url, id) => post({ channelId: channel.id, url, ...(id && { agentId: id }) }, owner);
+  for (const { url } of connections) {
+    assert.deepEqual(await json(connectorToolsPath, discover(url, agentId)), connectorCatalog);
+    await write(connectorToolsPath, discover(url, support.id), 502);
+    await write(connectorToolsPath, discover(url), 502);
+  }
+  assert.deepEqual(await json(connectorToolsPath, discover(alternateConnectorUrl, agentId)), connectorCatalog);
+  await write(connectorToolsPath, discover(connectorUrl, randomUUID()), 404);
+
+  const stored = (await pool.query("select * from built_in_agent_settings where agent_id = $1", [agentId])).rows[0];
   assert.equal(Object.hasOwn(stored, "provider_key"), false);
   assert.equal(Object.hasOwn(stored, "provider_url"), false);
-  assert.ok(stored.connector_token && stored.connector_token !== connectorToken);
+  const connectors = await pool.query("select url, token from built_in_agent_connectors where agent_id = $1 order by position", [agentId]);
+  assert.deepEqual(connectors.rows.map(({ url }) => url), connections.map(({ url }) => url));
+  for (const { token } of connectors.rows) assert.ok(token && ![connectorToken, secondConnectorToken].includes(token));
   const lookup = await send(draft("@sales fixture connector lookup"));
   const connectorRun = await status(lookup.id, "succeeded");
-  assert.equal((await getThread(lookup.id)).find(({ id }) => id === connectorRun.replyMessageId)?.body, connectorAnswer);
+  assert.equal((await getThread(lookup.id)).find(({ id }) => id === connectorRun.replyMessageId)?.body,
+    `${connectorAnswer} ${secondConnectorAnswer}`);
 
-  const webSettings = await json(settingsPath, put({ ...setup, provider: opperProvider, web: true }, owner));
-  assert.deepEqual(webSettings.config.provider, opperProvider);
+  const bothDraft = draft("@sales @support @sales fixture two agents");
+  const supportStart = bothDraft.body.indexOf("@support");
+  const repeatStart = bothDraft.body.lastIndexOf("@sales");
+  bothDraft.references.push(
+    { kind: "agent", id: support.id, start: supportStart, end: supportStart + "@support".length },
+    { kind: "agent", id: agentId, start: repeatStart, end: repeatStart + "@sales".length },
+  );
+  const both = await send(bothDraft);
+  assert.equal((await send(bothDraft)).id, both.id);
+  for (const name of ["sales", "support"]) await status(both.id, "succeeded", both.id, requester.cookie, name);
+  assert.deepEqual((await getRuns(both.id)).map(({ name }) => name).sort(), ["sales", "support"]);
+  assert.deepEqual((await getThread(both.id)).map(({ author }) => author.name).sort(), ["sales", "support"]);
+
+  const webSettings = await json(agentPath, put({ ...setup, provider: opperProvider, web: true }, owner));
+  assert.deepEqual(webSettings.agent.provider, opperProvider);
+  assert.deepEqual(webSettings.agent.connectors, []);
+  await write(connectorToolsPath, discover(connectorUrl, agentId), 502);
   const web = await send(draft("@sales fixture public source"));
   const webRun = await status(web.id, "succeeded");
   assert.equal((await getThread(web.id)).find(({ id }) => id === webRun.replyMessageId)?.body, publicPageAnswer);
@@ -308,12 +383,35 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   const administrator = await signIn("outsider@example.test");
   await write(`${channelPath}/members/${outsider.id}`, { method: "PUT", cookie: restartedOwner }, 204);
   await write(connectorToolsPath, post(discoverConnector, administrator), 403);
+  assert.deepEqual((await json(settingsPath, { cookie: administrator })).agents, []);
+  await write(avatarSettingsPath, { ...uploadAvatar, cookie: administrator }, 404);
   assert.deepEqual(await json(providersPath, { cookie: administrator }), restartedProviders);
   assert.deepEqual(await json(providerModels("openai"), { cookie: administrator }), openaiModels);
   await write(providerModels("opper"), { cookie: restartedOwner }, 422);
   assert.deepEqual(await json(testProvider("openai"), post({ model }, administrator)), { ok: true });
   await write(testProvider("opper"), post({ model }, restartedOwner), 422);
   const unconfigured = { ...setup, provider: { kind: "opper", model } };
-  await write(settingsPath, put(unconfigured, restartedOwner), 422);
-  assert.equal((await json(settingsPath, put({ ...unconfigured, enabled: false }, restartedOwner))).config.enabled, false);
+  await write(agentPath, put(unconfigured, restartedOwner), 422);
+  assert.equal((await json(agentPath, put({ ...unconfigured, enabled: false }, restartedOwner))).agent.enabled, false);
+  assert.deepEqual((await choices(restartedOwner)).agents, [{ id: support.id, name: "support" }]);
+
+  const guestId = randomUUID();
+  const guestEmail = "guest@example.test";
+  const { hashPassword } = await import(requireServer.resolve("better-auth/crypto"));
+  await pool.query('insert into "user" (id,name,email,"emailVerified") values ($1,$2,$3,true)', [guestId, "Guest", guestEmail]);
+  await pool.query('insert into account (id,"userId","accountId","providerId",password) values ($1,$2,$2,$3,$4)',
+    [randomUUID(), guestId, "credential", await hashPassword(password)]);
+  await pool.query("insert into guest_channel_access (user_id,channel_id,joined_sequence,read_through) select $1,id,event_sequence,event_sequence from channels where id=$2",
+    [guestId, channel.id]);
+  const guest = await signIn(guestEmail);
+  const supportAvatar = await json(`${settingsPath}/${support.id}/avatar`, { ...uploadAvatar, cookie: restartedOwner });
+  const supportAvatarPath = `/api/profile/avatars/${supportAvatar.avatarId}`;
+  await write(supportAvatarPath, { cookie: guest }, 404);
+  const guestDraft = draft("@support draft a welcome for the guest", null, false);
+  guestDraft.references = [{ kind: "agent", id: support.id, start: 0, end: "@support".length }];
+  const { message: visibleRoot } = await json(messagePath, post(guestDraft, restartedOwner));
+  const visibleRun = await status(visibleRoot.id, "succeeded", visibleRoot.id, restartedOwner);
+  const guestThread = await json("/api/guest/chat", { cookie: guest });
+  assert.equal(guestThread.messages.find(({ id }) => id === visibleRun.replyMessageId)?.author.avatarId, supportAvatar.avatarId);
+  await write(supportAvatarPath, { cookie: guest });
 });

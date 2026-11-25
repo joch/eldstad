@@ -4,7 +4,7 @@ import type {
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
-import type { AiProvider, AiProviderKind, BuiltInAgentConfigInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
+import type { AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -250,12 +250,20 @@ export const api = {
   testAiProvider: (kind: AiProviderKind, model: string, signal: AbortSignal) =>
     post<{ ok: true }>(`${aiProvidersPath}/${encodeURIComponent(kind)}/test`, { model }, signal),
   builtInAgentSettings: (signal: AbortSignal) => request<BuiltInAgentSettings>(builtInAgentSettingsPath, { signal }),
-  builtInAgentConnectorTools: (input: { channelId: string; url: string; token?: string }, signal: AbortSignal) =>
+  builtInAgentConnectorTools: (input: { agentId?: string; channelId: string; url: string; token?: string }, signal: AbortSignal) =>
     post<{ tools: BuiltInAgentConnectorTool[] }>(`${builtInAgentSettingsPath}/connector/tools`, input, signal),
-  saveBuiltInAgent: (input: BuiltInAgentConfigInput, signal: AbortSignal) =>
-    request<BuiltInAgentSettings>(builtInAgentSettingsPath, {
+  createBuiltInAgent: (input: BuiltInAgentConfigInput, signal: AbortSignal) =>
+    post<{ agent: BuiltInAgentConfig }>(builtInAgentSettingsPath, input, signal),
+  updateBuiltInAgent: (agentId: string, input: BuiltInAgentConfigInput, signal: AbortSignal) =>
+    request<{ agent: BuiltInAgentConfig }>(`${builtInAgentSettingsPath}/${encodeURIComponent(agentId)}`, {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
     }),
+  uploadBuiltInAgentAvatar: (agentId: string, avatar: Blob, signal: AbortSignal) =>
+    request<{ avatarId?: string }>(`${builtInAgentSettingsPath}/${encodeURIComponent(agentId)}/avatar`, {
+      method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: avatar, signal,
+    }),
+  removeBuiltInAgentAvatar: (agentId: string, signal: AbortSignal) =>
+    request<{ avatarId?: string }>(`${builtInAgentSettingsPath}/${encodeURIComponent(agentId)}/avatar`, { method: "DELETE", signal }),
   updateWorkspaceSettings: (input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy }, signal: AbortSignal) =>
     request<WorkspaceSettings>("/api/workspace/settings", {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,

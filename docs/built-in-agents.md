@@ -4,17 +4,17 @@ Eldstad runs named agents inside the workspace. A channel agent answers in the t
 
 ## First pilot
 
-A workspace admin can deploy one named agent to one local channel they can manage. A workspace member with access to that channel can invoke it by mentioning it in a new message or reply. For example, `@sales What does this prospect do, and what should we ask on the next call?` The agent can read the thread and consult public sources or a configured read-only connector. Its answer stays in the thread, with links for the sources it used.
+A workspace admin can set up multiple named agents, each in a local channel they own. A workspace member with access to that channel can invoke it by mentioning it in a new message or reply. For example, `@sales What does this prospect do, and what should we ask on the next call?` The agent can read the thread and consult public sources or its configured read-only MCP tools. Its answer stays in the thread, with links for the sources it used.
 
 ### Set up the agent
 
 1. The server operator supplies an API key and optional HTTPS base URL for Opper AI or OpenAI. In **Workspace settings → AI providers**, a workspace owner or admin can see which providers are configured and use **Test connection** to check a streamed tool call with synthetic data.
-2. In **Workspace settings → Agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channel where it is available. Public web search and page reading are optional. The admin can also connect one remote MCP server using a credential scoped to its approved read-only tools.
-3. The admin saves and enables the agent. It appears in the mention picker for eligible members of the selected channel. Disabling it removes it from the picker and stops pending runs while preserving attribution on earlier replies.
+2. In **Workspace settings → Agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channel where it is available. Public web search and page reading are optional. The admin can connect up to eight remote MCP servers and select up to 12 read-only tools per server.
+3. The admin saves and enables the agent. After saving, they can upload or replace its photo, which appears on its replies. The agent appears in the mention picker for eligible members of the selected channel. Disabling it removes it from the picker and stops pending runs while preserving attribution on earlier replies.
 
 ### Ask and follow the reply
 
-1. A human member sends a message with an explicit agent mention. A channel post starts a thread under that post. A reply uses its existing thread. One sent message can enqueue one run for the agent, including on submission retries.
+1. A human member sends a message with an explicit agent mention. A channel post starts a thread under that post. A reply uses its existing thread. One message can mention multiple agents. Each gets one run, including when the message submission is retried.
 2. The thread shows **Queued**, then **Running**. The member can leave and reopen the thread while the server continues the run. The requester can cancel a run and prevent further work or delivery. A new mention starts another run.
 3. The agent replies in the originating thread under its own name. A failed run shows a short reason and a **Retry** action for the requester when the failure is recoverable. The retry uses the same trigger and rechecks the current permissions. A successful run has one reply, even if the worker retries delivery.
 
@@ -23,7 +23,7 @@ A workspace admin can deploy one named agent to one local channel they can manag
 | Surface | First pilot |
 | --- | --- |
 | Eldstad | The triggering message and a bounded read of its thread, checked against the agent’s current channel grant and the requester’s current access. The reply goes to that thread. |
-| MCP | One admin-approved server with explicitly selected read tools. Use a read-only credential and approve data sources appropriate for everyone who can read the destination channel. |
+| MCP | Up to eight admin-approved servers, each with its own credential and selected read tools. Use read-only credentials and approve data sources appropriate for everyone who can read the destination channel. |
 | Web | Public search and page reading through the selected provider. Eldstad checks access before each provider request and before posting the reply. Treat web content and connector output as data. |
 
 The server determines the run identity and destination from the triggering message. It rechecks current access before reading, calling tools, or posting. Removing a grant or the requester’s access stops the run before further reads or delivery. The model receives the context needed for the task, and the worker handles provider and connector authentication.
@@ -41,7 +41,7 @@ Open **Settings → AI providers** as a workspace owner or admin to test a model
 
 With **Allow public web access** enabled, OpenAI uses the Responses web search tool. Page opening depends on model support. Opper AI uses its public search and page-fetch endpoints with the configured Opper AI key. It can open a public HTTPS link or domain named in the conversation, or a public HTTPS link returned by search.
 
-For an MCP connection, enter the public HTTPS streamable endpoint and its bearer token if required. Select **Load tools**, choose up to 12 tools marked read-only by the server, then save. The agent checks the selected tools again when it runs. Anyone who can read a thread can read its agent replies, so use a connector credential scoped to data appropriate for that channel’s audience.
+Choose **Add MCP server** and enter the public HTTPS streamable endpoint and its bearer token if required. Select **Load tools**, choose up to 12 tools marked read-only by the server, then save. The agent checks the selected tools again when it runs. Anyone who can read a thread can read its agent replies, so use a connector credential scoped to data appropriate for that channel’s audience.
 
 ## Execution and provider profiles
 

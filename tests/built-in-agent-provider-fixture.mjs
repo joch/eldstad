@@ -6,9 +6,11 @@ export const openaiBaseUrl = "https://openai.eldstad.example.test/v1";
 export const opperBaseUrl = "https://opper.eldstad.example.test/compat";
 export const sampleAnswer = "Fixture sales answer.";
 export const connectorUrl = "https://crm.eldstad.example.test/mcp";
+export const secondConnectorUrl = "https://billing.eldstad.example.test/mcp";
 export const alternateConnectorUrl = "https://crm.eldstad.example.test/other-mcp";
 export const publicPage = "https://public.eldstad.example.test/about";
 export const connectorAnswer = "Contoso's renewal is in March.";
+export const secondConnectorAnswer = "Contoso's billing contact is Dana.";
 export const publicPageAnswer = `Contoso builds wind turbines. ${publicPage}`;
 const searchUrl = new URL("/v3/tools/web/search", opperBaseUrl).href;
 const fetchUrl = new URL("/v3/tools/web/fetch", opperBaseUrl).href;
@@ -41,7 +43,12 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     { baseUrl: opperBaseUrl, key: process.env.OPPER_API_KEY, models: ["fixture/model-zeta", "fixture/model-alpha"] },
   ];
   const failed = new Set();
-  let connectorCallPending = false;
+  const connectorEndpoints = new Map([
+    [connectorUrl, { token: process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN, answer: connectorAnswer }],
+    [secondConnectorUrl, { token: process.env.ELDSTAD_AGENT_FIXTURE_SECOND_CONNECTOR_TOKEN, answer: secondConnectorAnswer }],
+    [alternateConnectorUrl, {}],
+  ]);
+  const pendingConnectorCalls = new Set();
   globalThis.fetch = async (input, options) => {
     const request = new Request(input, options);
     const url = new URL(request.url);
@@ -65,9 +72,10 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     }
     assert.notEqual(url.href, publicPage, "Eldstad must let the provider fetch public pages");
     assert.notEqual(url.hostname, "api.opper.ai", "fixture requests must use the configured Opper endpoint");
-    if (url.href === connectorUrl || url.href === alternateConnectorUrl) {
-      const authorization = url.href === connectorUrl ? `Bearer ${process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN}` : null;
-      assert.ok(request.headers.get("Authorization") === authorization, "only the exact saved MCP endpoint receives the saved token");
+    const endpoint = connectorEndpoints.get(url.href);
+    if (endpoint) {
+      const authorization = endpoint.token ? `Bearer ${endpoint.token}` : null;
+      if (request.headers.get("Authorization") !== authorization) return new Response(null, { status: 401 });
       assert.equal(request.method, "POST");
       assert.equal(request.redirect, "error");
       const message = await request.json();
@@ -87,10 +95,9 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         { name: "customer_reset", inputSchema: { type: "object" }, annotations: { readOnlyHint: true, destructiveHint: true } },
       ] });
       assert.equal(message.method, "tools/call");
-      assert.ok(connectorCallPending, "MCP discovery must list tools without calling them");
-      connectorCallPending = false;
+      assert.ok(pendingConnectorCalls.delete(url.href), "only an authorized model tool call invokes its MCP endpoint");
       assert.deepEqual(message.params, { name: "customer_lookup", arguments: { customer: "Contoso" } });
-      return respond({ content: [{ type: "text", text: connectorAnswer }] });
+      return respond({ content: [{ type: "text", text: endpoint.answer }] });
     }
     const provider = providers.find(({ baseUrl }) => url.href === `${baseUrl}/responses` || url.href === `${baseUrl}/models`);
     if (!provider) return originalFetch(input, options);
@@ -120,28 +127,36 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     const probe = body.tools?.some(({ name }) => name === "connection_check");
     const connector = transcript.includes("fixture connector lookup");
     const web = transcript.includes("fixture public source");
+    const connectorAliases = ["connector_1", "connector_2_1"];
+    if (transcript.includes("fixture two agents")) {
+      const availableTools = body.instructions.includes("Help with sales questions.") ? connectorAliases : [];
+      assert.deepEqual((body.tools ?? []).map(({ name }) => name).sort(), availableTools,
+        "each agent receives only its own tools");
+    }
     if (web) assert.equal(baseUrl, opperBaseUrl, "the web fixture runs through the Opper model endpoint");
     const expectedTool = probe ? { name: "connection_check", arguments: { value: "eldstad" } } :
-      connector ? { name: "connector_1", arguments: { customer: "Contoso" } } :
+      connector && toolResults.length < connectorAliases.length
+        ? { name: connectorAliases[toolResults.length], arguments: { customer: "Contoso" } } :
       web && toolResults.length === 0 ? { name: "search_public_web", arguments: { query: "Contoso official company profile" } } :
       web && toolResults.length === 1 ? { name: "read_public_page", arguments: { url: publicPage } } : undefined;
     let answer = sampleAnswer;
     if (toolResult) {
       if (probe) answer = "eldstad-connected";
-      if (connector) {
-        assert.match(JSON.stringify(toolResult.output), /Contoso's renewal is in March/);
-        answer = connectorAnswer;
+      if (connector && toolResults.length === 2) {
+        assert.ok(JSON.stringify(toolResults[0].output).includes(connectorAnswer));
+        assert.ok(JSON.stringify(toolResults[1].output).includes(secondConnectorAnswer));
+        answer = `${connectorAnswer} ${secondConnectorAnswer}`;
       }
       if (web && toolResults.length === 2) {
         assert.match(JSON.stringify(toolResult.output), /Contoso builds wind turbines/);
         answer = publicPageAnswer;
       }
     }
-    if (expectedTool && (!toolResult || web)) {
-      const availableTools = web ? ["read_public_page", "search_public_web"] : [expectedTool.name];
+    if (expectedTool && (!toolResult || web || connector)) {
+      const availableTools = web ? ["read_public_page", "search_public_web"] : connector ? connectorAliases : [expectedTool.name];
       assert.deepEqual(body.tools.map(({ name }) => name).sort(), availableTools);
       if (web && toolResult) assert.match(JSON.stringify(toolResult.output), /About Contoso/);
-      if (connector) connectorCallPending = true;
+      if (connector) pendingConnectorCalls.add(toolResults.length === 0 ? connectorUrl : secondConnectorUrl);
       return streamResponse(body, [{
         type: "function_call", id: `fc_fixture_${toolResults.length}`, call_id: `call_fixture_${toolResults.length}`, status: "completed",
         name: expectedTool.name, arguments: JSON.stringify(expectedTool.arguments),

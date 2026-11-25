@@ -393,7 +393,7 @@ async function serve(config: Config): Promise<void> {
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
-  registerProfileRoutes(app, store, requireUser);
+  registerProfileRoutes(app, store, requireUser, currentUser);
   registerPushRoutes(app, store, config.push, requireUser);
   registerSearchRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser, signInCapabilities, passwordResetMailer?.enqueue, signupMailer?.enqueue);

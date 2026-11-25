@@ -283,6 +283,8 @@ export interface BuiltInAgentConnectorInput {
   token?: string;
 }
 
+export const maxBuiltInAgentConnectors = 8;
+
 export interface BuiltInAgentConnectorTool {
   name: string;
   title?: string;
@@ -297,19 +299,19 @@ export interface BuiltInAgentConfigInput {
   enabled: boolean;
   provider: BuiltInAgentProviderInput;
   web: boolean;
-  connector?: BuiltInAgentConnectorInput;
+  connectors: BuiltInAgentConnectorInput[];
 }
 
-export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "connector"> {
+export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "connectors"> {
   id: string;
-  connector?: Omit<BuiltInAgentConnectorInput, "token"> & { hasToken: boolean };
+  avatarId?: string;
+  connectors: (Omit<BuiltInAgentConnectorInput, "token"> & { hasToken: boolean })[];
 }
 
 export interface BuiltInAgentSettings {
-  config: BuiltInAgentConfig | null;
+  agents: BuiltInAgentConfig[];
   channels: { id: string; name: string }[];
   providers: AiProvider[];
-  restricted?: true;
 }
 
 export interface BuiltInAgentRun {

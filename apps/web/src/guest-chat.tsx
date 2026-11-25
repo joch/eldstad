@@ -58,7 +58,8 @@ function GuestMessage({ message, replyCount, onOpenLink }: {
   </article>;
 
   return <article className="guest-message" id={anchorOf(message.id)} tabIndex={-1}>
-    <Avatar name={message.author.name} kind={message.author.kind} />
+    <Avatar name={message.author.name} kind={message.author.kind}
+      avatarId={message.author.kind === "agent" ? message.author.avatarId : undefined} />
     <div className="guest-message-content">
       <div className="message-byline">
         <strong>{message.author.name}</strong>

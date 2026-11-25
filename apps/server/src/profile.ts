@@ -6,6 +6,8 @@ const maxAvatarBytes = 256 * 1024;
 const maxAvatarSide = 1024;
 const maxConcurrentUploads = 8;
 const rawContentType = "application/octet-stream";
+const agentAvatarPath = "/api/workspace/built-in-agent/:agentId/avatar";
+const agentAvatarParams = { type: "object", required: ["agentId"], properties: { agentId: { type: "string", format: "uuid" } } };
 const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
 const jpegFrameMarkers = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
 const webpKeyframe = Buffer.from("9d012a", "hex");
@@ -97,6 +99,7 @@ export function registerProfileRoutes(
   app: FastifyInstance,
   store: ChatStore,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+  currentUser: (request: FastifyRequest) => Promise<ChatUser | null>,
 ) {
   app.patch<{ Body: { name: string } }>("/api/profile", {
     schema: { body: {
@@ -116,37 +119,47 @@ export function registerProfileRoutes(
     const authors = new WeakMap<FastifyRequest, string>();
     let inFlight = 0;
     uploads.addContentTypeParser(rawContentType, { parseAs: "buffer" }, (_request, body, done) => done(null, body));
-    uploads.put<{ Body: Buffer }>("/api/profile/avatar", {
-      bodyLimit: maxAvatarBytes,
-      onRequest: async (request, reply) => {
-        const { id } = await requireUser(request);
-        if (request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== rawContentType) {
-          throw new RequestError(415, "Use application/octet-stream for avatar upload.");
-        }
-        if (inFlight >= maxConcurrentUploads) throw new RequestError(503, "Avatar uploads are busy. Try again shortly.");
-        if (reply.raw.destroyed) return;
-        inFlight++;
-        reply.raw.once("close", () => { inFlight--; });
-        authors.set(request, id);
-      },
-    }, async (request) => {
-      const id = authors.get(request);
-      if (!id) throw new RequestError(401, "Sign in to continue.");
-      const bytes = request.body;
-      if (!Buffer.isBuffer(bytes) || !bytes.length) throw new RequestError(400, "Choose an image to upload.");
-      const contentType = avatarContentType(bytes);
-      return { user: await store.updateProfile(id, { avatar: { bytes, contentType } }) };
-    });
+    for (const agent of [false, true]) {
+      uploads.put<{ Body: Buffer; Params: { agentId: string } }>(agent ? agentAvatarPath : "/api/profile/avatar", {
+        bodyLimit: maxAvatarBytes,
+        ...(agent && { schema: { params: agentAvatarParams } }),
+        onRequest: async (request, reply) => {
+          const { id } = await requireUser(request);
+          if (agent) await store.requireAiProviderAdmin(id);
+          if (request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== rawContentType) {
+            throw new RequestError(415, "Use application/octet-stream for avatar upload.");
+          }
+          if (inFlight >= maxConcurrentUploads) throw new RequestError(503, "Avatar uploads are busy. Try again shortly.");
+          if (reply.raw.destroyed) return;
+          inFlight++;
+          reply.raw.once("close", () => { inFlight--; });
+          authors.set(request, id);
+        },
+      }, async (request) => {
+        const id = authors.get(request);
+        if (!id) throw new RequestError(401, "Sign in to continue.");
+        const bytes = request.body;
+        if (!Buffer.isBuffer(bytes) || !bytes.length) throw new RequestError(400, "Choose an image to upload.");
+        const avatar = { bytes, contentType: avatarContentType(bytes) };
+        if (agent) return store.setBuiltInAgentAvatar(id, request.params.agentId.toLowerCase(), avatar);
+        return { user: await store.updateProfile(id, { avatar }) };
+      });
+    }
   });
 
   app.delete("/api/profile/avatar", async (request) => ({
     user: await store.updateProfile((await requireUser(request)).id, { avatar: null }),
   }));
+  app.delete<{ Params: { agentId: string } }>(agentAvatarPath, { schema: { params: agentAvatarParams } }, async (request) => (
+    store.setBuiltInAgentAvatar((await requireUser(request)).id, request.params.agentId.toLowerCase(), null)
+  ));
   app.get<{ Params: { id: string } }>("/api/profile/avatars/:id", {
     schema: { params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } } },
   }, async (request, reply) => {
-    const { id } = await requireUser(request);
-    const avatar = await store.profileAvatar(id, request.params.id.toLowerCase());
+    const user = await currentUser(request);
+    if (!user) throw new RequestError(401, "Sign in to continue.");
+    const avatarId = request.params.id.toLowerCase();
+    const avatar = user.guest ? await store.builtInAgentAvatar(user.id, avatarId, true) : await store.profileAvatar(user.id, avatarId);
     return reply.type(avatar.contentType).headers({
       "Cache-Control": "private, no-store",
       "Content-Disposition": "inline",
