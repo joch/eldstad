@@ -12,7 +12,6 @@ import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attachments";
 import { Avatar } from "./avatar";
 import { channelGroupKey, groupedChannelKeys } from "./channel-groups";
-import { CreateChannel } from "./channel-management";
 import { JoinSharedChannel } from "./channel-sharing";
 import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
@@ -535,7 +534,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchRecipients, setSearchRecipients] = useState<readonly string[]>();
   const [accountPanel, setAccountPanel] = useState<SettingsEntry>();
-  const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [closingDirect, setClosingDirect] = useState<string>();
   const [sidebarError, setSidebarError] = useState("");
   const [joinOpen, setJoinOpen] = useState(false);
@@ -558,7 +556,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const activityHeading = useRef<HTMLHeadingElement>(null);
   const accountButton = useRef<HTMLElement>(null);
   const settingsOpener = useRef<HTMLElement>(null);
-  const createChannelButton = useRef<HTMLButtonElement>(null);
   const channelMenuButton = useRef<HTMLElement>(null);
   const joinButton = useRef<HTMLButtonElement>(null);
   const focusAfterDelete = useRef<{ target: DeleteTarget; route: ChatRoute }>(undefined);
@@ -796,11 +793,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
     requestAnimationFrame(() => (opener?.isConnected ? opener : accountButton.current)?.focus({ preventScroll: true }));
   }
 
-  function closeCreateChannel() {
-    setCreateChannelOpen(false);
-    requestAnimationFrame(() => createChannelButton.current?.focus({ preventScroll: true }));
-  }
-
   async function closeDirectMessage(id: string) {
     if (closingDirect) return;
     const path = window.location.pathname + window.location.search;
@@ -1002,7 +994,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
                 && <button type="button" className="text-button add-channel" aria-label="Organize channels" title="Organize channels"
                 aria-haspopup="dialog" onClick={(event) => openSettings({ section: "channels" }, event.currentTarget)}><ChatIcon name="settings" /></button>}
               {directory?.canCreateChannel && <button type="button" className="text-button add-channel" aria-label="Create channel"
-                aria-haspopup="dialog" ref={createChannelButton} onClick={() => setCreateChannelOpen(true)}>+</button>}
+                aria-haspopup="dialog" onClick={(event) => openSettings({ section: "channels", channelView: { kind: "create" } }, event.currentTarget)}>+</button>}
             </div>
           </div>
           <ChannelGroupRows groups={groups} rows={groupRows} collapsedGroups={collapsedGroups} selectedKey={selectedGroupKey}
@@ -1072,6 +1064,10 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         refreshDirectory();
         local.refresh();
         refreshActivity();
+      }} onChannelCreated={(created) => {
+        setMobileNav(false);
+        selectChannel(created.id);
+        refreshDirectory();
       }} onChannelSaved={() => {
         local.refresh();
         refreshDirectory();
@@ -1089,16 +1085,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
         }
         refreshDirectory();
       }} />;
-  }
-
-  function renderCreateChannel() {
-    if (!createChannelOpen || !directory?.canCreateChannel) return null;
-    return <CreateChannel onClose={closeCreateChannel} onSessionExpired={onSignOut} onCreated={(channel) => {
-      setCreateChannelOpen(false);
-      setMobileNav(false);
-      selectChannel(channel.id);
-      refreshDirectory();
-    }} />;
   }
 
   function renderSearch() {
@@ -1182,7 +1168,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           <ActivityInbox threads={activityThreads} mentions={activityMentions} failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
             onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)} />
         </main>
-        {renderCreateChannel()}
         {renderJoinChannel()}
         {renderSearch()}
         {renderAccountPanel()}
@@ -1217,7 +1202,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
               }}>Try again</button></div>
               : <p className="timeline empty" role="status">Opening your channel…</p>}
         </main>
-        {renderCreateChannel()}
         {renderJoinChannel()}
         {renderSearch()}
         {renderAccountPanel()}
@@ -1256,7 +1240,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
   const unreadChannel = firstUnread(roots, channel.id);
   const autoReadScope = parentMessage?.id ?? channel.id;
   const autoRead = !sharedLink && !mobileNav && !unavailableLink && !searchOpen
-    && !accountPanel && !createChannelOpen && !joinOpen && !deleteTarget
+    && !accountPanel && !joinOpen && !deleteTarget
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
   const sharedWith = local.snapshot?.channel.sharedWith;
   const archived = Boolean(!sharedLink && local.snapshot?.channel.archivedAt);
@@ -1408,7 +1392,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
               <CopyLinkAction url={channelUrl} target="channel" />
               {(channel.canManageSettings || channel.canShare) && <button type="button" aria-haspopup="dialog" onClick={() => {
                 close();
-                openSettings({ section: "channels", channelId: channel.id }, channelMenuButton.current);
+                openSettings({ section: "channels", channelView: { kind: "details", id: channel.id } }, channelMenuButton.current);
               }}><ChatIcon name="edit" /> Channel settings</button>}
             </>}</ActionMenu>
           </div>}
@@ -1494,7 +1478,6 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           </section>
         </ResizableColumn>
       )}
-      {renderCreateChannel()}
       {renderJoinChannel()}
       {renderSearch()}
       {renderAccountPanel()}

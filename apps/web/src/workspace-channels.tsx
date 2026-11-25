@@ -22,7 +22,7 @@ function GroupHeading({ name, actions }: { name: string; actions?: ReactNode }) 
 }
 
 export function WorkspaceChannels({
-  directory, sharedChannels, refreshFailed, onRefresh, onSessionExpired, onPendingChange, onOpenChannel,
+  directory, sharedChannels, refreshFailed, onRefresh, onSessionExpired, onPendingChange, onOpenChannel, onCreateChannel,
 }: {
   directory?: ChatChannelDirectory;
   sharedChannels: readonly FederationChannel[];
@@ -31,6 +31,7 @@ export function WorkspaceChannels({
   onSessionExpired: () => void;
   onPendingChange: (pending: boolean) => void;
   onOpenChannel: (id: string) => void;
+  onCreateChannel: () => void;
 }) {
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -275,11 +276,16 @@ export function WorkspaceChannels({
         <h3 id="workspace-channels-heading" ref={heading} tabIndex={-1}>Channels</h3>
         <p>Open a channel to edit its settings, or move it between sidebar groups.</p>
       </div>
-      {directory?.canCreateChannel && <button type="button" className="secondary" disabled={!canChange}
-        aria-expanded={editor?.kind === "create"}
-        onClick={(event) => toggleEditor({ kind: "create", name: "" }, event.currentTarget, editor?.kind === "create")}>
-        <ChatIcon name="plus" />New group
-      </button>}
+      {directory?.canCreateChannel && <div className="workspace-channels-actions">
+        <button type="button" className="secondary" disabled={!canChange}
+          aria-expanded={editor?.kind === "create"}
+          onClick={(event) => toggleEditor({ kind: "create", name: "" }, event.currentTarget, editor?.kind === "create")}>
+          New group
+        </button>
+        <button type="button" id="workspace-new-channel" className="primary" disabled={!canChange} onClick={onCreateChannel}>
+          <ChatIcon name="plus" />New channel
+        </button>
+      </div>}
     </header>
     {pending ? <p className="input-hint" role="status">{pending === "saving" ? "Saving changes…" : "Refreshing channels…"}</p>
       : <span className="sr-only" role="status">{status}</span>}

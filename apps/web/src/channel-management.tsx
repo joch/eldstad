@@ -6,13 +6,18 @@ import { ChannelLifecyclePanel } from "./channel-lifecycle";
 import { ChannelOwnership } from "./channel-ownership";
 import { ChannelSharing } from "./channel-sharing";
 import { ManageWebhooks } from "./manage-webhooks";
+import { OptionPicker } from "./search-channel-picker";
 import { SettingsSectionView } from "./settings-dialog";
 import type { SettingsSection } from "./settings-dialog";
 
-type DialogCallbacks = { onClose: () => void; onSessionExpired: () => void };
-
 type ChannelSettingsPage = "general" | "members" | "webhooks" | "sharing" | "ownership";
 type ChannelPanelProps = { channel: ChatChannel; onSessionExpired: () => void; onPendingChange: (pending: boolean) => void };
+
+function AllChannelsButton({ pending, onBack }: { pending: boolean; onBack: () => void }) {
+  return <button type="button" className="text-button settings-channel-back" disabled={pending} onClick={onBack}>
+    <span aria-hidden="true">‹</span> All channels
+  </button>;
+}
 
 export function ChannelSettings({ channel, isDefault, onBack, onPendingChange, onSaved, onLifecycleChanged, onOwnershipTransferred, onSessionExpired }: {
   channel: ChatChannel;
@@ -127,9 +132,7 @@ export function ChannelSettings({ channel, isDefault, onBack, onPendingChange, o
   if (!active) return null;
   return <>
     <header className="settings-channel-header">
-      <button type="button" className="text-button settings-channel-back" disabled={pending} onClick={onBack}>
-        <span aria-hidden="true">‹</span> All channels
-      </button>
+      <AllChannelsButton pending={pending} onBack={onBack} />
       <span className="settings-channel-scope">Channel settings</span>
       <h2 ref={heading} tabIndex={-1}>#{channel.name}</h2>
       <p>{channel.archivedAt ? "Archived" : channel.visibility === "private" ? "Private channel" : "Workspace channel"}
@@ -143,10 +146,13 @@ export function ChannelSettings({ channel, isDefault, onBack, onPendingChange, o
   </>;
 }
 
-export function CreateChannel({ onClose, onCreated, onSessionExpired }: DialogCallbacks & {
+export function CreateChannel({ onBack, onCreated, onPendingChange, onSessionExpired }: {
+  onBack: () => void;
   onCreated: (channel: ChatChannel) => void;
+  onPendingChange: (pending: boolean) => void;
+  onSessionExpired: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const nameField = useRef<HTMLInputElement>(null);
   const lifetime = useRef<AbortController>(null);
   const sending = useRef(false);
   const [visibility, setVisibility] = useState<ChannelVisibility>("workspace");
@@ -154,15 +160,15 @@ export function CreateChannel({ onClose, onCreated, onSessionExpired }: DialogCa
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const element = dialog.current;
     const controller = new AbortController();
     lifetime.current = controller;
-    element?.showModal();
+    const focus = requestAnimationFrame(() => nameField.current?.focus({ preventScroll: true }));
     return () => {
+      cancelAnimationFrame(focus);
       controller.abort();
-      element?.close();
     };
   }, []);
+  useLayoutEffect(() => () => onPendingChange(false), [onPendingChange]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -171,6 +177,7 @@ export function CreateChannel({ onClose, onCreated, onSessionExpired }: DialogCa
     const fields = new FormData(event.currentTarget);
     sending.current = true;
     setPending(true);
+    onPendingChange(true);
     setError("");
     try {
       const { channel } = await api.createChannel({
@@ -185,40 +192,35 @@ export function CreateChannel({ onClose, onCreated, onSessionExpired }: DialogCa
       else setError(messageForError(cause, "Could not create this channel. Try again."));
     } finally {
       sending.current = false;
-      if (!signal.aborted) setPending(false);
+      if (!signal.aborted) {
+        setPending(false);
+        onPendingChange(false);
+      }
     }
   }
 
-  return (
-    <dialog className="members-dialog" ref={dialog} aria-labelledby="create-channel-title"
-      onCancel={(event) => { event.preventDefault(); onClose(); }} onKeyDown={(event) => event.stopPropagation()}>
-      <div className="members-dialog-content">
-        <header className="members-dialog-header">
-          <h2 id="create-channel-title">Create channel</h2>
-          <button type="button" className="icon-button" aria-label="Close create channel" onClick={onClose}>×</button>
-        </header>
-        <form className="channel-form" onSubmit={(event) => void submit(event)}>
-          <label htmlFor="new-channel-name">Channel name</label>
-          <input autoFocus id="new-channel-name" name="name" placeholder="project-notes" maxLength={60}
-            autoComplete="off" spellCheck={false} pattern="[a-z0-9]+(?:-+[a-z0-9]+)*" aria-describedby="channel-name-hint" required />
-          <p className="input-hint" id="channel-name-hint">Use lowercase letters, numbers, or hyphens between words.</p>
-          <label htmlFor="new-channel-description">Description</label>
-          <textarea id="new-channel-description" name="description" rows={2} maxLength={240} />
-          <label htmlFor="new-channel-visibility">Visibility</label>
-          <select id="new-channel-visibility" value={visibility} aria-describedby="channel-visibility-hint"
-            onChange={(event) => setVisibility(event.currentTarget.value === "private" ? "private" : "workspace")}>
-            <option value="workspace">Workspace</option>
-            <option value="private">Private</option>
-          </select>
-          <p className="input-hint" id="channel-visibility-hint">{visibility === "private"
-            ? "Starts with just you. You can add people in channel settings."
-            : "Everyone in the workspace can read and post."}</p>
-          {error && <p className="form-error" role="alert">{error}</p>}
-          <button type="submit" className="primary" disabled={pending}>{pending ? "Creating channel…" : "Create channel"}</button>
-        </form>
-      </div>
-    </dialog>
-  );
+  return <>
+    <header className="settings-channel-header">
+      <AllChannelsButton pending={pending} onBack={onBack} />
+      <h2 id="create-channel-title">New channel</h2>
+    </header>
+    <form className="channel-form settings-channel-create" aria-labelledby="create-channel-title" onSubmit={(event) => void submit(event)}>
+      <label htmlFor="new-channel-name">Channel name</label>
+      <input ref={nameField} id="new-channel-name" name="name" placeholder="project-notes" maxLength={60} readOnly={pending}
+        autoComplete="off" spellCheck={false} pattern="[a-z0-9]+(?:-+[a-z0-9]+)*" aria-describedby="channel-name-hint" required />
+      <p className="input-hint" id="channel-name-hint">Use lowercase letters, numbers, or hyphens between words.</p>
+      <label htmlFor="new-channel-description">Description</label>
+      <textarea id="new-channel-description" name="description" rows={2} maxLength={240} readOnly={pending} />
+      <OptionPicker label="Visibility" value={visibility} onChange={setVisibility} disabled={pending}
+        options={[{ id: "workspace", label: "Workspace" }, { id: "private", label: "Private" }]}
+        descriptionId="channel-visibility-hint" stacked />
+      <p className="input-hint" id="channel-visibility-hint">{visibility === "private"
+        ? "Starts with just you. You can add people in channel settings."
+        : "Everyone in the workspace can read and post."}</p>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <button type="submit" className="primary" disabled={pending}>{pending ? "Creating channel…" : "Create channel"}</button>
+    </form>
+  </>;
 }
 
 function ManageChannelMembers({ channel, onSessionExpired, onPendingChange }: ChannelPanelProps) {

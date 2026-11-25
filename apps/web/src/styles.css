@@ -1447,6 +1447,7 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 }
 .settings-channel-header p { color: var(--quiet); font-size: 14px; }
 .settings-channel-header { margin-block-end: 18px; }
+.settings-channel-create { max-width: 520px; }
 .settings-channel-scope { color: var(--accent); font-size: 12px; font-weight: 650; }
 .settings-channel-back {
   display: flex;

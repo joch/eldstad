@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from "react";
 import type { ChatChannel, ChatChannelDirectory, ChatPerson, ChatUser, FederationChannel } from "@eldstad/protocol";
-import { ChannelSettings } from "./channel-management";
+import { ChannelSettings, CreateChannel } from "./channel-management";
 import { useProfileSettings } from "./profile-settings";
 import type { ProfileSection } from "./profile-settings";
 import { SettingsDialog } from "./settings-dialog";
@@ -10,11 +10,12 @@ import { useWorkspaceSettings } from "./workspace-settings";
 import type { WorkspaceSection } from "./workspace-settings";
 
 type AccountSection = ProfileSection | WorkspaceSection | "channels";
-export type SettingsEntry = { section: AccountSection; channelId?: string };
+type ChannelView = { kind: "details"; id: string } | { kind: "create" };
+export type SettingsEntry = { section: AccountSection; channelView?: ChannelView };
 type LifecycleAction = "archived" | "restored" | "deleted";
 
 export function AccountSettings({ entry, user, directory, sharedChannels, refreshFailed, onRefresh, onClose,
-  onSignedOut, onProfileUpdated, onWorkspaceChanged, onChannelSaved, onChannelLifecycle, onOwnershipTransferred,
+  onSignedOut, onProfileUpdated, onWorkspaceChanged, onChannelCreated, onChannelSaved, onChannelLifecycle, onOwnershipTransferred,
 }: {
   entry: SettingsEntry;
   user: ChatUser;
@@ -26,16 +27,18 @@ export function AccountSettings({ entry, user, directory, sharedChannels, refres
   onSignedOut: () => void;
   onProfileUpdated: (user: ChatUser) => void;
   onWorkspaceChanged: () => void;
+  onChannelCreated: (channel: ChatChannel) => void;
   onChannelSaved: () => void;
   onChannelLifecycle: (channel: ChatChannel, action: LifecycleAction) => void;
   onOwnershipTransferred: (previous: ChatChannel, updated: ChatChannel, owner: ChatPerson) => void;
 }) {
   const [section, setSection] = useState<AccountSection>(entry.section);
-  const [channelId, setChannelId] = useState(entry.channelId);
+  const [channelView, setChannelView] = useState(entry.channelView);
   const [detailPending, setDetailPending] = useState(false);
   const [groupsPending, setGroupsPending] = useState(false);
   const [notice, setNotice] = useState("");
   const [returnFocus, setReturnFocus] = useState<string>();
+  const channelId = channelView?.kind === "details" ? channelView.id : undefined;
   const channel = directory?.channels.find(({ id }) => id === channelId)
     ?? directory?.archivedChannels?.find(({ id }) => id === channelId);
   const workspace = directory?.workspace;
@@ -49,22 +52,24 @@ export function AccountSettings({ entry, user, directory, sharedChannels, refres
     onChanged: onWorkspaceChanged, onSessionExpired: onSignedOut });
   const manageable = channel && (channel.canManageSettings || channel.canShare);
   const showingChannel = active === "channels" && manageable;
+  const showingCreate = active === "channels" && channelView?.kind === "create" && directory?.canCreateChannel;
 
   useLayoutEffect(() => {
     if (!returnFocus) return;
-    const row = returnFocus === "heading" ? null : document.getElementById(`workspace-channel-settings-${returnFocus}`);
-    (row ?? document.getElementById("workspace-channels-heading"))?.focus({ preventScroll: true });
+    const target = returnFocus === "create" ? "workspace-new-channel"
+      : returnFocus === "heading" ? "workspace-channels-heading" : `workspace-channel-settings-${returnFocus}`;
+    (document.getElementById(target) ?? document.getElementById("workspace-channels-heading"))?.focus({ preventScroll: true });
     setReturnFocus(undefined);
   }, [returnFocus]);
 
   function openChannel(id: string) {
     setNotice("");
-    setChannelId(id);
+    setChannelView({ kind: "details", id });
   }
 
   function showChannels(restoreFocus = true) {
-    setChannelId(undefined);
-    if (restoreFocus) setReturnFocus(channelId ?? "heading");
+    setChannelView(undefined);
+    if (restoreFocus) setReturnFocus(channelView?.kind === "create" ? "create" : channelId ?? "heading");
   }
 
   function finishChannelChange(message: string) {
@@ -81,7 +86,8 @@ export function AccountSettings({ entry, user, directory, sharedChannels, refres
       panel: <>
         {notice && <p className="members-notice" role="status">{notice}</p>}
         <WorkspaceChannels directory={directory} sharedChannels={sharedChannels} refreshFailed={refreshFailed}
-          onRefresh={onRefresh} onSessionExpired={onSignedOut} onPendingChange={setGroupsPending} onOpenChannel={openChannel} />
+          onRefresh={onRefresh} onSessionExpired={onSignedOut} onPendingChange={setGroupsPending} onOpenChannel={openChannel}
+          onCreateChannel={() => { setNotice(""); setChannelView({ kind: "create" }); }} />
       </> },
     ...workspaceSettings.sections.filter(({ id }) => id !== "general").map((item) => ({ ...item, group: "Workspace" })),
   ];
@@ -91,7 +97,9 @@ export function AccountSettings({ entry, user, directory, sharedChannels, refres
     onClose={() => { if (profile.canClose()) onClose(); }}
     onSelect={(next) => { setSection(next); showChannels(false); }}
     footer={personalActive ? profile.footer : undefined}
-    detail={showingChannel ? <ChannelSettings key={channel.id} channel={channel} isDefault={directory?.defaultChannelId === channel.id}
+    detail={showingCreate ? <CreateChannel onBack={showChannels} onCreated={onChannelCreated}
+      onPendingChange={setDetailPending} onSessionExpired={onSignedOut} />
+      : showingChannel ? <ChannelSettings key={channel.id} channel={channel} isDefault={directory?.defaultChannelId === channel.id}
       onBack={showChannels} onSessionExpired={onSignedOut} onPendingChange={setDetailPending} onSaved={onChannelSaved}
       onLifecycleChanged={(action) => {
         finishChannelChange(action === "deleted" ? "Channel deleted." : action === "archived" ? "Channel archived." : "Channel restored.");

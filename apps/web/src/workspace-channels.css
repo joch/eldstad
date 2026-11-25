@@ -27,7 +27,8 @@
 }
 
 .workspace-channels-heading p, .workspace-channel-empty, .workspace-channel-label small { color: var(--quiet); }
-.workspace-channels-heading .secondary { display: inline-flex; align-items: center; gap: 5px; }
+.workspace-channels-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.workspace-channels-actions .primary { display: inline-flex; align-items: center; gap: 5px; }
 .workspace-channel-group { min-width: 0; }
 .workspace-channel-group-heading { padding-inline: 8px 2px; margin-block-end: 3px; }
 .workspace-channel-group-heading h4 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
