@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } from "./ai-providers.js";
 import {
-  BuiltInAgentRuntimeError, builtInAgentWebSearchAvailable, parseBuiltInAgentUrl, runBuiltInAgent, testBuiltInAgentProvider,
+  BuiltInAgentRuntimeError, parseBuiltInAgentUrl, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
 import { RequestError, type BuiltInAgentJob, type ChatStore } from "./store.js";
 
@@ -91,7 +91,6 @@ export function registerBuiltInAgentRoutes(
   app.get(path, async (request) => ({
     ...await store.getBuiltInAgentSettings((await requireUser(request)).id),
     providers: descriptions,
-    webSearchAvailable: builtInAgentWebSearchAvailable(),
   }));
 
   app.put(path, async (request) => {
@@ -106,8 +105,7 @@ export function registerBuiltInAgentRoutes(
       tools: [...new Set(input.connector.tools)],
       token: input.connector.token ? await symmetricEncrypt({ key: secret, data: input.connector.token }) : undefined,
     };
-    return { ...await store.setBuiltInAgent(user.id, { ...input, connector }),
-      providers: descriptions, webSearchAvailable: builtInAgentWebSearchAvailable() };
+    return { ...await store.setBuiltInAgent(user.id, { ...input, connector }), providers: descriptions };
   });
 
   app.get(runPath, async (request) => {

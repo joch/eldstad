@@ -71,12 +71,12 @@ test("runtime cannot fetch a permitted page after the requester's access is revo
   let requests = 0;
   const transport: typeof fetch = async (input) => {
     requests++;
-    assert.equal(String(input), `${profiles[0].baseUrl}/responses`);
+    assert.equal(String(input), `${profiles[1].baseUrl}/responses`);
     revoked = true;
     return streamResponse(modelTool("read_public_page", { url: page }));
   };
   await assert.rejects(runBuiltInAgent({
-    provider: profiles[0],
+    provider: profiles[1],
     name: "Sales",
     instructions: "Answer from the supplied source.",
     input: `Read ${page}.`,
@@ -85,6 +85,33 @@ test("runtime cannot fetch a permitted page after the requester's access is revo
     web: true,
   }, transport), (error) => error instanceof BuiltInAgentRuntimeError && !error.retryable && /no longer has access/.test(error.message));
   assert.equal(requests, 1);
+});
+
+test("OpenAI uses hosted web search and includes clickable links from provider citations", async () => {
+  const provider = profiles[0];
+  const page = "https://example.com/public-report";
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    assert.equal(request.url, `${provider.baseUrl}/responses`);
+    const body = await request.json();
+    assert.equal(body.store, false);
+    assert.equal(body.max_tool_calls, 3);
+    assert.deepEqual(body.tools.map(({ type }: { type: string }) => type), ["web_search"]);
+    const message = modelText("The report is public.");
+    return streamResponse(
+      { id: "ws_fixture", type: "web_search_call", status: "completed", action: { type: "search", query: "public report" } },
+      { ...message, content: [{ ...message.content[0], annotations: [
+        { type: "url_citation", url: page, title: "Public report", start_index: 0, end_index: 20 },
+        { type: "url_citation", url: page, title: "Duplicate", start_index: 0, end_index: 20 },
+        { type: "url_citation", url: "javascript:alert(1)", title: "Invalid URL", start_index: 0, end_index: 20 },
+      ] }] },
+    );
+  };
+  const answer = await runBuiltInAgent({
+    provider, name: "Sales", instructions: "Find the public report.", input: "Find the public report.",
+    authorize: async () => {}, signal: new AbortController().signal, web: true,
+  }, transport);
+  assert.equal(answer, `The report is public.\n\nSources\n${page}`);
 });
 
 test("agent endpoint validation rejects known local addresses and response size is enforced while streaming", async () => {

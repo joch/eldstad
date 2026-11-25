@@ -37,7 +37,6 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
       OPENAI_BASE_URL: openaiBaseUrl, OPENAI_API_KEY: openaiKey,
       OPPER_BASE_URL: opperBaseUrl, ...(opperKey && { OPPER_API_KEY: opperKey }),
       ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN: connectorToken,
-      OPPER_WEB_SEARCH_API_KEY: "fixture-web-search-key",
     }, stdio: ["ignore", "pipe", "pipe"],
   });
   let logs = "";
@@ -249,8 +248,9 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   assert.equal((await getThread(root.id)).filter(({ id }) => id === first.replyMessageId).length, 1,
     "disabling the agent preserves its existing replies");
 
+  const opperProvider = { kind: "opper", model };
   const connected = await json(settingsPath, put({
-    ...setup, provider: { ...provider, kind: "opper" },
+    ...setup, provider: opperProvider,
     connector: { url: connectorUrl, token: connectorToken, tools: ["customer_lookup"] },
   }, owner));
   assert.equal(connected.config.connector.hasToken, true);
@@ -263,7 +263,8 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   const connectorRun = await status(lookup.id, "succeeded");
   assert.equal((await getThread(lookup.id)).find(({ id }) => id === connectorRun.replyMessageId)?.body, connectorAnswer);
 
-  await json(settingsPath, put({ ...setup, web: true }, owner));
+  const webSettings = await json(settingsPath, put({ ...setup, provider: opperProvider, web: true }, owner));
+  assert.deepEqual(webSettings.config.provider, opperProvider);
   const web = await send(draft("@sales fixture public source"));
   const webRun = await status(web.id, "succeeded");
   assert.equal((await getThread(web.id)).find(({ id }) => id === webRun.replyMessageId)?.body, publicPageAnswer);

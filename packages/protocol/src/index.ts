@@ -303,7 +303,6 @@ export interface BuiltInAgentSettings {
   channels: { id: string; name: string }[];
   providers: AiProvider[];
   restricted?: true;
-  webSearchAvailable?: boolean;
 }
 
 export interface BuiltInAgentRun {

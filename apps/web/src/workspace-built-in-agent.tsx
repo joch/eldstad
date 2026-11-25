@@ -178,9 +178,8 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
         <input type="checkbox" checked={draft.web} onChange={(event) => edit({ web: event.currentTarget.checked })} />
         Allow public web access
       </label>
-      {draft.web && <p className="input-hint">{settings.webSearchAvailable
-        ? "The agent can search the public web and open public pages."
-        : "The agent can open public pages. Web search also requires a server search key."}</p>}
+      {draft.web && <p className="input-hint">Search and page reading use {aiProviderLabels[provider.kind]}.
+        {provider.kind === "openai" && " Choose a model that supports web search."}</p>}
       <label className="built-in-agent-toggle">
         <input type="checkbox" checked={draft.mcp} onChange={(event) => edit({ mcp: event.currentTarget.checked })} />
         Connect a read-only MCP server

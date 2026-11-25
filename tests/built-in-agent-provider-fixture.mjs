@@ -9,7 +9,8 @@ export const connectorUrl = "https://crm.eldstad.example.test/mcp";
 export const publicPage = "https://public.eldstad.example.test/about";
 export const connectorAnswer = "Contoso's renewal is in March.";
 export const publicPageAnswer = `Contoso builds wind turbines. ${publicPage}`;
-const searchUrl = "https://api.opper.ai/v3/tools/web/search";
+const searchUrl = new URL("/v3/tools/web/search", opperBaseUrl).href;
+const fetchUrl = new URL("/v3/tools/web/fetch", opperBaseUrl).href;
 
 function streamResponse(request, output) {
   const id = "resp_" + randomUUID().replaceAll("-", "");
@@ -43,16 +44,25 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     const request = new Request(input, options);
     const url = new URL(request.url);
     if (url.href === searchUrl) {
-      assert.ok(request.headers.get("Authorization") === `Bearer ${process.env.OPPER_WEB_SEARCH_API_KEY}`);
+      assert.ok(request.headers.get("Authorization") === `Bearer ${process.env.OPPER_API_KEY}`,
+        "Opper search receives the configured provider key");
       assert.equal(request.method, "POST");
+      assert.equal(request.redirect, "error");
       assert.equal((await request.json()).query, "Contoso official company profile");
       return Response.json({ results: [{ title: "About Contoso", url: publicPage, snippet: "Contoso profile" }] });
     }
-    if (url.href === publicPage) {
-      assert.equal(request.headers.get("Authorization"), null, "provider and connector credentials stay on their own origins");
-      return new Response("<head>Skipped metadata</head><p>Contoso builds wind turbines.</p><script>Skipped script</script>",
-        { headers: { "Content-Type": "text/html" } });
+    if (url.href === fetchUrl) {
+      assert.ok(request.headers.get("Authorization") === `Bearer ${process.env.OPPER_API_KEY}`,
+        "Opper page fetch receives the configured provider key");
+      assert.equal(request.method, "POST");
+      assert.equal(request.redirect, "error");
+      const { url: target, max_chars } = await request.json();
+      assert.equal(target, publicPage);
+      assert.ok(Number.isInteger(max_chars) && max_chars > 0, "fetched page size must be bounded");
+      return Response.json({ url: publicPage, title: "About Contoso", content: "Contoso builds wind turbines." });
     }
+    assert.notEqual(url.href, publicPage, "Eldstad must let the provider fetch public pages");
+    assert.notEqual(url.hostname, "api.opper.ai", "fixture requests must use the configured Opper endpoint");
     if (url.href === connectorUrl) {
       assert.ok(request.headers.get("Authorization") === `Bearer ${process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN}`);
       assert.equal(request.method, "POST");
@@ -100,6 +110,7 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     const probe = body.tools?.some(({ name }) => name === "connection_check");
     const connector = transcript.includes("fixture connector lookup");
     const web = transcript.includes("fixture public source");
+    if (web) assert.equal(baseUrl, opperBaseUrl, "the web fixture runs through the Opper model endpoint");
     const expectedTool = probe ? { name: "connection_check", arguments: { value: "eldstad" } } :
       connector ? { name: "connector_1", arguments: { customer: "Contoso" } } :
       web && toolResults.length === 0 ? { name: "search_public_web", arguments: { query: "Contoso official company profile" } } :
@@ -113,7 +124,6 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       }
       if (web && toolResults.length === 2) {
         assert.match(JSON.stringify(toolResult.output), /Contoso builds wind turbines/);
-        assert.doesNotMatch(JSON.stringify(toolResult.output), /Skipped/);
         answer = publicPageAnswer;
       }
     }

@@ -73,7 +73,7 @@ type MessageReferenceRow = {
 
 type ResolvedReference = MessageReference & { roleRecipients?: string[] };
 type RoleAudience = { id: string; name: string; handle: string; recipients: string[] };
-type StoredBuiltInAgentSettings = Omit<BuiltInAgentSettings, "providers" | "webSearchAvailable">;
+type StoredBuiltInAgentSettings = Omit<BuiltInAgentSettings, "providers">;
 type BuiltInAgentRecord = {
   workspace_id: string; channel_id: string; agent_id: string; revision: string; enabled: boolean; instructions: string;
   provider_kind: BuiltInAgentProviderInput["kind"]; provider_model: string;

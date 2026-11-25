@@ -24,7 +24,7 @@ A workspace admin can deploy one named agent to one local channel they can manag
 | --- | --- |
 | Eldstad | The triggering message and a bounded read of its thread, checked against the agent’s current channel grant and the requester’s current access. The reply goes to that thread. |
 | MCP | One admin-approved server with explicitly selected read tools. Use a read-only credential and approve data sources appropriate for everyone who can read the destination channel. |
-| Web | Public search and page reading, with a bounded result set. Treat page content and connector output as data. The fetcher validates origins and redirects and blocks access to private network destinations. |
+| Web | Public search and page reading through the selected provider. Eldstad checks access before each provider request and before posting the reply. Treat web content and connector output as data. |
 
 The server determines the run identity and destination from the triggering message. It rechecks current access before reading, calling tools, or posting. Removing a grant or the requester’s access stops the run before further reads or delivery. The model receives the context needed for the task, and the worker handles provider and connector authentication.
 
@@ -39,12 +39,12 @@ Set the provider key and optional base URL in the server environment or Compose 
 
 Open **Settings → AI providers** as a workspace owner or admin to test a model with synthetic data. Under **Built-in agents**, choose an unshared local channel you own, a provider, and a model. Both model fields offer searchable suggestions from the provider’s model endpoint and accept a model ID typed directly. Provider keys stay in the server environment. MCP connector tokens are encrypted separately with the instance secret and are write-only in the agent form.
 
-With **Web** enabled, the agent can read public HTTPS pages linked in its thread or returned by search. Set `OPPER_WEB_SEARCH_API_KEY` in the Compose environment file or on the Eldstad server to enable public search for either model provider. For an MCP connection, use a public HTTPS streamable endpoint and list the exact read-only tool names. Anyone who can read a thread can read its agent replies, so use a connector credential scoped to data appropriate for that channel’s audience.
+With **Allow public web access** enabled, OpenAI uses the Responses web search tool. Page opening depends on model support. Opper AI uses its public search and page-fetch endpoints, with the configured Opper AI key, to read public HTTPS links from the thread or search results. For an MCP connection, use a public HTTPS streamable endpoint and list the exact read-only tool names. Anyone who can read a thread can read its agent replies, so use a connector credential scoped to data appropriate for that channel’s audience.
 
 ## Execution and provider profiles
 
 - Run the TypeScript OpenAI Agents SDK in an Eldstad worker. Eldstad stores the trigger, destination, status, and reply reference, and owns tool execution, permissions, and future approvals. The worker reuses Eldstad’s authorized message operations and posts through the existing agent identity. SDK trace export is disabled by default. [Agents SDK model configuration](https://openai.github.io/openai-agents-js/guides/models/) · [MCP tools](https://openai.github.io/openai-agents-js/guides/mcp/) · [Tracing](https://openai.github.io/openai-agents-js/guides/tracing/)
-- Both profiles use stateless Responses with `store: false`. Eldstad controls the context sent with each request and keeps the run state in its own database. The worker runs web and MCP tools through Eldstad so both model profiles use the same access checks. [OpenAI Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses) · [Opper Responses](https://docs.opper.ai/v3-api-reference/compatibility/create-response)
+- Both profiles use stateless Responses with `store: false`. Eldstad controls the context sent with each request and keeps the run state in its own database. The worker checks access when calling the provider or a read-only MCP tool and before posting. [OpenAI Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses) · [Opper Responses](https://docs.opper.ai/v3-api-reference/compatibility/create-response)
 - Before building the channel flow, run the same streamed tool-call round trip through the SDK with an eligible model on each provider. Verify that a tool call, its result, and the final answer work together in stateless mode at the configured base URL.
 
 ## What comes after the pilot

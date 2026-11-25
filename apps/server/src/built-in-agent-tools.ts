@@ -1,6 +1,5 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { tool, type Tool } from "@openai/agents";
-import { Parser } from "htmlparser2";
 import { z } from "zod";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 
@@ -9,32 +8,8 @@ type ToolAccess = { authorize: () => Promise<void>; signal: AbortSignal; transpo
 
 const toolTimeout = 10_000;
 const outputLimit = 8_000;
-const ignoredTags = new Set(["head", "script", "style", "template", "noscript", "nav", "footer", "form", "svg", "iframe"]);
-const searchEndpoint = new URL("https://api.opper.ai/v3/tools/web/search");
 const searchResults = z.object({ results: z.array(z.object({ url: z.string(), title: z.string(), snippet: z.string() })) });
-
-export function builtInAgentWebSearchAvailable(): boolean {
-  return Boolean(process.env.OPPER_WEB_SEARCH_API_KEY?.trim());
-}
-
-function readableText(html: string): string {
-  let ignored = 0;
-  let text = "";
-  const parser = new Parser({
-    onopentag(name) {
-      if (ignoredTags.has(name)) ignored++;
-      if (!ignored && text.length < outputLimit && /^(?:p|br|li|div|h[1-6])$/.test(name)) text += " ";
-    },
-    onclosetag(name) {
-      if (ignoredTags.has(name)) ignored--;
-    },
-    ontext(value) {
-      if (!ignored && text.length < outputLimit) text += value.slice(0, outputLimit - text.length);
-    },
-  });
-  parser.end(html);
-  return text.replace(/\s+/g, " ").trim();
-}
+const fetchedPage = z.object({ url: z.string(), content: z.string() });
 
 function candidateUrl(value: string): string | undefined {
   try {
@@ -44,56 +19,49 @@ function candidateUrl(value: string): string | undefined {
   }
 }
 
-async function readPublicPage(address: string, fetchPage: typeof fetch): Promise<{ url: string; text: string }> {
-  let url = parseBuiltInAgentUrl(address);
-  for (let redirects = 0; redirects <= 3; redirects++) {
-    const response = await fetchPage(url, { headers: { accept: "text/html, text/plain;q=0.9" } });
-    if ([301, 302, 303, 307, 308].includes(response.status)) {
-      const location = response.headers.get("location");
-      await response.body?.cancel();
-      if (!location) break;
-      url = parseBuiltInAgentUrl(new URL(location, url).href);
-      continue;
-    }
-    const contentType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-    if (!response.ok || (contentType !== "text/html" && contentType !== "text/plain")) {
-      await response.body?.cancel();
-      throw new Error("The page was unavailable or had an unsupported format.");
-    }
-    const content = await response.text();
-    return { url: url.href, text: contentType === "text/html" ? readableText(content) : content.slice(0, outputLimit).trim() };
-  }
-  throw new Error("The page redirected too many times.");
-}
-
-export function agentWebTools(input: string, access: ToolAccess): Tool[] {
+export function opperWebTools(input: string, provider: { baseUrl: string; apiKey: string }, access: ToolAccess): Tool[] {
+  const base = parseBuiltInAgentUrl(provider.baseUrl);
+  const prefix = base.pathname.match(/^(.*)\/v3\/compat\/?$/)?.[1] ?? "";
+  const searchEndpoint = new URL(base.origin);
+  searchEndpoint.pathname = `${prefix}/v3/tools/web/search`;
+  const fetchEndpoint = new URL(base.origin);
+  fetchEndpoint.pathname = `${prefix}/v3/tools/web/fetch`;
+  const headers = { authorization: `Bearer ${provider.apiKey}`, "content-type": "application/json" };
   const addresses = new Set<string>();
   for (const match of input.matchAll(/https:\/\/[^\s<>"()[\]]+/g)) {
     const url = candidateUrl(match[0].replace(/[.,!?]+$/, ""));
     if (url) addresses.add(url);
   }
-  const pageFetch = publicAgentFetch({ ...access, timeout: toolTimeout, maxBytes: 512 * 1024 });
-  const tools: Tool[] = [tool({
-    name: "read_public_page",
-    description: "Read an HTTPS page linked in the conversation or returned by public web search. Cite its URL if you use it.",
-    parameters: z.object({ url: z.string().max(2_000) }),
-    execute: async ({ url }) => {
-      const address = candidateUrl(url);
-      if (!address || !addresses.has(address)) return "Choose a page linked in the conversation or returned by public web search.";
-      return readPublicPage(address, pageFetch);
-    },
-  })];
-  const key = process.env.OPPER_WEB_SEARCH_API_KEY?.trim();
-  if (key) {
-    const searchFetch = publicAgentFetch({ ...access, endpoint: searchEndpoint, timeout: toolTimeout, maxBytes: 64 * 1024 });
-    tools.push(tool({
+  const pageFetch = publicAgentFetch({ ...access, endpoint: fetchEndpoint, timeout: toolTimeout, maxBytes: 512 * 1024 });
+  const searchFetch = publicAgentFetch({ ...access, endpoint: searchEndpoint, timeout: toolTimeout, maxBytes: 64 * 1024 });
+  return [
+    tool({
+      name: "read_public_page",
+      description: "Read an HTTPS page linked in the conversation or returned by public web search. Cite its URL if you use it.",
+      parameters: z.object({ url: z.string().max(2_000) }),
+      execute: async ({ url }) => {
+        const address = candidateUrl(url);
+        if (!address || !addresses.has(address)) return "Choose a page linked in the conversation or returned by public web search.";
+        const response = await pageFetch(fetchEndpoint, {
+          method: "POST", headers, body: JSON.stringify({ url: address, max_chars: outputLimit }),
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error("The page was unavailable.");
+        }
+        const page = fetchedPage.parse(await response.json());
+        const canonicalUrl = candidateUrl(page.url);
+        if (!canonicalUrl || canonicalUrl.length > 2_000) throw new Error("The page did not resolve to a public HTTPS URL.");
+        return { url: canonicalUrl, text: page.content.slice(0, outputLimit).trim() };
+      },
+    }),
+    tool({
       name: "search_public_web",
       description: "Find public web sources. Use public search terms only and omit private details from the conversation.",
       parameters: z.object({ query: z.string().min(1).max(220) }),
       execute: async ({ query }) => {
         const response = await searchFetch(searchEndpoint, {
-          method: "POST",
-          headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+          method: "POST", headers,
           body: JSON.stringify({ query, max_results: 5, search_context_size: "very_low" }),
         });
         if (!response.ok) {
@@ -108,9 +76,8 @@ export function agentWebTools(input: string, access: ToolAccess): Tool[] {
           return [{ url: address, title: title.slice(0, 160), snippet: snippet.slice(0, 1_000) }];
         });
       },
-    }));
-  }
-  return tools;
+    }),
+  ];
 }
 
 export async function openBuiltInAgentConnector(config: BuiltInAgentConnector, access: ToolAccess): Promise<{ tools: Tool[]; close: () => Promise<void> }> {
