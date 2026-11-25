@@ -942,8 +942,10 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       const selected = channel.id === selectedLocalId;
       return <button type="button" className="channel-entry" key={channel.id} aria-current={selected ? "page" : undefined}
         ref={selected ? activeChannel : undefined} onClick={() => selectChannel(channel.id)}>
-        {channel.sharedWith ? <span className="federated-mark" title={`Shared with ${channel.sharedWith}`}><ChatIcon name="link" /></span>
-          : channel.visibility === "private" ? <span aria-hidden="true" className="private-lock" /> : <span aria-hidden="true" className="hash">#</span>}
+        <span className="channel-entry-mark" title={channel.sharedWith ? `Shared with ${channel.sharedWith}` : undefined}>
+          {channel.sharedWith ? <ChatIcon name="link" />
+            : channel.visibility === "private" ? <span aria-hidden="true" className="private-lock" /> : <span aria-hidden="true" className="hash">#</span>}
+        </span>
         <span className="channel-label" title={channel.name}>{channel.name}</span>
         {selected && unreadChannel && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
       </button>;
@@ -956,7 +958,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
           openLink({ kind: "shared", id: entry.id });
           if (mobileNav) closeChannels();
         }}>
-        <span className="federated-mark" title={`Shared from ${entry.workspaceName}`}><ChatIcon name="link" /></span>
+        <span className="channel-entry-mark" title={`Shared from ${entry.workspaceName}`}><ChatIcon name="link" /></span>
         <span className="shared-channel-name">
           <span className="channel-label" title={entry.name}>{entry.name}</span>
           <small className="channel-label" title={entry.workspaceName}>{entry.workspaceName}</small>
