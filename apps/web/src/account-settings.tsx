@@ -57,7 +57,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   const profile = useProfileSettings({ user, channels: directory?.channels ?? [], archivedChannels: directory?.archivedChannels ?? [],
     active: personalActive ? active : undefined, googleSignIn, passkeySignIn, googleLinkError, demo,
     companySsoResult: entry.section === "security" ? companySsoResult : undefined, onUpdated: onProfileUpdated, onSignedOut });
-  const workspaceSettings = useWorkspaceSettings({ workspace, onSignInOptionsChanged,
+  const workspaceSettings = useWorkspaceSettings({ workspace, channels: directory?.channels ?? [], onSignInOptionsChanged,
     active: active === "general" || active === "people" || active === "roles" || active === "signin" ? active : undefined,
     companySsoResult: entry.section === "signin" ? companySsoResult : undefined,
     onChanged: onWorkspaceChanged, onSessionExpired: onSignedOut });

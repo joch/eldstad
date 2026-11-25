@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { CustomWorkspaceRole, WorkspaceSettings as SettingsData, WorkspaceSummary } from "@eldstad/protocol";
+import type { ChatChannel, CustomWorkspaceRole, WorkspaceSettings as SettingsData, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { BrowserSession, CompanySsoResult } from "./api";
 import { WorkspacePeople } from "./manage-members";
@@ -121,8 +121,9 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
   </form>;
 }
 
-export function useWorkspaceSettings({ workspace, active, companySsoResult, onSignInOptionsChanged, onChanged, onSessionExpired }: {
+export function useWorkspaceSettings({ workspace, channels, active, companySsoResult, onSignInOptionsChanged, onChanged, onSessionExpired }: {
   workspace: WorkspaceSummary | undefined;
+  channels: readonly ChatChannel[];
   active: WorkspaceSection | undefined;
   companySsoResult?: CompanySsoResult;
   onSignInOptionsChanged: (session: BrowserSession) => void;
@@ -178,7 +179,8 @@ export function useWorkspaceSettings({ workspace, active, companySsoResult, onSi
   }
   if (workspace?.canManageMembers) {
     sections.push({ id: "people", label: "People", icon: "people",
-      panel: (visited.has("people") || active === "people") && <WorkspacePeople workspace={workspace} active={active === "people"} onChanged={onChanged}
+      panel: (visited.has("people") || active === "people") && <WorkspacePeople workspace={workspace} channels={channels}
+        active={active === "people"} onChanged={onChanged}
         roleCatalog={roleCatalog} onMemberRevoked={() => { reloadRoles(); setPeopleRevision((previous) => previous + 1); }}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
     sections.push({ id: "roles", label: "Roles", icon: "settings",

@@ -20,3 +20,4 @@
 .guest-issued { display: grid; gap: 6px; }
 
 .guest-access { border-top: 1px solid var(--hair); padding-top: 14px; }
+.workspace-guest-access .guest-access { border: 0; padding: 0; }

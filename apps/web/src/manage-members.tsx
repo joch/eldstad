@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
-import type { WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSummary } from "@eldstad/protocol";
+import type { ChatChannel, WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { WorkspaceGuestAccess } from "./guest-invites";
 import { OptionPicker } from "./search-channel-picker";
 import { WorkspaceInviteLinks } from "./workspace-joining";
 import { RoleAssignmentList } from "./workspace-roles";
@@ -26,8 +27,9 @@ const roleDescriptions = {
   member: "Members have standard workspace access.",
 };
 
-export function WorkspacePeople({ workspace, active, roleCatalog, onChanged, onMemberRevoked, onPendingChange, onSessionExpired }: {
+export function WorkspacePeople({ workspace, channels, active, roleCatalog, onChanged, onMemberRevoked, onPendingChange, onSessionExpired }: {
   workspace: WorkspaceSummary;
+  channels: readonly ChatChannel[];
   active: boolean;
   roleCatalog: WorkspaceRoleCatalog;
   onChanged: () => void;
@@ -39,6 +41,7 @@ export function WorkspacePeople({ workspace, active, roleCatalog, onChanged, onM
   const lifetime = useRef<AbortController | null>(null);
   const changing = useRef(false);
   const joiningChanging = useRef(false);
+  const guestsChanging = useRef(false);
   const emailField = useRef<HTMLInputElement>(null);
   const inviteField = useRef<HTMLInputElement>(null);
   const actionTrigger = useRef<HTMLButtonElement>(null);
@@ -51,18 +54,25 @@ export function WorkspacePeople({ workspace, active, roleCatalog, onChanged, onM
   const [error, setError] = useState("");
   const [accessPending, setAccessPending] = useState(false);
   const [joiningPending, setJoiningPending] = useState(false);
+  const [guestPending, setGuestPending] = useState(false);
   const [issued, setIssued] = useState<{ invite: WorkspaceInvite; url: string }>();
   const [notice, setNotice] = useState("");
   const [confirmation, setConfirmation] = useState<MemberChange>();
   const [rolesFor, setRolesFor] = useState<string>();
   const isOwner = workspace.role === "owner";
-  const pending = accessPending || joiningPending;
+  const pending = accessPending || joiningPending || guestPending;
   const activeOwnerCount = data?.members.filter(({ revokedAt, role }) => !revokedAt && role === "owner").length;
 
   const changeJoiningPending = useCallback((next: boolean) => {
     joiningChanging.current = next;
     setJoiningPending(next);
-    onPendingChange(changing.current || next);
+    onPendingChange(changing.current || guestsChanging.current || next);
+  }, [onPendingChange]);
+
+  const changeGuestPending = useCallback((next: boolean) => {
+    guestsChanging.current = next;
+    setGuestPending(next);
+    onPendingChange(changing.current || joiningChanging.current || next);
   }, [onPendingChange]);
 
   useEffect(() => {
@@ -124,7 +134,7 @@ export function WorkspacePeople({ workspace, active, roleCatalog, onChanged, onM
 
   async function changeAccess(change: Change) {
     const signal = lifetime.current?.signal;
-    if (!signal || !data || changing.current || joiningChanging.current) return;
+    if (!signal || !data || changing.current || joiningChanging.current || guestsChanging.current) return;
     changing.current = true;
     setAccessPending(true);
     onPendingChange(true);
@@ -184,7 +194,7 @@ export function WorkspacePeople({ workspace, active, roleCatalog, onChanged, onM
       changing.current = false;
       if (!signal.aborted) {
         setAccessPending(false);
-        onPendingChange(joiningChanging.current);
+        onPendingChange(joiningChanging.current || guestsChanging.current);
       }
     }
   }
@@ -239,6 +249,9 @@ export function WorkspacePeople({ workspace, active, roleCatalog, onChanged, onM
             </div>
           </section>}
           {notice && <p className="members-notice" role="status">{notice}</p>}
+          <WorkspaceGuestAccess channels={channels} active={active} pending={guestPending}
+            blocked={accessPending || joiningPending || Boolean(confirmation || rolesFor)}
+            onPendingChange={changeGuestPending} onSessionExpired={onSessionExpired} />
           <section className="members-group" aria-labelledby={`${id}-pending-invites`}>
             <h3 id={`${id}-pending-invites`}>Pending invitations</h3>
             {data.invites.length > 0 ? <ul className="members-list">
@@ -251,7 +264,7 @@ export function WorkspacePeople({ workspace, active, roleCatalog, onChanged, onM
               </li>)}
             </ul> : <p className="members-notice">No pending invitations.</p>}
           </section>
-          <WorkspaceInviteLinks active={active} blocked={accessPending || Boolean(confirmation || rolesFor)}
+          <WorkspaceInviteLinks active={active} blocked={accessPending || guestPending || Boolean(confirmation || rolesFor)}
             onPendingChange={changeJoiningPending} onSessionExpired={onSessionExpired} />
           <section className="members-group" aria-labelledby={`${id}-members`}>
             <h3 id={`${id}-members`}>Members</h3>

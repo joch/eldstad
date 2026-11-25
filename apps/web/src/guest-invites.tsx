@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import type { ChatChannel } from "@eldstad/protocol";
 import { ApiError, messageForError, post, request, requestResponse } from "./api";
 import type { CompanySso, CompanySsoResult } from "./api";
 import { ShareInviteLink } from "./channel-sharing";
 import { Brand } from "./chat";
 import { CompanySsoAction } from "./company-sso";
 import { GoogleAction } from "./google-auth";
+import { OptionPicker } from "./search-channel-picker";
 import "./guest-invites.css";
 
 type Invitation = { id: string; email: string; expiresAt: string };
@@ -17,14 +19,39 @@ type GuestChange = { kind: "invitations"; entry: Invitation } | { kind: "members
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-export function ManageGuestAccess({ channelId, channelName, shared, active, blocked, onPendingChange, onSessionExpired }: {
-  channelId: string;
-  channelName: string;
-  shared: boolean;
+type GuestAccessControls = {
   active: boolean;
   blocked: boolean;
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
+};
+
+export function WorkspaceGuestAccess({ channels, pending, ...controls }: GuestAccessControls & {
+  channels: readonly ChatChannel[];
+  pending: boolean;
+}) {
+  const headingId = useId();
+  const [channelId, setChannelId] = useState("");
+  const eligible = channels.filter(({ canManageMembers, sharedWith }) => canManageMembers && !sharedWith);
+  const channel = eligible.find(({ id }) => id === channelId);
+
+  return <section className="members-group workspace-guest-access" aria-labelledby={headingId}>
+    <h3 id={headingId}>Guests</h3>
+    {eligible.length ? <>
+      <p className="input-hint">Invite someone to a single private channel.</p>
+      <OptionPicker label="Guest channel" value={channel?.id ?? ""} disabled={controls.blocked || pending}
+        options={eligible.map(({ id, name }) => ({ id, label: `#${name}` }))} onChange={setChannelId} />
+      {channel && <ManageGuestAccess key={channel.id} channelId={channel.id} channelName={channel.name}
+        shared={false} embedded {...controls} />}
+    </> : <p className="input-hint">You can invite guests to private channels you own with sharing turned off.</p>}
+  </section>;
+}
+
+export function ManageGuestAccess({ channelId, channelName, shared, active, blocked, embedded = false, onPendingChange, onSessionExpired }: GuestAccessControls & {
+  channelId: string;
+  channelName: string;
+  shared: boolean;
+  embedded?: boolean;
 }) {
   const inputId = useId();
   const headingId = useId();
@@ -81,7 +108,12 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
     };
   }, [active, load, shared]);
 
-  useEffect(() => () => mutation.current?.abort(), []);
+  useEffect(() => () => {
+    if (mutation.current) {
+      mutation.current.abort();
+      onPendingChange(false);
+    }
+  }, [onPendingChange]);
   useEffect(() => { if (editing) inviteField.current?.focus(); }, [editing]);
   useEffect(() => { if (confirmation) confirmCancel.current?.focus(); }, [confirmation]);
 
@@ -179,7 +211,8 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
     </div>;
   }
 
-  return <section className="guest-access members-group" aria-labelledby={headingId} onKeyDown={(event) => {
+  return <section className="guest-access members-group" aria-labelledby={embedded ? undefined : headingId}
+    aria-label={embedded ? `Guest access in #${channelName}` : undefined} onKeyDown={(event) => {
     if (event.key !== "Escape" || (!confirmation && !editing)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -189,7 +222,7 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
     }
   }}>
     <div className="guest-access-heading">
-      <h3 id={headingId}>Guests</h3>
+      {!embedded && <h3 id={headingId}>Guests</h3>}
       {!shared && <button ref={inviteButton} type="button" className="secondary" disabled={busy || !access || Boolean(confirmation)}
         onClick={() => {
           if (editing) closeEditor();
