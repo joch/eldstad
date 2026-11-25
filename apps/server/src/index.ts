@@ -20,9 +20,11 @@ import { registerChannelRoutes } from "./channels.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
 import { googleAuthOptions, isGoogleCallback, readGoogleConfig, registerGoogleAuth } from "./google-auth.js";
+import { registerGuestChatRoutes } from "./guest-chat.js";
+import { registerGuestInviteRoutes } from "./guest-invites.js";
 import { registerMessageActions } from "./message-actions.js";
 import { messageReferenceSchema } from "./message-reference-schema.js";
-import { createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
+import { createGuestSignupMailer, createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
 import { bindPasswordProof, confirmTwoFactorSetupPath, passwordAttempt, passwordProofField, passwordTwoFactor,
   registerPasswordTwoFactor, verifyRecoveryCodePath, verifyTotpPath, type PasswordAttempt } from "./password-two-factor.js";
 import { registerProfileRoutes } from "./profile.js";
@@ -182,6 +184,8 @@ async function serve(config: Config): Promise<void> {
     () => app.log.warn("Could not send password reset email."));
   const signupMailer = config.passwordResetMail && createWorkspaceSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send workspace verification email."));
+  const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
+    () => app.log.warn("Could not send guest verification email."));
   const streams = new Set<AbortController>();
   const pushShutdown = new AbortController();
   let pushWorker: Promise<void> | undefined;
@@ -190,11 +194,11 @@ async function serve(config: Config): Promise<void> {
   app.addHook("preClose", async () => {
     for (const stream of streams) stream.abort();
     pushShutdown.abort();
-    await Promise.all([pushWorker, passwordResetMailer?.close(), signupMailer?.close()]);
+    await Promise.all([pushWorker, passwordResetMailer?.close(), signupMailer?.close(), guestMailer?.close()]);
   });
   app.addHook("onClose", () => store.close());
   app.addHook("onRequest", async (request, reply) => {
-    if (/^\/(?:reset-password|join|signup)\/?(?:\?|$)/.test(request.url)) {
+    if (/^\/(?:reset-password|guest-join|join|signup)\/?(?:\?|$)/.test(request.url)) {
       reply.header("Referrer-Policy", "no-referrer");
     }
     if (!request.url.startsWith("/api/")) return;
@@ -226,12 +230,21 @@ async function serve(config: Config): Promise<void> {
 
   async function currentUser(request: FastifyRequest): Promise<ChatUser | null> {
     const session = await currentSession(request);
-    return session ? store.profile(session.user.id) : null;
+    if (!session) return null;
+    return await store.profile(session.user.id) ?? await store.guestProfile(session.user.id);
   }
 
   async function requireUser(request: FastifyRequest): Promise<ChatUser> {
     const user = await currentUser(request);
     if (!user) throw new RequestError(401, "Sign in to continue.");
+    if (user.guest) throw new RequestError(403, "This action requires workspace membership.");
+    return user;
+  }
+
+  async function requireGuest(request: FastifyRequest): Promise<ChatUser> {
+    const user = await currentUser(request);
+    if (!user) throw new RequestError(401, "Sign in to continue.");
+    if (!user.guest) throw new RequestError(403, "This action requires guest access.");
     return user;
   }
 
@@ -377,6 +390,10 @@ async function serve(config: Config): Promise<void> {
   registerPushRoutes(app, store, config.push, requireUser);
   registerSearchRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser, signInCapabilities, passwordResetMailer?.enqueue, signupMailer?.enqueue);
+  if (!config.demo) {
+    registerGuestInviteRoutes(app, store, config.origin, requireUser, signInCapabilities, guestMailer?.enqueue);
+    registerGuestChatRoutes(app, store, attachmentStorage, requireGuest);
+  }
   registerFederationHome(app, store, config.origin, requireUser);
   registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
 

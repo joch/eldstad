@@ -9,6 +9,8 @@ import { Brand, Chat } from "./chat";
 import { ShareInviteLink } from "./channel-sharing";
 import { CompanySsoAction } from "./company-sso";
 import { GoogleAction } from "./google-auth";
+import { GuestChat } from "./guest-chat";
+import { GuestInvitation } from "./guest-invites";
 import { browserSupportsPasskeys, loadPasskeyAuth, requirePasskeyResult } from "./passkey-auth";
 import { PasswordRecovery } from "./password-recovery";
 import { PasswordSecondFactor } from "./password-second-factor";
@@ -22,11 +24,16 @@ async function signedInSession() {
 }
 
 type JoinPage = { kind: "open" } | { kind: "invalid" }
-  | { kind: "email" | "shareable" | "verified"; token: string };
+  | { kind: "email" | "shareable" | "verified" | "guest" | "guest-verified"; token: string };
 
 function currentJoinPage(): JoinPage | undefined {
   const path = window.location.pathname;
   if (/^\/signup\/?$/.test(path)) return { kind: "open" };
+  if (/^\/guest-join\/?$/.test(path)) {
+    const token = window.location.hash.slice(1);
+    const prefix = /^(eld_guest_|eld_guest_verify_)[A-Za-z0-9_-]{43}$/.exec(token)?.[1];
+    return prefix ? { kind: prefix === "eld_guest_" ? "guest" : "guest-verified", token } : { kind: "invalid" };
+  }
   if (!/^\/join\/?$/.test(path)) return undefined;
   const token = window.location.hash.slice(1);
   const prefix = /^(eld_inv_|eld_link_|eld_verify_)[A-Za-z0-9_-]{43}$/.exec(token)?.[1];
@@ -321,6 +328,11 @@ function App() {
   }
   if (joinPage) {
     if (user) return <InvitationGate user={user} onSignOut={signedOut} signup={joinPage.kind === "verified"} />;
+    if (joinPage.kind === "guest" || joinPage.kind === "guest-verified") {
+      return <GuestInvitation key={joinPage.token} token={joinPage.token} verified={joinPage.kind === "guest-verified"}
+        googleSignIn={googleSignIn} companySso={companySso} googleError={authReturn.googleError}
+        ssoResult={authReturn.ssoResult} onCreated={accountCreated} />;
+    }
     if (joinPage.kind === "shareable") return emailSignup || googleSignIn || companySso
       ? <WorkspaceSignupRequest key={joinPage.token} inviteToken={joinPage.token} allowEmail={emailSignup}
         googleSignIn={googleSignIn} googleError={authReturn.googleError} companySso={companySso} ssoResult={authReturn.ssoResult} />
@@ -330,6 +342,7 @@ function App() {
       passwordSignIn={passwordSignIn} googleSignIn={googleSignIn} googleError={authReturn.googleError} companySso={companySso}
       ssoResult={authReturn.ssoResult} onCreated={accountCreated} />;
   }
+  if (user?.guest) return <GuestChat key={user.id} user={user} onSignOut={signedOut} />;
   if (user) return <Chat key={user.id} user={user} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn}
     openSettingsSection={authReturn.section} googleLinkError={authReturn.section === "security" ? authReturn.googleError : undefined}
     demo={demo} companySsoResult={authReturn.ssoResult} onSignInOptionsChanged={updateSignInOptions}

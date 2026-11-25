@@ -1,0 +1,246 @@
+.guest-author-label {
+  display: inline-block;
+  max-inline-size: 100%;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--accent);
+  background: var(--heat-wash);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.guest-author-external {
+  color: light-dark(#2e5268, #b8d5e9);
+  background: light-dark(#e4ecf2, #263644);
+}
+
+.guest-workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-width: 0;
+  background: var(--paper);
+}
+
+.guest-workspace-header, .guest-channel-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 11px clamp(12px, 4vw, 28px);
+  border-bottom: 1px solid var(--hair);
+}
+
+.guest-workspace-header { background: var(--panel); }
+.guest-workspace-header .brand { font-size: 24px; }
+.guest-workspace-header .brand-mark { width: 27px; height: 27px; border-radius: 8px; }
+.guest-workspace-header .brand-mark::before { width: 10px; height: 13px; }
+
+.guest-account {
+  display: flex;
+  align-items: center;
+  flex: 1 1 100px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.guest-channel-header { justify-content: space-between; }
+.guest-channel-title { min-width: 0; overflow-wrap: anywhere; }
+.guest-channel-title h1 { font-size: 17px; }
+.guest-channel-title a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-weight: 720;
+  text-decoration: none;
+}
+
+.guest-channel-title .chat-icon { flex: none; color: var(--quiet); }
+.guest-muted { color: var(--quiet); font-size: 13px; }
+
+.guest-channel-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.guest-channel-actions a.secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.guest-channel-actions a[aria-current] { border-color: var(--accent); }
+.guest-unread-count {
+  min-inline-size: 1.4em;
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--heat-wash);
+  font-size: 11px;
+  text-align: center;
+}
+
+.guest-timeline {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 18px max(12px, calc((100% - 880px) / 2)) 24px;
+}
+
+.guest-timeline > .guest-muted, .guest-timeline > .form-error {
+  padding-inline: 8px;
+}
+
+.guest-message {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  margin-block: 1px;
+  padding: 8px;
+  border-radius: 7px;
+}
+
+.guest-message:focus { outline: 1px solid var(--accent); outline-offset: -1px; background: var(--heat-wash); }
+.guest-message-deleted { display: block; color: var(--quiet); font-size: 13px; }
+.guest-message-content { min-width: 0; }
+.guest-message .avatar { width: 34px; height: 34px; border-radius: 8px; }
+.guest-message-date { text-decoration: none; }
+.guest-message-date:hover, .guest-message-thread:hover, .guest-channel-title a:hover { text-decoration: underline; }
+
+.guest-message-thread, .guest-subheading a {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.guest-message-thread { display: inline-block; margin-block-start: 5px; }
+
+.guest-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  margin: 7px 0 0;
+  list-style: none;
+}
+
+.guest-files li {
+  display: grid;
+  align-content: start;
+  max-width: min(100%, 300px);
+  min-width: 0;
+}
+
+.guest-files img {
+  max-width: 100%;
+  max-height: 205px;
+  object-fit: contain;
+  object-position: left;
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.guest-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.guest-file .chat-icon { flex: none; }
+
+.guest-composer {
+  padding: 11px max(12px, calc((100% - 880px) / 2)) max(11px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--hair);
+  background: var(--paper);
+}
+
+.guest-composer-row, .guest-search-form, .guest-subheading, .guest-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.guest-composer-row { align-items: flex-end; }
+.guest-composer textarea, .guest-search input {
+  flex: 1 1 150px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.guest-composer textarea { min-height: 42px; max-height: 28dvh; resize: vertical; }
+.guest-composer .form-error { margin-block-end: 7px; }
+.guest-subheading { justify-content: space-between; padding: 0 8px 8px; }
+.guest-subheading h2, .guest-empty h2 { font-size: 16px; }
+.guest-subheading a:hover { text-decoration: underline; }
+.guest-search { padding-inline: 8px; }
+.guest-search > :is(p, ol) { margin-block-start: 10px; }
+
+.guest-links { display: grid; gap: 2px; padding: 0; margin: 0; list-style: none; }
+.guest-links a {
+  display: grid;
+  gap: 1px;
+  padding: 8px;
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.guest-links a:hover { background: var(--panel); }
+.guest-links a .guest-muted {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.guest-result-name { font-size: 13px; font-weight: 650; }
+.guest-empty, .guest-status { padding: 12px clamp(12px, 4vw, 28px); }
+.guest-status { border-bottom: 1px solid var(--hair); }
+.guest-timeline .guest-empty { padding-inline: 8px; }
+.guest-empty h1 { font-size: 20px; }
+.guest-empty a { color: var(--accent); }
+
+.guest-unread-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.guest-unread-divider::after { content: ""; height: 1px; flex: 1 1 auto; background: var(--hair); }
+
+@media (max-width: 480px) {
+  .guest-workspace-header, .guest-channel-header { padding: 8px 12px; }
+  .guest-workspace-header { gap: 7px 10px; }
+  .guest-account { flex-basis: 70px; }
+  .guest-workspace-header .brand { font-size: 21px; }
+  .guest-composer textarea, .guest-search input { font-size: 16px; }
+}

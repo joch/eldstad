@@ -1568,7 +1568,6 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   .appearance-options input:checked + span { border-color: Highlight; }
 }
 .share-invite { width: min(100%, 480px); }
-.message-workspace { color: var(--quiet); font-size: 12px; }
 .queued-message { padding-inline-start: 42px; }
 .queued-message .message-text { color: var(--quiet); }
 .queued-message-status { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 5px; }

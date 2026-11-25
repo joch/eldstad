@@ -17,6 +17,7 @@ import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
+import { GuestAuthorLabels } from "./guest-chat";
 import { HandoffCard } from "./handoff-card";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
@@ -151,7 +152,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
             <strong>{message.author.name}</strong>
             {integration && <span className="integration-label">Webhook</span>}
             {agent && <span className="integration-label agent-label">Agent</span>}
-            {message.author.workspaceName && <span className="message-workspace">{message.author.workspaceName}</span>}
+            <GuestAuthorLabels author={message.author} />
             <time dateTime={message.createdAt}>{TIME_FORMAT.format(new Date(message.createdAt))}</time>
             {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
               Edited<span className="sr-only"> {editedLabel}</span>

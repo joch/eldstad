@@ -43,7 +43,7 @@ function apiErrorMessage(payload: unknown, fallback: string) {
     : fallback;
 }
 
-async function requestResponse(path: string, options?: RequestInit): Promise<Response> {
+export async function requestResponse(path: string, options?: RequestInit): Promise<Response> {
   const response = await fetch(path, { cache: "no-store", ...options });
   if (response.ok) return response;
 
@@ -53,12 +53,12 @@ async function requestResponse(path: string, options?: RequestInit): Promise<Res
   throw new ApiError(response.status, apiErrorMessage(payload, "The request could not be completed."), code);
 }
 
-async function request<Result>(path: string, options?: RequestInit): Promise<Result> {
+export async function request<Result>(path: string, options?: RequestInit): Promise<Result> {
   const response = await requestResponse(path, options);
   return response.json() as Promise<Result>;
 }
 
-function post<Result>(path: string, body: object, signal?: AbortSignal) {
+export function post<Result>(path: string, body: object, signal?: AbortSignal) {
   return request<Result>(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -6,11 +6,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ChatUser } from "@eldstad/protocol";
 import { chatReturnDestination } from "./public-origin.js";
 import { browserSignInMethod } from "./sign-in-methods.js";
-import { RequestError, SignupDomainError, type ChatStore } from "./store.js";
+import { guestInvitePattern, RequestError, SignupDomainError, type ChatStore } from "./store.js";
 
 const callbackPath = "/api/auth/callback/google";
 const joinState = new AsyncLocalStorage<{ token?: string }>();
-const invitePattern = /^eld_(?:inv|link)_[A-Za-z0-9_-]{43}$/;
+const invitePattern = /^eld_(?:inv|link|guest)_[A-Za-z0-9_-]{43}$/;
 
 export function readGoogleConfig(env: NodeJS.ProcessEnv) {
   const clientId = env.ELDSTAD_GOOGLE_CLIENT_ID?.trim();
@@ -138,7 +138,7 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
 
     const destination = intent === "join" ? new URL("/", origin) : chatReturnDestination(returnTo, origin);
     destination.searchParams.delete("googleError");
-    const errorURL = intent === "join" ? new URL(token ? "/join" : "/signup", origin) : destination;
+    const errorURL = intent === "join" ? new URL(token && guestInvitePattern.test(token) ? "/guest-join" : token ? "/join" : "/signup", origin) : destination;
     if (token) errorURL.hash = token;
     const headers = fromNodeHeaders(request.headers);
     headers.delete("content-length");

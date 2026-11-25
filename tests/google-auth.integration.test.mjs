@@ -321,4 +321,21 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
   for (const { accessToken, refreshToken, idToken } of accountRows.rows) assert.deepEqual([accessToken, refreshToken, idToken], [null, null, null]);
   const users = await pool.query('select email from "user"');
   assert.equal(users.rowCount, 5, "Rejected callbacks leave no orphaned workspace accounts");
+
+  const privateChannel = await (await request("/api/chat/channels", post({ name: "guest-review", visibility: "private" }, ownerCookie), 201)).json();
+  const guestAccessPath = `/api/chat/channels/${privateChannel.channel.id}/guest-access`;
+  const guestIdentity = profile("channel-guest@gmail.com");
+  const guestInvite = await (await request(guestAccessPath, post({ email: guestIdentity.email }, ownerCookie), 201)).json();
+  const guestJoin = { intent: "join", token: new URL(guestInvite.url).hash.slice(1) };
+  const wrongGuest = await finish(await start(guestJoin), profile("not-the-guest@gmail.com"));
+  checkError(wrongGuest);
+  assert.equal(wrongGuest.redirect.pathname, "/guest-join");
+  assert.equal(wrongGuest.redirect.hash, `#${guestJoin.token}`);
+  const guest = await finish(await start(guestJoin), guestIdentity);
+  const guestSession = (await session(guest.cookie)).user;
+  assert.equal(guestSession.email, guestIdentity.email);
+  assert.equal(guestSession.guest, true);
+  const scopedChat = await (await request("/api/guest/chat", { cookie: guest.cookie }, 200)).json();
+  assert.equal(scopedChat.channel.id, privateChannel.channel.id);
+  await request("/api/chat/channels", { cookie: guest.cookie }, 403);
 });

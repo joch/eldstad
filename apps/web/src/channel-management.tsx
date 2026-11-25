@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ChannelMemberChoice, ChannelVisibility, ChatChannel, ChatPerson } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ChannelLifecyclePanel } from "./channel-lifecycle";
 import { ChannelOwnership } from "./channel-ownership";
 import { ChannelSharing } from "./channel-sharing";
+import { ManageGuestAccess } from "./guest-invites";
 import { ManageWebhooks } from "./manage-webhooks";
 import { OptionPicker } from "./search-channel-picker";
 import { SettingsSectionView } from "./settings-dialog";
@@ -115,7 +116,7 @@ export function ChannelSettings({ channel, isDefault, onBack, onPendingChange, o
   if (channel.canManageSettings) {
     sections.push({ id: "general", label: "General", icon: "settings", panel: general });
     if (channel.canManageMembers) sections.push({ id: "members", label: "Members", icon: "people",
-      panel: visited.has("members") && <ManageChannelMembers {...panelProps} /> });
+      panel: visited.has("members") && <ManageChannelMembers {...panelProps} active={page === "members"} /> });
     if (channel.canManageWebhooks) sections.push({ id: "webhooks", label: "Webhooks", icon: "inbox",
       panel: visited.has("webhooks") && <ManageWebhooks {...panelProps} /> });
   }
@@ -223,7 +224,7 @@ export function CreateChannel({ onBack, onCreated, onPendingChange, onSessionExp
   </>;
 }
 
-function ManageChannelMembers({ channel, onSessionExpired, onPendingChange }: ChannelPanelProps) {
+function ManageChannelMembers({ channel, onSessionExpired, onPendingChange, active }: ChannelPanelProps & { active: boolean }) {
   const lifetime = useRef<AbortController>(null);
   const removeButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
@@ -234,6 +235,11 @@ function ManageChannelMembers({ channel, onSessionExpired, onPendingChange }: Ch
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [removeTarget, setRemoveTarget] = useState<ChannelMemberChoice>();
+  const [guestPending, setGuestPending] = useState(false);
+  const guestPendingChange = useCallback((sending: boolean) => {
+    setGuestPending(sending);
+    onPendingChange(sending);
+  }, [onPendingChange]);
 
   async function load(signal: AbortSignal) {
     setLoadError("");
@@ -266,7 +272,7 @@ function ManageChannelMembers({ channel, onSessionExpired, onPendingChange }: Ch
 
   async function update(member: ChannelMemberChoice, allowed: boolean) {
     const signal = lifetime.current?.signal;
-    if (!signal || sending.current) return;
+    if (!signal || sending.current || guestPending) return;
     sending.current = true;
     setPending(true);
     onPendingChange(true);
@@ -313,7 +319,7 @@ function ManageChannelMembers({ channel, onSessionExpired, onPendingChange }: Ch
           <div className="members-row">
             <div><strong>{member.name}</strong><p>{member.role === "owner" ? "Channel owner" : member.role ? "Has access" : "No access"}</p></div>
             {member.role !== "owner" && <button type="button" className="secondary" id={`channel-member-action-${member.id}`}
-              aria-label={`${member.role ? "Remove" : "Add"} ${member.name}`} disabled={pending || Boolean(removeTarget)}
+              aria-label={`${member.role ? "Remove" : "Add"} ${member.name}`} disabled={pending || guestPending || Boolean(removeTarget)}
               onClick={(event) => {
                 if (!member.role) void update(member, true);
                 else {
@@ -333,6 +339,9 @@ function ManageChannelMembers({ channel, onSessionExpired, onPendingChange }: Ch
           </div>}
         </li>)}
       </ul> : <p role="status">Loading channel members…</p>}
+      {channel.visibility === "private" && <ManageGuestAccess key={channel.id} channelId={channel.id} channelName={channel.name}
+        shared={Boolean(channel.sharedWith)} active={active} blocked={pending || Boolean(removeTarget)}
+        onSessionExpired={onSessionExpired} onPendingChange={guestPendingChange} />}
     </div>
   );
 }

@@ -6,13 +6,13 @@ import { z } from "zod";
 import { discoverOidcProvider, finishOidcAuthorization, normalizeOidcIssuer, startOidcAuthorization } from "./oidc-provider.js";
 import { chatReturnDestination } from "./public-origin.js";
 import type { SignInCapabilities } from "./sign-in-methods.js";
-import { RequestError, SignupDomainError, type ChatStore, type CompanyOidcRecord } from "./store.js";
+import { guestInvitePattern, RequestError, SignupDomainError, type ChatStore, type CompanyOidcRecord } from "./store.js";
 
 const providerPath = "/api/workspace/company-sso";
 const startPath = "/api/auth/company-sso/start";
 const statusPath = "/api/auth/company-sso/status";
 const callbackPath = "/api/auth/company-sso/callback";
-const invitePattern = /^eld_(?:inv|link)_[A-Za-z0-9_-]{43}$/;
+const invitePattern = /^eld_(?:inv|link|guest)_[A-Za-z0-9_-]{43}$/;
 const startSchema = z.strictObject({
   intent: z.enum(["signin", "join", "link", "test"]), token: z.string().regex(invitePattern).optional(), returnTo: z.string().max(2048).optional(),
 });
@@ -40,7 +40,7 @@ async function discover(provider: CompanyOidcRecord, secret: string) {
 function callbackDestination(pending: PendingOidc, origin: string, result?: CallbackResult) {
   const destination = new URL(pending.returnTo, origin);
   if (pending.intent === "join" && (result === "failed" || result === "domain_not_allowed")) {
-    destination.pathname = pending.token ? "/join" : "/signup";
+    destination.pathname = pending.token && guestInvitePattern.test(pending.token) ? "/guest-join" : pending.token ? "/join" : "/signup";
     destination.hash = pending.token ?? "";
   }
   if (pending.intent === "link" || pending.intent === "test") {

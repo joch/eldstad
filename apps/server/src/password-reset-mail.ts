@@ -126,3 +126,15 @@ export function createWorkspaceSignupMailer(store: ChatStore, config: MailConfig
     };
   });
 }
+
+export function createGuestSignupMailer(store: ChatStore, config: MailConfig, warn: () => void) {
+  return createAccountMailer<string>(config, warn, async (email, inviteToken) => {
+    const token = await store.issueGuestSignupVerification(email, inviteToken);
+    if (!token) return;
+    return {
+      subject: "Verify your email to join Eldstad as a guest",
+      text: `Use this link to verify your email and accept the guest invitation. It expires in 30 minutes.\n\n${config.origin}/guest-join#${token}\n\nIf you didn’t request this, you can ignore this email.`,
+      cancel: () => store.cancelGuestSignupVerification(token),
+    };
+  });
+}

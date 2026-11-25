@@ -23,6 +23,7 @@ type MessageRow = {
   author_id: string | null;
   agent_id: string | null;
   is_handoff: Generated<boolean>;
+  is_guest: Generated<boolean>;
   body: string;
   created_at: Generated<Date>;
   edited_at: Generated<Date | null>;
@@ -80,6 +81,13 @@ interface Tables {
   passkey: { id: string; userId: string; credentialID: string };
   verification: { id: string; identifier: string; value: string; expiresAt: Date; passwordProof: Generated<string | null> };
   workspace_company_oidc: CompanyOidcRecord;
+  channel_guest_invites: {
+    id: Generated<string>; channel_id: string; email: string; secret_digest: string | null; created_by: string;
+    expires_at: Generated<Date>; verification_digest: Generated<string | null>; verification_issued_at: Generated<Date | null>;
+    verification_expires_at: Generated<Date | null>; accepted_by: Generated<string | null>; revoked_at: Generated<Date | null>;
+  };
+  guest_channel_access: { user_id: string; channel_id: string; joined_at: Generated<Date>; joined_sequence: Sequence;
+    read_through: Sequence; revoked_at: Generated<Date | null> };
   password_resets: { user_id: string; source: PasswordResetSource; secret_digest: string; issued_at: Date; expires_at: Date };
   workspaces: {
     id: Generated<string>;
@@ -259,6 +267,7 @@ type MessageRecord = {
   sequence: string;
   thread_id: string | null;
   slack_content: SlackMessageContent | null;
+  is_guest: boolean;
 };
 
 type StoredWebhook = { id: string; name: string; created_at: Date; rotated_at: Date | null };
@@ -344,6 +353,8 @@ const agentTokenPattern = /^eld_agent_[A-Za-z0-9_-]{43}$/;
 const workspaceInvitePattern = /^eld_inv_[A-Za-z0-9_-]{43}$/;
 const workspaceInviteLinkPattern = /^eld_link_[A-Za-z0-9_-]{43}$/;
 const workspaceSignupVerificationPattern = /^eld_verify_[A-Za-z0-9_-]{43}$/;
+export const guestInvitePattern = /^eld_guest_[A-Za-z0-9_-]{43}$/;
+export const guestVerificationPattern = /^eld_guest_verify_[A-Za-z0-9_-]{43}$/;
 const WORKSPACE_SIGNUP_ISSUANCE_LIMIT = 100;
 const isDirectChannel = sql<boolean>`(channel.direct_user_low is not null or channel.direct_group_ids is not null)`;
 const isRoomChannel = sql<boolean>`not ${isDirectChannel}`;
@@ -398,7 +409,7 @@ function cursorOf(sequence: string): number {
 function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: ChatHandoff): ChatMessage {
   return {
     id: row.id,
-    author,
+    author: row.is_guest ? { ...author, guest: true } : author,
     body: row.body,
     createdAt: row.created_at.toISOString(),
     ...(row.edited_at && { editedAt: row.edited_at.toISOString(), editVersion: row.edit_version }),
@@ -509,15 +520,21 @@ function digestSecret(secret: string): string {
   return createHash("sha256").update(secret).digest("hex");
 }
 
-function passwordResetAccounts(database: Database) {
-  return database.selectFrom("user as person")
-    .innerJoin("workspace_members as membership", "membership.user_id", "person.id")
-    .innerJoin("workspaces as workspace", "workspace.id", "membership.workspace_id")
+async function lockPasswordResetAccount(database: Database, field: "person.id" | "person.email", value: string) {
+  const credentials = database.selectFrom("user as person")
     .innerJoin("account as credential", (join) => join.onRef("credential.userId", "=", "person.id")
       .onRef("credential.accountId", "=", "person.id").on("credential.providerId", "=", "credential"))
     .select(["person.id as user_id", "credential.id as account_id"])
+    .where("credential.password", "is not", null).where(field, "=", value);
+  const member = await credentials.innerJoin("workspace_members as membership", "membership.user_id", "person.id")
+    .innerJoin("workspaces as workspace", "workspace.id", "membership.workspace_id")
     .where("workspace.demo", "=", false).where("membership.revoked_at", "is", null)
-    .where("credential.password", "is not", null);
+    .forUpdate(["membership", "credential"]).executeTakeFirst();
+  return member ?? await credentials.innerJoin("guest_channel_access as guest", "guest.user_id", "person.id")
+    .innerJoin("channels as channel", "channel.id", "guest.channel_id")
+    .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
+    .where("workspace.demo", "=", false).where("guest.revoked_at", "is", null).where("channel.visibility", "=", "private")
+    .forUpdate(["guest", "credential"]).executeTakeFirst();
 }
 
 function digestMessageBody(body: string): string {
@@ -557,6 +574,21 @@ async function activeWorkspaceInvite(database: Database, token: string, email?: 
     .where("invite.secret_digest", "=", digestSecret(token))
     .where("invite.expires_at", ">", sql<Date>`clock_timestamp()`);
   return (email === undefined ? query : query.where("invite.email", "=", email)).executeTakeFirst();
+}
+
+function activeGuestInvites(database: Database) {
+  return database.selectFrom("channel_guest_invites as invite")
+    .where("invite.secret_digest", "is not", null).where("invite.revoked_at", "is", null)
+    .where("invite.expires_at", ">", sql<Date>`clock_timestamp()`);
+}
+
+function activeGuestInvitation(database: Database, token: string, verified = false) {
+  let query = activeGuestInvites(database)
+    .innerJoin("channels as channel", "channel.id", "invite.channel_id")
+    .select(["invite.id", "invite.email", "channel.id as channelId", "channel.name", "channel.workspace_id", "channel.event_sequence"])
+    .where("channel.visibility", "=", "private").where("channel.archived_at", "is", null);
+  if (verified) query = query.where("invite.verification_expires_at", ">", sql<Date>`clock_timestamp()`);
+  return query.where(verified ? "invite.verification_digest" : "invite.secret_digest", "=", digestSecret(token)).executeTakeFirst();
 }
 
 function workspaceInviteLinkOf(row: InviteLinkRecord): WorkspaceInviteLink {
@@ -884,9 +916,41 @@ export class ChatStore {
       .leftJoin("workspace_company_oidc as oidc", "oidc.workspace_id", "member.workspace_id")
       .select(["member.role", "workspace.sign_in_methods", "oidc.id", "oidc.required", "oidc.emergency_owner_id"])
       .where("member.user_id", "=", userId).where("member.revoked_at", "is", null).executeTakeFirst();
-    if (!member || (oidcId && member.id !== oidcId)) return false;
+    if (!member) {
+      const grant = await this.guestMembership(this.db, userId);
+      if (!grant) return false;
+      const state = await this.signInState(this.db, grant.workspace_id);
+      if (!state || (oidcId && state.providerId !== oidcId) || (state.required && !oidcId)) return false;
+      return !method || state.sign_in_methods.includes(method);
+    }
+    if (oidcId && member.id !== oidcId) return false;
     if (member.required && !oidcId) return method !== "google" && member.role === "owner" && member.emergency_owner_id === userId;
     return !method || member.sign_in_methods.includes(method);
+  }
+
+  private guestMembership(database: Database, userId: string) {
+    return database.selectFrom("guest_channel_access as guest")
+      .innerJoin("channels as channel", "channel.id", "guest.channel_id")
+      .select(["channel.id", "channel.name", "channel.description", "channel.workspace_id", "channel.archived_at",
+        "guest.joined_sequence", "guest.read_through"])
+      .where("guest.user_id", "=", userId).where("guest.revoked_at", "is", null)
+      .where("channel.visibility", "=", "private").executeTakeFirst();
+  }
+
+  private async guestGrant(database: Database, userId: string, lock = false) {
+    const initial = await this.guestMembership(database, userId);
+    if (!initial) throw unavailable();
+    if (!lock) return initial;
+    await this.lockChannel(database, initial.id);
+    const grant = await this.guestMembership(database, userId);
+    if (!grant || grant.id !== initial.id) throw unavailable();
+    return grant;
+  }
+
+  async guestProfile(userId: string): Promise<ChatUser | null> {
+    if (!await this.guestMembership(this.db, userId)) return null;
+    const user = await this.db.selectFrom("user").select(["id", "email", "name"]).where("id", "=", userId).executeTakeFirst();
+    return user ? { ...user, guest: true } : null;
   }
 
   companyOidc() {
@@ -899,7 +963,12 @@ export class ChatStore {
   }
 
   private companyOidcMembers(database: Database, workspaceId: string, providerId: string) {
-    return database.selectFrom("workspace_members as member").innerJoin("user as person", "person.id", "member.user_id")
+    const principals = database.selectFrom("workspace_members").select(["user_id", "role"])
+      .where("workspace_id", "=", workspaceId).where("revoked_at", "is", null)
+      .unionAll(database.selectFrom("guest_channel_access as guest").innerJoin("channels as channel", "channel.id", "guest.channel_id")
+        .select(["guest.user_id", sql<WorkspaceRole>`'member'`.as("role")])
+        .where("channel.workspace_id", "=", workspaceId).where("guest.revoked_at", "is", null));
+    return database.selectFrom(principals.as("member")).innerJoin("user as person", "person.id", "member.user_id")
       .select(["person.id", "person.email", "person.name", "member.role"])
       .select(({ exists, selectFrom }) => {
         const accounts = selectFrom("account").select("id").whereRef("userId", "=", "person.id");
@@ -908,7 +977,7 @@ export class ChatStore {
             .where("password", "is not", null)).$castTo<boolean>().as("hasPassword"),
           exists(accounts.where("providerId", "=", "google")).$castTo<boolean>().as("hasGoogle"),
           exists(selectFrom("passkey").select("id").whereRef("userId", "=", "person.id")).$castTo<boolean>().as("hasPasskey")];
-      }).where("member.workspace_id", "=", workspaceId).where("member.revoked_at", "is", null).orderBy("person.name").execute();
+      }).orderBy("person.name").execute();
   }
 
   async companyOidcSettings(userId: string, passkeys: boolean) {
@@ -1127,8 +1196,7 @@ export class ChatStore {
   async issuePasswordReset(email: string, source: PasswordResetSource): Promise<string | undefined> {
     const token = randomBytes(32).toString("base64url");
     return this.db.transaction().execute(async (transaction) => {
-      const account = await passwordResetAccounts(transaction).where("person.email", "=", email)
-        .forUpdate(["membership", "credential"]).executeTakeFirst();
+      const account = await lockPasswordResetAccount(transaction, "person.email", email);
       if (!account) return;
 
       const reset = {
@@ -1158,8 +1226,7 @@ export class ChatStore {
 
     return this.db.transaction().execute(async (transaction) => {
       // Match the issuer's lock order and recheck after any wait for the lock before hashing.
-      const account = await passwordResetAccounts(transaction).where("person.id", "=", reset.user_id)
-        .forUpdate(["membership", "credential"]).executeTakeFirst();
+      const account = await lockPasswordResetAccount(transaction, "person.id", reset.user_id);
       if (!account) return false;
       const consumed = await transaction.deleteFrom("password_resets").where("user_id", "=", reset.user_id)
         .where("secret_digest", "=", digest).where("expires_at", ">", sql<Date>`clock_timestamp()`)
@@ -1311,6 +1378,7 @@ export class ChatStore {
 
   async canJoinWithExternalIdentity(token?: string): Promise<boolean> {
     if (token === undefined) return this.hasOpenWorkspaceSignup();
+    if (guestInvitePattern.test(token)) return Boolean(await activeGuestInvitation(this.db, token));
     if (workspaceInvitePattern.test(token)) return Boolean(await activeWorkspaceInvite(this.db, token));
     return this.canUseWorkspaceInviteLink(token);
   }
@@ -1321,6 +1389,9 @@ export class ChatStore {
   }
 
   async joinWorkspaceWithExternalIdentity(input: ExternalWorkspaceAccount, token?: string): Promise<string> {
+    if (token !== undefined && guestInvitePattern.test(token)) {
+      return this.acceptGuestInvitation(token, input, false);
+    }
     if (token !== undefined && workspaceInvitePattern.test(token)) {
       return this.acceptWorkspaceInvite({ ...input, token });
     }
@@ -2179,6 +2250,137 @@ export class ChatStore {
     }
   }
 
+  async listChannelGuestAccess(userId: string, channelId: string) {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const channel = await this.memberChannel(transaction, userId, channelId);
+      this.requirePrivateChannelOwner(channel);
+      const invites = await activeGuestInvites(transaction).select(["invite.id", "invite.email", "invite.expires_at"])
+        .where("invite.channel_id", "=", channelId).orderBy("invite.email").execute();
+      const grants = await transaction.selectFrom("guest_channel_access as guest").innerJoin("user as person", "person.id", "guest.user_id")
+        .select(["person.id", "person.name", "person.email", "guest.joined_at"])
+        .where("guest.channel_id", "=", channelId).where("guest.revoked_at", "is", null).orderBy("person.name").execute();
+      return { invitations: invites.map(({ id, email, expires_at }) => ({ id, email, expiresAt: expires_at.toISOString() })),
+        guests: grants.map(({ id, name, email, joined_at }) => ({ id, name, email, joinedAt: joined_at.toISOString() })) };
+    });
+  }
+
+  private async lockGuestManager(database: Database, userId: string, channelId: string) {
+    const channel = await this.memberChannel(database, userId, channelId);
+    this.requirePrivateChannelOwner(channel);
+    await this.lockChannel(database, channelId);
+    const current = await this.memberChannel(database, userId, channelId);
+    this.requirePrivateChannelOwner(current);
+    return current;
+  }
+
+  private async ensureGuestChannelUnshared(database: Database, channelId: string): Promise<void> {
+    const share = await database.selectFrom("channel_shares").select("id")
+      .where("channel_id", "=", channelId).where("revoked_at", "is", null)
+      .where(({ or, eb }) => or([eb("peer_id", "is not", null), eb("expires_at", ">", sql<Date>`clock_timestamp()`)]))
+      .executeTakeFirst();
+    if (share) throw new RequestError(409, "Disconnect channel sharing and cancel outstanding share invitations before inviting guests.");
+  }
+
+  async createChannelGuestInvitation(userId: string, channelId: string, email: string) {
+    return this.db.transaction().execute(async (transaction) => {
+      const channel = await this.lockGuestManager(transaction, userId, channelId);
+      requireWritableChannel(channel);
+      await this.ensureGuestChannelUnshared(transaction, channelId);
+      if (await transaction.selectFrom("user").select("id").where("email", "=", email).executeTakeFirst()) {
+        throw new RequestError(409, "This email already has an Eldstad account.");
+      }
+      if (await activeGuestInvites(transaction).select("invite.id").where("invite.channel_id", "=", channelId)
+        .where("invite.email", "=", email).executeTakeFirst()) {
+        throw new RequestError(409, "A guest invitation already exists for this email in this channel.");
+      }
+      const token = `eld_guest_${randomBytes(32).toString("base64url")}`;
+      const invite = await transaction.insertInto("channel_guest_invites")
+        .values({ channel_id: channelId, email, secret_digest: digestSecret(token), created_by: userId })
+        .returning(["id", "expires_at"]).executeTakeFirstOrThrow();
+      return { invitation: { id: invite.id, email, expiresAt: invite.expires_at.toISOString() }, token };
+    });
+  }
+
+  async revokeChannelGuestInvitation(userId: string, channelId: string, invitationId: string) {
+    await this.db.transaction().execute(async (transaction) => {
+      await this.lockGuestManager(transaction, userId, channelId);
+      const invite = await transaction.updateTable("channel_guest_invites")
+        .set({ revoked_at: sql<Date>`clock_timestamp()`, secret_digest: null, verification_digest: null })
+        .where("channel_id", "=", channelId).where("id", "=", invitationId).where("secret_digest", "is not", null)
+        .returning("id").executeTakeFirst();
+      if (!invite) throw invitationUnavailable();
+    });
+  }
+
+  async revokeChannelGuest(userId: string, channelId: string, guestId: string) {
+    await this.db.transaction().execute(async (transaction) => {
+      await this.lockGuestManager(transaction, userId, channelId);
+      const grant = await transaction.updateTable("guest_channel_access").set({ revoked_at: sql<Date>`clock_timestamp()` })
+        .where("channel_id", "=", channelId).where("user_id", "=", guestId).where("revoked_at", "is", null)
+        .returning("user_id").executeTakeFirst();
+      if (!grant) throw unavailable();
+      await transaction.deleteFrom("session").where("userId", "=", guestId).execute();
+    });
+  }
+
+  async guestInvitationInfo(token: string) {
+    if (!guestInvitePattern.test(token)) throw invitationUnavailable();
+    const invite = await activeGuestInvitation(this.db, token);
+    if (!invite) throw invitationUnavailable();
+    return { channel: { id: invite.channelId, name: invite.name }, email: invite.email };
+  }
+
+  async issueGuestSignupVerification(email: string, inviteToken: string): Promise<string | undefined> {
+    if (!guestInvitePattern.test(inviteToken)) return undefined;
+    const token = `eld_guest_verify_${randomBytes(32).toString("base64url")}`;
+    return this.db.transaction().execute(async (transaction) => {
+      const invite = await activeGuestInvitation(transaction, inviteToken);
+      if (!invite || invite.email !== email) return undefined;
+      const state = await this.signInState(transaction, invite.workspace_id);
+      if (!state || state.required || !state.sign_in_methods.includes("password")) return undefined;
+      const verification = await transaction.updateTable("channel_guest_invites").set({ verification_digest: digestSecret(token),
+        verification_issued_at: sql<Date>`clock_timestamp()`, verification_expires_at: sql<Date>`clock_timestamp() + interval '30 minutes'` })
+        .where("id", "=", invite.id).where("secret_digest", "=", digestSecret(inviteToken))
+        .where(({ or, eb }) => or([eb("verification_issued_at", "is", null),
+          eb("verification_issued_at", "<=", sql<Date>`clock_timestamp() - interval '5 minutes'`)]))
+        .returning("id").executeTakeFirst();
+      return verification ? token : undefined;
+    });
+  }
+
+  async cancelGuestSignupVerification(token: string) {
+    await this.db.updateTable("channel_guest_invites").set({ verification_digest: null })
+      .where("verification_digest", "=", digestSecret(token)).execute();
+  }
+
+  async finishGuestSignup(token: string, name: string, passwordHash: string) {
+    if (!guestVerificationPattern.test(token)) throw invitationUnavailable();
+    const invite = await activeGuestInvitation(this.db, token, true);
+    if (!invite) throw invitationUnavailable();
+    await this.acceptGuestInvitation(token, { name, email: invite.email, passwordHash }, true);
+    return { email: invite.email };
+  }
+
+  private async acceptGuestInvitation(token: string, identity: WorkspaceIdentity, verified: boolean) {
+    return this.db.transaction().execute(async (transaction) => {
+      const initial = await activeGuestInvitation(transaction, token, verified);
+      if (!initial) throw invitationUnavailable();
+      await transaction.selectFrom("workspaces").select("id").where("id", "=", initial.workspace_id).forShare().executeTakeFirstOrThrow();
+      await this.lockChannel(transaction, initial.channelId);
+      const invite = await activeGuestInvitation(transaction, token, verified);
+      if (!invite || invite.email !== identity.email.toLowerCase()) throw invitationUnavailable();
+      await this.ensureGuestChannelUnshared(transaction, invite.channelId);
+      await this.ensureSignupMethod(transaction, invite.workspace_id, "providerId" in identity ? identity : undefined);
+      const userId = await this.createWorkspaceAccount(transaction, identity, true);
+      if (!userId) throw invitationUnavailable();
+      await transaction.insertInto("guest_channel_access").values({ user_id: userId, channel_id: invite.channelId,
+        joined_sequence: invite.event_sequence, read_through: invite.event_sequence }).execute();
+      await transaction.updateTable("channel_guest_invites").set({ accepted_by: userId, secret_digest: null, verification_digest: null })
+        .where("id", "=", invite.id).execute();
+      return userId;
+    });
+  }
+
   async getChannelShare(userId: string, channelId: string): Promise<FederationShare | null> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, userId, channelId);
@@ -2195,6 +2397,11 @@ export class ChatStore {
     const token = randomBytes(32).toString("base64url");
     return this.db.transaction().execute(async (transaction) => {
       await this.lockShareOwner(transaction, userId, channelId);
+      if (await transaction.selectFrom("guest_channel_access").select("user_id").where("channel_id", "=", channelId)
+        .where("revoked_at", "is", null).executeTakeFirst()
+        || await activeGuestInvites(transaction).select("invite.id").where("invite.channel_id", "=", channelId).executeTakeFirst()) {
+        throw new RequestError(409, "Remove channel guests and pending guest invitations before sharing.");
+      }
       await transaction.updateTable("channel_shares")
         .set({ invite_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
         .where("channel_id", "=", channelId).where("revoked_at", "is", null).where("peer_id", "is", null)
@@ -2747,6 +2954,127 @@ export class ChatStore {
         followedThreadIds: followed.map((row) => row.id),
         cursor: cursorOf(channel.event_sequence),
       };
+    });
+  }
+
+  private guestMessages(database: Database, channelId: string, joinedSequence: string) {
+    return selectMessages(database, false).where("messages.channel_id", "=", channelId)
+      .where("messages.sequence", ">", joinedSequence).where(visibleMessage("messages"))
+      .where((filter) => filter.or([
+        filter("messages.thread_id", "is", null),
+        filter.exists(filter.selectFrom("messages as root").select("root.id")
+          .whereRef("root.id", "=", "messages.thread_id").whereRef("root.channel_id", "=", "messages.channel_id")
+          .where("root.thread_id", "is", null).where("root.sequence", ">", joinedSequence)),
+      ]));
+  }
+
+  private async guestMessageDetails(database: Database, channelId: string, joinedSequence: string, rows: AttributedMessage[]) {
+    const visible = new Set(rows.filter((message) => message.deleted_at === null).map(({ id }) => id));
+    const attachments = new Map<string, ChatAttachment[]>();
+    if (visible.size) {
+      const files = await this.publishedAttachments(database, channelId)
+        .where(sql<boolean>`message_id = any(${[...visible]}::uuid[])`).execute();
+      for (const file of files) {
+        const current = attachments.get(file.message_id) ?? [];
+        current.push(attachmentOf(file));
+        attachments.set(file.message_id, current);
+      }
+    }
+    return rows.map((row) => {
+      // Guest snapshots omit handoff metadata and cross-channel message and role references.
+      const message = messageOf(row, savedAuthor(row));
+      const result = { ...message, sequence: message.sequence - cursorOf(joinedSequence) };
+      return withMessageDetails(result, attachments.get(row.id) ?? [], []);
+    });
+  }
+
+  async guestSnapshot(userId: string) {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const { id, name, description, joined_sequence, read_through, archived_at } = await this.guestGrant(transaction, userId);
+      const rows = await this.guestMessages(transaction, id, joined_sequence).orderBy("messages.sequence").execute();
+      const messages = await this.guestMessageDetails(transaction, id, joined_sequence, rows);
+      const through = cursorOf(read_through) - cursorOf(joined_sequence);
+      return { channel: { id, name, description, ...(archived_at && { archived: true }) }, messages, readThrough: through,
+        activity: messages.filter(({ author, sequence, deleted }) => sequence > through && author.id !== userId && !deleted)
+          .slice(-50).reverse() };
+    });
+  }
+
+  async searchGuestMessages(userId: string, term: string) {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const grant = await this.guestGrant(transaction, userId);
+      const query = sql`plainto_tsquery('simple', ${term})`;
+      const rows = await this.guestMessages(transaction, grant.id, grant.joined_sequence)
+        .where("messages.deleted_at", "is", null)
+        .where((filter) => filter.or([
+          sql<boolean>`to_tsvector('simple', messages.body) @@ ${query}`,
+          filter.exists(filter.selectFrom("message_attachments as file").select("file.id")
+            .whereRef("file.message_id", "=", "messages.id").whereRef("file.channel_id", "=", "messages.channel_id")
+            .where(sql<boolean>`to_tsvector('simple', regexp_replace(file.file_name, '[^[:alnum:]]+', ' ', 'g'))
+              @@ plainto_tsquery('simple', regexp_replace(${term}, '[^[:alnum:]]+', ' ', 'g'))`)),
+        ])).orderBy("messages.sequence", "desc").limit(SEARCH_RESULT_LIMIT).execute();
+      return { messages: await this.guestMessageDetails(transaction, grant.id, grant.joined_sequence, rows) };
+    });
+  }
+
+  async postGuestMessage(user: ChatUser, input: Pick<SendMessageInput, "idempotencyKey" | "threadId" | "body">): Promise<ChatMessage> {
+    return this.db.transaction().execute(async (transaction) => {
+      const grant = await this.guestGrant(transaction, user.id, true);
+      requireWritableChannel(grant);
+      const existing = await transaction.selectFrom("messages").selectAll()
+        .where("channel_id", "=", grant.id).where("author_id", "=", user.id)
+        .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
+      const project = (message: MessageRecord) => {
+        const projected = messageOf(message, chatPerson(user.id, user.name));
+        return { ...projected, sequence: projected.sequence - cursorOf(grant.joined_sequence) };
+      };
+      if (existing) {
+        if (cursorOf(existing.sequence) <= cursorOf(grant.joined_sequence) || existing.deleted_at
+          || existing.body !== input.body || existing.thread_id !== input.threadId) {
+          throw new RequestError(409, "This send ID is already associated with another message.");
+        }
+        return project(existing);
+      }
+      if (input.threadId !== null) {
+        const thread = await this.guestMessages(transaction, grant.id, grant.joined_sequence)
+          .where("messages.id", "=", input.threadId).where("messages.thread_id", "is", null).executeTakeFirst();
+        if (!thread) throw unavailable();
+      }
+      const sequence = await this.nextSequence(transaction, grant.id);
+      const message = await transaction.insertInto("messages").values({ channel_id: grant.id, author_id: user.id,
+        body: input.body, idempotency_key: input.idempotencyKey, thread_id: input.threadId, sequence, is_guest: true,
+      }).returningAll().executeTakeFirstOrThrow();
+      if (this.pushEnabled && input.threadId) {
+        const recipients = await this.threadPushRecipients(transaction, grant.workspace_id, grant.id, input.threadId, user.id);
+        await this.queuePush(transaction, grant.id, message.id, new Set(), new Set(recipients.map(({ user_id }) => user_id)));
+      }
+      await this.recordPost(transaction, grant.id, sequence, message.id);
+      return project(message);
+    });
+  }
+
+  async markGuestRead(userId: string, through: number): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const grant = await this.guestGrant(transaction, userId, true);
+      const latest = await this.guestMessages(transaction, grant.id, grant.joined_sequence)
+        .orderBy("messages.sequence", "desc").executeTakeFirst();
+      const baseline = cursorOf(grant.joined_sequence);
+      const maximum = latest ? cursorOf(latest.sequence) : baseline;
+      const next = Math.max(cursorOf(grant.read_through), baseline + Math.min(through, maximum - baseline));
+      await transaction.updateTable("guest_channel_access").set({ read_through: String(next) })
+        .where("user_id", "=", userId).where("channel_id", "=", grant.id).where("revoked_at", "is", null).execute();
+    });
+  }
+
+  async guestAttachment(userId: string, attachmentId: string): Promise<{ attachment: ChatAttachment; key: string }> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const grant = await this.guestGrant(transaction, userId);
+      const visible = this.guestMessages(transaction, grant.id, grant.joined_sequence).clearSelect()
+        .where("messages.deleted_at", "is", null).select("messages.id");
+      const row = await transaction.selectFrom("message_attachments").select(["id", "file_name", "size", "content_type", "object_key"])
+        .where("channel_id", "=", grant.id).where("id", "=", attachmentId).where("message_id", "in", visible).executeTakeFirst();
+      if (!row) throw unavailable();
+      return { attachment: attachmentOf(row), key: row.object_key };
     });
   }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode, RefObject } from "react";
 import type { ChatChannel, FederationChannel, FederationShare } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
@@ -44,6 +44,7 @@ function useSharingDialog() {
 }
 
 export function ShareInviteLink({ url }: { url: string }) {
+  const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [copyStatus, setCopyStatus] = useState("");
 
@@ -60,9 +61,9 @@ export function ShareInviteLink({ url }: { url: string }) {
 
   return (
     <div className="members-issued">
-      <label htmlFor="channel-share-invite">Invite link</label>
+      <label htmlFor={id}>Invite link</label>
       <div className="members-input-row">
-        <input id="channel-share-invite" type="url" ref={input} value={url} readOnly autoComplete="off" spellCheck={false} />
+        <input id={id} type="url" ref={input} value={url} readOnly autoComplete="off" spellCheck={false} />
         <button type="button" className="secondary" onClick={() => void copyLink()}>Copy link</button>
       </div>
       {copyStatus && <p role="status">{copyStatus}</p>}

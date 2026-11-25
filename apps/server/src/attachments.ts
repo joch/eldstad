@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { attachmentMaxBytes, type ChatUser } from "@eldstad/protocol";
+import { attachmentMaxBytes, type ChatAttachment, type ChatUser } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AttachmentStorage } from "./attachment-storage.js";
 import { RequestError, type ChatStore } from "./store.js";
@@ -46,6 +46,25 @@ function disposition(inline: boolean, name: string) {
   const fallback = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
   const encoded = encodeURIComponent(name).replace(/['()*]/g, (char) => "%" + char.charCodeAt(0).toString(16).toUpperCase());
   return (inline ? "inline" : "attachment") + '; filename="' + fallback + '"; filename*=UTF-8\'\'' + encoded;
+}
+
+export async function streamPublishedAttachment(request: FastifyRequest, reply: FastifyReply, storage: AttachmentStorage,
+  { attachment, key }: { attachment: ChatAttachment; key: string }, preview: boolean) {
+  if (preview && !attachment.preview) throw new RequestError(404, "Resource unavailable.");
+  let file;
+  try {
+    file = await storage.open(key);
+  } catch {
+    request.log.warn("Could not open a published attachment.");
+    throw new RequestError(503, "Could not open the attachment. Try again.");
+  }
+  return reply.type(preview ? attachment.contentType : rawType)
+    .header("Content-Length", attachment.size)
+    .header("Content-Disposition", disposition(preview, attachment.name))
+    .header("X-Content-Type-Options", "nosniff")
+    .header("Cross-Origin-Resource-Policy", "same-origin")
+    .header("Content-Security-Policy", "default-src 'none'; sandbox")
+    .send(file);
 }
 
 export function registerAttachmentRoutes(
@@ -133,23 +152,9 @@ export function registerAttachmentRoutes(
 
   async function sendAttachment(request: FastifyRequest<AttachmentRoute>, reply: FastifyReply, preview: boolean) {
     const { id } = await requireUser(request);
-    const { attachment, key } = await store.publishedAttachment(id,
+    const file = await store.publishedAttachment(id,
       request.params.channelId.toLowerCase(), request.params.attachmentId.toLowerCase());
-    if (preview && !attachment.preview) throw new RequestError(404, "Resource unavailable.");
-    let file;
-    try {
-      file = await storage.open(key);
-    } catch {
-      request.log.warn("Could not open a published attachment.");
-      throw new RequestError(503, "Could not open the attachment. Try again.");
-    }
-    return reply.type(preview ? attachment.contentType : rawType)
-      .header("Content-Length", attachment.size)
-      .header("Content-Disposition", disposition(preview, attachment.name))
-      .header("X-Content-Type-Options", "nosniff")
-      .header("Cross-Origin-Resource-Policy", "same-origin")
-      .header("Content-Security-Policy", "default-src 'none'; sandbox")
-      .send(file);
+    return streamPublishedAttachment(request, reply, storage, file, preview);
   }
 
   app.get<AttachmentRoute>(attachmentPath, { schema: paramsSchema }, (request, reply) => sendAttachment(request, reply, false));

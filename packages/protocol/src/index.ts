@@ -6,6 +6,7 @@ export interface ChatPerson {
 
 export interface ChatUser extends ChatPerson {
   email: string;
+  guest?: boolean;
 }
 
 export type WorkspaceRole = "owner" | "admin" | "member";
@@ -146,6 +147,7 @@ export interface ChatAuthor extends ChatPerson {
   kind?: "person" | "integration" | "agent";
   owner?: { id: string; name: string };
   workspaceName?: string;
+  guest?: boolean;
 }
 
 export const agentScopes = ["threads:read", "threads:reply", "handoffs:send", "handoffs:pick_up"] as const;
