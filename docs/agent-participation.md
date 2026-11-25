@@ -60,7 +60,7 @@ Treat MCP as a platform interface. Give each future product area typed operation
 - **Membership, moderation, administration, and calls** can add scoped actions as the product supports them. Keep human confirmation or client consent wherever the corresponding feature requires it.
 - **Events and federation** can add event subscriptions and operations on shared channels. Keep IDs stable, resolve remote ownership explicitly, and apply the channel’s sharing rules. An MCP Events subscriber can later receive handoff notifications while using the same pickup operation. [MCP Events](https://modelcontextprotocol.io/extensions/events/overview)
 
-Add tools and optional schema fields without changing existing meanings. An Eldstad-run agent can later use the same identities, grants, and application operations. Its execution, tools, and sandbox belong in a separate spec.
+Add tools and optional schema fields without changing existing meanings. [Built-in agents](built-in-agents.md) can reuse the same identities, grants, and application operations.
 
 ## Build order
 

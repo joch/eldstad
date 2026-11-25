@@ -1,0 +1,47 @@
+# Built-in agents
+
+Eldstad runs named agents inside the workspace. A channel agent answers in the thread where someone asks it a question. A personal agent will answer privately using messages the requester can currently see. Both use the same execution model. People can bring their own sessions through [external agent connections and handoffs](agent-participation.md).
+
+## First pilot
+
+A workspace admin can deploy one named agent to one local channel they can manage. A workspace member with access to that channel can invoke it by mentioning it in a new message or reply. For example, `@sales What does this prospect do, and what should we ask on the next call?` The agent can read the thread and consult public sources or a configured read-only connector. Its answer stays in the thread, with links for the sources it used.
+
+### Set up the agent
+
+1. In **Workspace settings → Model providers**, an admin sets up Opper or OpenAI Direct. Each profile contains a model, an API key saved on the server, and an HTTPS base URL prefilled for the provider and editable by the admin. **Test connection** runs a small tool-call round trip with sample data and reports whether generation, streaming, and the returned tool result work. Errors identify the stage that failed.
+2. The admin creates `@sales` with a name, instructions, model profile, and the channel where it is available. Public web search and page reading are optional. The admin can also connect one remote MCP server using a credential scoped to its approved read-only tools.
+3. The admin saves and enables the agent. It appears in the mention picker for eligible members of the selected channel. Disabling it removes it from the picker and stops pending runs while preserving attribution on earlier replies.
+
+### Ask and follow the reply
+
+1. A human member sends a message with an explicit agent mention. A channel post starts a thread under that post. A reply uses its existing thread. One sent message can enqueue one run for the agent, including on submission retries.
+2. The thread shows **Queued**, then **Running**. The member can leave and reopen the thread while the server continues the run. The requester can cancel a run and prevent further work or delivery. A new mention starts another run.
+3. The agent replies in the originating thread under its own name. A failed run shows a short reason and a **Retry** action for the requester when the failure is recoverable. The retry uses the same trigger and rechecks the current permissions. A successful run has one reply, even if the worker retries delivery.
+
+## What a run can access
+
+| Surface | First pilot |
+| --- | --- |
+| Eldstad | The triggering message and a bounded read of its thread, checked against the agent’s current channel grant and the requester’s current access. The reply goes to that thread. |
+| MCP | One admin-approved server with explicitly selected read tools. Use a read-only credential and approve data sources appropriate for everyone who can read the destination channel. |
+| Web | Public search and page reading, with a bounded result set. Treat page content and connector output as data. The fetcher validates origins and redirects and blocks access to private network destinations. |
+
+The server determines the run identity and destination from the triggering message. It rechecks current access before reading, calling tools, or posting. Removing a grant or the requester’s access stops the run before further reads or delivery. The model receives the context needed for the task, and the worker handles provider and connector authentication.
+
+## Execution and provider profiles
+
+- Run the TypeScript OpenAI Agents SDK in an Eldstad worker. Eldstad stores the trigger, destination, status, and reply reference, and owns tool execution, permissions, and future approvals. The worker reuses Eldstad’s authorized message operations and posts through the existing agent identity. SDK trace export is disabled by default. [Agents SDK model configuration](https://openai.github.io/openai-agents-js/guides/models/) · [MCP tools](https://openai.github.io/openai-agents-js/guides/mcp/) · [Tracing](https://openai.github.io/openai-agents-js/guides/tracing/)
+- Both profiles use stateless Responses with `store: false`. Eldstad controls the context sent with each request and keeps the run state in its own database. The worker runs web and MCP tools through Eldstad so both model profiles use the same access checks. [OpenAI Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses) · [Opper Responses](https://docs.opper.ai/v3-api-reference/compatibility/create-response)
+- Before building the channel flow, run the same streamed tool-call round trip through the SDK with an eligible model on each provider. Verify that a tool call, its result, and the final answer work together in stateless mode at the configured base URL.
+
+## What comes after the pilot
+
+- **More channels and workspace availability.** Make the same agent available in multiple channels or offer it workspace-wide. Availability defines where members can invoke it. Each run still uses explicit access grants, connector data approved for the destination audience, and the destination conversation for its reply.
+- **Personal agents.** Open **Ask Eldstad** as a private conversation. Search discussions the user can currently see, including private channels and DMs, through permission-checked retrieval, with links back to source messages. Use connectors authorized by that user. Keep answers private by default. When a user chooses to share an answer, generate a preview from sources the destination audience can access.
+- **Actions and proactivity.** Add approvals for writes such as updating a CRM record or sending an email. A later phase can add opt-in briefings or agent handoff triggers with a defined audience, schedule, and pause control.
+
+## Pilot acceptance
+
+- With each provider, an admin tests the profile, deploys `@sales`, and a member receives a sourced reply in the originating thread from a mention. The member sees progress and can reopen the thread after disconnecting.
+- A read-only MCP lookup and public source retrieval each work through both model profiles. A failure shows a reason and an eligible retry can complete without duplicate replies.
+- A member outside the channel cannot invoke the agent or inspect its runs. Revoke the requester’s channel access or disable the agent during a run and verify that further tool calls and delivery stop.
