@@ -14,6 +14,16 @@ Members can discover eligible open channels and join them to read, search, and p
 
 Revoking a membership cuts off new reads, writes, file requests, live events, and outgoing notifications for that principal. Deactivating a user revokes their active sessions and integration grants. Existing messages keep their attribution. Workspace owners have a recovery path for an unavailable identity provider.
 
+### Single-channel guest access
+
+In **Channel settings → Members**, a channel owner can create a one-time guest invitation tied to an email address and an unshared private channel. The recipient sees the channel and history window before accepting, verifies the invited email address, and lands in that channel. A workspace member uses the existing channel membership flow. A channel becomes eligible for federation after its guest access and outstanding guest invitations are removed.
+
+Guests can read and post messages, reply to threads, and open authorized attachments in their channel. History begins when the invitation is accepted. A visible thread needs a root inside that window. Apply the same boundary to message links, search results and counts, unread state, and notifications. The guest navigation shows their channel and channel activity. Workspace management, DMs, and agent access require regular membership.
+
+Channel owners can cancel a pending invitation or remove a guest in **Members**. Removing access takes effect for active sessions and future sign-ins. The channel retains the guest's messages with their original attribution.
+
+Show **Guest** next to guest authors and in the channel's member list. Show **External** with the source workspace for federated authors. Use the same labels in channel messages and thread replies, and preserve the labels in message history.
+
 ## Conversations and everyday use
 
 On desktop, show channels, DMs, and activity in the sidebar and the current conversation in the main view. Open threads in a side panel by default. On mobile, keep the channel name as a plain title and give the channel list its own button and view. Choosing a channel opens its conversation. Opening a thread replaces the conversation with a full-width view that shows the original message above the replies. Back returns to the channel and preserves the channel draft. Keep search and new messages reachable from each conversation.
