@@ -23,7 +23,9 @@ export function CompanySsoAction({ intent, token, name, result, disabled, primar
 }) {
   const request = useRef<AbortController | null>(null);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState(() => result !== "failed" ? "" : intent === "join"
+  const [error, setError] = useState(() => result === "domain_not_allowed"
+    ? "Use an email address from an approved domain, or ask for an email invitation."
+    : result !== "failed" ? "" : intent === "join"
     ? "Could not join with your company account. Check your invitation and try again."
     : "Company sign-in didn’t finish. Try again or ask your workspace owner for help.");
   const label = intent === "test" ? "Test connection" : intent === "link" ? "Connect company account" : "Sign in with company SSO";

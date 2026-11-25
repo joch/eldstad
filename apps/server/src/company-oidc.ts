@@ -6,7 +6,7 @@ import { z } from "zod";
 import { discoverOidcProvider, finishOidcAuthorization, normalizeOidcIssuer, startOidcAuthorization } from "./oidc-provider.js";
 import { chatReturnDestination } from "./public-origin.js";
 import type { SignInCapabilities } from "./sign-in-methods.js";
-import { RequestError, type ChatStore, type CompanyOidcRecord } from "./store.js";
+import { RequestError, SignupDomainError, type ChatStore, type CompanyOidcRecord } from "./store.js";
 
 const providerPath = "/api/workspace/company-sso";
 const startPath = "/api/auth/company-sso/start";
@@ -22,6 +22,7 @@ type PendingOidc = Pick<z.infer<typeof startSchema>, "intent" | "token"> & {
   source?: { userId: string; sessionId: string };
 };
 type Config = { origin: string; secret: string } & SignInCapabilities;
+type CallbackResult = "linked" | "tested" | "failed" | "domain_not_allowed";
 
 function companyCookie(context: Parameters<typeof getSessionFromCtx>[0]["context"]) {
   return context.createAuthCookie("company_sso", { maxAge: 600 });
@@ -36,9 +37,9 @@ async function discover(provider: CompanyOidcRecord, secret: string) {
     clientSecret: await symmetricDecrypt({ key: secret, data: provider.client_secret }) });
 }
 
-function callbackDestination(pending: PendingOidc, origin: string, result?: "linked" | "tested" | "failed") {
+function callbackDestination(pending: PendingOidc, origin: string, result?: CallbackResult) {
   const destination = new URL(pending.returnTo, origin);
-  if (result === "failed" && pending.intent === "join") {
+  if (pending.intent === "join" && (result === "failed" || result === "domain_not_allowed")) {
     destination.pathname = pending.token ? "/join" : "/signup";
     destination.hash = pending.token ?? "";
   }
@@ -105,7 +106,7 @@ export function companyOidcPlugin(store: ChatStore, config: Config) {
         expireCookie(ctx, cookie);
         if (!raw || !url) throw ctx.redirect("/?sso=failed");
         const pending = JSON.parse(raw) as PendingOidc;
-        let result: "linked" | "tested" | "failed" | undefined;
+        let result: CallbackResult | undefined;
         try {
           const provider = await store.companyOidc();
           if (!provider || provider.revision !== pending.revision
@@ -138,8 +139,8 @@ export function companyOidcPlugin(store: ChatStore, config: Config) {
             }
             await setSessionCookie(ctx, { user, session });
           }
-        } catch {
-          result = "failed";
+        } catch (error) {
+          result = error instanceof SignupDomainError ? "domain_not_allowed" : "failed";
         }
         throw ctx.redirect(callbackDestination(pending, config.origin, result));
       }),

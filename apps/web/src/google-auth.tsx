@@ -13,6 +13,7 @@ function googleErrorMessage(error: string | undefined, intent: GoogleIntent) {
     ? "Choose a Google account with the same email address as your Eldstad account."
     : "Choose the Google account for the email address on your invitation.";
   if (error === "email_unverified") return "Choose a Google account that can verify this email address.";
+  if (error === "domain_not_allowed") return "Use an email address from an approved domain, or ask for an email invitation.";
   if (error === "join_unavailable") return "This signup or invitation is unavailable. Ask a workspace admin for a new invite.";
   return intent === "link" ? "Could not connect Google. Try again." : "Could not continue with Google. Try again.";
 }

@@ -9,7 +9,7 @@ import type { MessageReferenceChoices } from "@eldstad/protocol";
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
 export type CompanySso = { name: string; required: boolean };
-export type CompanySsoResult = "linked" | "tested" | "failed";
+export type CompanySsoResult = "linked" | "tested" | "failed" | "domain_not_allowed";
 export type CompanySsoInput = { intent: "signin" | "link" | "test"; returnTo: string } | { intent: "join"; token?: string };
 export type CompanySsoConfiguration = {
   callbackUrl: string;
@@ -227,9 +227,9 @@ export const api = {
       credentials: "omit", referrerPolicy: "no-referrer",
     }),
   workspaceJoining: (signal: AbortSignal) => request<WorkspaceJoining & { companySsoConfigured?: boolean }>("/api/workspace/joining", { signal }),
-  updateWorkspaceJoining: async (mode: WorkspaceSignupMode, signal: AbortSignal): Promise<void> => {
+  updateWorkspaceJoining: async (input: { mode: WorkspaceSignupMode; allowedDomains?: string[] }, signal: AbortSignal): Promise<void> => {
     await requestResponse("/api/workspace/joining", {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }), signal,
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
     });
   },
   createWorkspaceInviteLink: (input: { expiresInDays: number; maxJoins: number }, signal: AbortSignal) =>

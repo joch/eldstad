@@ -48,6 +48,8 @@ New and upgraded workspaces start in **Invite only** mode. In **Settings → Wor
 
 Workspace owners can enable **Open sign-up** under **Settings → Workspace → Sign-in → Who can join?**. New visitors can then create an account from the sign-in page after verifying their email. New members land in the default channel and get access to workspace channels and their existing history. Private channels still require an invitation from the channel owner. Switching back to **Invite only** invalidates pending open sign-ups and leaves existing invitations available until they expire or are revoked.
 
+Choose **Approved email domains** to limit self-service sign-up to verified addresses on the domains you enter. Enter each domain explicitly, for example `example.com` and `team.example.com`. The rule also applies to shareable invite links. Use a one-time invitation tied to an email address to invite a guest from another domain.
+
 ### Enable Google sign-in
 
 Create a [Google OAuth web application client](https://better-auth.com/docs/authentication/google). Register your instance origin followed by `/api/auth/callback/google` as the authorized redirect URI, for example `https://chat.example.com/api/auth/callback/google`. Add both settings below to `.env.pilot` and recreate the app container. For other installations, set them in the app process environment.

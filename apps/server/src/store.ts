@@ -13,6 +13,7 @@ import { hashPassword } from "better-auth/crypto";
 import { type ColumnType, type Expression, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
 import { signInMethodFlags, signInMethods, type SignInCapabilities, type SignInMethod, type SignInMethods } from "./sign-in-methods.js";
+import { admitsSignupEmail } from "./signup-domains.js";
 
 type Sequence = ColumnType<string, string | number | bigint, string | number | bigint>;
 type PasswordResetSource = "operator" | "email";
@@ -89,6 +90,7 @@ interface Tables {
     default_channel_id: string | null;
     channel_creation_policy: Generated<ChannelCreationPolicy>;
     signup_mode: Generated<WorkspaceSignupMode>;
+    signup_domains: Generated<string[]>;
     sign_in_methods: Generated<SignInMethod[]>;
     profile_version: Generated<string>;
   };
@@ -285,7 +287,7 @@ type CompanyOidcMember = { id: string; role: WorkspaceRole; linked: boolean; has
 type SignInState = { sign_in_methods: SignInMethod[]; providerId: string | null; name: string | null; tested: string | null; required: boolean | null };
 type WorkspaceRecord = {
   id: string; name: string; demo: boolean; role: WorkspaceRole; default_channel_id: string | null;
-  channel_creation_policy: ChannelCreationPolicy; signup_mode: WorkspaceSignupMode;
+  channel_creation_policy: ChannelCreationPolicy; signup_mode: WorkspaceSignupMode; signup_domains: string[];
 };
 type WorkspaceMemberRecord = Pick<WorkspaceMember, "id" | "name" | "email" | "role"> & {
   joined_at: Date; revoked_at: Date | null;
@@ -583,20 +585,39 @@ function signupUnavailable(): RequestError {
   return new RequestError(404, "This verification link is unavailable or has expired.");
 }
 
+export class SignupDomainError extends RequestError {
+  constructor() {
+    super(403, "Use an email address from an approved domain, or ask for an email invitation.");
+  }
+}
+
+async function selfSignupWorkspace(database: Database, token?: string, lock = false) {
+  const link = token === undefined ? undefined : await activeWorkspaceInviteLink(database, token);
+  if (token !== undefined && !link) return undefined;
+  const eligible = database.selectFrom("workspaces").select(["id", "signup_mode", "signup_domains"])
+    .where("demo", "=", false).where("default_channel_id", "is not", null);
+  const query = link ? eligible.where("id", "=", link.workspace_id) : eligible.where("signup_mode", "!=", "invite");
+  const workspace = await (lock ? query.forUpdate() : query).executeTakeFirst();
+  // Invite links can expire or be exhausted while waiting on the workspace lock.
+  if (!workspace || (lock && token !== undefined && !await activeWorkspaceInviteLink(database, token))) return undefined;
+  return { workspace, link };
+}
+
 async function activeWorkspaceSignupVerification(database: Database, token: string) {
   if (!workspaceSignupVerificationPattern.test(token)) return undefined;
-  return database.selectFrom("workspace_signup_verifications as verification")
+  const verification = await database.selectFrom("workspace_signup_verifications as verification")
     .innerJoin("workspaces as workspace", "workspace.id", "verification.workspace_id")
     .leftJoin("workspace_invite_links as link", (join) => join
       .onRef("link.workspace_id", "=", "verification.workspace_id").onRef("link.id", "=", "verification.invite_link_id"))
-    .select(["verification.workspace_id", "verification.email", "verification.invite_link_id"])
+    .select(["verification.workspace_id", "verification.email", "verification.invite_link_id", "workspace.signup_mode", "workspace.signup_domains"])
     .where("verification.secret_digest", "=", digestSecret(token)).where("verification.expires_at", ">", sql<Date>`clock_timestamp()`)
     .where("workspace.demo", "=", false).where("workspace.default_channel_id", "is not", null)
     .where((eb) => eb.or([
-      eb.and([eb("verification.invite_link_id", "is", null), eb("workspace.signup_mode", "=", "open")]),
+      eb.and([eb("verification.invite_link_id", "is", null), eb("workspace.signup_mode", "!=", "invite")]),
       eb.and([eb("link.revoked_at", "is", null), eb("link.expires_at", ">", sql<Date>`clock_timestamp()`),
         eb("link.join_count", "<", eb.ref("link.max_joins"))]),
     ])).executeTakeFirst();
+  return verification && admitsSignupEmail(verification.signup_mode, verification.signup_domains, verification.email) ? verification : undefined;
 }
 
 function newAgentToken(): string {
@@ -1274,8 +1295,14 @@ export class ChatStore {
   }
 
   async hasOpenWorkspaceSignup(): Promise<boolean> {
-    return Boolean(await this.db.selectFrom("workspaces").select("id").where("demo", "=", false)
-      .where("signup_mode", "=", "open").where("default_channel_id", "is not", null).executeTakeFirst());
+    return Boolean(await selfSignupWorkspace(this.db));
+  }
+
+  async requireWorkspaceSignupEmail(email: string, token?: string): Promise<void> {
+    const signup = await selfSignupWorkspace(this.db, token);
+    if (!signup) throw token === undefined ? new RequestError(404, "This workspace requires an invitation.") : invitationUnavailable();
+    const { signup_mode, signup_domains } = signup.workspace;
+    if (!admitsSignupEmail(signup_mode, signup_domains, email)) throw new SignupDomainError();
   }
 
   async canUseWorkspaceInviteLink(token: string): Promise<boolean> {
@@ -1298,16 +1325,11 @@ export class ChatStore {
       return this.acceptWorkspaceInvite({ ...input, token });
     }
     return this.db.transaction().execute(async (transaction) => {
-      const matchingLink = token === undefined ? undefined : await activeWorkspaceInviteLink(transaction, token);
-      if (token !== undefined && !matchingLink) throw invitationUnavailable();
-      const query = transaction.selectFrom("workspaces").select("id")
-        .where("demo", "=", false).where("default_channel_id", "is not", null);
-      const workspace = await (matchingLink ? query.where("id", "=", matchingLink.workspace_id)
-        : query.where("signup_mode", "=", "open")).forUpdate().executeTakeFirst();
-      if (!workspace) throw invitationUnavailable();
+      const signup = await selfSignupWorkspace(transaction, token, true);
+      if (!signup) throw invitationUnavailable();
+      const { workspace, link } = signup;
+      if (!admitsSignupEmail(workspace.signup_mode, workspace.signup_domains, input.email)) throw new SignupDomainError();
       await this.ensureSignupMethod(transaction, workspace.id, input);
-      const link = token === undefined ? undefined : await activeWorkspaceInviteLink(transaction, token);
-      if (token !== undefined && !link) throw invitationUnavailable();
 
       const userId = await this.createWorkspaceMemberAccount(transaction, workspace.id, input, true);
       if (!userId) throw invitationUnavailable();
@@ -1330,20 +1352,13 @@ export class ChatStore {
   async issueWorkspaceSignupVerification(email: string, inviteToken?: string): Promise<string | undefined> {
     const address = email.toLowerCase();
     return this.db.transaction().execute(async (transaction) => {
-      const matchingLink = inviteToken === undefined ? undefined : await activeWorkspaceInviteLink(transaction, inviteToken);
-      if (inviteToken !== undefined && !matchingLink) return undefined;
-      let workspaceQuery = transaction.selectFrom("workspaces").select(["id", "signup_mode"])
-        .where("demo", "=", false).where("default_channel_id", "is not", null);
-      workspaceQuery = matchingLink ? workspaceQuery.where("id", "=", matchingLink.workspace_id)
-        : workspaceQuery.where("signup_mode", "=", "open");
-      const workspace = await workspaceQuery.forUpdate().executeTakeFirst();
-      if (!workspace) return undefined;
+      const signup = await selfSignupWorkspace(transaction, inviteToken, true);
+      if (!signup) return undefined;
+      const { workspace, link } = signup;
+      if (!admitsSignupEmail(workspace.signup_mode, workspace.signup_domains, address)) return undefined;
       const companyOidc = await transaction.selectFrom("workspace_company_oidc").select("required")
         .where("workspace_id", "=", workspace.id).executeTakeFirst();
       if (companyOidc?.required || !(await this.signInState(transaction, workspace.id))?.sign_in_methods.includes("password")) return undefined;
-      // Recheck after the workspace lock so a queued request cannot use a revoked or newly exhausted link.
-      const link = inviteToken === undefined ? undefined : await activeWorkspaceInviteLink(transaction, inviteToken);
-      if (inviteToken !== undefined && !link) return undefined;
       const existingAccount = await transaction.selectFrom("user").select("id").where("email", "=", address).executeTakeFirst();
       if (existingAccount) return undefined;
 
@@ -1458,7 +1473,8 @@ export class ChatStore {
     { lock, allowDemo }: { lock?: boolean; allowDemo?: boolean } = {}): Promise<WorkspaceRecord> {
     let query = database.selectFrom("workspaces as workspace")
       .innerJoin("workspace_members as membership", "membership.workspace_id", "workspace.id")
-      .select(["workspace.id", "workspace.name", "workspace.demo", "workspace.default_channel_id", "workspace.channel_creation_policy", "workspace.signup_mode", "membership.role"])
+      .select(["workspace.id", "workspace.name", "workspace.demo", "workspace.default_channel_id", "workspace.channel_creation_policy",
+        "workspace.signup_mode", "workspace.signup_domains", "membership.role"])
       .where("membership.user_id", "=", userId).where("membership.revoked_at", "is", null);
     if (minimumRole === "owner") query = query.where("membership.role", "=", "owner");
     if (minimumRole === "admin") query = query.where("membership.role", "in", ["owner", "admin"]);
@@ -1672,21 +1688,24 @@ export class ChatStore {
     });
   }
 
-  async getWorkspaceJoining(userId: string): Promise<{ mode: WorkspaceSignupMode; canChangeMode: boolean; links: WorkspaceInviteLink[] }> {
+  async getWorkspaceJoining(userId: string) {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const workspace = await this.workspaceForRole(transaction, userId, "admin");
       const links = await transaction.selectFrom("workspace_invite_links")
         .select(["id", "created_at", "expires_at", "max_joins", "join_count", "revoked_at"])
         .where("workspace_id", "=", workspace.id).orderBy("created_at", "desc").orderBy("id").execute();
-      return { mode: workspace.signup_mode, canChangeMode: workspace.role === "owner", links: links.map(workspaceInviteLinkOf) };
+      return { mode: workspace.signup_mode, canChangeMode: workspace.role === "owner", links: links.map(workspaceInviteLinkOf),
+        ...(workspace.signup_domains.length > 0 && { allowedDomains: workspace.signup_domains }) };
     });
   }
 
-  async updateWorkspaceJoining(userId: string, mode: WorkspaceSignupMode): Promise<void> {
+  async updateWorkspaceJoining(userId: string, mode: WorkspaceSignupMode, allowedDomains?: string[]): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
       const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
-      if (workspace.signup_mode === mode) return;
-      await transaction.updateTable("workspaces").set({ signup_mode: mode }).where("id", "=", workspace.id).execute();
+      const domains = allowedDomains ?? workspace.signup_domains;
+      if (mode === "domains" && domains.length === 0) throw new RequestError(400, "Enter at least one approved email domain.");
+      if (workspace.signup_mode === mode && isDeepStrictEqual(workspace.signup_domains, domains)) return;
+      await transaction.updateTable("workspaces").set({ signup_mode: mode, signup_domains: domains }).where("id", "=", workspace.id).execute();
       if (mode === "invite") {
         // Turning off open sign-up also invalidates any unused open sign-up verification links.
         await transaction.updateTable("workspace_signup_verifications").set({ secret_digest: null })

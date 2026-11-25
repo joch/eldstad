@@ -49,9 +49,10 @@ export interface WorkspaceInvite {
   expiresAt: string;
 }
 
-export type WorkspaceSignupMode = "invite" | "open";
+export type WorkspaceSignupMode = "invite" | "open" | "domains";
 export const maxWorkspaceInviteDays = 365;
 export const maxWorkspaceInviteJoins = 10_000;
+export const maxWorkspaceSignupDomains = 50;
 
 export interface WorkspaceInviteLink {
   id: string;
@@ -64,6 +65,7 @@ export interface WorkspaceInviteLink {
 
 export interface WorkspaceJoining {
   mode: WorkspaceSignupMode;
+  allowedDomains?: string[];
   canChangeMode: boolean;
   emailConfigured: boolean;
   googleConfigured?: boolean;

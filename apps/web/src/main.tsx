@@ -222,7 +222,7 @@ function App() {
     return {
       section: section === "security" || section === "signin" ? section : undefined,
       googleError: query.get("googleError") ?? undefined,
-      ssoResult: ssoResult === "linked" || ssoResult === "tested" || ssoResult === "failed" ? ssoResult : undefined,
+      ssoResult: ssoResult === "linked" || ssoResult === "tested" || ssoResult === "failed" || ssoResult === "domain_not_allowed" ? ssoResult : undefined,
     };
   });
   const [joinPage, setJoinPage] = useState(currentJoinPage);

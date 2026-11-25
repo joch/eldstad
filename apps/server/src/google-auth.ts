@@ -6,7 +6,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ChatUser } from "@eldstad/protocol";
 import { chatReturnDestination } from "./public-origin.js";
 import { browserSignInMethod } from "./sign-in-methods.js";
-import { RequestError, type ChatStore } from "./store.js";
+import { RequestError, SignupDomainError, type ChatStore } from "./store.js";
 
 const callbackPath = "/api/auth/callback/google";
 const joinState = new AsyncLocalStorage<{ token?: string }>();
@@ -71,7 +71,7 @@ export function googleAuthOptions(config: NonNullable<ReturnType<typeof readGoog
           await store.joinWorkspaceWithExternalIdentity({ email, name, providerId: "google", subject: googleSubject }, join.token);
         } catch (error) {
           if (!(error instanceof RequestError)) throw error;
-          throw new APIError("FORBIDDEN", { code: "join_unavailable" });
+          throw new APIError("FORBIDDEN", { code: error instanceof SignupDomainError ? "domain_not_allowed" : "join_unavailable" });
         }
         return undefined;
       },
@@ -93,7 +93,7 @@ function redirectForCallback(location: string | null, origin: string): string {
   if (error) {
     const publicCode = error === "account_not_linked" || error === "signup_disabled" ? "link_required"
       : error === "email_does_not_match" ? "email_mismatch"
-      : ["email_mismatch", "email_unverified", "join_unavailable"].includes(error) ? error : "1";
+      : ["email_mismatch", "email_unverified", "join_unavailable", "domain_not_allowed"].includes(error) ? error : "1";
     url.searchParams.delete("error");
     url.searchParams.delete("error_description");
     url.searchParams.set("googleError", publicCode);

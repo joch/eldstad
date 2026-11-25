@@ -135,7 +135,9 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
   }
   const session = async (cookie) => (await request("/api/session", { cookie }, 200)).json();
   const status = async (cookie) => (await request(statusPath, { cookie }, 200)).json();
-  const mode = (value, cookie) => request("/api/workspace/joining", { method: "PATCH", body: { mode: value }, cookie }, 204);
+  const mode = (value, cookie, allowedDomains) => request("/api/workspace/joining", {
+    method: "PATCH", body: { mode: value, allowedDomains }, cookie,
+  }, 204);
   async function start(body, cookie) {
     const response = await request(startPath, { ...post(body, cookie), retry: true }, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
@@ -239,6 +241,7 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
   await updateSignInPolicy(allowed);
   assert.equal((await session()).googleSignIn, true);
 
+  await mode("domains", ownerCookie, ["team.test"]);
   const invited = profile("teammate@example.test", { hd: "example.test" });
   const emailInvite = await (await request("/api/workspace/invites", post({ email: invited.email }, ownerCookie), 201)).json();
   const emailToken = new URL(emailInvite.url).hash.slice(1);
@@ -253,6 +256,7 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
   const { members, invites } = await (await request("/api/workspace/members", { cookie: ownerCookie }, 200)).json();
   assert.ok(members.some((member) => member.email === invited.email && member.role === "member"));
   assert.ok(!invites.some(({ id }) => id === emailInvite.invite.id));
+  await mode("invite", ownerCookie);
 
   const inviteLink = () => request("/api/workspace/invite-links", post({ expiresInDays: 1, maxJoins: 1 }, ownerCookie), 201)
     .then((response) => response.json());
@@ -289,6 +293,22 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
   checkError(closed, "join_unavailable");
   assert.equal((await session(closed.cookie)).user, null);
 
+  await mode("domains", ownerCookie, ["team.test"]);
+  assert.equal((await session()).openSignup, true);
+  const pendingDomain = await start({ intent: "join" });
+  await mode("domains", ownerCookie, ["partners.test"]);
+  const removedDomain = await finish(pendingDomain, profile("former-domain@team.test", { hd: "team.test" }));
+  checkError(removedDomain, "domain_not_allowed");
+  assert.equal((await session(removedDomain.cookie)).user, null);
+  const restrictedLink = await inviteLink();
+  const restrictedJoin = { intent: "join", token: new URL(restrictedLink.url).hash.slice(1) };
+  const wrongDomain = await finish(await start(restrictedJoin), profile("guest@dept.partners.test", { hd: "dept.partners.test" }));
+  checkError(wrongDomain, "domain_not_allowed");
+  assert.equal((await session(wrongDomain.cookie)).user, null);
+  const approvedDomain = profile("approved@partners.test", { hd: "partners.test" });
+  const approved = await finish(await start(restrictedJoin), approvedDomain);
+  assert.equal((await session(approved.cookie)).user.email, approvedDomain.email);
+
   await request(`/api/workspace/members/${invitedUser.id}`, { method: "DELETE", cookie: ownerCookie }, 204);
   assert.equal((await session(invitedMember.cookie)).user, null);
   const revokedMember = await finish(await start({ intent: "signin" }), invited);
@@ -297,8 +317,8 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
 
   const accountRows = await pool.query(`select person.email, account."accessToken", account."refreshToken", account."idToken"
     from account join "user" as person on person.id = account."userId" where account."providerId" = 'google' order by person.email`);
-  assert.equal(accountRows.rowCount, 4, "Only successful linking or admission persists a Google identity");
+  assert.equal(accountRows.rowCount, 5, "Only successful linking or admission persists a Google identity");
   for (const { accessToken, refreshToken, idToken } of accountRows.rows) assert.deepEqual([accessToken, refreshToken, idToken], [null, null, null]);
   const users = await pool.query('select email from "user"');
-  assert.equal(users.rowCount, 4, "Rejected callbacks leave no orphaned workspace accounts");
+  assert.equal(users.rowCount, 5, "Rejected callbacks leave no orphaned workspace accounts");
 });

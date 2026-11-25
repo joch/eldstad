@@ -327,6 +327,14 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   assert.equal((await session(emergencyCookie)).user.id, emergency.user.id);
 
   await write(startPath, post({ intent: "join" }), rejectedStatuses);
+  await write("/api/workspace/joining", operation("PATCH", { mode: "domains", allowedDomains: ["team.test"] }, ownerSso.cookie), 204);
+  assert.equal((await session()).openSignup, true);
+  const unapprovedCompanyAccount = await finish(await start({ intent: "join" }), {
+    ...profile("new-member@sub.team.test"), email_verified: true,
+  });
+  assert.equal(unapprovedCompanyAccount.redirect.pathname, "/signup");
+  assert.equal(unapprovedCompanyAccount.redirect.searchParams.get("sso"), "domain_not_allowed");
+  assert.equal((await session(unapprovedCompanyAccount.cookie)).user, null);
   const newIdentity = profile("invited@example.test");
   const inviteToken = await inviteEmail(newIdentity.email, ownerSso.cookie);
   await write("/api/workspace/join", post({ token: inviteToken, name: "Invited", email: newIdentity.email, password }), rejectedStatuses);
@@ -334,8 +342,10 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   assert.equal(wrongInvite.redirect.hash, `#${inviteToken}`);
   assert.equal((await session(wrongInvite.cookie)).user, null);
   const invited = await finish(await start({ intent: "join", token: inviteToken }), newIdentity);
-  assert.equal((await session(invited.cookie)).user.email, newIdentity.email);
-  await write(startPath, post({ intent: "join", token: inviteToken }), rejectedStatuses);
+  const invitedUser = (await session(invited.cookie)).user;
+  assert.equal(invitedUser.email, newIdentity.email);
+  const redeemedInvite = await pool.query("select accepted_by, secret_digest from workspace_invites where email = $1", [newIdentity.email]);
+  assert.deepEqual(redeemedInvite.rows, [{ accepted_by: invitedUser.id, secret_digest: null }]);
 
   await write(managementPath, operation("PATCH", { required: false }, emergencyCookie));
   assert.deepEqual((await session()).companySso, { name, required: false });

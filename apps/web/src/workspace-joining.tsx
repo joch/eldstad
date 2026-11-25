@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { maxWorkspaceInviteDays, maxWorkspaceInviteJoins } from "@eldstad/protocol";
+import { maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDomains } from "@eldstad/protocol";
 import type { WorkspaceInviteLink, WorkspaceSignupMode } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ShareInviteLink } from "./channel-sharing";
@@ -11,6 +11,7 @@ type IssuedLink = { link: WorkspaceInviteLink; url: string };
 
 const modes = [
   { id: "invite", label: "Invite only", detail: "People need an email invitation or a valid invite link." },
+  { id: "domains", label: "Approved email domains", detail: "People with a verified email address on an approved domain can join." },
   { id: "open", label: "Open sign-up", detail: "Anyone with the workspace address can join after verifying their email." },
 ] as const;
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -112,21 +113,33 @@ export function WorkspaceJoiningPolicy({ revision, ...props }: JoiningProps & { 
   const id = useId();
   const modeForm = useRef<HTMLFormElement>(null);
   const [draft, setDraft] = useState<WorkspaceSignupMode>();
+  const [domainDraft, setDomainDraft] = useState<string>();
   const [modeError, setModeError] = useState("");
   const [modeSaved, setModeSaved] = useState(false);
   const { settings, setSettings, loadError, busy, canVerifyEmail, retry, update } = useJoiningSettings(props, revision);
   const mode = draft ?? settings?.mode;
+  const savedDomains = settings?.allowedDomains ?? [];
+  const domainEntry = domainDraft ?? savedDomains.join("\n");
+  const domains = [...new Set(domainEntry.split(/[,\n]/).map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
+  const domainsChanged = mode === "domains" && (domains.length !== savedDomains.length
+    || domains.some((domain) => !savedDomains.includes(domain)));
+  const changed = mode !== settings?.mode || domainsChanged;
+  const tooManyDomains = mode === "domains" && domains.length > maxWorkspaceSignupDomains;
+  const canSave = !busy && changed && (mode === "invite" || canVerifyEmail) && (mode !== "domains" || domains.length > 0 && !tooManyDomains);
 
   function changeMode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!mode || !settings?.canChangeMode || mode === settings.mode || (mode === "open" && !canVerifyEmail)) return;
+    if (!mode || !settings?.canChangeMode || !canSave) return;
     setModeSaved(false);
     void update(async (signal) => {
-      await api.updateWorkspaceJoining(mode, signal);
+      const allowedDomains = mode === "domains" ? domains : undefined;
+      await api.updateWorkspaceJoining({ mode, allowedDomains }, signal);
       if (signal.aborted) return;
-      setSettings((current) => current && { ...current, mode });
+      setSettings((current) => current && { ...current, mode, ...(allowedDomains && { allowedDomains }) });
       setDraft(undefined);
+      setDomainDraft(undefined);
       setModeSaved(true);
+      retry();
       requestAnimationFrame(() => modeForm.current?.querySelector<HTMLInputElement>("input:checked")?.focus());
     }, setModeError, "Could not save the joining mode. Try again.");
   }
@@ -142,22 +155,35 @@ export function WorkspaceJoiningPolicy({ revision, ...props }: JoiningProps & { 
           <legend className="sr-only">Who can join?</legend>
           {modes.map(({ id: value, label, detail }) => <label className="workspace-joining-option" key={value}>
             <input type="radio" name={`${id}-joining-mode`} value={value} checked={mode === value}
-              disabled={value === "open" && !canVerifyEmail}
+              disabled={value !== "invite" && !canVerifyEmail}
               onChange={() => { setDraft(value); setModeError(""); setModeSaved(false); }} />
             <span>{label}<small>{detail}</small></span>
           </label>)}
         </fieldset>
-        {mode === "open" && <p className="members-notice">New members can read workspace channels and their existing history.</p>}
+        {mode === "domains" && <div className="workspace-join-domains">
+          <label htmlFor={`${id}-domains`}>Allowed domains</label>
+          <textarea id={`${id}-domains`} value={domainEntry} rows={3} required readOnly={busy}
+            autoCapitalize="none" spellCheck={false} placeholder={"example.com\nexample.org"}
+            aria-describedby={`${id}-domains-hint${tooManyDomains ? ` ${id}-domains-limit` : ""}`} aria-invalid={tooManyDomains || undefined} onChange={(event) => {
+              setDomainDraft(event.currentTarget.value);
+              setModeError("");
+              setModeSaved(false);
+            }} />
+          <p className="members-notice" id={`${id}-domains-hint`}>Enter one domain per line or separate them with commas. Guests can still join with an email invitation.</p>
+          {tooManyDomains && <p className="form-error" role="alert" id={`${id}-domains-limit`}>Enter no more than {maxWorkspaceSignupDomains} domains.</p>}
+        </div>}
+        {mode !== "invite" && <p className="members-notice">New members can read workspace channels and their existing history.</p>}
         {modeError && <p className="form-error" role="alert">{modeError}</p>}
         {modeSaved && <p className="members-notice" role="status">Joining mode saved.</p>}
-        {mode !== settings.mode && <button className="primary" disabled={busy || (mode === "open" && !canVerifyEmail)}>Save joining mode</button>}
+        {changed && <button className="primary" disabled={!canSave}>Save joining mode</button>}
       </form> : <div>
         <strong>{modes.find((option) => option.id === settings.mode)?.label}</strong>
+        {settings.mode === "domains" && <p className="members-notice">{savedDomains.join(", ")}</p>}
         <p className="members-notice">Workspace owners can change how people join.</p>
       </div>}
-      {!canVerifyEmail && <p className="members-notice">Configure email delivery, Google sign-in, or company SSO to enable open sign-up.</p>}
-      {settings.googleConfigured && !settings.emailConfigured && !settings.companySsoConfigured && <p className="members-notice">People joining through open sign-up verify their address with Google.</p>}
-      {settings.companySsoConfigured && !settings.emailConfigured && !settings.googleConfigured && <p className="members-notice">People joining through open sign-up use their company accounts.</p>}
+      {!canVerifyEmail && <p className="members-notice">Configure email delivery, Google sign-in, or company SSO to allow sign-ups without an invitation.</p>}
+      {mode !== "invite" && settings.googleConfigured && !settings.emailConfigured && !settings.companySsoConfigured && <p className="members-notice">People verify their address with Google when they sign up.</p>}
+      {mode !== "invite" && settings.companySsoConfigured && !settings.emailConfigured && !settings.googleConfigured && <p className="members-notice">People use their company accounts when they sign up.</p>}
     </> : <p className="members-notice" role="status">Loading joining settings…</p>}
   </section>;
 }
@@ -252,6 +278,7 @@ export function WorkspaceInviteLinks(props: JoiningProps) {
         }}>New invite link</button>
     </header>
     {!canVerifyEmail && <p className="members-notice">Shareable links require email delivery, Google sign-in, or company SSO.</p>}
+    {settings.mode === "domains" && <p className="members-notice">Shareable links require a verified address on an approved domain.</p>}
     {showCreate && <form className="members-form workspace-invite-editor" id={`${id}-new-link`} onSubmit={createLink}>
       <div className="workspace-invite-limits">
         <label>Expires after (days)<input ref={daysField} type="number" name="expiresInDays" min={1} max={maxWorkspaceInviteDays}

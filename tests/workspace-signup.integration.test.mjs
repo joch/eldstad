@@ -33,17 +33,25 @@ test("verified accounts respect workspace policy and shareable invite limits", {
   const pool = new Pool({ connectionString: database.href });
   t.after(() => pool.end());
   const namespace = randomUUID();
-  const address = (name) => `${name}-${namespace}@example.test`;
+  const address = (name, domain = "example.test") => `${name}-${namespace}@${domain}`;
   const password = randomBytes(24).toString("hex");
 
-  async function request(path, { method = "GET", body, cookie } = {}, expected = 200) {
-    const response = await fetch(origin + path, {
+  async function request(path, { method = "GET", body, cookie, retry = false } = {}, expected = 200) {
+    const send = () => fetch(origin + path, {
       method,
       redirect: "error",
       signal: AbortSignal.timeout(6_000),
       headers: { Origin: origin, ...(body && { "Content-Type": "application/json" }), ...(cookie && { Cookie: cookie }) },
       body: body && JSON.stringify(body),
     });
+    let response = await send();
+    if (retry && response.status === 429) {
+      const seconds = Number(response.headers.get("x-retry-after"));
+      assert.ok(seconds > 0 && seconds <= 10);
+      await response.body.cancel();
+      await wait(seconds * 1_000 + 100);
+      response = await send();
+    }
     if (expected !== undefined) assert.equal(response.status, expected, `${method} ${path}`);
     return response;
   }
@@ -51,13 +59,13 @@ test("verified accounts respect workspace policy and shareable invite limits", {
     return (await request(path, options, expected)).json();
   }
   async function signIn(email) {
-    const response = await request("/api/auth/sign-in/email", { method: "POST", body: { email, password } });
+    const response = await request("/api/auth/sign-in/email", { method: "POST", body: { email, password }, retry: true });
     const cookie = response.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
     assert.ok(cookie);
     return cookie;
   }
-  const patchMode = (mode, cookie, expected = 204) =>
-    request(basePath + "/joining", { method: "PATCH", body: { mode }, cookie }, expected);
+  const patchMode = (mode, cookie, expected = 204, allowedDomains) =>
+    request(basePath + "/joining", { method: "PATCH", body: { mode, allowedDomains }, cookie }, expected);
   const createLink = (cookie, maxJoins = 1, expiresInDays = 2, expected = 201) =>
     json(basePath + "/invite-links", { method: "POST", body: { expiresInDays, maxJoins }, cookie }, expected);
   const signup = (email, inviteToken, expected = 202) =>
@@ -178,5 +186,54 @@ test("verified accounts respect workspace policy and shareable invite limits", {
     where person.email = $1 and membership.revoked_at is null
   `, [publicEmail]);
   assert.deepEqual(verified.rows, [{ emailVerified: true, role: "member" }]);
+
+  await patchMode("domains", member, 403, ["team.test"]);
+  await patchMode("domains", owner, 400, []);
+  await patchMode("domains", owner, 400, ["*.team.test"]);
+  await patchMode("domains", owner, 400, ["person@team.test"]);
+  assert.equal((await json(basePath + "/joining", { cookie: owner })).mode, "open");
+  await patchMode("domains", owner, 204, ["Team.Test", "Partners.Test"]);
+  const restricted = await json(basePath + "/joining", { cookie: owner });
+  assert.equal(restricted.mode, "domains");
+  assert.deepEqual([...restricted.allowedDomains].sort(), ["partners.test", "team.test"]);
+  assert.equal((await json("/api/session")).openSignup, true);
+
+  const restrictedLink = await createLink(owner);
+  const restrictedInvite = new URL(restrictedLink.url).hash.slice(1);
+  const blockedDirect = [address("external"), address("subdomain", "dept.team.test"), address("lookalike", "team.test.example")];
+  const blockedShareable = address("shareable-external");
+  for (const email of blockedDirect) await signup(email, undefined, 403);
+  await signup(blockedShareable, restrictedInvite, 403);
+  const allowedEmail = address("approved", "partners.test");
+  await signup(allowedEmail.toUpperCase());
+  const allowedAccount = await finish(await findVerification(allowedEmail));
+  assert.equal(allowedAccount.status, 201);
+  assert.deepEqual(await allowedAccount.json(), { email: allowedEmail });
+  const allowedLinkEmail = address("approved-link", "team.test");
+  await signup(allowedLinkEmail, restrictedInvite);
+  assert.equal((await finish(await findVerification(allowedLinkEmail))).status, 201);
+  const blockedEmails = [...blockedDirect, blockedShareable];
+  const blockedVerification = await pool.query("select email from workspace_signup_verifications where email = any($1)", [blockedEmails]);
+  assert.equal(blockedVerification.rowCount, 0);
+  const inboxMessages = await fetch(inbox + "/api/v1/messages", { signal: AbortSignal.timeout(3_000) });
+  assert.equal(inboxMessages.status, 200);
+  assert.ok(!(await inboxMessages.json()).messages.some((item) => item.To.some(({ Address }) => blockedEmails.includes(Address))),
+    "Rejected domains never receive verification email");
+
+  const removed = address("pending-domain-removal", "team.test");
+  await signup(removed);
+  const removedToken = await findVerification(removed);
+  await patchMode("domains", owner, 204, ["partners.test"]);
+  assert.ok([403, 404].includes((await finish(removedToken)).status), "Completion rechecks the current domain allowlist");
+  assert.equal((await pool.query('select email from "user" where email = $1', [removed])).rowCount, 0);
+  const existing = await signIn(ownerEmail);
+  assert.equal((await json("/api/session", { cookie: existing })).user.email, ownerEmail);
+
+  const guest = address("email-invited-guest");
+  const { url: guestInvite } = await json(basePath + "/invites", { method: "POST", body: { email: guest }, cookie: owner }, 201);
+  await request(basePath + "/join", {
+    method: "POST", body: { token: new URL(guestInvite).hash.slice(1), name: "Guest", email: guest, password },
+  }, 201);
+  assert.equal((await json("/api/session", { cookie: await signIn(guest) })).user.email, guest);
   await patchMode("invite", owner);
 });

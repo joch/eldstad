@@ -1,11 +1,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { maxWorkspaceInviteDays, maxWorkspaceInviteJoins } from "@eldstad/protocol";
+import { maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDomains } from "@eldstad/protocol";
 import type { ChannelCreationPolicy, ChatUser, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { RequestError, type ChatStore } from "./store.js";
 import { registerWorkspaceRoleRoutes } from "./workspace-roles.js";
 import { signInMethods, type SignInCapabilities, type SignInMethods } from "./sign-in-methods.js";
+import { normalizeSignupDomain } from "./signup-domains.js";
 
 type JoinInput = { token: string; name: string; email: string; password: string };
 type SetupInput = JoinInput & { workspaceName: string };
@@ -120,12 +121,7 @@ export function registerWorkspaceRoutes(
     requirePrivateWorkspace();
     if (!(await store.publicSignInMethods(signInCapabilities)).passwordSignup) throw new RequestError(403, "Password sign-up is disabled for the workspace.");
     if (!queueSignupEmail) throw new RequestError(404, "Email sign-up is unavailable.");
-    const { inviteToken } = request.body;
-    if (inviteToken) {
-      if (!await store.canUseWorkspaceInviteLink(inviteToken)) throw inviteUnavailable();
-    } else if (!await store.hasOpenWorkspaceSignup()) {
-      throw new RequestError(404, "This workspace requires an invitation.");
-    }
+    await store.requireWorkspaceSignupEmail(request.body.email, request.body.inviteToken);
     return reply.code(202).send();
   });
 
@@ -197,14 +193,23 @@ export function registerWorkspaceRoutes(
     const { emailConfigured, googleConfigured, companySsoConfigured } = await signupMethods();
     return { ...joining, emailConfigured, ...(googleConfigured && { googleConfigured }), ...(companySsoConfigured && { companySsoConfigured }) };
   });
-  app.patch<{ Body: { mode: WorkspaceSignupMode } }>("/api/workspace/joining", {
-    schema: { body: object({ mode: { type: "string", enum: ["invite", "open"] } }) },
+  app.patch<{ Body: { mode: WorkspaceSignupMode; allowedDomains?: string[] } }>("/api/workspace/joining", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["mode"], properties: {
+      mode: { type: "string", enum: ["invite", "open", "domains"] },
+      allowedDomains: { type: "array", maxItems: maxWorkspaceSignupDomains, items: { type: "string", minLength: 1, maxLength: 253 } },
+    } } },
   }, async (request, reply) => {
     const user = await requirePrivateUser(request);
-    if (request.body.mode === "open" && !Object.values(await signupMethods()).some(Boolean)) {
-      throw new RequestError(409, "Configure verification email, Google, or company sign-in before enabling open sign-up.");
+    const { mode } = request.body;
+    const domains = request.body.allowedDomains?.map((input) => {
+      const domain = normalizeSignupDomain(input);
+      if (!domain) throw new RequestError(400, "Enter domain names such as example.com.");
+      return domain;
+    });
+    if (mode !== "invite" && !Object.values(await signupMethods()).some(Boolean)) {
+      throw new RequestError(409, "Configure verification email, Google, or company sign-in before enabling self-service signup.");
     }
-    await store.updateWorkspaceJoining(user.id, request.body.mode);
+    await store.updateWorkspaceJoining(user.id, mode, domains && [...new Set(domains)]);
     return reply.code(204).send();
   });
   app.post<{ Body: InviteLinkInput }>("/api/workspace/invite-links", {
