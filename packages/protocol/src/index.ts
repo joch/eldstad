@@ -49,6 +49,26 @@ export interface WorkspaceInvite {
   expiresAt: string;
 }
 
+export type WorkspaceSignupMode = "invite" | "open";
+export const maxWorkspaceInviteDays = 365;
+export const maxWorkspaceInviteJoins = 10_000;
+
+export interface WorkspaceInviteLink {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  maxJoins: number;
+  joinCount: number;
+  revokedAt: string | null;
+}
+
+export interface WorkspaceJoining {
+  mode: WorkspaceSignupMode;
+  canChangeMode: boolean;
+  emailConfigured: boolean;
+  links: WorkspaceInviteLink[];
+}
+
 export type ChannelVisibility = "workspace" | "private";
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
 export const maxDirectMessageRecipients = 7;

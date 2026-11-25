@@ -7,7 +7,7 @@ import { initializeAppearance } from "./appearance";
 import { Brand, Chat } from "./chat";
 import { ShareInviteLink } from "./channel-sharing";
 import { PasswordRecovery } from "./password-recovery";
-import { InvitationGate, WorkspaceOnboarding } from "./workspace-onboarding";
+import { InvitationGate, WorkspaceOnboarding, WorkspaceSignupRequest } from "./workspace-onboarding";
 import "./styles.css";
 
 async function authenticate(email: string, password: string): Promise<ChatUser> {
@@ -17,10 +17,21 @@ async function authenticate(email: string, password: string): Promise<ChatUser> 
   return user;
 }
 
-function currentInvite(): string | null | undefined {
-  if (!/^\/join\/?$/.test(window.location.pathname)) return undefined;
+type JoinPage = { kind: "open" } | { kind: "invalid" }
+  | { kind: "email" | "shareable" | "verified"; token: string };
+
+function currentJoinPage(): JoinPage | undefined {
+  const path = window.location.pathname;
+  if (/^\/signup\/?$/.test(path)) return { kind: "open" };
+  if (!/^\/join\/?$/.test(path)) return undefined;
   const token = window.location.hash.slice(1);
-  return /^[a-z\d_-]{1,256}$/i.test(token) ? token : null;
+  const prefix = /^(eld_inv_|eld_link_|eld_verify_)[A-Za-z0-9_-]{43}$/.exec(token)?.[1];
+  switch (prefix) {
+    case "eld_inv_": return { kind: "email", token };
+    case "eld_link_": return { kind: "shareable", token };
+    case "eld_verify_": return { kind: "verified", token };
+    default: return { kind: "invalid" };
+  }
 }
 
 function openNotificationMessage(event: MessageEvent<{ type?: unknown; path?: unknown } | null>) {
@@ -54,7 +65,12 @@ function SharedChannelInvite() {
   );
 }
 
-function SignIn({ demo, notice, onSuccess }: { demo: boolean; notice: string; onSuccess: (user: ChatUser) => void }) {
+function SignIn({ demo, openSignup, notice, onSuccess }: {
+  demo: boolean;
+  openSignup: boolean;
+  notice: string;
+  onSuccess: (user: ChatUser) => void;
+}) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
@@ -91,7 +107,10 @@ function SignIn({ demo, notice, onSuccess }: { demo: boolean; notice: string; on
           {error && <p role="alert" className="form-error">{error}</p>}
           <button className="primary" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
         </form>
-        {!demo && <a className="gate-link" href="/reset-password">Forgot password?</a>}
+        {!demo && <div className="gate-heading">
+          {openSignup && <a className="gate-link" href="/signup">Create an account</a>}
+          <a className="gate-link" href="/reset-password">Forgot password?</a>
+        </div>}
         {demo && (
           <div className="demo-sign-in" role="group" aria-label="Demo accounts">
             <p>Demo accounts</p>
@@ -108,18 +127,20 @@ function App() {
   const [user, setUser] = useState<ChatUser | null>(null);
   const [demo, setDemo] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
-  const [invite, setInvite] = useState(currentInvite);
+  const [openSignup, setOpenSignup] = useState(false);
+  const [joinPage, setJoinPage] = useState(currentJoinPage);
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    api.session(controller.signal).then(({ user: currentUser, demo: isDemo, setupRequired: needsSetup }) => {
+    api.session(controller.signal).then(({ user: currentUser, demo: isDemo, setupRequired: needsSetup, openSignup: acceptsSignup }) => {
       if (controller.signal.aborted) return;
       setUser(currentUser);
       setDemo(isDemo);
       setSetupRequired(needsSetup);
+      setOpenSignup(!isDemo && !needsSetup && Boolean(acceptsSignup));
       setStatus("ready");
     }).catch(() => {
       if (!controller.signal.aborted) setStatus("failed");
@@ -127,9 +148,17 @@ function App() {
     return () => controller.abort();
   }, [attempt]);
 
+  useEffect(() => {
+    const syncJoinPage = () => setJoinPage(currentJoinPage());
+    window.addEventListener("hashchange", syncJoinPage);
+    return () => window.removeEventListener("hashchange", syncJoinPage);
+  }, []);
+
   const signedOut = useCallback(() => {
     setUser(null);
     setNotice("");
+    setOpenSignup(false);
+    setAttempt((previous) => previous + 1);
   }, []);
 
   async function accountCreated(email: string, password: string) {
@@ -140,7 +169,7 @@ function App() {
     }
     window.history.replaceState(null, "", "/");
     setSetupRequired(false);
-    setInvite(undefined);
+    setJoinPage(undefined);
   }
 
   if (status === "loading") return <main className="gate"><p role="status">Opening Eldstad…</p></main>;
@@ -158,14 +187,20 @@ function App() {
       </main>
     );
   }
-  if (invite === null) return <InvitationGate onSignOut={signedOut} />;
-  if (invite) {
-    if (user) return <InvitationGate user={user} onSignOut={signedOut} />;
-    return <WorkspaceOnboarding mode={{ kind: "join", token: invite }} onCreated={accountCreated} />;
+  if (joinPage?.kind === "invalid") return <InvitationGate onSignOut={signedOut} />;
+  if (joinPage?.kind === "open") {
+    if (user || !openSignup) return <InvitationGate user={user ?? undefined} onSignOut={signedOut} signup />;
+    return <WorkspaceSignupRequest />;
+  }
+  if (joinPage) {
+    if (user) return <InvitationGate user={user} onSignOut={signedOut} signup={joinPage.kind === "verified"} />;
+    if (joinPage.kind === "shareable") return <WorkspaceSignupRequest key={joinPage.token} inviteToken={joinPage.token} />;
+    return <WorkspaceOnboarding key={joinPage.token}
+      mode={{ kind: joinPage.kind === "verified" ? "verified" : "join", token: joinPage.token }} onCreated={accountCreated} />;
   }
   if (user) return <Chat key={user.id} user={user} onProfileUpdated={setUser} onSignOut={signedOut} />;
   if (setupRequired) return <WorkspaceOnboarding mode={{ kind: "setup" }} onCreated={accountCreated} />;
-  return <SignIn demo={demo} notice={notice} onSuccess={setUser} />;
+  return <SignIn demo={demo} openSignup={openSignup} notice={notice} onSuccess={setUser} />;
 }
 
 initializeAppearance();
@@ -188,7 +223,7 @@ if (/^\/reset-password\/?$/.test(path)) {
 }
 
 if ("serviceWorker" in navigator) {
-  if (!/^\/(?:reset-password|join|share)\/?$/.test(path)) {
+  if (!/^\/(?:reset-password|join|signup|share)\/?$/.test(path)) {
     navigator.serviceWorker.addEventListener("message", openNotificationMessage);
   }
   void navigator.serviceWorker.register("/sw.js").catch(() => {

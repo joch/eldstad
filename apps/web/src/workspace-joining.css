@@ -1,0 +1,49 @@
+.workspace-joining h3,
+.workspace-invite-links h3,
+.workspace-invite-links h4 { margin: 0; }
+
+.workspace-joining .members-form > button { justify-self: start; }
+
+.workspace-joining-options {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.workspace-joining-options legend { padding: 0 0 6px; color: var(--quiet); font-size: 13px; }
+
+.workspace-joining-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  min-block-size: 44px;
+  padding: 7px 10px;
+  background: var(--paper);
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+}
+
+.workspace-joining-option:has(:checked) { border-color: var(--accent); background: var(--panel); }
+.workspace-joining-option input { margin: 3px 0 0; accent-color: var(--accent); }
+.workspace-joining-option small { display: block; color: var(--quiet); font-size: 12px; font-weight: 400; }
+
+.workspace-invite-links-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.workspace-invite-editor { padding: 10px; border: 1px solid var(--hair); border-radius: 7px; background: var(--panel); }
+.workspace-invite-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr)); gap: 8px; }
+.workspace-invite-limits label { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.workspace-invite-limits input {
+  width: 100%;
+  min-height: 43px;
+  padding: 7px 9px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--paper);
+}
+
+@media (max-width: 680px), (pointer: coarse) {
+  .workspace-invite-limits input { min-height: 44px; font-size: 16px; }
+}

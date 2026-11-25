@@ -16,7 +16,7 @@ The supplied Compose configuration is a loopback-only development demo with know
 
 Stop the demo with `docker compose down`. The database volume retains messages and sessions for the next startup.
 
-## Run an invite-only workspace
+## Run a workspace
 
 Use a separate Compose project and database for the workspace. Create an untracked `.env.pilot` file with permissions `0600` and these settings.
 
@@ -41,6 +41,12 @@ Open the configured origin and create the owner account using the setup token. E
 In **General**, workspace owners can rename the workspace, select a default channel, and decide who can create channels. In **People**, owners and admins can manage invitations and revoke access for regular members. Owners can assign Owner, Admin, or Member. At least one active owner must remain. Private channels and direct messages require conversation membership.
 
 In **Roles**, owners and admins can create a custom role such as Engineering, choose its `@engineering` handle, and assign workspace members. They can also edit a teammate’s custom roles in **People**. Custom roles choose the audience for a mention. Owner, Admin, and Member govern workspace permissions.
+
+### Control who can join
+
+New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People**, owners and admins can create a one-use invitation tied to an email address. With [email delivery configured](#reset-a-password), they can also create and revoke shareable invite links. Each link has its own expiry and maximum successful joins. The defaults are 7 days and 10 joins. Copy the link when you create it. Visitors verify their email before creating an account.
+
+Workspace owners can enable **Open sign-up** in **People → Joining**. New visitors can then create an account from the sign-in page after verifying their email. New members land in the default channel and get access to workspace channels and their existing history. Private channels still require an invitation from the channel owner. Switching back to **Invite only** invalidates pending open sign-ups and leaves existing invitations available until they expire or are revoked.
 
 ### Reset a password
 
@@ -225,6 +231,8 @@ Set `ELDSTAD_DM_TEST_URL` and `ELDSTAD_DM_TEST_SETUP_TOKEN` for a separate empty
 The password reset test uses its own fresh disposable non-demo instance. Set `ELDSTAD_PASSWORD_RESET_TEST_URL`, `ELDSTAD_PASSWORD_RESET_TEST_SETUP_TOKEN`, and `ELDSTAD_PASSWORD_RESET_TEST_DATABASE_URL` with a PostgreSQL connection string on loopback. The test exercises the operator command and changes an expiry in that test database.
 
 To also verify email delivery, point the app's SMTP URL at a disposable Mailpit instance and set `ELDSTAD_PASSWORD_RESET_TEST_INBOX_URL` to the inbox's loopback HTTP origin. Plaintext SMTP is available for local testing when both the app origin and mail server are on loopback.
+
+The signup integration test exercises verification mail, concurrent redemption, expiry, revocation, and policy changes. Use a fresh disposable non-demo workspace and Mailpit inbox with `ELDSTAD_SIGNUP_TEST_URL`, `ELDSTAD_SIGNUP_TEST_SETUP_TOKEN`, `ELDSTAD_SIGNUP_TEST_DATABASE_URL`, and `ELDSTAD_SIGNUP_TEST_INBOX_URL` set to the corresponding local resources.
 
 ## Design
 

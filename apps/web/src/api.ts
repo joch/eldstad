@@ -2,7 +2,7 @@ import type {
   ChannelCreationPolicy, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
   ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, MarkReadInput, SendMessageInput,
-  CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSettings,
+  CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { MessageReferenceChoices } from "@eldstad/protocol";
 
@@ -118,7 +118,7 @@ function uploadAttachment(channelId: string, attachmentId: string, file: File, s
 
 export const api = {
   session: (signal?: AbortSignal) => request<{
-    user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean;
+    user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean; openSignup?: boolean;
   }>("/api/session", { signal }),
   signIn: (email: string, password: string) => post("/api/auth/sign-in/email", { email, password }),
   signOut: () => post("/api/auth/sign-out", {}),
@@ -159,6 +159,28 @@ export const api = {
   },
   setupWorkspace: (input: NewAccount & { workspaceName: string }) => post<{ created: true }>("/api/workspace/setup", input),
   joinWorkspace: (input: NewAccount) => post<{ created: true }>("/api/workspace/join", input),
+  requestWorkspaceSignup: async (input: { email: string; inviteToken?: string }): Promise<void> => {
+    await requestResponse("/api/workspace/signup/request", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+      credentials: "omit", referrerPolicy: "no-referrer",
+    });
+  },
+  completeWorkspaceSignup: (input: { token: string; name: string; password: string }) =>
+    request<{ email: string }>("/api/workspace/signup/complete", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+      credentials: "omit", referrerPolicy: "no-referrer",
+    }),
+  workspaceJoining: (signal: AbortSignal) => request<WorkspaceJoining>("/api/workspace/joining", { signal }),
+  updateWorkspaceJoining: async (mode: WorkspaceSignupMode, signal: AbortSignal): Promise<void> => {
+    await requestResponse("/api/workspace/joining", {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }), signal,
+    });
+  },
+  createWorkspaceInviteLink: (input: { expiresInDays: number; maxJoins: number }, signal: AbortSignal) =>
+    post<{ link: WorkspaceInviteLink; url: string }>("/api/workspace/invite-links", input, signal),
+  revokeWorkspaceInviteLink: async (id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(`/api/workspace/invite-links/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+  },
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
   updateWorkspaceSettings: (input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy }, signal: AbortSignal) =>
     request<WorkspaceSettings>("/api/workspace/settings", {

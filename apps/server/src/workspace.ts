@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { ChannelCreationPolicy, ChatUser, WorkspaceRole } from "@eldstad/protocol";
+import { maxWorkspaceInviteDays, maxWorkspaceInviteJoins } from "@eldstad/protocol";
+import type { ChannelCreationPolicy, ChatUser, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { RequestError, type ChatStore } from "./store.js";
@@ -12,6 +13,9 @@ type WorkspaceConfig = { demo: boolean; origin: string; setupToken?: string };
 type SettingsInput = { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy };
 type MemberParams = { memberId: string };
 type MemberRoleInput = { role: WorkspaceRole };
+type SignupRequest = { email: string; inviteToken?: string };
+type SignupCompletion = Omit<JoinInput, "email">;
+type InviteLinkInput = { expiresInDays: number; maxJoins: number };
 
 const name = { type: "string", minLength: 1, maxLength: 80 };
 const email = { type: "string", maxLength: 254, format: "email" };
@@ -44,6 +48,7 @@ export function registerWorkspaceRoutes(
   config: WorkspaceConfig,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
   queuePasswordResetEmail?: (email: string) => void,
+  queueSignupEmail?: (email: string, inviteToken?: string) => void,
 ) {
   const setupDigest = config.setupToken && digest(config.setupToken);
 
@@ -86,6 +91,41 @@ export function registerWorkspaceRoutes(
     if (!await store.canAcceptWorkspaceInvite(token, address)) throw inviteUnavailable();
     await store.acceptWorkspaceInvite({ token, name: memberName, email: address, passwordHash: await hashPassword(password) });
     return reply.code(201).send({ created: true });
+  });
+
+  app.post<{ Body: SignupRequest }>("/api/workspace/signup/request", {
+    bodyLimit: 2_048,
+    schema: { body: { type: "object", additionalProperties: false, required: ["email"], properties: {
+      email, inviteToken: { type: "string", pattern: "^eld_link_[A-Za-z0-9_-]{43}$" },
+    } } },
+    onResponse: (request, reply, done) => {
+      if (reply.statusCode === 202) queueSignupEmail?.(request.body.email.toLowerCase(), request.body.inviteToken);
+      done();
+    },
+  }, async (request, reply) => {
+    requirePrivateWorkspace();
+    if (!queueSignupEmail) throw new RequestError(404, "Email sign-up is unavailable.");
+    const { inviteToken } = request.body;
+    if (inviteToken) {
+      if (!await store.canUseWorkspaceInviteLink(inviteToken)) throw inviteUnavailable();
+    } else if (!await store.hasOpenWorkspaceSignup()) {
+      throw new RequestError(404, "This workspace requires an invitation.");
+    }
+    return reply.code(202).send();
+  });
+
+  app.post<{ Body: SignupCompletion }>("/api/workspace/signup/complete", {
+    bodyLimit: 2_048,
+    schema: { body: object({ token: account.token, name, password: account.password }) },
+  }, async (request, reply) => {
+    requirePrivateWorkspace();
+    const { token, password } = request.body;
+    const memberName = validName(request.body.name, "Enter a valid name.");
+    if (!await store.canFinishWorkspaceSignup(token)) {
+      throw new RequestError(404, "This verification link is unavailable or has expired.");
+    }
+    const result = await store.finishWorkspaceSignup({ token, name: memberName, passwordHash: await hashPassword(password) });
+    return reply.code(201).send(result);
   });
 
   app.post<{ Body: PasswordResetInput }>("/api/workspace/password-reset", {
@@ -134,6 +174,37 @@ export function registerWorkspaceRoutes(
   });
 
   app.get("/api/workspace/members", async (request) => store.listWorkspaceMembers((await requirePrivateUser(request)).id));
+  app.get("/api/workspace/joining", async (request) => ({
+    ...await store.getWorkspaceJoining((await requirePrivateUser(request)).id), emailConfigured: Boolean(queueSignupEmail),
+  }));
+  app.patch<{ Body: { mode: WorkspaceSignupMode } }>("/api/workspace/joining", {
+    schema: { body: object({ mode: { type: "string", enum: ["invite", "open"] } }) },
+  }, async (request, reply) => {
+    const user = await requirePrivateUser(request);
+    if (request.body.mode === "open" && !queueSignupEmail) {
+      throw new RequestError(409, "Configure verification email before enabling open sign-up.");
+    }
+    await store.updateWorkspaceJoining(user.id, request.body.mode);
+    return reply.code(204).send();
+  });
+  app.post<{ Body: InviteLinkInput }>("/api/workspace/invite-links", {
+    schema: { body: object({
+      expiresInDays: { type: "integer", minimum: 1, maximum: maxWorkspaceInviteDays },
+      maxJoins: { type: "integer", minimum: 1, maximum: maxWorkspaceInviteJoins },
+    }) },
+  }, async (request, reply) => {
+    const user = await requirePrivateUser(request);
+    if (!queueSignupEmail) throw new RequestError(409, "Configure verification email before creating invite links.");
+    const { link, token } = await store.createWorkspaceInviteLink(user.id, request.body);
+    return reply.code(201).send({ link, url: `${config.origin}/join#${token}` });
+  });
+  app.delete<{ Params: { inviteId: string } }>("/api/workspace/invite-links/:inviteId", {
+    schema: { params: object({ inviteId: uuid }) },
+  }, async (request, reply) => {
+    const user = await requirePrivateUser(request);
+    await store.revokeWorkspaceInviteLink(user.id, request.params.inviteId.toLowerCase());
+    return reply.code(204).send();
+  });
   app.post<{ Body: { email: string } }>("/api/workspace/invites", {
     schema: { body: object({ email }) },
   }, async (request, reply) => {

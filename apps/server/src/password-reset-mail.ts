@@ -50,31 +50,37 @@ export function readPasswordResetMailConfig(env: NodeJS.ProcessEnv, origin: URL)
   };
 }
 
-export function createPasswordResetMailer(
-  store: ChatStore,
-  config: NonNullable<ReturnType<typeof readPasswordResetMailConfig>>,
+type MailConfig = NonNullable<ReturnType<typeof readPasswordResetMailConfig>>;
+
+function createAccountMailer<Request>(
+  config: MailConfig,
   warn: () => void,
+  prepare: (email: string, request: Request) => Promise<{
+    subject: string;
+    text: string;
+    cancel: () => Promise<unknown>;
+  } | undefined>,
 ) {
   const transporter = nodemailer.createTransport(config.transport);
-  const pending = new Set<string>();
+  const pending = new Map<string, Request>();
   let running: Promise<void> | undefined;
   let closed = false;
 
   async function drain(): Promise<void> {
-    for (const email of pending) {
-      let token: string | undefined;
+    for (const [email, request] of pending) {
+      let message: Awaited<ReturnType<typeof prepare>>;
       try {
-        token = await store.issuePasswordReset(email, "email");
-        if (!token) continue;
+        message = await prepare(email, request);
+        if (!message) continue;
         await transporter.sendMail({
           from: { name: "Eldstad", address: config.from },
           to: { name: "", address: email },
-          subject: "Reset your Eldstad password",
-          text: `Use this link to reset your Eldstad password. It expires in 30 minutes.\n\n${config.origin}/reset-password#${token}\n\nIf you didn’t request a password reset, you can ignore this email.`,
+          subject: message.subject,
+          text: message.text,
         });
       } catch {
         warn();
-        if (token) await store.cancelPasswordResetEmail(token).catch(warn);
+        if (message) await message.cancel().catch(warn);
       } finally {
         pending.delete(email);
       }
@@ -82,9 +88,9 @@ export function createPasswordResetMailer(
   }
 
   return {
-    enqueue(email: string) {
-      if (closed || pending.size >= maxPendingEmails) return;
-      pending.add(email);
+    enqueue(email: string, request: Request) {
+      if (closed || pending.has(email) || pending.size >= maxPendingEmails) return;
+      pending.set(email, request);
       running ??= setImmediate().then(drain).finally(() => { running = undefined; });
     },
     async close() {
@@ -94,4 +100,29 @@ export function createPasswordResetMailer(
       transporter.close();
     },
   };
+}
+
+export function createPasswordResetMailer(store: ChatStore, config: MailConfig, warn: () => void) {
+  const queue = createAccountMailer<void>(config, warn, async (email) => {
+    const token = await store.issuePasswordReset(email, "email");
+    if (!token) return;
+    return {
+      subject: "Reset your Eldstad password",
+      text: `Use this link to reset your Eldstad password. It expires in 30 minutes.\n\n${config.origin}/reset-password#${token}\n\nIf you didn’t request a password reset, you can ignore this email.`,
+      cancel: () => store.cancelPasswordResetEmail(token),
+    };
+  });
+  return { enqueue: (email: string) => queue.enqueue(email, undefined), close: queue.close };
+}
+
+export function createWorkspaceSignupMailer(store: ChatStore, config: MailConfig, warn: () => void) {
+  return createAccountMailer<string | undefined>(config, warn, async (email, inviteToken) => {
+    const token = await store.issueWorkspaceSignupVerification(email, inviteToken);
+    if (!token) return;
+    return {
+      subject: "Verify your email to join Eldstad",
+      text: `Open this link to verify your email and finish creating your Eldstad account. It expires in 30 minutes.\n\n${config.origin}/join#${token}\n\nIf you didn’t request an account, you can ignore this email.`,
+      cancel: () => store.cancelWorkspaceSignupVerification(token),
+    };
+  });
 }

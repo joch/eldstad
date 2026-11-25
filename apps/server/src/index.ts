@@ -18,7 +18,7 @@ import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
 import { registerMessageActions } from "./message-actions.js";
 import { messageReferenceSchema } from "./message-reference-schema.js";
-import { createPasswordResetMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
+import { createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
 import { registerProfileRoutes } from "./profile.js";
 import { isLoopback, readPublicOrigin } from "./public-origin.js";
 import { registerSearchRoutes } from "./search.js";
@@ -146,6 +146,8 @@ async function serve(config: Config): Promise<void> {
   const auth = makeAuth(pool, config, false, config.demo ? undefined : (userId) => store.hasActiveWorkspaceMembership(userId));
   const passwordResetMailer = config.passwordResetMail && createPasswordResetMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send password reset email."));
+  const signupMailer = config.passwordResetMail && createWorkspaceSignupMailer(store, config.passwordResetMail,
+    () => app.log.warn("Could not send workspace verification email."));
   const streams = new Set<AbortController>();
   const pushShutdown = new AbortController();
   let pushWorker: Promise<void> | undefined;
@@ -154,11 +156,11 @@ async function serve(config: Config): Promise<void> {
   app.addHook("preClose", async () => {
     for (const stream of streams) stream.abort();
     pushShutdown.abort();
-    await Promise.all([pushWorker, passwordResetMailer?.close()]);
+    await Promise.all([pushWorker, passwordResetMailer?.close(), signupMailer?.close()]);
   });
   app.addHook("onClose", () => store.close());
   app.addHook("onRequest", async (request, reply) => {
-    if (/^\/reset-password\/?(?:\?|$)/.test(request.url)) {
+    if (/^\/(?:reset-password|join|signup)\/?(?:\?|$)/.test(request.url)) {
       reply.header("Referrer-Policy", "no-referrer");
     }
     if (!request.url.startsWith("/api/")) return;
@@ -219,10 +221,14 @@ async function serve(config: Config): Promise<void> {
 
   app.post("/api/auth/sign-in/email", authHandler);
   app.post("/api/auth/sign-out", authHandler);
-  app.get("/api/session", async (request) => ({
-    user: await currentUser(request), demo: config.demo, setupRequired: !config.demo && await store.needsWorkspaceSetup(),
-    passwordResetByEmail: Boolean(passwordResetMailer),
-  }));
+  app.get("/api/session", async (request) => {
+    const user = await currentUser(request);
+    return {
+      user, demo: config.demo, setupRequired: !config.demo && await store.needsWorkspaceSetup(),
+      passwordResetByEmail: Boolean(passwordResetMailer),
+      openSignup: !user && Boolean(signupMailer) && await store.hasOpenWorkspaceSignup(),
+    };
+  });
   app.get("/healthz", async (_request, reply) => {
     try {
       await store.ready();
@@ -290,7 +296,7 @@ async function serve(config: Config): Promise<void> {
   registerProfileRoutes(app, store, requireUser);
   registerPushRoutes(app, store, config.push, requireUser);
   registerSearchRoutes(app, store, requireUser);
-  registerWorkspaceRoutes(app, store, config, requireUser, passwordResetMailer?.enqueue);
+  registerWorkspaceRoutes(app, store, config, requireUser, passwordResetMailer?.enqueue, signupMailer?.enqueue);
   registerFederationHome(app, store, config.origin, requireUser);
   registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
 
