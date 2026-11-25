@@ -3,23 +3,23 @@ import type { ChatUser } from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { describeAiProviders, type AiProviderRegistry } from "./ai-providers.js";
 import {
   BuiltInAgentRuntimeError, builtInAgentWebSearchAvailable, parseBuiltInAgentUrl, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
 import { RequestError, type BuiltInAgentJob, type ChatStore } from "./store.js";
 
 const path = "/api/workspace/built-in-agent";
+const providersPath = "/api/workspace/ai-providers";
 const runPath = "/api/chat/channels/:channelId/threads/:threadId/agent-runs";
 const uuid = z.uuid().transform((id) => id.toLowerCase());
 const threadParams = z.object({ channelId: uuid, threadId: uuid });
 const runParams = threadParams.extend({ runId: uuid });
 const secretInput = z.string().min(1).max(4096).regex(/^[\x21-\x7e]+$/);
-const providerInput = z.strictObject({
-  kind: z.enum(["openai", "opper"]),
-  model: z.string().trim().min(1).max(200),
-  baseUrl: z.string().trim().min(1).max(2048),
-  apiKey: secretInput.optional(),
-});
+const providerKind = z.enum(["openai", "opper"]);
+const providerModel = z.string().trim().min(1).max(200);
+const providerInput = z.strictObject({ kind: providerKind, model: providerModel });
+const providerTestInput = z.strictObject({ model: providerModel });
 const configInput = z.strictObject({
   name: z.string().trim().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/),
   instructions: z.string().trim().min(1).max(8_000),
@@ -40,55 +40,61 @@ function parse<T>(schema: z.ZodType<T>, input: unknown, message: string): T {
   return result.data;
 }
 
-function endpoint(input: string, base = false): string {
+function connectorEndpoint(input: string): string {
   try {
     const url = parseBuiltInAgentUrl(input);
     if (url.search || url.hash) throw new Error();
-    return base ? url.href.replace(/\/$/, "") : url.href;
+    return url.href;
   } catch {
     throw new RequestError(400, "Enter a public HTTPS URL without credentials, a query, or a fragment.");
   }
 }
 
 export function registerBuiltInAgentRoutes(
-  app: FastifyInstance, store: ChatStore, secret: string, requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+  app: FastifyInstance, store: ChatStore, secret: string, providers: AiProviderRegistry,
+  requireUser: (request: FastifyRequest) => Promise<ChatUser>,
 ) {
-  app.get(path, async (request) => ({
-    ...await store.getBuiltInAgentSettings((await requireUser(request)).id),
-    webSearchAvailable: builtInAgentWebSearchAvailable(),
-  }));
-
-  app.put(path, async (request) => {
-    const user = await requireUser(request);
-    const input = parse(configInput, request.body, "Check the agent name, instructions, provider, and channel.");
-    const provider = {
-      ...input.provider,
-      baseUrl: endpoint(input.provider.baseUrl, true),
-      apiKey: input.provider.apiKey ? await symmetricEncrypt({ key: secret, data: input.provider.apiKey }) : undefined,
-    };
-    const connector = input.connector && {
-      url: endpoint(input.connector.url),
-      tools: [...new Set(input.connector.tools)],
-      token: input.connector.token ? await symmetricEncrypt({ key: secret, data: input.connector.token }) : undefined,
-    };
-    return { ...await store.setBuiltInAgent(user.id, { ...input, provider, connector }),
-      webSearchAvailable: builtInAgentWebSearchAvailable() };
+  const descriptions = describeAiProviders(providers);
+  app.get(providersPath, async (request) => {
+    await store.requireAiProviderAdmin((await requireUser(request)).id);
+    return { providers: descriptions };
   });
 
-  app.post(`${path}/test`, async (request) => {
-    const user = await requireUser(request);
-    const provider = parse(providerInput, request.body, "Enter the provider, model, and base URL.");
-    provider.baseUrl = endpoint(provider.baseUrl, true);
-    const savedKey = await store.builtInAgentTestKey(user.id, provider);
-    const apiKey = provider.apiKey ?? (savedKey && await symmetricDecrypt({ key: secret, data: savedKey }));
-    if (!apiKey) throw new RequestError(422, "Enter an API key for this provider URL.");
+  app.post(`${providersPath}/:kind/test`, async (request) => {
+    await store.requireAiProviderAdmin((await requireUser(request)).id);
+    const { kind } = parse(z.object({ kind: providerKind }), request.params, "Choose an AI provider.");
+    const { model } = parse(providerTestInput, request.body, "Enter a model to test.");
+    const provider = providers[kind];
+    if (!provider.apiKey) throw new RequestError(422, "Configure the provider’s API key on the server first.");
     try {
-      await testBuiltInAgentProvider({ ...provider, apiKey }, AbortSignal.timeout(25_000));
+      await testBuiltInAgentProvider({ kind, model, baseUrl: provider.baseUrl, apiKey: provider.apiKey }, AbortSignal.timeout(25_000));
     } catch (error) {
       throw new RequestError(422, error instanceof BuiltInAgentRuntimeError ? error.message
         : "The provider test failed. Check the URL, API key, model, and streamed tool-call support.");
     }
     return { ok: true };
+  });
+
+  app.get(path, async (request) => ({
+    ...await store.getBuiltInAgentSettings((await requireUser(request)).id),
+    providers: descriptions,
+    webSearchAvailable: builtInAgentWebSearchAvailable(),
+  }));
+
+  app.put(path, async (request) => {
+    const user = await requireUser(request);
+    await store.requireAiProviderAdmin(user.id);
+    const input = parse(configInput, request.body, "Check the agent name, instructions, provider, and channel.");
+    if (input.enabled && !providers[input.provider.kind].configured) {
+      throw new RequestError(422, "Configure the selected provider’s API key on the server before enabling the agent.");
+    }
+    const connector = input.connector && {
+      url: connectorEndpoint(input.connector.url),
+      tools: [...new Set(input.connector.tools)],
+      token: input.connector.token ? await symmetricEncrypt({ key: secret, data: input.connector.token }) : undefined,
+    };
+    return { ...await store.setBuiltInAgent(user.id, { ...input, connector }),
+      providers: descriptions, webSearchAvailable: builtInAgentWebSearchAvailable() };
   });
 
   app.get(runPath, async (request) => {
@@ -116,7 +122,7 @@ async function monitorJob(store: ChatStore, job: BuiltInAgentJob, signal: AbortS
   }
 }
 
-async function handleJob(store: ChatStore, secret: string, job: BuiltInAgentJob, shutdown: AbortSignal) {
+async function handleJob(store: ChatStore, secret: string, providers: AiProviderRegistry, job: BuiltInAgentJob, shutdown: AbortSignal) {
   const timeout = AbortSignal.timeout(75_000);
   const stopMonitor = new AbortController();
   const revoke = new AbortController();
@@ -131,6 +137,8 @@ async function handleJob(store: ChatStore, secret: string, job: BuiltInAgentJob,
       return;
     }
     const { agent, input } = work;
+    const provider = providers[agent.provider_kind];
+    if (!provider.apiKey) throw new BuiltInAgentRuntimeError("The agent’s model provider needs an API key on the server.", false);
     const body = await runBuiltInAgent({
       name: agent.name,
       instructions: agent.instructions,
@@ -142,8 +150,7 @@ async function handleJob(store: ChatStore, secret: string, job: BuiltInAgentJob,
         if (!await store.mayRunBuiltInAgent(job)) throw new Error("The agent run is no longer available.");
       },
       provider: {
-        kind: agent.provider_kind, model: agent.provider_model, baseUrl: agent.provider_url,
-        apiKey: await symmetricDecrypt({ key: secret, data: agent.provider_key }),
+        kind: provider.kind, model: agent.provider_model, baseUrl: provider.baseUrl, apiKey: provider.apiKey,
       },
       ...(agent.connector_url && { connector: {
         url: agent.connector_url, tools: agent.connector_tools,
@@ -162,12 +169,14 @@ async function handleJob(store: ChatStore, secret: string, job: BuiltInAgentJob,
   await store.finishBuiltInAgentRun(job, shutdown.aborted ? "requeue" : output);
 }
 
-export async function runBuiltInAgentWorker(store: ChatStore, secret: string, shutdown: AbortSignal, onError: () => void) {
+export async function runBuiltInAgentWorker(
+  store: ChatStore, secret: string, providers: AiProviderRegistry, shutdown: AbortSignal, onError: () => void,
+) {
   while (!shutdown.aborted) {
     try {
       const job = await store.claimBuiltInAgentRun();
       if (job) {
-        await handleJob(store, secret, job, shutdown);
+        await handleJob(store, secret, providers, job, shutdown);
         continue;
       }
     } catch {

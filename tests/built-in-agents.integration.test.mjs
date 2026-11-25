@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { connectorAnswer, connectorUrl, providerBaseUrl, publicPageAnswer, sampleAnswer } from "./built-in-agent-provider-fixture.mjs";
+import { connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer, sampleAnswer } from "./built-in-agent-provider-fixture.mjs";
 
 const databaseSetting = process.env.ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL;
 const { Pool } = createRequire(new URL("../apps/server/package.json", import.meta.url))("pg");
@@ -18,9 +18,10 @@ const server = fileURLToPath(new URL("../apps/server/dist/index.js", import.meta
 const fixture = fileURLToPath(new URL("./built-in-agent-provider-fixture.mjs", import.meta.url));
 const secret = () => randomBytes(32).toString("base64url");
 const settingsPath = "/api/workspace/built-in-agent";
+const providersPath = "/api/workspace/ai-providers";
 const channelsPath = "/api/chat/channels";
 
-async function startApp(t, database, setupToken, apiKey, connectorToken) {
+async function startApp(t, database, { setupToken, authSecret, openaiKey, opperKey, connectorToken }) {
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
   await once(socket, "listening");
@@ -31,9 +32,11 @@ async function startApp(t, database, setupToken, apiKey, connectorToken) {
   const app = spawn(process.execPath, ["--import", fixture, server], {
     env: {
       PATH: process.env.PATH, NODE_ENV: "test", HOST: "127.0.0.1", PORT: String(port),
-      DATABASE_URL: database.href, BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: secret(),
+      DATABASE_URL: database.href, BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: authSecret,
       ELDSTAD_DEMO: "false", ELDSTAD_SETUP_TOKEN: setupToken, ELDSTAD_UPLOAD_DIR: uploads,
-      ELDSTAD_AGENT_FIXTURE_SECRET: apiKey, ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN: connectorToken,
+      OPENAI_BASE_URL: openaiBaseUrl, OPENAI_API_KEY: openaiKey,
+      OPPER_BASE_URL: opperBaseUrl, ...(opperKey && { OPPER_API_KEY: opperKey }),
+      ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN: connectorToken,
       OPPER_WEB_SEARCH_API_KEY: "fixture-web-search-key",
     }, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -41,7 +44,7 @@ async function startApp(t, database, setupToken, apiKey, connectorToken) {
   app.stdout.on("data", (chunk) => { logs = (logs + chunk).slice(-10_000); });
   app.stderr.on("data", (chunk) => { logs = (logs + chunk).slice(-10_000); });
   app.on("error", (error) => { logs += error.message; });
-  t.after(async () => {
+  async function close() {
     if (app.pid && app.exitCode === null && app.signalCode === null) {
       const exited = once(app, "exit");
       app.kill("SIGTERM");
@@ -49,12 +52,13 @@ async function startApp(t, database, setupToken, apiKey, connectorToken) {
       try { await exited; } finally { clearTimeout(timer); }
     }
     await rm(uploads, { recursive: true, force: true });
-  });
+  }
+  t.after(close);
   for (let attempt = 0; attempt < 80; attempt += 1) {
     if (app.exitCode !== null || app.signalCode !== null || !app.pid) break;
     const health = await fetch(`${origin}/healthz`, { signal: AbortSignal.timeout(500) }).catch(() => undefined);
     await health?.body.cancel();
-    if (health?.ok) return { origin, logs: () => logs };
+    if (health?.ok) return { origin, logs: () => logs, close };
     await wait(100);
   }
   assert.fail(`Disposable Eldstad server failed to start.\n${logs}`);
@@ -74,11 +78,16 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
 
   const password = secret();
   const setupToken = secret();
-  const apiKey = secret();
+  const authSecret = secret();
+  const openaiKey = secret();
+  const opperKey = secret();
   const connectorToken = secret();
-  const { origin, logs } = await startApp(t, database, setupToken, apiKey, connectorToken);
+  const launch = (opperKey) => startApp(t, database, { setupToken, authSecret, openaiKey, opperKey, connectorToken });
+  let app = await launch(opperKey);
+  const logs = () => app.logs();
 
   async function request(path, { method = "GET", cookie, body } = {}, expected = 200) {
+    const { origin } = app;
     const target = new URL(path, origin);
     assert.equal(target.origin, origin);
     const response = await fetch(target, {
@@ -147,21 +156,37 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   await write(settingsPath, {}, 401);
   await write(settingsPath, { cookie: requester.cookie }, 403);
   assert.deepEqual((await json(settingsPath, { cookie: owner })).config, null);
-  const provider = { kind: "openai", model: "fixture-model", baseUrl: providerBaseUrl, apiKey };
-  const adminTest = `${settingsPath}/test`;
-  await write(adminTest, post(provider, requester.cookie), 403);
-  assert.deepEqual(await json(adminTest, post(provider, owner)), { ok: true });
-  assert.deepEqual(await json(adminTest, post({ ...provider, kind: "opper" }, owner)), { ok: true });
-  await write(adminTest, post({ ...provider, baseUrl: "https://127.0.0.1/v1" }, owner), 400);
+  await write(providersPath, {}, 401);
+  await write(providersPath, { cookie: requester.cookie }, 403);
+  const providerList = await json(providersPath, { cookie: owner });
+  const byKind = (left, right) => left.kind.localeCompare(right.kind);
+  assert.deepEqual(providerList.providers.toSorted(byKind), [
+    { kind: "openai", baseUrl: openaiBaseUrl, configured: true },
+    { kind: "opper", baseUrl: opperBaseUrl, configured: true },
+  ]);
+  const model = "fixture-model";
+  const provider = { kind: "openai", model };
+  const testProvider = (kind) => `${providersPath}/${kind}/test`;
+  await write(testProvider("openai"), post({ model }, requester.cookie), 403);
+  assert.deepEqual(await json(testProvider("openai"), post({ model }, owner)), { ok: true });
+  assert.deepEqual(await json(testProvider("opper"), post({ model }, owner)), { ok: true });
+  await write(testProvider("openai"), post({ model, baseUrl: opperBaseUrl }, owner), 400);
+  await write(testProvider("openai"), post({ model, apiKey: "unexpected-client-key" }, owner), 400);
 
   const setup = {
     name: "sales", instructions: "Help with sales questions.", channelId: channel.id, enabled: true, provider, web: false,
   };
   await write(settingsPath, put(setup, requester.cookie), 403);
+  await write(settingsPath, put({ ...setup, provider: { ...provider, baseUrl: opperBaseUrl } }, owner), 400);
+  await write(settingsPath, put({ ...setup, provider: { ...provider, apiKey: "unexpected-client-key" } }, owner), 400);
   const configResult = await json(settingsPath, put(setup, owner));
-  assert.equal(configResult.config.provider.hasApiKey, true);
-  assert.ok(!JSON.stringify(configResult).includes(apiKey), "the configuration response keeps secrets on the server");
-  assert.ok(!JSON.stringify(await json(settingsPath, { cookie: owner })).includes(apiKey));
+  assert.deepEqual(configResult.config.provider, provider);
+  assert.deepEqual(configResult.providers.toSorted(byKind), providerList.providers.toSorted(byKind));
+  const savedSettings = await json(settingsPath, { cookie: owner });
+  for (const payload of [providerList, configResult, savedSettings]) {
+    assert.ok(!JSON.stringify(payload).includes(openaiKey) && !JSON.stringify(payload).includes(opperKey),
+      "workspace settings only expose public provider metadata");
+  }
   assert.ok(configResult.channels.some(({ id }) => id === channel.id));
 
   const agentId = configResult.config.id;
@@ -194,7 +219,7 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
 
   const recovery = await send(draft("@sales fixture retry", root.id));
   const failed = await status(root.id, "failed", recovery.id);
-  assert.ok(failed.error && !failed.error.includes(apiKey));
+  assert.ok(failed.error && !failed.error.includes(openaiKey));
   await write(action(root.id, failed.id, "retry"), post({}, owner), [403, 404]);
   await json(action(root.id, failed.id, "retry"), post({}, requester.cookie));
   const retried = await status(root.id, "succeeded", recovery.id);
@@ -209,9 +234,8 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
 
   const paused = await send(draft("@sales fixture hold before disabling"));
   await status(paused.id, "running");
-  const { apiKey: _apiKey, ...providerWithoutKey } = provider;
-  const disabled = await json(settingsPath, put({ ...setup, enabled: false, provider: providerWithoutKey }, owner));
-  assert.equal(disabled.config.provider.hasApiKey, true, "editing settings preserves a previously saved provider key");
+  const disabled = await json(settingsPath, put({ ...setup, enabled: false }, owner));
+  assert.deepEqual(disabled.config.provider, provider);
   await status(paused.id, "cancelled");
   assert.equal((await choices(requester.cookie)).agents?.length ?? 0, 0);
   await write(messagePath, post(draft("@sales disabled"), requester.cookie), [400, 422]);
@@ -224,9 +248,10 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   }, owner));
   assert.equal(connected.config.connector.hasToken, true);
   assert.ok(!JSON.stringify(connected).includes(connectorToken));
-  const storedKeys = (await pool.query("select provider_key, connector_token from built_in_agent_settings")).rows[0];
-  assert.ok(storedKeys.provider_key && storedKeys.provider_key !== apiKey);
-  assert.ok(storedKeys.connector_token && storedKeys.connector_token !== connectorToken);
+  const stored = (await pool.query("select * from built_in_agent_settings")).rows[0];
+  assert.equal(Object.hasOwn(stored, "provider_key"), false);
+  assert.equal(Object.hasOwn(stored, "provider_url"), false);
+  assert.ok(stored.connector_token && stored.connector_token !== connectorToken);
   const lookup = await send(draft("@sales fixture connector lookup"));
   const connectorRun = await status(lookup.id, "succeeded");
   assert.equal((await getThread(lookup.id)).find(({ id }) => id === connectorRun.replyMessageId)?.body, connectorAnswer);
@@ -241,4 +266,20 @@ test("a member can invoke a private channel agent and recover or cancel a run", 
   await write(`${channelPath}/members/${requester.id}`, { method: "DELETE", cookie: owner }, 204);
   await write(runPath(revoked.id), { cookie: requester.cookie }, 404);
   assert.equal((await status(revoked.id, "cancelled", revoked.id, owner)).replyMessageId, null);
+
+  await app.close();
+  app = await launch();
+  const restartedOwner = await signIn("owner@example.test");
+  const restartedProviders = await json(providersPath, { cookie: restartedOwner });
+  assert.deepEqual(restartedProviders.providers.find(({ kind }) => kind === "opper"),
+    { kind: "opper", baseUrl: opperBaseUrl, configured: false });
+  await write(`/api/workspace/members/${outsider.id}/role`,
+    { method: "PATCH", body: { role: "admin" }, cookie: restartedOwner });
+  const administrator = await signIn("outsider@example.test");
+  assert.deepEqual(await json(providersPath, { cookie: administrator }), restartedProviders);
+  assert.deepEqual(await json(testProvider("openai"), post({ model }, administrator)), { ok: true });
+  await write(testProvider("opper"), post({ model }, restartedOwner), 422);
+  const unconfigured = { ...setup, provider: { kind: "opper", model } };
+  await write(settingsPath, put(unconfigured, restartedOwner), 422);
+  assert.equal((await json(settingsPath, put({ ...unconfigured, enabled: false }, restartedOwner))).config.enabled, false);
 });

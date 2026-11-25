@@ -6,6 +6,7 @@ import type { BrowserSession, CompanySsoResult } from "./api";
 import { WorkspacePeople } from "./manage-members";
 import { OptionPicker } from "./search-channel-picker";
 import type { SettingsSection } from "./settings-dialog";
+import { WorkspaceAiProviders } from "./workspace-ai-providers";
 import { WorkspaceBuiltInAgent } from "./workspace-built-in-agent";
 import { WorkspaceCompanySso } from "./workspace-company-sso";
 import { WorkspaceRoles } from "./workspace-roles";
@@ -16,7 +17,7 @@ type SettingsCallbacks = {
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 };
-export type WorkspaceSection = "general" | "people" | "roles" | "signin" | "built-in-agent";
+export type WorkspaceSection = "general" | "people" | "roles" | "signin" | "ai-providers" | "built-in-agent";
 type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & { name: string };
 const channelCreationOptions = [
   { id: "everyone", label: "Everyone" },
@@ -179,6 +180,9 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
         onSignInOptionsChanged={onSignInOptionsChanged} /> });
   }
   if (workspace?.canManageMembers) {
+    sections.push({ id: "ai-providers", label: "AI providers", icon: "link",
+      panel: (visited.has("ai-providers") || active === "ai-providers") && <WorkspaceAiProviders
+        onSessionExpired={onSessionExpired} /> });
     sections.push({ id: "built-in-agent", label: "Built-in agents", icon: "agent",
       panel: (visited.has("built-in-agent") || active === "built-in-agent") && <WorkspaceBuiltInAgent
         onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });

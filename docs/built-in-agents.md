@@ -8,8 +8,8 @@ A workspace admin can deploy one named agent to one local channel they can manag
 
 ### Set up the agent
 
-1. In **Workspace settings → Built-in agents**, an admin sets up Opper or OpenAI Direct. The provider settings contain a model, an API key saved on the server, and an HTTPS base URL prefilled for the provider and editable by the admin. **Test connection** runs a small tool-call round trip with sample data and reports whether generation, streaming, and the returned tool result work. Errors identify the stage that failed.
-2. The admin creates `@sales` with a name, instructions, model profile, and the channel where it is available. Public web search and page reading are optional. The admin can also connect one remote MCP server using a credential scoped to its approved read-only tools.
+1. The server operator supplies an API key and optional HTTPS base URL for Opper or OpenAI Direct. In **Workspace settings → AI providers**, a workspace owner or admin can see which providers are configured and use **Test connection** to check a streamed tool call with synthetic data.
+2. In **Built-in agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channel where it is available. Public web search and page reading are optional. The admin can also connect one remote MCP server using a credential scoped to its approved read-only tools.
 3. The admin saves and enables the agent. It appears in the mention picker for eligible members of the selected channel. Disabling it removes it from the picker and stops pending runs while preserving attribution on earlier replies.
 
 ### Ask and follow the reply
@@ -30,7 +30,14 @@ The server determines the run identity and destination from the triggering messa
 
 ### Configure the pilot
 
-Open **Settings → Built-in agents** as a workspace owner or admin. Choose an unshared local channel you own and enter the provider key and model. The default base URLs are `https://api.openai.com/v1` for OpenAI Direct and `https://api.opper.ai/v3/compat` for Opper. **Test connection** uses a synthetic prompt and one tool call. API keys and connector tokens are encrypted server-side with the instance secret and are write-only in settings.
+Set the provider key and optional base URL in the server environment or Compose environment file, then restart Eldstad. Keep each provider key with its matching base URL.
+
+| Provider | Key | Override | Default base URL |
+| --- | --- | --- | --- |
+| OpenAI Direct | `OPENAI_API_KEY` | `OPENAI_BASE_URL` | `https://api.openai.com/v1` |
+| Opper | `OPPER_API_KEY` | `OPPER_BASE_URL` | `https://api.opper.ai/v3/compat` |
+
+Open **Settings → AI providers** as a workspace owner or admin to test a model with synthetic data. Under **Built-in agents**, choose an unshared local channel you own, a provider, and a model. Provider keys stay in the server environment. MCP connector tokens are encrypted separately with the instance secret and are write-only in the agent form.
 
 With **Web** enabled, the agent can read public HTTPS pages linked in its thread or returned by search. Set `OPPER_WEB_SEARCH_API_KEY` in the Compose environment file or on the Eldstad server to enable public search for either model provider. For an MCP connection, use a public HTTPS streamable endpoint and list the exact read-only tool names. Anyone who can read a thread can read its agent replies, so use a connector credential scoped to data appropriate for that channel’s audience.
 

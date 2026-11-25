@@ -4,7 +4,7 @@ import type {
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
-import type { BuiltInAgentConfigInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
+import type { AiProvider, AiProviderKind, BuiltInAgentConfigInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -93,6 +93,7 @@ const companySsoPath = "/api/auth/company-sso";
 const workspaceSsoPath = "/api/workspace/company-sso";
 const workspaceSignInPolicyPath = "/api/workspace/sign-in-policy";
 const builtInAgentSettingsPath = "/api/workspace/built-in-agent";
+const aiProvidersPath = "/api/workspace/ai-providers";
 
 function agentRunsPath(channelId: string, threadId: string) {
   return `${channelPath(channelId)}/threads/${encodeURIComponent(threadId)}/agent-runs`;
@@ -243,13 +244,14 @@ export const api = {
     await requestResponse(`/api/workspace/invite-links/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
+  aiProviders: (signal: AbortSignal) => request<{ providers: AiProvider[] }>(aiProvidersPath, { signal }),
+  testAiProvider: (kind: AiProviderKind, model: string, signal: AbortSignal) =>
+    post<{ ok: true }>(`${aiProvidersPath}/${encodeURIComponent(kind)}/test`, { model }, signal),
   builtInAgentSettings: (signal: AbortSignal) => request<BuiltInAgentSettings>(builtInAgentSettingsPath, { signal }),
   saveBuiltInAgent: (input: BuiltInAgentConfigInput, signal: AbortSignal) =>
     request<BuiltInAgentSettings>(builtInAgentSettingsPath, {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
     }),
-  testBuiltInAgentProvider: (provider: BuiltInAgentConfigInput["provider"], signal: AbortSignal) =>
-    post<{ ok: true }>(`${builtInAgentSettingsPath}/test`, provider, signal),
   updateWorkspaceSettings: (input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy }, signal: AbortSignal) =>
     request<WorkspaceSettings>("/api/workspace/settings", {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,

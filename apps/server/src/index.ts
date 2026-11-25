@@ -12,6 +12,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { type Pool } from "pg";
 import { registerActivityRoutes } from "./activity.js";
 import { registerAgentRoutes } from "./agents.js";
+import { readAiProviders } from "./ai-providers.js";
 import { registerAttachmentRoutes } from "./attachments.js";
 import { createAttachmentStorage } from "./attachment-storage.js";
 import { registerBrowserSecurity } from "./browser-security.js";
@@ -65,6 +66,7 @@ function getConfig() {
   }
   return {
     connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
+    aiProviders: demo ? undefined : readAiProviders(process.env),
     secure: base.protocol === "https:", demo, host, port, uploadQuota, setupToken: ELDSTAD_SETUP_TOKEN,
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, isLoopback(base.hostname)),
     passwordResetMail: demo ? undefined : readPasswordResetMailConfig(process.env, base),
@@ -387,7 +389,7 @@ async function serve(config: Config): Promise<void> {
   registerIncomingWebhooks(app, store);
   registerActivityRoutes(app, store, requireUser);
   registerAgentRoutes(app, store, config.origin, requireUser);
-  if (!config.demo) registerBuiltInAgentRoutes(app, store, config.secret, requireUser);
+  if (config.aiProviders) registerBuiltInAgentRoutes(app, store, config.secret, config.aiProviders, requireUser);
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
@@ -467,8 +469,8 @@ async function serve(config: Config): Promise<void> {
     }
     await app.listen({ host: config.host, port: config.port });
     startAttachmentCleanup();
-    if (!config.demo) {
-      agentWorker = runBuiltInAgentWorker(store, config.secret, agentShutdown.signal,
+    if (config.aiProviders) {
+      agentWorker = runBuiltInAgentWorker(store, config.secret, config.aiProviders, agentShutdown.signal,
         () => app.log.warn("Could not process a built-in agent run."));
     }
     if (config.push) {

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 
-export const providerBaseUrl = "https://responses.eldstad.example.test/v1";
+export const openaiBaseUrl = "https://openai.eldstad.example.test/v1";
+export const opperBaseUrl = "https://opper.eldstad.example.test/compat";
 export const sampleAnswer = "Fixture sales answer.";
 export const connectorUrl = "https://crm.eldstad.example.test/mcp";
 export const publicPage = "https://public.eldstad.example.test/about";
@@ -31,9 +32,12 @@ function streamResponse(request, output) {
   );
 }
 
-if (process.env.ELDSTAD_AGENT_FIXTURE_SECRET) {
+if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
   const originalFetch = globalThis.fetch;
-  const fixtureOrigin = new URL(providerBaseUrl).origin;
+  const providerKeys = new Map([
+    [`${openaiBaseUrl}/responses`, process.env.OPENAI_API_KEY],
+    [`${opperBaseUrl}/responses`, process.env.OPPER_API_KEY],
+  ]);
   const failed = new Set();
   globalThis.fetch = async (input, options) => {
     const request = new Request(input, options);
@@ -68,10 +72,11 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_SECRET) {
       assert.deepEqual(message.params, { name: "customer_lookup", arguments: { customer: "Contoso" } });
       return respond({ content: [{ type: "text", text: connectorAnswer }] });
     }
-    if (url.origin !== fixtureOrigin) return originalFetch(input, options);
-    assert.equal(url.pathname, "/v1/responses");
+    if (!providerKeys.has(url.href)) return originalFetch(input, options);
+    const key = providerKeys.get(url.href);
+    assert.ok(key, "the server must not call an unconfigured provider");
     assert.equal(request.method, "POST");
-    assert.ok(request.headers.get("Authorization") === `Bearer ${process.env.ELDSTAD_AGENT_FIXTURE_SECRET}`);
+    assert.ok(request.headers.get("Authorization") === `Bearer ${key}`, "each provider receives its own environment key");
     const body = await request.json();
     assert.equal(body.store, false, "Eldstad owns conversation state");
     assert.equal(body.stream, true, "the SDK requests a stream");

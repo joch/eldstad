@@ -1,13 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentSettings } from "@eldstad/protocol";
+import type { AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentSettings } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { OptionPicker } from "./search-channel-picker";
-
-const providers = [
-  { id: "openai", label: "OpenAI Direct", baseUrl: "https://api.openai.com/v1" },
-  { id: "opper", label: "Opper", baseUrl: "https://api.opper.ai/v3/compat" },
-] as const;
+import { aiProviderLabels } from "./workspace-ai-providers";
 
 type Provider = BuiltInAgentConfigInput["provider"];
 const agentName = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
@@ -18,25 +14,24 @@ type AgentDraft = Omit<BuiltInAgentConfigInput, "provider" | "connector"> & {
   connector: { url: string; tools: string; token: string };
 };
 
-function draftFor(config: BuiltInAgentConfig | null): AgentDraft {
+function draftFor(config: BuiltInAgentConfig | null, defaultProvider: AiProviderKind = "openai"): AgentDraft {
   return {
     name: config?.name ?? "",
     instructions: config?.instructions ?? "",
     channelId: config?.channelId ?? "",
     enabled: config?.enabled ?? false,
     web: config?.web ?? false,
-    provider: { kind: config?.provider.kind ?? "openai", baseUrl: config?.provider.baseUrl ?? providers[0].baseUrl,
-      model: config?.provider.model ?? "" },
+    provider: { kind: config?.provider.kind ?? defaultProvider, model: config?.provider.model ?? "" },
     mcp: Boolean(config?.connector),
     connector: { url: config?.connector?.url ?? "", tools: config?.connector?.tools.join("\n") ?? "", token: "" },
   };
 }
 
-function normalizedEndpoint(value: string, base = false) {
+function normalizedEndpoint(value: string) {
   try {
     const url = new URL(value);
     if (url.protocol === "https:" && !url.username && !url.password && !/[?#]/.test(url.href)) {
-      return base ? url.href.replace(/\/$/, "") : url.href;
+      return url.href;
     }
   } catch {
     return undefined;
@@ -52,18 +47,17 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
   const action = useRef<AbortController>(null);
   const [settings, setSettings] = useState<BuiltInAgentSettings>();
   const [draft, setDraft] = useState<AgentDraft>(() => draftFor(null));
-  const [pending, setPending] = useState<"test" | "save">();
+  const [pending, setPending] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [connection, setConnection] = useState<{ ok: boolean; message: string }>();
 
   useEffect(() => {
     const controller = new AbortController();
     api.builtInAgentSettings(controller.signal).then((data) => {
       if (controller.signal.aborted) return;
       setSettings(data);
-      setDraft(draftFor(data.config));
+      setDraft(draftFor(data.config, data.providers.find(({ configured }) => configured)?.kind));
     }).catch((cause: unknown) => {
       if (controller.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
@@ -83,62 +77,52 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
     setDraft((current) => ({ ...current, ...fields }));
     setError("");
     setNotice("");
-    if (fields.provider) setConnection(undefined);
   }
 
-  const provider = { ...draft.provider, baseUrl: draft.provider.baseUrl.trim(), model: draft.provider.model.trim() };
-  const providerEndpoint = normalizedEndpoint(provider.baseUrl, true);
+  const provider = { kind: draft.provider.kind, model: draft.provider.model.trim() };
+  const providerConfigured = settings?.providers.some(({ kind, configured }) => kind === provider.kind && configured);
   const connectorEndpoint = normalizedEndpoint(draft.connector.url);
-  const savedProvider = settings?.config?.provider;
   const savedConnector = settings?.config?.connector;
-  const hasApiKey = savedProvider?.hasApiKey && provider.kind === savedProvider.kind
-    && providerEndpoint === savedProvider.baseUrl;
   const hasToken = savedConnector?.hasToken && connectorEndpoint === savedConnector.url;
-  const canTest = Boolean(provider.model && providerEndpoint && (provider.apiKey || hasApiKey));
   const tools = [...new Set(draft.connector.tools.split(/[\s,]+/).filter(Boolean))];
   const availableChannel = settings?.channels.some(({ id }) => id === draft.channelId);
   const currentChannel = settings?.config?.channelId;
   const canKeepUnavailableChannel = !draft.enabled && currentChannel === draft.channelId;
   const validTools = tools.length > 0 && tools.length <= 12 && tools.every((tool) => mcpToolName.test(tool));
   const changed = !settings?.config || JSON.stringify(draft) !== JSON.stringify(draftFor(settings.config));
-  const canSave = changed && canTest && (availableChannel || canKeepUnavailableChannel)
+  const canSave = changed && Boolean(provider.model) && (!draft.enabled || providerConfigured)
+    && (availableChannel || canKeepUnavailableChannel)
     && agentName.test(draft.name) && Boolean(draft.instructions.trim())
     && (!draft.mcp || (connectorEndpoint && validTools));
 
-  async function submit(mode: "test" | "save") {
-    if (action.current || !(mode === "test" ? canTest : canSave)) return;
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (action.current || !canSave) return;
     const controller = new AbortController();
     action.current = controller;
-    setPending(mode);
+    setPending(true);
     setError("");
     setNotice("");
     onPendingChange(true);
     try {
-      if (mode === "test") {
-        setConnection(undefined);
-        await api.testBuiltInAgentProvider(provider, controller.signal);
-        if (!controller.signal.aborted) setConnection({ ok: true, message: "The model completed a tool call." });
-      } else {
-        const { name, instructions, channelId, enabled, web } = draft;
-        const connector = draft.mcp ? { ...draft.connector, url: draft.connector.url.trim(), tools,
-          token: draft.connector.token || undefined } : undefined;
-        const updated = await api.saveBuiltInAgent({ name, instructions: instructions.trim(), channelId, enabled, provider, web, connector },
-          controller.signal);
-        if (controller.signal.aborted) return;
-        setSettings(updated);
-        setDraft(draftFor(updated.config));
-        setNotice(updated.config?.enabled ? `@${name} is available in the channel.` : "Agent settings saved.");
-        onChanged();
-      }
+      const { name, instructions, channelId, enabled, web } = draft;
+      const connector = draft.mcp ? { ...draft.connector, url: draft.connector.url.trim(), tools,
+        token: draft.connector.token || undefined } : undefined;
+      const updated = await api.saveBuiltInAgent({ name, instructions: instructions.trim(), channelId, enabled, provider, web, connector },
+        controller.signal);
+      if (controller.signal.aborted) return;
+      setSettings(updated);
+      setDraft(draftFor(updated.config));
+      setNotice(updated.config?.enabled ? `@${name} is available in the channel.` : "Agent settings saved.");
+      onChanged();
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
-      else if (mode === "test") setConnection({ ok: false, message: messageForError(cause, "Could not verify the model connection.") });
       else setError(messageForError(cause, "Could not save the agent."));
     } finally {
       action.current = null;
       if (!controller.signal.aborted) {
-        setPending(undefined);
+        setPending(false);
         onPendingChange(false);
       }
     }
@@ -150,16 +134,15 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
   </div> : <p role="status">Loading built-in agent settings…</p>;
   if (settings.restricted) return <p className="input-hint">The workspace agent is in a channel you don’t manage.</p>;
 
-  const disabled = Boolean(pending);
   const channelOptions = settings.channels.map(({ id, name }) => ({ id, label: `#${name}` }));
   if (currentChannel && !settings.channels.some(({ id }) => id === currentChannel)) {
     channelOptions.unshift({ id: currentChannel, label: "Current channel (unavailable)" });
   }
-  return <form className="channel-form settings-panel-stack built-in-agent-form" onSubmit={(event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    void submit("save");
-  }}>
-    <fieldset disabled={disabled}>
+  const providerOptions = settings.providers.map(({ kind, configured }) => ({
+    id: kind, label: configured ? aiProviderLabels[kind] : `${aiProviderLabels[kind]} (setup required)`,
+  }));
+  return <form className="channel-form settings-panel-stack built-in-agent-form" onSubmit={submit}>
+    <fieldset disabled={pending}>
       <legend>Channel agent</legend>
       <label htmlFor={id + "-handle"}>Mention name</label>
       <input id={id + "-handle"} autoCapitalize="none" spellCheck={false} placeholder="sales" required maxLength={40}
@@ -173,36 +156,21 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
       <textarea id={id + "-instructions"} rows={3} value={draft.instructions} maxLength={8000} required
         onChange={(event) => edit({ instructions: event.currentTarget.value })} />
       <label className="built-in-agent-toggle">
-        <input type="checkbox" checked={draft.enabled} onChange={(event) => edit({ enabled: event.currentTarget.checked })} />
+        <input type="checkbox" checked={draft.enabled} disabled={!providerConfigured && !draft.enabled}
+          onChange={(event) => edit({ enabled: event.currentTarget.checked })} />
         Enable agent mentions in this channel
       </label>
     </fieldset>
-    <fieldset disabled={disabled}>
+    <fieldset disabled={pending}>
       <legend>Model provider</legend>
-      <OptionPicker label="Provider" stacked options={providers} value={provider.kind} onChange={(kind) => {
-        const baseUrl = providers.find(({ id }) => id === kind)!.baseUrl;
-        edit({ provider: { kind, baseUrl, model: "" } });
-      }} />
+      <OptionPicker label="Provider" stacked options={providerOptions} value={provider.kind}
+        onChange={(kind) => edit({ provider: { kind, model: "" } })} />
+      {!providerConfigured && <p className="input-hint">Set up this provider under AI providers before enabling the agent.</p>}
       <label htmlFor={id + "-model"}>Model</label>
       <input id={id + "-model"} autoCapitalize="none" spellCheck={false} required maxLength={200} value={draft.provider.model}
         onChange={(event) => edit({ provider: { ...draft.provider, model: event.currentTarget.value } })} />
-      <label htmlFor={id + "-base-url"}>HTTPS base URL</label>
-      <input id={id + "-base-url"} type="url" required maxLength={2048} value={draft.provider.baseUrl}
-        aria-invalid={Boolean(provider.baseUrl && !providerEndpoint)}
-        onChange={(event) => edit({ provider: { ...draft.provider, baseUrl: event.currentTarget.value, apiKey: undefined } })} />
-      <label htmlFor={id + "-key"}>API key</label>
-      <input id={id + "-key"} type="password" autoComplete="new-password" required={!hasApiKey} maxLength={4096}
-        value={provider.apiKey ?? ""} placeholder={hasApiKey ? "Saved. Enter a new key to replace it." : undefined}
-        onChange={(event) => edit({ provider: { ...draft.provider, apiKey: event.currentTarget.value || undefined } })} />
-      <div className="built-in-agent-test">
-        <button type="button" className="secondary" disabled={!canTest || disabled} onClick={() => void submit("test")}>
-          {pending === "test" ? "Testing…" : "Test connection"}
-        </button>
-        {connection && <p className={connection.ok ? "input-hint" : "form-error"}
-          role={connection.ok ? "status" : "alert"}>{connection.message}</p>}
-      </div>
     </fieldset>
-    <fieldset disabled={disabled}>
+    <fieldset disabled={pending}>
       <legend>Tools</legend>
       <label className="built-in-agent-toggle">
         <input type="checkbox" checked={draft.web} onChange={(event) => edit({ web: event.currentTarget.checked })} />
@@ -232,6 +200,6 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
     </fieldset>
     {error && <p className="form-error" role="alert">{error}</p>}
     {notice && <p className="members-notice" role="status">{notice}</p>}
-    <button type="submit" className="primary" disabled={!canSave || disabled}>{pending === "save" ? "Saving…" : "Save agent"}</button>
+    <button type="submit" className="primary" disabled={!canSave || pending}>{pending ? "Saving…" : "Save agent"}</button>
   </form>;
 }

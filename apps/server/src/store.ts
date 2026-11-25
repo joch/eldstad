@@ -73,9 +73,10 @@ type MessageReferenceRow = {
 
 type ResolvedReference = MessageReference & { roleRecipients?: string[] };
 type RoleAudience = { id: string; name: string; handle: string; recipients: string[] };
+type StoredBuiltInAgentSettings = Omit<BuiltInAgentSettings, "providers" | "webSearchAvailable">;
 type BuiltInAgentRecord = {
   workspace_id: string; channel_id: string; agent_id: string; revision: string; enabled: boolean; instructions: string;
-  provider_kind: BuiltInAgentProviderInput["kind"]; provider_model: string; provider_url: string; provider_key: string;
+  provider_kind: BuiltInAgentProviderInput["kind"]; provider_model: string;
   web: boolean; connector_url: string | null; connector_tools: string[]; connector_token: string | null;
 };
 type BuiltInAgentRunRecord = {
@@ -3621,7 +3622,7 @@ export class ChatStore {
     return this.builtInAgentChannel(database, channelId).select(["agent.id", "agent.name"]).execute();
   }
 
-  private async builtInAgentSettingsFor(database: Database, userId: string, workspaceId: string): Promise<BuiltInAgentSettings> {
+  private async builtInAgentSettingsFor(database: Database, userId: string, workspaceId: string): Promise<StoredBuiltInAgentSettings> {
     const channels = await this.visibleChannels(database, userId).clearSelect().select(["channel.id", "channel.name"])
       .where("channel.workspace_id", "=", workspaceId).where("membership.role", "=", "owner")
       .where(isRoomChannel).where("channel.archived_at", "is", null)
@@ -3635,29 +3636,23 @@ export class ChatStore {
     if (!room || !ownsRoom(room)) return { config: null, channels, restricted: true };
     return { channels, config: {
       id: row.agent_id, name: row.name, channelId: row.channel_id, enabled: row.enabled, instructions: row.instructions, web: row.web,
-      provider: { kind: row.provider_kind, model: row.provider_model, baseUrl: row.provider_url, hasApiKey: true },
+      provider: { kind: row.provider_kind, model: row.provider_model },
       ...(row.connector_url && { connector: { url: row.connector_url, tools: row.connector_tools, hasToken: Boolean(row.connector_token) } }),
     } };
   }
 
-  async getBuiltInAgentSettings(userId: string): Promise<BuiltInAgentSettings> {
+  async getBuiltInAgentSettings(userId: string): Promise<StoredBuiltInAgentSettings> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const workspace = await this.workspaceForRole(transaction, userId, "admin");
       return this.builtInAgentSettingsFor(transaction, userId, workspace.id);
     });
   }
 
-  async builtInAgentTestKey(userId: string, provider: BuiltInAgentProviderInput): Promise<string | undefined> {
-    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "admin");
-      const row = await transaction.selectFrom("built_in_agent_settings").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
-      if (!row || row.provider_kind !== provider.kind || row.provider_url !== provider.baseUrl) return undefined;
-      const channel = await this.visibleChannels(transaction, userId).where("channel.id", "=", row.channel_id).executeTakeFirst();
-      return channel && ownsRoom(channel) ? row.provider_key : undefined;
-    });
+  async requireAiProviderAdmin(userId: string): Promise<void> {
+    await this.workspaceForRole(this.db, userId, "admin");
   }
 
-  async setBuiltInAgent(userId: string, input: BuiltInAgentConfigInput): Promise<BuiltInAgentSettings> {
+  async setBuiltInAgent(userId: string, input: BuiltInAgentConfigInput): Promise<StoredBuiltInAgentSettings> {
     return this.db.transaction().execute(async (transaction) => {
       const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
       const channel = await this.memberChannel(transaction, userId, input.channelId);
@@ -3677,15 +3672,11 @@ export class ChatStore {
       if (previous && !ownsRoom(await this.memberChannel(transaction, userId, previous.channel_id))) {
         throw new RequestError(403, "The current channel owner manages this agent.");
       }
-      const providerKey = input.provider.apiKey ?? (previous?.provider_url === input.provider.baseUrl
-        && previous.provider_kind === input.provider.kind ? previous.provider_key : undefined);
-      if (!providerKey) throw new RequestError(422, "Enter an API key for this provider URL.");
       const connectorToken = input.connector?.token ?? (input.connector && previous?.connector_url === input.connector.url
         ? previous.connector_token : null);
       if (previous?.name === input.name && previous.channel_id === input.channelId && previous.enabled === input.enabled
         && previous.instructions === input.instructions && previous.web === input.web
         && previous.provider_kind === input.provider.kind && previous.provider_model === input.provider.model
-        && previous.provider_url === input.provider.baseUrl && previous.provider_key === providerKey
         && previous.connector_url === (input.connector?.url ?? null) && previous.connector_token === connectorToken
         && isDeepStrictEqual(previous.connector_tools, input.connector?.tools ?? [])) {
         return this.builtInAgentSettingsFor(transaction, userId, workspaceId);
@@ -3705,7 +3696,7 @@ export class ChatStore {
       const settings: BuiltInAgentRecord = {
         workspace_id: workspaceId, agent_id: agentId, channel_id: input.channelId, revision: randomUUID(),
         enabled: input.enabled, instructions: input.instructions, web: input.web,
-        provider_kind: input.provider.kind, provider_model: input.provider.model, provider_url: input.provider.baseUrl, provider_key: providerKey,
+        provider_kind: input.provider.kind, provider_model: input.provider.model,
         connector_url: input.connector?.url ?? null, connector_tools: input.connector?.tools ?? [], connector_token: connectorToken,
       };
       await transaction.insertInto("built_in_agent_settings").values(settings)

@@ -264,11 +264,17 @@ export interface MessageReferenceChoices {
   agents?: { id: string; name: string }[];
 }
 
-export interface BuiltInAgentProviderInput {
-  kind: "openai" | "opper";
-  model: string;
+export type AiProviderKind = "openai" | "opper";
+
+export interface AiProvider {
+  kind: AiProviderKind;
   baseUrl: string;
-  apiKey?: string;
+  configured: boolean;
+}
+
+export interface BuiltInAgentProviderInput {
+  kind: AiProviderKind;
+  model: string;
 }
 
 export interface BuiltInAgentConnectorInput {
@@ -287,15 +293,15 @@ export interface BuiltInAgentConfigInput {
   connector?: BuiltInAgentConnectorInput;
 }
 
-export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "provider" | "connector"> {
+export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "connector"> {
   id: string;
-  provider: Omit<BuiltInAgentProviderInput, "apiKey"> & { hasApiKey: boolean };
   connector?: Omit<BuiltInAgentConnectorInput, "token"> & { hasToken: boolean };
 }
 
 export interface BuiltInAgentSettings {
   config: BuiltInAgentConfig | null;
   channels: { id: string; name: string }[];
+  providers: AiProvider[];
   restricted?: true;
   webSearchAvailable?: boolean;
 }

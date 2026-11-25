@@ -52,13 +52,14 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   const workspace = directory?.workspace;
   const active = (section === "general" || section === "signin") && !workspace?.canManageSettings
     || section === "signin" && workspace?.role !== "owner"
-    || (section === "people" || section === "roles" || section === "built-in-agent") && !workspace?.canManageMembers ? "channels" : section;
+    || (section === "people" || section === "roles" || section === "built-in-agent" || section === "ai-providers")
+      && !workspace?.canManageMembers ? "channels" : section;
   const personalActive = active === "profile" || active === "security" || active === "appearance" || active === "notifications" || active === "agents";
   const profile = useProfileSettings({ user, channels: directory?.channels ?? [], archivedChannels: directory?.archivedChannels ?? [],
     active: personalActive ? active : undefined, googleSignIn, passkeySignIn, googleLinkError, demo,
     companySsoResult: entry.section === "security" ? companySsoResult : undefined, onUpdated: onProfileUpdated, onSignedOut });
   const workspaceSettings = useWorkspaceSettings({ workspace, channels: directory?.channels ?? [], onSignInOptionsChanged,
-    active: active === "general" || active === "people" || active === "roles" || active === "signin" || active === "built-in-agent" ? active : undefined,
+    active: active === "channels" || personalActive ? undefined : active,
     companySsoResult: entry.section === "signin" ? companySsoResult : undefined,
     onChanged: onWorkspaceChanged, onSessionExpired: onSignedOut });
   const manageable = channel && (channel.canManageSettings || channel.canShare);

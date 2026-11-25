@@ -1390,8 +1390,22 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .built-in-agent-form .settings-picker { width: 100%; }
 .built-in-agent-toggle { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .built-in-agent-toggle input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
-.built-in-agent-test { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 3px; }
-.built-in-agent-test p, .built-in-agent-form .input-hint { margin: 0; }
+.built-in-agent-form .input-hint, .ai-providers-intro { margin: 0; }
+.ai-provider-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+}
+.ai-provider-card header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
+.ai-provider-card h4 { margin: 0; font-size: 15px; }
+.ai-provider-status, .ai-provider-endpoint { color: var(--quiet); font-size: 13px; }
+.ai-provider-endpoint { display: flex; flex-wrap: wrap; gap: 3px 9px; }
+.ai-provider-card :is(dl, dd, p) { margin: 0; }
+.ai-provider-endpoint dd { min-width: 0; overflow-wrap: anywhere; }
+.ai-provider-card .secondary { justify-self: start; }
 .settings-panel-stack { display: grid; gap: 16px; min-width: 0; }
 .channel-lifecycle { padding-block-start: 18px; border-block-start: 1px solid var(--hair); }
 :is(.channel-ownership-confirmation, .channel-ownership-notice) { overflow-wrap: anywhere; }
