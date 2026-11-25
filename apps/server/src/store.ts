@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
-  AgentConnection, AgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
+  AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
   CustomWorkspaceRole, ThreadActivityEntry, WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSummary,
@@ -154,7 +154,7 @@ interface Tables {
     created_at: Generated<Date>;
     revoked_at: Date | null;
   };
-  agent_channel_grants: { channel_id: string; agent_id: string };
+  agent_channel_grants: { channel_id: string; agent_id: string; revoked_at: Generated<Date | null> };
   agent_handoffs: {
     id: Generated<string>;
     channel_id: string;
@@ -231,7 +231,7 @@ type MessageRecord = {
 
 type StoredWebhook = { id: string; name: string; created_at: Date; rotated_at: Date | null };
 type WebhookPost = { body: string; content: SlackMessageContent; deliveryKey: string | null };
-type IssuedAgent = Omit<AgentCredentials, "mcpUrl">;
+type IssuedAgent = Omit<ManagedAgentCredentials, "mcpUrl">;
 type HandoffInput = {
   threadId: string;
   recipientId: string;
@@ -482,8 +482,13 @@ function requireAgentScope(agent: { scopes: readonly AgentScope[] }, scope: Agen
   if (!agent.scopes.includes(scope)) throw new RequestError(403, "This agent credential does not allow that operation.");
 }
 
-function agentConnection(row: { id: string; name: string; created_at: Date; revoked_at: Date | null }, channelId: string): AgentConnection {
-  return { id: row.id, name: row.name, channelId, createdAt: row.created_at.toISOString(), revokedAt: row.revoked_at?.toISOString() ?? null };
+type AgentRecord = { id: string; name: string; created_at: Date; revoked_at: Date | null };
+function agentDetails(row: AgentRecord) {
+  return { id: row.id, name: row.name, createdAt: row.created_at.toISOString(), revokedAt: row.revoked_at?.toISOString() ?? null };
+}
+
+function managedAgentOf(row: AgentRecord & { channel_ids: string[] }): ManagedAgentConnection {
+  return { ...agentDetails(row), channelIds: row.channel_ids };
 }
 
 function agentAuthor(id: string, name: string, ownerId: string, ownerName: string): ChatAuthor {
@@ -1101,10 +1106,12 @@ export class ChatStore {
         .where("user_id", "=", memberId).execute();
       await transaction.deleteFrom("channel_members").where("channel_id", "in", workspaceChannels)
         .where("user_id", "=", memberId).execute();
+      // An owner can have a live credential with no grants in this installation.
       await transaction.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
-        .where("owner_id", "=", memberId).where("revoked_at", "is", null)
-        .where("id", "in", transaction.selectFrom("agent_channel_grants").select("agent_id").where("channel_id", "in", workspaceChannels))
-        .execute();
+        .where("owner_id", "=", memberId).where("revoked_at", "is", null).execute();
+      await transaction.updateTable("agent_channel_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
+        .where("agent_id", "in", transaction.selectFrom("agents").select("id").where("owner_id", "=", memberId))
+        .where("channel_id", "in", workspaceChannels).where("revoked_at", "is", null).execute();
       await transaction.deleteFrom("session").where("userId", "=", memberId).execute();
     });
   }
@@ -1398,11 +1405,7 @@ export class ChatStore {
         transaction.selectFrom("message_attachments").select("object_key").where("channel_id", "=", channelId),
       ).execute();
       await transaction.deleteFrom("message_attachments").where("channel_id", "=", channelId).execute();
-      await transaction.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
-        .where("revoked_at", "is", null)
-        .where("id", "in", transaction.selectFrom("agent_channel_grants").select("agent_id").where("channel_id", "=", channelId))
-        .where("id", "not in", transaction.selectFrom("agent_channel_grants").select("agent_id").where("channel_id", "!=", channelId))
-        .execute();
+      await this.revokeChannelAgents(transaction, channelId);
       await transaction.deleteFrom("channels").where("id", "=", channelId).execute();
     });
   }
@@ -1612,14 +1615,26 @@ export class ChatStore {
         .where("channel_id", "=", channelId).where("user_id", "=", memberId).executeTakeFirst();
       if (member?.role === "owner") throw new RequestError(409, "The channel owner’s access cannot be removed.");
       await transaction.deleteFrom("channel_members").where("channel_id", "=", channelId).where("user_id", "=", memberId).execute();
-      await this.revokeChannelAgents(transaction, memberId, channelId);
+      await this.revokeChannelAgents(transaction, channelId, memberId);
     });
   }
 
-  private async revokeChannelAgents(database: Database, ownerId: string, channelId: string): Promise<void> {
-    await database.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
-      .where("owner_id", "=", ownerId).where("revoked_at", "is", null)
-      .where("id", "in", database.selectFrom("agent_channel_grants").select("agent_id").where("channel_id", "=", channelId)).execute();
+  private async revokeChannelAgents(database: Database, channelId: string, ownerId?: string): Promise<void> {
+    let agents = database.selectFrom("agents").select("id")
+      .where("id", "in", database.selectFrom("agent_channel_grants").select("agent_id")
+        .where("channel_id", "=", channelId).where("revoked_at", "is", null));
+    if (ownerId !== undefined) agents = agents.where("owner_id", "=", ownerId);
+    const locked = await agents.orderBy("id").forUpdate().execute();
+    if (!locked.length) return;
+    // An owner edit may have removed this grant while we waited for the agent lock.
+    const removed = await database.updateTable("agent_channel_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
+      .where("channel_id", "=", channelId).where("agent_id", "in", locked.map(({ id }) => id))
+      .where("revoked_at", "is", null).returning("agent_id").execute();
+    if (removed.length) {
+      await database.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
+        .where("id", "in", removed.map(({ agent_id }) => agent_id)).where("revoked_at", "is", null)
+        .where("id", "not in", database.selectFrom("agent_channel_grants").select("agent_id").where("revoked_at", "is", null)).execute();
+    }
   }
 
   async findChannelForLink(userId: string, kind: ChannelLinkKind, id: string): Promise<string> {
@@ -2439,52 +2454,109 @@ export class ChatStore {
       const agents = await transaction.selectFrom("agents")
         .innerJoin("agent_channel_grants as grant", "grant.agent_id", "agents.id")
         .select(["agents.id", "agents.name", "agents.created_at", "agents.revoked_at"])
-        .where("grant.channel_id", "=", channelId).where("agents.owner_id", "=", ownerId)
+        .where("grant.channel_id", "=", channelId).where("grant.revoked_at", "is", null).where("agents.owner_id", "=", ownerId)
         .orderBy("agents.created_at").orderBy("agents.id").execute();
-      return agents.map((agent) => agentConnection(agent, channelId));
+      return agents.map((agent) => ({ ...agentDetails(agent), channelId }));
     });
   }
 
-  async createAgentConnection(ownerId: string, channelId: string, name: string): Promise<IssuedAgent> {
+  private managedAgents(database: Database, ownerId: string) {
+    return database.selectFrom("agents").select(["id", "name", "created_at", "revoked_at"])
+      .select(sql<string[]>`array(select g.channel_id from agent_channel_grants as g
+        where g.agent_id = agents.id and g.revoked_at is null order by g.channel_id)`.as("channel_ids"))
+      .where("owner_id", "=", ownerId);
+  }
+
+  async listManagedAgents(ownerId: string): Promise<ManagedAgentConnection[]> {
+    const rows = await this.managedAgents(this.db, ownerId).orderBy("created_at").orderBy("id").execute();
+    return rows.map(managedAgentOf);
+  }
+
+  // All grant mutations acquire locks in channel, workspace membership, agent order.
+  // After channel locks are acquired, recheck visibility against a fresh snapshot.
+  private async lockAgentChannels(database: Database, ownerId: string, channelIds: string[]) {
+    if (channelIds.length) {
+      await database.selectFrom("channels").select("id").where("id", "in", channelIds).orderBy("id").forUpdate().execute();
+    }
+    const workspaces = await database.selectFrom("workspace_members").select("workspace_id")
+      .where("user_id", "=", ownerId).where("revoked_at", "is", null).orderBy("workspace_id").forShare().execute();
+    if (!workspaces.length) throw unavailable();
+    if (!channelIds.length) return [];
+    const channels = await database.selectFrom("channels as channel")
+      .innerJoin("channel_members as member", "member.channel_id", "channel.id")
+      .select(["channel.id", "channel.archived_at"]).where("member.user_id", "=", ownerId)
+      .where("channel.workspace_id", "in", workspaces.map(({ workspace_id }) => workspace_id))
+      .where("channel.id", "in", channelIds).where(isRoomChannel).execute();
+    if (channels.length !== channelIds.length) throw unavailable();
+    return channels;
+  }
+
+  async createManagedAgent(ownerId: string, name: string, channelIds: string[]): Promise<IssuedAgent> {
     return this.db.transaction().execute(async (transaction) => {
-      const locked = await this.lockChannel(transaction, channelId);
-      await this.requireChannelMember(transaction, ownerId, channelId, true);
-      requireWritableChannel(locked);
+      const channels = await this.lockAgentChannels(transaction, ownerId, channelIds);
+      for (const channel of channels) requireWritableChannel(channel);
       const token = newAgentToken();
       const row = await transaction.insertInto("agents").values({ owner_id: ownerId, name, secret_digest: digestSecret(token) })
         .returning(["id", "name", "created_at", "revoked_at"]).executeTakeFirstOrThrow();
-      await transaction.insertInto("agent_channel_grants").values({ channel_id: channelId, agent_id: row.id }).execute();
-      return { agent: agentConnection(row, channelId), token };
+      await transaction.insertInto("agent_channel_grants").values(channelIds.map((channel_id) => ({ channel_id, agent_id: row.id }))).execute();
+      return { agent: { ...agentDetails(row), channelIds }, token };
     });
   }
 
-  async rotateAgentConnection(ownerId: string, channelId: string, agentId: string): Promise<IssuedAgent> {
+  private async lockOwnedAgent(database: Database, ownerId: string, agentId: string) {
+    const agent = await database.selectFrom("agents").select("id").where("id", "=", agentId)
+      .where("owner_id", "=", ownerId).forUpdate().executeTakeFirst();
+    if (!agent) throw unavailable();
+    // Read the grants after locking; a concurrent edit may just have committed.
+    return this.managedAgents(database, ownerId).where("id", "=", agentId).executeTakeFirstOrThrow();
+  }
+
+  async setAgentChannels(ownerId: string, agentId: string, channelIds: string[]): Promise<ManagedAgentConnection> {
     return this.db.transaction().execute(async (transaction) => {
-      const agent = await this.lockOwnedAgent(transaction, ownerId, channelId, agentId);
+      const channels = await this.lockAgentChannels(transaction, ownerId, channelIds);
+      const agent = await this.lockOwnedAgent(transaction, ownerId, agentId);
+      const added = channels.filter(({ id }) => !agent.channel_ids.includes(id));
+      for (const channel of added) requireWritableChannel(channel);
+      const removed = agent.channel_ids.filter((id) => !channelIds.includes(id));
+      if (removed.length) {
+        await transaction.updateTable("agent_channel_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
+          .where("agent_id", "=", agentId).where("channel_id", "in", removed).execute();
+      }
+      if (added.length) {
+        await transaction.insertInto("agent_channel_grants").values(added.map(({ id }) => ({ channel_id: id, agent_id: agentId })))
+          .onConflict((conflict) => conflict.columns(["channel_id", "agent_id"]).doUpdateSet({ revoked_at: null })).execute();
+      }
+      return { ...agentDetails(agent), channelIds };
+    });
+  }
+
+  private async lockAgentCredential(database: Database, ownerId: string, agentId: string, channelId?: string) {
+    const channels = await this.lockAgentChannels(database, ownerId, channelId ? [channelId] : []);
+    const agent = await this.lockOwnedAgent(database, ownerId, agentId);
+    if (channelId) {
+      if (!agent.channel_ids.includes(channelId)) throw unavailable();
+      requireWritableChannel(channels[0]!);
+      if (agent.channel_ids.length > 1) throw new RequestError(409, "Manage this multi-channel agent in Preferences.");
+    }
+    return agent;
+  }
+
+  async rotateManagedAgent(ownerId: string, agentId: string, channelId?: string): Promise<IssuedAgent> {
+    return this.db.transaction().execute(async (transaction) => {
+      const agent = await this.lockAgentCredential(transaction, ownerId, agentId, channelId);
       const token = newAgentToken();
-      const row = await transaction.updateTable("agents").set({ secret_digest: digestSecret(token), revoked_at: null })
-        .where("id", "=", agent).returning(["id", "name", "created_at", "revoked_at"]).executeTakeFirstOrThrow();
-      return { agent: agentConnection(row, channelId), token };
+      await transaction.updateTable("agents").set({ secret_digest: digestSecret(token), revoked_at: null })
+        .where("id", "=", agentId).execute();
+      return { agent: managedAgentOf({ ...agent, revoked_at: null }), token };
     });
   }
 
-  async revokeAgentConnection(ownerId: string, channelId: string, agentId: string): Promise<void> {
+  async revokeManagedAgent(ownerId: string, agentId: string, channelId?: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
-      const agent = await this.lockOwnedAgent(transaction, ownerId, channelId, agentId);
+      await this.lockAgentCredential(transaction, ownerId, agentId, channelId);
       await transaction.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`coalesce(revoked_at, now())` })
-        .where("id", "=", agent).executeTakeFirst();
+        .where("id", "=", agentId).execute();
     });
-  }
-
-  private async lockOwnedAgent(database: Database, ownerId: string, channelId: string, agentId: string): Promise<string> {
-    const locked = await this.lockChannel(database, channelId);
-    await this.requireChannelMember(database, ownerId, channelId, true);
-    requireWritableChannel(locked);
-    const row = await database.selectFrom("agents").innerJoin("agent_channel_grants as grant", "grant.agent_id", "agents.id")
-      .select("agents.id").where("grant.channel_id", "=", channelId).where("agents.id", "=", agentId)
-      .where("agents.owner_id", "=", ownerId).forUpdate("agents").executeTakeFirst();
-    if (!row) throw unavailable();
-    return row.id;
   }
 
   async authenticateAgent(token: string): Promise<AgentPrincipal> {
@@ -2508,9 +2580,14 @@ export class ChatStore {
       .select(["agents.id", "agents.name", "agents.scopes", "owner.id as owner_id", "owner.name as owner_name"])
       .where("agents.id", "=", agent.id).where("agents.owner_id", "=", agent.ownerId)
       .where("agents.secret_digest", "=", agent.credentialDigest).where("agents.revoked_at", "is", null)
-      .where("grant.channel_id", "=", channelId).where(isRoomChannel);
+      .where("grant.channel_id", "=", channelId).where("grant.revoked_at", "is", null).where(isRoomChannel);
     const locked = writing ? await this.lockChannel(database, channelId) : undefined;
-    const access = await (writing ? query.forShare(["agents", "grant", "membership"]) : query).executeTakeFirst();
+    // Serialize writes by this agent across channels for its per-agent idempotency keys.
+    if (writing) {
+      await database.selectFrom("agents").select("id").where("id", "=", agent.id).forUpdate().executeTakeFirst();
+    }
+    // A grant may have been removed while waiting for the agent lock.
+    const access = await query.executeTakeFirst();
     if (!access) throw unavailable();
     requireAgentScope(access, scope);
     if (locked) requireWritableChannel(locked);
@@ -2524,7 +2601,7 @@ export class ChatStore {
     const root = await database.selectFrom("messages")
       .innerJoin("agent_channel_grants as grant", "grant.channel_id", "messages.channel_id")
       .select("messages.channel_id").where("messages.id", "=", threadId)
-      .where("messages.thread_id", "is", null).where("grant.agent_id", "=", agent.id)
+      .where("messages.thread_id", "is", null).where("grant.agent_id", "=", agent.id).where("grant.revoked_at", "is", null)
       .where(visibleMessage("messages")).executeTakeFirst();
     if (!root) throw unavailable();
     const author = await this.authorizeAgent(database, agent, root.channel_id, scope, writing);
@@ -2593,7 +2670,7 @@ export class ChatStore {
       const candidate = await transaction.selectFrom("agent_handoffs")
         .innerJoin("agent_channel_grants as grant", "grant.channel_id", "agent_handoffs.channel_id")
         .select("agent_handoffs.channel_id").where("agent_handoffs.id", "=", handoffId)
-        .where("agent_handoffs.recipient_id", "=", agent.ownerId).where("grant.agent_id", "=", agent.id).executeTakeFirst();
+        .where("agent_handoffs.recipient_id", "=", agent.ownerId).where("grant.agent_id", "=", agent.id).where("grant.revoked_at", "is", null).executeTakeFirst();
       if (!candidate) throw unavailable();
       await this.authorizeAgent(transaction, agent, candidate.channel_id, "handoffs:pick_up", true);
       const handoff = await selectHandoffs(transaction).where("handoff.id", "=", handoffId)

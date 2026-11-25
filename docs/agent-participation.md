@@ -22,9 +22,9 @@ The URL identifies the handoff. A signed-in person with channel access can open 
 
 ## Identity and permissions
 
-- Each agent has a stable ID and a human owner. An owner can give the same identity a fresh connection credential or remove its access. Persist the agent and its owner attribution on earlier posts when a connection is revoked.
+- Each agent has a stable ID and a human owner. In **Preferences → Agents**, the owner can create a connection with one or more local channels and edit those grants with a searchable channel picker. The owner can clear all grants, rotate the credential, or revoke the connection. Channel changes keep the current credential and preserve the agent and its owner attribution on earlier posts and handoffs.
 - For the first self-hosted slice, issue a revocable bearer credential for each agent connection. Store a digest on the server and put the secret in the agent host’s credential configuration. Codex supports a configured bearer token over Streamable HTTP. Standard MCP OAuth with browser consent can later issue grants against the same identities and permissions. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#streamable-http-servers) · [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
-- Check the credential’s allowed operations, the agent’s explicit channel grant, and the owner’s current channel membership on every call. Check write access in the transaction that changes state. Resolve the channel from the requested object. The existing browser API uses an implicit demo channel, so agent operations need an explicit or server-resolved conversation target.
+- Check the credential’s allowed operations, the agent’s explicit channel grant, and the owner’s current channel membership on every call. Check write access in the transaction that changes state. Resolve the channel from the requested object.
 - A handoff is addressed to a human account. Channel members can see the card and its reply. Only an authorized agent owned by the recipient can pick it up, so the sender does not need to know which session Nora is using. Eldstad derives authorship from the connection.
 
 ## Durable handoff state

@@ -146,6 +146,141 @@ test("people can issue, rotate, and revoke credentials for their own agents", as
   assert.equal((await agentRequest(toolPath, { token: reclaimed.token })).status, 200);
 });
 
+test("one agent credential follows its owner's channel grants without changing identity", async (t) => {
+  const [johnny, nora] = await signInDemo();
+  const settings = "/api/agents";
+  assert.equal((await request(settings)).status, 401);
+  const { user: owner } = await json("/api/session", { cookie: nora });
+  const { user: recipient } = await json("/api/session", { cookie: johnny });
+  const channelDirectory = "/api/chat/channels";
+  const suffix = randomUUID().slice(0, 12);
+  const createChannel = async (visibility) => (await json(channelDirectory, {
+    method: "POST", cookie: johnny, body: { name: `agent-${visibility}-${suffix}`, visibility, description: "Agent grant test" },
+  }, 201)).channel;
+  const [workspace, privateRoom] = await Promise.all([createChannel("workspace"), createChannel("private")]);
+  const channelIds = [workspace.id, privateRoom.id];
+  const legacyPrivateSettings = `${channelDirectory}/${privateRoom.id}/agents`;
+  const membership = `${channelDirectory}/${privateRoom.id}/members/${owner.id}`;
+  const name = `Release agent ${suffix}`;
+  const create = (channelIds, status) => json(settings, { method: "POST", cookie: nora, body: { name, channelIds } }, status);
+  const { channel: direct } = await json("/api/chat/direct-messages", {
+    method: "POST", cookie: nora, body: { userId: recipient.id },
+  });
+  await create([], 400);
+  assert.deepEqual(await create(channelIds, 404), await create([workspace.id, randomUUID()], 404));
+  await create([workspace.id, direct.id], 404);
+  assert.ok(!(await json(settings, { cookie: nora })).agents.some((agent) => agent.name === name));
+  assert.equal((await request(membership, { method: "PUT", cookie: johnny })).status, 204);
+
+  const issued = await create(channelIds, 201);
+  const { agent, token } = issued;
+  const agentPath = `${settings}/${agent.id}`;
+  const revoke = () => request(agentPath, { method: "DELETE", cookie: nora });
+  t.after(async () => { assert.equal((await revoke()).status, 204); });
+  assert.equal(agent.name, name);
+  assert.equal(agent.revokedAt, null);
+  assert.deepEqual([...agent.channelIds].sort(), [...channelIds].sort());
+  assert.equal((await agentRequest(settings, { token })).status, 401);
+  const listOwn = async () => (await json(settings, { cookie: nora })).agents.find(({ id }) => id === agent.id);
+  assert.deepEqual(await listOwn(), agent);
+  assert.ok(!("token" in agent) && !("credentialDigest" in agent));
+  assert.ok(!(await json(settings, { cookie: johnny })).agents.some(({ id }) => id === agent.id));
+  const { agents: legacyAgents } = await json(legacyPrivateSettings, { cookie: nora });
+  assert.deepEqual(legacyAgents.find(({ id }) => id === agent.id), {
+    id: agent.id, name, createdAt: agent.createdAt, revokedAt: null, channelId: privateRoom.id,
+  });
+  const legacyAgentPath = `${legacyPrivateSettings}/${agent.id}`;
+  assert.equal((await request(`${legacyAgentPath}/rotate`, { method: "POST", cookie: nora })).status, 409);
+  assert.equal((await request(legacyAgentPath, { method: "DELETE", cookie: nora })).status, 409);
+  const edit = (channelIds, status, cookie = nora) => json(`${agentPath}/channels`, {
+    method: "PUT", cookie, body: { channelIds },
+  }, status);
+  await edit([workspace.id], 404, johnny);
+  assert.equal((await request(`${agentPath}/rotate`, { method: "POST", cookie: johnny, body: {} })).status, 404);
+  assert.equal((await request(agentPath, { method: "DELETE", cookie: johnny })).status, 404);
+  await edit([randomUUID()], 404);
+  assert.deepEqual(await listOwn(), agent);
+
+  const roots = await Promise.all(channelIds.map(async (channelId) => (await json(`/api/chat/messages?channelId=${channelId}`, {
+    method: "POST", cookie: johnny, body: { body: "A release update.", threadId: null, idempotencyKey: randomUUID() },
+  })).message));
+  const [workspaceThread, privateThread] = roots.map(({ id }) => ({ threadRef: id }));
+  const mcp = await mcpClient(issued);
+  const read = (token, thread, status) => callApi(token, "eldstad_read_thread", thread, status);
+  const expectedAuthor = { id: agent.id, kind: "agent", name, owner: { id: owner.id, name: owner.name } };
+  const replyIn = (thread) => ({ ...thread, body: "Release reviewed.", idempotencyKey: randomUUID() });
+  for (const thread of [workspaceThread, privateThread]) {
+    assert.equal((await read(token, thread)).root.id, thread.threadRef);
+    const result = toolResult(await mcp.call("eldstad_reply_to_thread", replyIn(thread)));
+    assert.equal(result.message.threadId, thread.threadRef);
+    assert.deepEqual(result.message.author, expectedAuthor);
+  }
+  const sharedSendId = randomUUID();
+  const conflictingReplies = await Promise.all([workspaceThread, privateThread].map(async (thread) => {
+    const response = await agentRequest(`${toolPath}/eldstad_reply_to_thread`, {
+      token, body: { ...replyIn(thread), idempotencyKey: sharedSendId },
+    });
+    await response.json();
+    return response.status;
+  }));
+  assert.deepEqual(conflictingReplies.sort(), [200, 409], "the idempotency key belongs to one reply across both channels");
+
+  const handoffInput = {
+    ...privateThread, recipientId: recipient.id, summary: "A private release.",
+    request: "Please verify the release.", idempotencyKey: randomUUID(),
+  };
+  await callApi(token, "eldstad_create_handoff", { ...handoffInput, recipientId: agent.id }, 404);
+  const { handoff } = await callApi(token, "eldstad_create_handoff", handoffInput);
+  assert.equal(handoff.recipient.id, recipient.id);
+  const pickup = { handoffRef: handoff.id };
+  await callApi(token, "eldstad_pick_up_handoff", pickup, 404);
+  const receivingAgent = await provision(t, legacyPrivateSettings, johnny, `Recipient agent ${suffix}`);
+  const { channelId, ...legacyAgent } = receivingAgent.agent;
+  const { agents: johnnyAgents } = await json(settings, { cookie: johnny });
+  assert.deepEqual(johnnyAgents.find(({ id }) => id === legacyAgent.id), { ...legacyAgent, channelIds: [channelId] });
+  assert.equal((await callApi(receivingAgent.token, "eldstad_pick_up_handoff", pickup)).handoff.pickedUpBy.id, receivingAgent.agent.id);
+
+  assert.deepEqual(await edit([workspace.id]), { agent: { ...agent, channelIds: [workspace.id] } });
+  const denied = await read(token, privateThread, 404);
+  assert.deepEqual(denied, await read(token, { threadRef: randomUUID() }, 404));
+  const deniedMcp = await mcp.call("eldstad_read_thread", privateThread);
+  assert.ok(deniedMcp.isError);
+  assert.deepEqual(deniedMcp.structuredContent, denied);
+  await callApi(token, "eldstad_reply_to_thread", replyIn(privateThread), 404);
+  assert.equal((await read(token, workspaceThread)).root.id, workspaceThread.threadRef);
+  assert.ok(!(await json(legacyPrivateSettings, { cookie: nora })).agents.some(({ id }) => id === agent.id));
+  assert.deepEqual(await edit([]), { agent: { ...agent, channelIds: [] } });
+  await read(token, workspaceThread, 404);
+  await edit(channelIds);
+  for (const thread of [workspaceThread, privateThread]) {
+    assert.equal(toolResult(await mcp.call("eldstad_read_thread", thread)).root.id, thread.threadRef);
+  }
+
+  assert.equal((await request(membership, { method: "DELETE", cookie: johnny })).status, 204);
+  await read(token, privateThread, 404);
+  assert.equal((await read(token, workspaceThread)).root.id, workspaceThread.threadRef);
+  await edit(channelIds, 404);
+  assert.equal((await request(membership, { method: "PUT", cookie: johnny })).status, 204);
+  await edit(channelIds);
+
+  const replacement = await json(`${agentPath}/rotate`, { method: "POST", cookie: nora, body: {} });
+  assert.deepEqual(replacement.agent, agent);
+  assert.notEqual(replacement.token, token);
+  for (const thread of [workspaceThread, privateThread]) {
+    await read(token, thread, 401);
+    assert.equal((await read(replacement.token, thread)).root.id, thread.threadRef);
+  }
+  assert.equal((await revoke()).status, 204);
+  for (const thread of [workspaceThread, privateThread]) await read(replacement.token, thread, 401);
+  assert.ok((await listOwn()).revokedAt);
+  const { messages } = await json(`/api/chat?channelId=${privateRoom.id}`, { cookie: johnny });
+  const card = messages.find(({ id }) => id === handoff.messageId);
+  assert.deepEqual(card.author, expectedAuthor);
+  assert.equal(card.handoff.recipient.id, recipient.id);
+  const reply = messages.find(({ id, threadId, author }) => id !== card.id && threadId === privateThread.threadRef && author.id === agent.id);
+  assert.deepEqual(reply.author, expectedAuthor);
+});
+
 test("two MCP-connected agents can hand off work and reply in one deploy thread", async (t) => {
   const [johnny, nora] = await signInDemo();
   const { channel, user: recipient } = await json("/api/chat", { cookie: nora });

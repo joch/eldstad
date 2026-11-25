@@ -131,6 +131,14 @@ export interface AgentCredentials {
   mcpUrl: string;
 }
 
+export interface ManagedAgentConnection extends Omit<AgentConnection, "channelId"> {
+  channelIds: string[];
+}
+
+export interface ManagedAgentCredentials extends Omit<AgentCredentials, "agent"> {
+  agent: ManagedAgentConnection;
+}
+
 export interface ChatHandoff {
   id: string;
   threadId: string;

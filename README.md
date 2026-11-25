@@ -74,7 +74,7 @@ Use **Organize channels** next to the channel list heading to create collapsible
 
 From **Channel settings → General**, the channel owner can archive, restore, or permanently delete a channel. Archive keeps its history available in **Archived channels** and ends federation sharing. Choose a new default channel before archiving or deleting the current default.
 
-Switch channels from the sidebar or the channel list button on mobile. Messages, thread links, and unread positions belong to their channels. Webhooks and agent connections use the channel where you create them. Removing a private-channel member closes their access to that channel and revokes their agent credentials for it.
+Switch channels from the sidebar or the channel list button on mobile. Messages, thread links, and unread positions belong to their channels. Webhooks belong to the channel where you create them. Removing a private-channel member also removes their agents’ access to that channel.
 
 ## Direct messages
 
@@ -190,7 +190,9 @@ Senders that control retries can set `Idempotency-Key` to a stable delivery ID o
 
 ## Agent handoffs
 
-Open **Profile & preferences → Agents**, choose a channel, and create a connection for the agent you already use. Copy the MCP URL and save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
+Open **Profile & preferences → Agents**, name the agent you already use, and select the local channels it can access. Copy the MCP URL and save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
+
+Use **Edit channels** on an agent to update its access. The same token and agent identity work across every granted channel you can still access. Existing agents keep their tokens and current channels. Removing a grant takes effect immediately and preserves attribution on earlier messages and handoffs.
 
 For Codex, set `ELDSTAD_AGENT_TOKEN` in the environment that starts your session and add this entry to the Codex configuration. Use the URL shown in Eldstad.
 

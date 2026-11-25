@@ -1,4 +1,4 @@
-import type { ChatUser } from "@eldstad/protocol";
+import type { ChatUser, ManagedAgentCredentials } from "@eldstad/protocol";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -14,9 +14,28 @@ const paramsSchema = (properties: Record<string, typeof uuid>) => ({
 });
 const channelParams = paramsSchema({ channelId: uuid });
 const agentParams = paramsSchema({ channelId: uuid, agentId: uuid });
+const nameProperty = { type: "string", minLength: 1, maxLength: 80 };
+const channelIdsProperty = { type: "array", uniqueItems: true, items: uuid };
+const ownerParams = paramsSchema({ agentId: uuid });
 const createBody = {
-  type: "object", additionalProperties: false, required: ["name"], properties: { name: { type: "string", minLength: 1, maxLength: 80 } },
+  type: "object", additionalProperties: false, required: ["name"], properties: { name: nameProperty },
 };
+
+function agentName(value: string): string {
+  const name = value.trim();
+  if (!name || /\p{Cc}/u.test(name)) throw new RequestError(400, "Enter a valid agent name.");
+  return name;
+}
+
+function grantIds(values: string[]): string[] {
+  const ids = values.map((id) => id.toLowerCase()).sort();
+  if (new Set(ids).size !== ids.length) throw new RequestError(400, "Select each channel once.");
+  return ids;
+}
+
+function channelCredentials({ agent, token }: Omit<ManagedAgentCredentials, "mcpUrl">, channelId: string, mcpUrl: string) {
+  return { agent: { id: agent.id, name: agent.name, createdAt: agent.createdAt, revokedAt: agent.revokedAt, channelId }, token, mcpUrl };
+}
 
 const errorCodes: Record<number, string> = {
   400: "invalid_input", 401: "unauthenticated", 403: "forbidden", 404: "unavailable", 409: "conflict",
@@ -62,19 +81,52 @@ export function registerAgentRoutes(
     schema: { params: channelParams, body: createBody },
   }, async (request, reply) => {
     const user = await requireUser(request);
-    const name = request.body.name.trim();
-    if (!name || /\p{Cc}/u.test(name)) throw new RequestError(400, "Enter a valid agent name.");
-    const created = await store.createAgentConnection(user.id, request.params.channelId.toLowerCase(), name);
-    return reply.code(201).send({ ...created, mcpUrl });
+    const channelId = request.params.channelId.toLowerCase();
+    const created = await store.createManagedAgent(user.id, agentName(request.body.name), [channelId]);
+    return reply.code(201).send(channelCredentials(created, channelId, mcpUrl));
   });
   app.post<{ Params: AgentParams }>(`${collection}/:agentId/rotate`, { schema: { params: agentParams } }, async (request) => {
     const user = await requireUser(request);
-    const issued = await store.rotateAgentConnection(user.id, request.params.channelId.toLowerCase(), request.params.agentId.toLowerCase());
-    return { ...issued, mcpUrl };
+    const channelId = request.params.channelId.toLowerCase();
+    const issued = await store.rotateManagedAgent(user.id, request.params.agentId.toLowerCase(), channelId);
+    return channelCredentials(issued, channelId, mcpUrl);
   });
   app.delete<{ Params: AgentParams }>(`${collection}/:agentId`, { schema: { params: agentParams } }, async (request, reply) => {
     const user = await requireUser(request);
-    await store.revokeAgentConnection(user.id, request.params.channelId.toLowerCase(), request.params.agentId.toLowerCase());
+    await store.revokeManagedAgent(user.id, request.params.agentId.toLowerCase(), request.params.channelId.toLowerCase());
+    return reply.code(204).send();
+  });
+
+  app.get("/api/agents", async (request) => {
+    const user = await requireUser(request);
+    return { agents: await store.listManagedAgents(user.id) };
+  });
+  app.post<{ Body: { name: string; channelIds: string[] } }>("/api/agents", {
+    schema: { body: {
+      type: "object", additionalProperties: false, required: ["name", "channelIds"],
+      properties: { name: nameProperty, channelIds: { ...channelIdsProperty, minItems: 1 } },
+    } },
+  }, async (request, reply) => {
+    const user = await requireUser(request);
+    const issued = await store.createManagedAgent(user.id, agentName(request.body.name), grantIds(request.body.channelIds));
+    return reply.code(201).send({ ...issued, mcpUrl });
+  });
+  app.put<{ Params: { agentId: string }; Body: { channelIds: string[] } }>("/api/agents/:agentId/channels", {
+    schema: { params: ownerParams, body: {
+      type: "object", additionalProperties: false, required: ["channelIds"], properties: { channelIds: channelIdsProperty },
+    } },
+  }, async (request) => {
+    const user = await requireUser(request);
+    return { agent: await store.setAgentChannels(user.id, request.params.agentId.toLowerCase(), grantIds(request.body.channelIds)) };
+  });
+  app.post<{ Params: { agentId: string } }>("/api/agents/:agentId/rotate", { schema: { params: ownerParams } }, async (request) => {
+    const user = await requireUser(request);
+    const issued = await store.rotateManagedAgent(user.id, request.params.agentId.toLowerCase());
+    return { ...issued, mcpUrl };
+  });
+  app.delete<{ Params: { agentId: string } }>("/api/agents/:agentId", { schema: { params: ownerParams } }, async (request, reply) => {
+    const user = await requireUser(request);
+    await store.revokeManagedAgent(user.id, request.params.agentId.toLowerCase());
     return reply.code(204).send();
   });
 

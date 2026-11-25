@@ -1,8 +1,8 @@
 import type {
-  AgentConnection, AgentCredentials, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
+  ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
   ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, MarkReadInput, SendMessageInput,
-  CustomWorkspaceRole, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember, WorkspaceSettings,
+  CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceInvite, WorkspaceMember, WorkspaceSettings,
 } from "@eldstad/protocol";
 import type { MessageReferenceChoices } from "@eldstad/protocol";
 
@@ -49,8 +49,10 @@ function channelPath(channelId: string) {
   return `/api/chat/channels/${encodeURIComponent(channelId)}`;
 }
 
-function agentsPath(channelId: string) {
-  return `${channelPath(channelId)}/agents`;
+const agentsPath = "/api/agents";
+
+function agentPath(id: string) {
+  return `${agentsPath}/${encodeURIComponent(id)}`;
 }
 
 const federationChannels = "/api/federation/channels";
@@ -277,11 +279,16 @@ export const api = {
   deleteWebhook: async (channelId: string, id: string, signal: AbortSignal): Promise<void> => {
     await requestResponse(inChannel(`/api/chat/webhooks/${encodeURIComponent(id)}`, channelId), { method: "DELETE", signal });
   },
-  agents: (channelId: string, signal: AbortSignal) => request<{ agents: AgentConnection[] }>(agentsPath(channelId), { signal }),
-  createAgent: (channelId: string, name: string, signal: AbortSignal) => post<AgentCredentials>(agentsPath(channelId), { name }, signal),
-  rotateAgent: (channelId: string, id: string, signal: AbortSignal) => post<AgentCredentials>(`${agentsPath(channelId)}/${encodeURIComponent(id)}/rotate`, {}, signal),
-  revokeAgent: async (channelId: string, id: string, signal: AbortSignal): Promise<void> => {
-    await requestResponse(`${agentsPath(channelId)}/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+  agents: (signal: AbortSignal) => request<{ agents: ManagedAgentConnection[] }>(agentsPath, { signal }),
+  createAgent: (name: string, channelIds: string[], signal: AbortSignal) =>
+    post<ManagedAgentCredentials>(agentsPath, { name, channelIds }, signal),
+  updateAgentChannels: (id: string, channelIds: string[], signal: AbortSignal) =>
+    request<{ agent: ManagedAgentConnection }>(`${agentPath(id)}/channels`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ channelIds }), signal,
+    }),
+  rotateAgent: (id: string, signal: AbortSignal) => post<ManagedAgentCredentials>(`${agentPath(id)}/rotate`, {}, signal),
+  revokeAgent: async (id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(agentPath(id), { method: "DELETE", signal });
   },
 };
 

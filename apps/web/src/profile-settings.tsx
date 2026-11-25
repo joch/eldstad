@@ -53,10 +53,10 @@ const statusText: Record<Change, { saving: string; saved: string; error: string 
   remove: { saving: "Removing…", saved: "Profile photo removed.", error: "Could not remove your profile photo. Try again." },
 };
 
-export function ProfileSettings({ user, channels, preferredChannelId, onClose, onUpdated, onSignedOut }: {
+export function ProfileSettings({ user, channels, archivedChannels, onClose, onUpdated, onSignedOut }: {
   user: ChatUser;
   channels: ChatChannel[];
-  preferredChannelId?: string;
+  archivedChannels: ChatChannel[];
   onClose: () => void;
   onUpdated: (user: ChatUser) => void;
   onSignedOut: () => void;
@@ -212,7 +212,7 @@ export function ProfileSettings({ user, channels, preferredChannelId, onClose, o
       { id: "notifications", label: "Notifications", icon: "bell",
         panel: <MentionNotifications userId={user.id} signingOut={signingOut} onSessionExpired={onSignedOut} /> },
       { id: "agents", label: "Agents", icon: "link", panel: agentsVisited && <AgentsPreference channels={channels}
-        preferredChannelId={preferredChannelId} pending={agentPending} onPendingChange={setAgentPending} onSessionExpired={onSignedOut} /> },
+        archivedChannels={archivedChannels} onPendingChange={setAgentPending} onSessionExpired={onSignedOut} /> },
     ]}
     active={section} onSelect={(next) => { setSection(next); if (next === "agents") setAgentsVisited(true); }}
     pending={disabled} onClose={() => { if (!changing.current) onClose(); }}

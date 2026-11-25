@@ -1080,7 +1080,7 @@ export function Chat({ user, onProfileUpdated, onSignOut }: {
       }} />;
     }
     if (accountPanel !== "profile") return null;
-    return <ProfileSettings user={user} channels={directory?.channels ?? []} preferredChannelId={selectedLocalId}
+    return <ProfileSettings user={user} channels={directory?.channels ?? []} archivedChannels={archivedChannels}
       onSignedOut={onSignOut} onClose={closeAccountPanel} onUpdated={(profile) => {
       profileEdits.current += 1;
       onProfileUpdated(profile);

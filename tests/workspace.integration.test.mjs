@@ -346,6 +346,18 @@ test("workspace setup, administration, and access revocation", {
     method: "POST", cookie: memberCookie, body: { name: "Teammate’s agent" },
   }, 201);
   await expectStatus(agentTools, { bearer: agent.token });
+  const { channel: temporaryChannel } = await createChannel("temporary-agent-grant", "workspace");
+  const grantlessAgent = await json("/api/agents", {
+    method: "POST", cookie: memberCookie, body: { name: "Agent without grants", channelIds: [temporaryChannel.id] },
+  }, 201);
+  const cleared = await json(`/api/agents/${grantlessAgent.agent.id}/channels`, {
+    method: "PUT", cookie: memberCookie, body: { channelIds: [] },
+  });
+  assert.deepEqual(cleared.agent, { ...grantlessAgent.agent, channelIds: [] });
+  await expectStatus(`${channelsPath}/${temporaryChannel.id}`, {
+    method: "DELETE", cookie: ownerCookie, body: { name: temporaryChannel.name },
+  }, 204);
+  await expectStatus(agentTools, { bearer: grantlessAgent.token });
   const latest = await json("/api/chat", { cookie: memberCookie });
   const stream = await expectStatus(`/api/chat/events?after=${latest.cursor}`, { cookie: memberCookie });
 
@@ -359,6 +371,7 @@ test("workspace setup, administration, and access revocation", {
   await expectStatus("/api/chat", { cookie: memberCookie }, 401);
   await expectStatus("/api/chat/events?after=0", { cookie: memberCookie }, 401);
   await expectStatus(agentTools, { bearer: agent.token }, 401);
+  await expectStatus(agentTools, { bearer: grantlessAgent.token }, 401);
   const deniedSignIn = await request("/api/auth/sign-in/email", {
     method: "POST", body: { email: member.email, password: member.password },
   });
