@@ -4,6 +4,7 @@ import { api, ApiError, messageForError } from "./api";
 import type { BrowserSession, CompanySsoConfiguration, CompanySsoResult, SignInMethods, WorkspaceSignInPolicy } from "./api";
 import { CompanySsoAction } from "./company-sso";
 import { OptionPicker } from "./search-channel-picker";
+import { WorkspaceJoiningPolicy } from "./workspace-joining";
 
 type ProviderDraft = { name: string; issuer: string; clientId: string; clientSecret: string };
 
@@ -32,6 +33,8 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<"methods" | "provider" | "policy" | "remove">();
   const [testPending, setTestPending] = useState(false);
+  const [joiningPending, setJoiningPending] = useState(false);
+  const [joiningRevision, setJoiningRevision] = useState(0);
   const [confirmation, setConfirmation] = useState<"require" | "remove">();
   const [notice, setNotice] = useState(() => result === "tested" ? "Connection tested. Your owner account is connected." : "");
   const [error, setError] = useState(() => result === "failed"
@@ -49,7 +52,8 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
   const eligibleOwners = configuration?.owners.filter((owner) => owner.eligibleForEmergency) ?? [];
   const selectedOwner = eligibleOwners.find(({ id: ownerId }) => ownerId === (emergencyOwnerId || provider?.emergencyOwnerId));
   const savedEmergencyOwner = configuration?.owners.find(({ id: ownerId }) => ownerId === provider?.emergencyOwnerId);
-  const busy = loading || Boolean(pending) || testPending;
+  const changingSignIn = loading || Boolean(pending) || testPending;
+  const busy = changingSignIn || joiningPending;
   const methods = signInPolicy && { ...signInPolicy.allowed, ...methodDraft };
   const methodsChanged = signInMethods.some(({ id }) => methods?.[id] !== signInPolicy?.allowed[id]);
   const hasAllowedMethod = signInMethods.some(({ id }) => signInPolicy?.available[id] && methods?.[id]);
@@ -95,6 +99,7 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
       const updated = await run(controller.signal);
       if (controller.signal.aborted) return;
       apply(updated);
+      setJoiningRevision((revision) => revision + 1);
       showNotice(success);
       const session = await api.session(controller.signal).catch(() => undefined);
       if (!controller.signal.aborted && session) {
@@ -175,6 +180,10 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
     setTestPending(value);
     onPendingChange(value);
   }, [onPendingChange]);
+  const joiningChange = useCallback((value: boolean) => {
+    setJoiningPending(value);
+    onPendingChange(value);
+  }, [onPendingChange]);
 
   if (!configuration || !signInPolicy || !methods) return error && !loading ? <div className="members-list-error">
     <p className="form-error" role="alert">{error}</p>
@@ -223,6 +232,8 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
         </button>
       </>}
     </form>
+    <WorkspaceJoiningPolicy active={active} blocked={changingSignIn} revision={joiningRevision}
+      onPendingChange={joiningChange} onSessionExpired={onSessionExpired} />
     <div className="security-section">
       <h4>Company SSO</h4>
       <p className="input-hint">Connect an OpenID Connect provider to let members sign in with their company accounts.</p>
@@ -260,7 +271,7 @@ export function WorkspaceCompanySso({ active, result, onPendingChange, onSession
         : "Sign in with a company account that uses your Eldstad email. This tests the connection and links your owner account."}</p>
       {provider.tested && !signInPolicy.allowed.companySso &&
         <p className="input-hint">Enable Company SSO under Allowed sign-in methods to make it available to members.</p>}
-      <CompanySsoAction intent="test" disabled={Boolean(pending) || loading || changed} onPendingChange={testChange}
+      <CompanySsoAction intent="test" disabled={busy || changed} onPendingChange={testChange}
         onSessionExpired={onSessionExpired} />
     </div>}
     {provider?.tested && (signInPolicy.allowed.companySso || provider.required) && <div className="security-section">

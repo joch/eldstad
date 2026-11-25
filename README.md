@@ -46,7 +46,7 @@ In **Roles**, owners and admins can create a custom role such as Engineering, ch
 
 New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People**, owners and admins can create a one-use invitation tied to an email address. With [email delivery](#reset-a-password), [Google sign-in](#enable-google-sign-in), or [company sign-in](#enable-company-sign-in-oidc) configured, they can also create and revoke shareable invite links. Each link has its own expiry and maximum successful joins. The defaults are 7 days and 10 joins. Copy the link when you create it. Visitors verify their email before creating an account through a shareable link or open sign-up.
 
-Workspace owners can enable **Open sign-up** in **People → Joining**. New visitors can then create an account from the sign-in page after verifying their email. New members land in the default channel and get access to workspace channels and their existing history. Private channels still require an invitation from the channel owner. Switching back to **Invite only** invalidates pending open sign-ups and leaves existing invitations available until they expire or are revoked.
+Workspace owners can enable **Open sign-up** under **Settings → Workspace → Sign-in → Who can join?**. New visitors can then create an account from the sign-in page after verifying their email. New members land in the default channel and get access to workspace channels and their existing history. Private channels still require an invitation from the channel owner. Switching back to **Invite only** invalidates pending open sign-ups and leaves existing invitations available until they expire or are revoked.
 
 ### Enable Google sign-in
 

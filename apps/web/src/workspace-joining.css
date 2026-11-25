@@ -1,7 +1,8 @@
-.workspace-joining h3,
+.workspace-joining h4,
 .workspace-invite-links h3,
 .workspace-invite-links h4 { margin: 0; }
 
+.workspace-joining .members-form { width: 100%; }
 .workspace-joining .members-form > button { justify-self: start; }
 
 .workspace-joining-options {
@@ -12,8 +13,6 @@
   border: 0;
   min-inline-size: 0;
 }
-
-.workspace-joining-options legend { padding: 0 0 6px; color: var(--quiet); font-size: 13px; }
 
 .workspace-joining-option {
   display: grid;

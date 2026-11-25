@@ -3,7 +3,7 @@ import type { FormEvent, KeyboardEvent } from "react";
 import type { WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { OptionPicker } from "./search-channel-picker";
-import { WorkspaceJoining } from "./workspace-joining";
+import { WorkspaceInviteLinks } from "./workspace-joining";
 import { RoleAssignmentList } from "./workspace-roles";
 import type { WorkspaceRoleCatalog } from "./workspace-roles";
 
@@ -26,8 +26,9 @@ const roleDescriptions = {
   member: "Members have standard workspace access.",
 };
 
-export function WorkspacePeople({ workspace, roleCatalog, onChanged, onMemberRevoked, onPendingChange, onSessionExpired }: {
+export function WorkspacePeople({ workspace, active, roleCatalog, onChanged, onMemberRevoked, onPendingChange, onSessionExpired }: {
   workspace: WorkspaceSummary;
+  active: boolean;
   roleCatalog: WorkspaceRoleCatalog;
   onChanged: () => void;
   onMemberRevoked: () => void;
@@ -217,42 +218,41 @@ export function WorkspacePeople({ workspace, roleCatalog, onChanged, onMemberRev
         </div>
       ) : data ? (
         <>
-          <WorkspaceJoining blocked={accessPending || Boolean(confirmation || rolesFor)}
-            onPendingChange={changeJoiningPending} onSessionExpired={onSessionExpired}>
-            <section className="members-group" aria-labelledby={`${id}-invite-by-email`}>
-              <h3 id={`${id}-invite-by-email`}>Invite by email</h3>
-              <form className="members-form" onSubmit={inviteMember}>
-                <label htmlFor={`${id}-invite-email`}>Invite email</label>
-                <div className="members-input-row">
-                  <input id={`${id}-invite-email`} ref={emailField} type="email" value={email} maxLength={254} required
-                    onChange={(event) => setEmail(event.currentTarget.value)} />
-                  <button className="primary" disabled={pending || Boolean(confirmation) || !email.trim()}>Create invite</button>
-                </div>
-              </form>
-            </section>
-            {!confirmation && !rolesFor && error && <p role="alert" className="form-error">{error}</p>}
-            {issued && <section className="members-issued" aria-label="New invitation">
-              <p>Share this one-time link with <strong>{issued.invite.email}</strong>.</p>
-              <label htmlFor={`${id}-invite-link`}>Invite link</label>
+          <section className="members-group" aria-labelledby={`${id}-invite-by-email`}>
+            <h3 id={`${id}-invite-by-email`}>Invite by email</h3>
+            <form className="members-form" onSubmit={inviteMember}>
+              <label htmlFor={`${id}-invite-email`}>Invite email</label>
               <div className="members-input-row">
-                <input id={`${id}-invite-link`} ref={inviteField} readOnly value={issued.url} type="url" autoComplete="off" spellCheck={false} />
-                <button type="button" className="secondary" onClick={() => void copyInvite(issued.url)}>Copy invite link</button>
+                <input id={`${id}-invite-email`} ref={emailField} type="email" value={email} maxLength={254} required
+                  onChange={(event) => setEmail(event.currentTarget.value)} />
+                <button className="primary" disabled={pending || Boolean(confirmation) || !email.trim()}>Create invite</button>
               </div>
-            </section>}
-            {notice && <p className="members-notice" role="status">{notice}</p>}
-            <section className="members-group" aria-labelledby={`${id}-pending-invites`}>
-              <h3 id={`${id}-pending-invites`}>Pending invitations</h3>
-              {data.invites.length > 0 ? <ul className="members-list">
-                {data.invites.map((invite) => <li key={invite.id}>
-                  <div className="members-row">
-                    <div><strong>{invite.email}</strong><p>Expires <time dateTime={invite.expiresAt}>{DATE_FORMAT.format(new Date(invite.expiresAt))}</time></p></div>
-                    <button type="button" className="secondary" aria-label={`Cancel invite for ${invite.email}`} disabled={pending || Boolean(confirmation)}
-                      onClick={() => void changeAccess({ kind: "cancel", invite })}>Cancel invite</button>
-                  </div>
-                </li>)}
-              </ul> : <p className="members-notice">No pending invitations.</p>}
-            </section>
-          </WorkspaceJoining>
+            </form>
+          </section>
+          {!confirmation && !rolesFor && error && <p role="alert" className="form-error">{error}</p>}
+          {issued && <section className="members-issued" aria-label="New invitation">
+            <p>Share this one-time link with <strong>{issued.invite.email}</strong>.</p>
+            <label htmlFor={`${id}-invite-link`}>Invite link</label>
+            <div className="members-input-row">
+              <input id={`${id}-invite-link`} ref={inviteField} readOnly value={issued.url} type="url" autoComplete="off" spellCheck={false} />
+              <button type="button" className="secondary" onClick={() => void copyInvite(issued.url)}>Copy invite link</button>
+            </div>
+          </section>}
+          {notice && <p className="members-notice" role="status">{notice}</p>}
+          <section className="members-group" aria-labelledby={`${id}-pending-invites`}>
+            <h3 id={`${id}-pending-invites`}>Pending invitations</h3>
+            {data.invites.length > 0 ? <ul className="members-list">
+              {data.invites.map((invite) => <li key={invite.id}>
+                <div className="members-row">
+                  <div><strong>{invite.email}</strong><p>Expires <time dateTime={invite.expiresAt}>{DATE_FORMAT.format(new Date(invite.expiresAt))}</time></p></div>
+                  <button type="button" className="secondary" aria-label={`Cancel invite for ${invite.email}`} disabled={pending || Boolean(confirmation)}
+                    onClick={() => void changeAccess({ kind: "cancel", invite })}>Cancel invite</button>
+                </div>
+              </li>)}
+            </ul> : <p className="members-notice">No pending invitations.</p>}
+          </section>
+          <WorkspaceInviteLinks active={active} blocked={accessPending || Boolean(confirmation || rolesFor)}
+            onPendingChange={changeJoiningPending} onSessionExpired={onSessionExpired} />
           <section className="members-group" aria-labelledby={`${id}-members`}>
             <h3 id={`${id}-members`}>Members</h3>
             {roleCatalog.error && <div className="members-list-error">

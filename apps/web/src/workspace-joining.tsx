@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent } from "react";
 import { maxWorkspaceInviteDays, maxWorkspaceInviteJoins } from "@eldstad/protocol";
 import type { WorkspaceInviteLink, WorkspaceSignupMode } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
@@ -22,37 +22,22 @@ function linkStatus(link: WorkspaceInviteLink) {
   return "Active";
 }
 
-export function WorkspaceJoining({ children, blocked, onPendingChange, onSessionExpired }: {
-  children: ReactNode;
+type JoiningProps = {
+  active: boolean;
   blocked: boolean;
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
-}) {
-  const id = useId();
+};
+
+function useJoiningSettings({ active, blocked, onPendingChange, onSessionExpired }: JoiningProps, revision = 0) {
   const lifetime = useRef<AbortController>(null);
   const readRequest = useRef<AbortController>(null);
   const changing = useRef(false);
-  const modeForm = useRef<HTMLFormElement>(null);
-  const linksHeading = useRef<HTMLHeadingElement>(null);
-  const startLink = useRef<HTMLButtonElement>(null);
-  const daysField = useRef<HTMLInputElement>(null);
-  const issuedHeading = useRef<HTMLHeadingElement>(null);
-  const revokeTrigger = useRef<HTMLButtonElement>(null);
-  const cancelRevoke = useRef<HTMLButtonElement>(null);
   const [settings, setSettings] = useState<JoiningSettings>();
   const [attempt, setAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
-  const [draft, setDraft] = useState<WorkspaceSignupMode>();
   const [pending, setPending] = useState(false);
-  const [modeError, setModeError] = useState("");
-  const [modeSaved, setModeSaved] = useState(false);
-  const [showCreate, setShowCreate] = useState(false);
-  const [issued, setIssued] = useState<IssuedLink>();
-  const [revokeId, setRevokeId] = useState<string>();
-  const [linkError, setLinkError] = useState("");
-  const [linkNotice, setLinkNotice] = useState("");
   const busy = pending || blocked;
-  const mode = draft ?? settings?.mode;
   const canVerifyEmail = Boolean(settings?.emailConfigured || settings?.googleConfigured || settings?.companySsoConfigured);
 
   useEffect(() => {
@@ -65,6 +50,7 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
   }, [onPendingChange]);
 
   useEffect(() => {
+    if (!active) return;
     function refresh() {
       if (changing.current) return;
       readRequest.current?.abort();
@@ -74,8 +60,6 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
         if (controller.signal.aborted || changing.current) return;
         setLoadError("");
         setSettings(data);
-        setIssued((current) => current && data.links.some((link) => link.id === current.link.id && linkStatus(link) === "Active")
-          ? current : undefined);
       }).catch((cause: unknown) => {
         if (controller.signal.aborted || changing.current) return;
         if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
@@ -91,11 +75,7 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [attempt, onSessionExpired]);
-
-  useEffect(() => { if (showCreate) daysField.current?.focus(); }, [showCreate]);
-  useEffect(() => { if (issued) issuedHeading.current?.focus(); }, [issued]);
-  useEffect(() => { if (revokeId) cancelRevoke.current?.focus(); }, [revokeId]);
+  }, [active, attempt, onSessionExpired, revision]);
 
   async function update(run: (signal: AbortSignal) => Promise<void>, onError: (message: string) => void, fallback: string) {
     const signal = lifetime.current?.signal;
@@ -120,6 +100,23 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
     }
   }
 
+  function retry() {
+    setLoadError("");
+    setAttempt((current) => current + 1);
+  }
+
+  return { settings, setSettings, loadError, busy, canVerifyEmail, retry, update };
+}
+
+export function WorkspaceJoiningPolicy({ revision, ...props }: JoiningProps & { revision: number }) {
+  const id = useId();
+  const modeForm = useRef<HTMLFormElement>(null);
+  const [draft, setDraft] = useState<WorkspaceSignupMode>();
+  const [modeError, setModeError] = useState("");
+  const [modeSaved, setModeSaved] = useState(false);
+  const { settings, setSettings, loadError, busy, canVerifyEmail, retry, update } = useJoiningSettings(props, revision);
+  const mode = draft ?? settings?.mode;
+
   function changeMode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!mode || !settings?.canChangeMode || mode === settings.mode || (mode === "open" && !canVerifyEmail)) return;
@@ -133,6 +130,59 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
       requestAnimationFrame(() => modeForm.current?.querySelector<HTMLInputElement>("input:checked")?.focus());
     }, setModeError, "Could not save the joining mode. Try again.");
   }
+
+  return <section className="security-section workspace-joining" aria-labelledby={`${id}-joining`}>
+    <h4 id={`${id}-joining`}>Who can join?</h4>
+    {loadError ? <div className="members-list-error">
+      <p className="form-error" role="alert">{loadError}</p>
+      <button className="secondary" type="button" disabled={busy} onClick={retry}>Retry joining settings</button>
+    </div> : settings ? <>
+      {settings.canChangeMode ? <form className="members-form" ref={modeForm} onSubmit={changeMode}>
+        <fieldset className="workspace-joining-options" disabled={busy}>
+          <legend className="sr-only">Who can join?</legend>
+          {modes.map(({ id: value, label, detail }) => <label className="workspace-joining-option" key={value}>
+            <input type="radio" name={`${id}-joining-mode`} value={value} checked={mode === value}
+              disabled={value === "open" && !canVerifyEmail}
+              onChange={() => { setDraft(value); setModeError(""); setModeSaved(false); }} />
+            <span>{label}<small>{detail}</small></span>
+          </label>)}
+        </fieldset>
+        {mode === "open" && <p className="members-notice">New members can read workspace channels and their existing history.</p>}
+        {modeError && <p className="form-error" role="alert">{modeError}</p>}
+        {modeSaved && <p className="members-notice" role="status">Joining mode saved.</p>}
+        {mode !== settings.mode && <button className="primary" disabled={busy || (mode === "open" && !canVerifyEmail)}>Save joining mode</button>}
+      </form> : <div>
+        <strong>{modes.find((option) => option.id === settings.mode)?.label}</strong>
+        <p className="members-notice">Workspace owners can change how people join.</p>
+      </div>}
+      {!canVerifyEmail && <p className="members-notice">Configure email delivery, Google sign-in, or company SSO to enable open sign-up.</p>}
+      {settings.googleConfigured && !settings.emailConfigured && !settings.companySsoConfigured && <p className="members-notice">People joining through open sign-up verify their address with Google.</p>}
+      {settings.companySsoConfigured && !settings.emailConfigured && !settings.googleConfigured && <p className="members-notice">People joining through open sign-up use their company accounts.</p>}
+    </> : <p className="members-notice" role="status">Loading joining settings…</p>}
+  </section>;
+}
+
+export function WorkspaceInviteLinks(props: JoiningProps) {
+  const id = useId();
+  const linksHeading = useRef<HTMLHeadingElement>(null);
+  const startLink = useRef<HTMLButtonElement>(null);
+  const daysField = useRef<HTMLInputElement>(null);
+  const issuedHeading = useRef<HTMLHeadingElement>(null);
+  const revokeTrigger = useRef<HTMLButtonElement>(null);
+  const cancelRevoke = useRef<HTMLButtonElement>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [issued, setIssued] = useState<IssuedLink>();
+  const [revokeId, setRevokeId] = useState<string>();
+  const [linkError, setLinkError] = useState("");
+  const [linkNotice, setLinkNotice] = useState("");
+
+  const { settings, setSettings, loadError, busy, canVerifyEmail, retry, update } = useJoiningSettings(props);
+  const activeIssued = issued && settings?.links.some((link) => link.id === issued.link.id && linkStatus(link) === "Active")
+    ? issued : undefined;
+
+  useEffect(() => { if (showCreate) daysField.current?.focus(); }, [showCreate]);
+  useEffect(() => { if (activeIssued) issuedHeading.current?.focus(); }, [activeIssued]);
+  useEffect(() => { if (revokeId) cancelRevoke.current?.focus(); }, [revokeId]);
 
   function createLink(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -176,108 +226,79 @@ export function WorkspaceJoining({ children, blocked, onPendingChange, onSession
     }, setLinkError, "Could not revoke the invite link. Try again.");
   }
 
-  return <>
-    <section className="members-group workspace-joining" aria-labelledby={`${id}-joining`}>
-      <h3 id={`${id}-joining`}>Joining</h3>
-      {loadError ? <div className="members-list-error">
-        <p className="form-error" role="alert">{loadError}</p>
-        <button className="secondary" type="button" disabled={busy} onClick={() => {
-          setLoadError("");
-          setAttempt((current) => current + 1);
-        }}>Retry joining settings</button>
-      </div> : settings ? <>
-        {settings.canChangeMode ? <form className="members-form" ref={modeForm} onSubmit={changeMode}>
-          <fieldset className="workspace-joining-options" disabled={busy}>
-            <legend>Who can join?</legend>
-            {modes.map(({ id: value, label, detail }) => <label className="workspace-joining-option" key={value}>
-              <input type="radio" name={`${id}-joining-mode`} value={value} checked={mode === value}
-                disabled={value === "open" && !canVerifyEmail}
-                onChange={() => { setDraft(value); setModeError(""); setModeSaved(false); }} />
-              <span>{label}<small>{detail}</small></span>
-            </label>)}
-          </fieldset>
-          {mode === "open" && <p className="members-notice">New members can read workspace channels and their existing history.</p>}
-          {modeError && <p className="form-error" role="alert">{modeError}</p>}
-          {modeSaved && <p className="members-notice" role="status">Joining mode saved.</p>}
-          {mode !== settings.mode && <button className="primary" disabled={busy || (mode === "open" && !canVerifyEmail)}>Save joining mode</button>}
-        </form> : <div>
-          <strong>{modes.find((option) => option.id === settings.mode)?.label}</strong>
-          <p className="members-notice">Workspace owners can change how people join.</p>
-        </div>}
-        {!canVerifyEmail && <p className="members-notice">Configure email delivery, Google sign-in, or company SSO to enable open sign-up and create shareable invite links.</p>}
-        {settings.googleConfigured && !settings.emailConfigured && !settings.companySsoConfigured && <p className="members-notice">People joining through open sign-up or a shareable invite link verify their address with Google.</p>}
-        {settings.companySsoConfigured && !settings.emailConfigured && !settings.googleConfigured && <p className="members-notice">People joining through open sign-up or a shareable invite link use their company accounts.</p>}
-      </> : <p className="members-notice" role="status">Loading joining settings…</p>}
-    </section>
+  if (loadError) return <section className="members-group">
+    <h3>Shareable invite links</h3>
+    <p className="form-error" role="alert">{loadError}</p>
+    <button className="secondary" type="button" disabled={busy} onClick={retry}>Retry invite links</button>
+  </section>;
+  if (!settings) return <p className="members-notice" role="status">Loading invite links…</p>;
 
-    {children}
-
-    {settings && <section className="members-group workspace-invite-links" aria-labelledby={`${id}-links`}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.nativeEvent.isComposing || (!revokeId && !showCreate)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (!busy) {
-          if (revokeId) dismissRevoke();
-          else dismissCreate();
-        }
-      }}>
-      <header className="workspace-invite-links-header">
-        <h3 id={`${id}-links`} ref={linksHeading} tabIndex={-1}>Shareable invite links</h3>
-        <button type="button" className="secondary" ref={startLink} disabled={busy || !canVerifyEmail || Boolean(revokeId)}
-          aria-expanded={showCreate} aria-controls={`${id}-new-link`} onClick={() => {
-            if (showCreate) dismissCreate();
-            else { setLinkError(""); setLinkNotice(""); setShowCreate(true); }
-          }}>New invite link</button>
-      </header>
-      {showCreate && <form className="members-form workspace-invite-editor" id={`${id}-new-link`} onSubmit={createLink}>
-        <div className="workspace-invite-limits">
-          <label>Expires after (days)<input ref={daysField} type="number" name="expiresInDays" min={1} max={maxWorkspaceInviteDays}
-            step={1} defaultValue={7} required readOnly={busy} /></label>
-          <label>Maximum joins<input type="number" name="maxJoins" min={1} max={maxWorkspaceInviteJoins}
-            step={1} defaultValue={10} required readOnly={busy} /></label>
-        </div>
-        <div className="members-row-actions">
-          <button className="primary" disabled={busy || !canVerifyEmail}>Create invite link</button>
-          <button type="button" className="secondary" disabled={busy} onClick={dismissCreate}>Cancel</button>
-        </div>
-      </form>}
-      {linkError && <p className="form-error" role="alert">{linkError}</p>}
-      {linkNotice && <p className="members-notice" role="status">{linkNotice}</p>}
-      {issued && <section className="members-group" aria-labelledby={`${id}-issued-link`}>
-        <h4 id={`${id}-issued-link`} ref={issuedHeading} tabIndex={-1}>New shareable invite link</h4>
-        <ShareInviteLink key={issued.link.id} url={issued.url} />
-      </section>}
-      {settings.links.length ? <ul className="members-list">
-        {settings.links.map((link) => {
-          const status = linkStatus(link);
-          const remaining = link.maxJoins - link.joinCount;
-          const createdAt = dateFormat.format(new Date(link.createdAt));
-          return <li key={link.id}>
-            <div className="members-row">
-              <div>
-                <strong>{status}</strong><p>Created <time dateTime={link.createdAt}>{createdAt}</time></p>
-                <p>{link.joinCount} of {link.maxJoins} joins used{status === "Active" && ` · ${remaining} ${remaining === 1 ? "join" : "joins"} left`}</p>
-                {status === "Active" && <p>Expires <time dateTime={link.expiresAt}>{dateFormat.format(new Date(link.expiresAt))}</time></p>}
-              </div>
-              {status === "Active" && <button type="button" className="secondary member-revoke" disabled={busy || showCreate || Boolean(revokeId)}
-                aria-label={`Revoke link created ${createdAt}`} onClick={(event) => {
-                  revokeTrigger.current = event.currentTarget;
-                  setLinkError("");
-                  setLinkNotice("");
-                  setRevokeId(link.id);
-                }}>Revoke link</button>}
-            </div>
-            {revokeId === link.id && <div className="member-confirmation" role="group" aria-label="Confirm revoking invite link">
-              <p>People who already joined will keep their access.</p>
-              <div className="members-row-actions">
-                <button type="button" className="secondary" ref={cancelRevoke} disabled={busy} onClick={dismissRevoke}>Cancel</button>
-                <button type="button" className="primary" disabled={busy} onClick={() => revokeLink(link)}>Revoke link</button>
-              </div>
-            </div>}
-          </li>;
-        })}
-      </ul> : <p className="members-notice">No shareable invite links.</p>}
+  return <section className="members-group workspace-invite-links" aria-labelledby={`${id}-links`}
+    onKeyDown={(event) => {
+      if (event.key !== "Escape" || event.nativeEvent.isComposing || (!revokeId && !showCreate)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!busy) {
+        if (revokeId) dismissRevoke();
+        else dismissCreate();
+      }
+    }}>
+    <header className="workspace-invite-links-header">
+      <h3 id={`${id}-links`} ref={linksHeading} tabIndex={-1}>Shareable invite links</h3>
+      <button type="button" className="secondary" ref={startLink} disabled={busy || !canVerifyEmail || Boolean(revokeId)}
+        aria-expanded={showCreate} aria-controls={`${id}-new-link`} onClick={() => {
+          if (showCreate) dismissCreate();
+          else { setLinkError(""); setLinkNotice(""); setShowCreate(true); }
+        }}>New invite link</button>
+    </header>
+    {!canVerifyEmail && <p className="members-notice">Shareable links require email delivery, Google sign-in, or company SSO.</p>}
+    {showCreate && <form className="members-form workspace-invite-editor" id={`${id}-new-link`} onSubmit={createLink}>
+      <div className="workspace-invite-limits">
+        <label>Expires after (days)<input ref={daysField} type="number" name="expiresInDays" min={1} max={maxWorkspaceInviteDays}
+          step={1} defaultValue={7} required readOnly={busy} /></label>
+        <label>Maximum joins<input type="number" name="maxJoins" min={1} max={maxWorkspaceInviteJoins}
+          step={1} defaultValue={10} required readOnly={busy} /></label>
+      </div>
+      <div className="members-row-actions">
+        <button className="primary" disabled={busy || !canVerifyEmail}>Create invite link</button>
+        <button type="button" className="secondary" disabled={busy} onClick={dismissCreate}>Cancel</button>
+      </div>
+    </form>}
+    {linkError && <p className="form-error" role="alert">{linkError}</p>}
+    {linkNotice && <p className="members-notice" role="status">{linkNotice}</p>}
+    {activeIssued && <section className="members-group" aria-labelledby={`${id}-issued-link`}>
+      <h4 id={`${id}-issued-link`} ref={issuedHeading} tabIndex={-1}>New shareable invite link</h4>
+      <ShareInviteLink key={activeIssued.link.id} url={activeIssued.url} />
     </section>}
-  </>;
+    {settings.links.length ? <ul className="members-list">
+      {settings.links.map((link) => {
+        const status = linkStatus(link);
+        const remaining = link.maxJoins - link.joinCount;
+        const createdAt = dateFormat.format(new Date(link.createdAt));
+        return <li key={link.id}>
+          <div className="members-row">
+            <div>
+              <strong>{status}</strong><p>Created <time dateTime={link.createdAt}>{createdAt}</time></p>
+              <p>{link.joinCount} of {link.maxJoins} joins used{status === "Active" && ` · ${remaining} ${remaining === 1 ? "join" : "joins"} left`}</p>
+              {status === "Active" && <p>Expires <time dateTime={link.expiresAt}>{dateFormat.format(new Date(link.expiresAt))}</time></p>}
+            </div>
+            {status === "Active" && <button type="button" className="secondary member-revoke" disabled={busy || showCreate || Boolean(revokeId)}
+              aria-label={`Revoke link created ${createdAt}`} onClick={(event) => {
+                revokeTrigger.current = event.currentTarget;
+                setLinkError("");
+                setLinkNotice("");
+                setRevokeId(link.id);
+              }}>Revoke link</button>}
+          </div>
+          {revokeId === link.id && <div className="member-confirmation" role="group" aria-label="Confirm revoking invite link">
+            <p>People who already joined will keep their access.</p>
+            <div className="members-row-actions">
+              <button type="button" className="secondary" ref={cancelRevoke} disabled={busy} onClick={dismissRevoke}>Cancel</button>
+              <button type="button" className="primary" disabled={busy} onClick={() => revokeLink(link)}>Revoke link</button>
+            </div>
+          </div>}
+        </li>;
+      })}
+    </ul> : <p className="members-notice">No shareable invite links.</p>}
+  </section>;
 }

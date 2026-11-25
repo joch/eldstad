@@ -178,7 +178,7 @@ export function useWorkspaceSettings({ workspace, active, companySsoResult, onSi
   }
   if (workspace?.canManageMembers) {
     sections.push({ id: "people", label: "People", icon: "people",
-      panel: (visited.has("people") || active === "people") && <WorkspacePeople workspace={workspace} onChanged={onChanged}
+      panel: (visited.has("people") || active === "people") && <WorkspacePeople workspace={workspace} active={active === "people"} onChanged={onChanged}
         roleCatalog={roleCatalog} onMemberRevoked={() => { reloadRoles(); setPeopleRevision((previous) => previous + 1); }}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
     sections.push({ id: "roles", label: "Roles", icon: "settings",
