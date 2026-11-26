@@ -6,14 +6,15 @@ import { json, request, signInDemo } from "./demo-api.mjs";
 const chat = "/api/chat";
 const channelPath = (id) => chat + "/channels/" + id;
 
-function searchUrl(query, channelId) {
+function searchUrl(query, channelId, filters = {}) {
   const params = new URLSearchParams({ q: query });
   if (channelId) params.set("channelId", channelId);
+  for (const [key, value] of Object.entries(filters)) params.set(key, String(value));
   return chat + "/search?" + params;
 }
 
-function search(cookie, query, channelId) {
-  return json(searchUrl(query, channelId), { cookie });
+function search(cookie, query, channelId, filters) {
+  return json(searchUrl(query, channelId, filters), { cookie });
 }
 
 function term(prefix) {
@@ -41,6 +42,16 @@ test("message search requires a session and validates the query and scope", asyn
     assert.equal((await request(searchUrl(value), { cookie })).status, 400);
   }
   assert.equal((await request(searchUrl("release", "invalid"), { cookie })).status, 400);
+  for (const filters of [
+    { authorId: "bad\u0000author" },
+    { hasFile: "yes" },
+    { since: "2026-11-01" },
+    { since: "2026-02-30T00:00:00.000Z" },
+    { since: "2026-11-01T00:00:00+01:00" },
+    { since: "2026-11-02T00:00:00Z", until: "2026-11-01T00:00:00Z" },
+  ]) assert.equal((await request(searchUrl("release", undefined, filters), { cookie })).status, 400);
+  assert.equal((await request(searchUrl("", undefined, { hasFile: false }), { cookie })).status, 400);
+  assert.equal((await request(searchUrl("a", undefined, { hasFile: true }), { cookie })).status, 400);
   const empty = await request(searchUrl(term("nothing")), { cookie });
   assert.equal(empty.status, 200);
   assert.equal(empty.headers.get("cache-control"), "no-store");
@@ -67,6 +78,7 @@ test("search finds channel messages and thread replies using their latest text",
   assert.equal(hit.threadId, root.id);
   assert.equal(hit.createdAt, reply.createdAt);
   assert.match(hit.snippet, new RegExp(original, "i"));
+  assert.deepEqual(hit.snippetMatches.map(({ start, end }) => hit.snippet.slice(start, end)), [original]);
   assert.ok(hit.snippet.length < reply.body.length, "the excerpt should stay short even when the match is late");
   const scoped = await search(member, original, firstChannel.id);
   assert.deepEqual(new Set(scoped.results.map(({ messageId }) => messageId)), new Set([root.id, reply.id]));
@@ -97,6 +109,7 @@ test("private channel results and filenames follow live access and publication",
     headers: { "X-Eldstad-Filename": name },
   });
   assert.deepEqual(await search(owner, fileTerm), { results: [], hasMore: false });
+  assert.deepEqual(await search(owner, "", privateChannel.id, { hasFile: true }), { results: [], hasMore: false });
   const posted = await send(owner, privateChannel.id, `Private ${needle} checklist`, { attachmentIds: [fileId] });
   assert.deepEqual((await search(owner, fileTerm)).results[0].matchedFilenames, [name]);
   for (const term of [needle, fileTerm]) {
@@ -104,6 +117,8 @@ test("private channel results and filenames follow live access and publication",
     assert.deepEqual(await search(member, term), beforeGrant);
     assert.deepEqual(await search(member, term, privateChannel.id), beforeGrant);
   }
+  const fileFilter = { hasFile: true, authorId: posted.author.id };
+  assert.deepEqual(await search(member, "", privateChannel.id, fileFilter), { results: [], hasMore: false });
 
   assert.equal((await request(grant, { cookie: owner, method: "PUT" })).status, 204);
   const withAccess = await search(member, fileTerm);
@@ -111,12 +126,50 @@ test("private channel results and filenames follow live access and publication",
   assert.equal(withAccess.results[0].messageId, posted.id);
   assert.deepEqual(withAccess.results[0].matchedFilenames, [name]);
   assert.equal((await search(member, needle, privateChannel.id)).results[0].messageId, posted.id);
+  const filtered = (await search(member, "", privateChannel.id, fileFilter)).results;
+  assert.deepEqual(filtered.map(({ messageId, attachmentFilenames }) => [messageId, attachmentFilenames]), [[posted.id, [name]]]);
 
   assert.equal((await request(grant, { cookie: owner, method: "DELETE" })).status, 204);
   assert.deepEqual(await search(member, needle), { results: [], hasMore: false });
   assert.deepEqual(await search(member, fileTerm, privateChannel.id), { results: [], hasMore: false });
+  assert.deepEqual(await search(member, "", privateChannel.id, fileFilter), { results: [], hasMore: false });
   assert.equal((await request(chat + "/resolve/messages/" + posted.id, { cookie: member })).status, 404);
   assert.equal((await search(owner, fileTerm)).results[0].messageId, posted.id);
+});
+
+test("author, date and attachment filters compose, and matches index the displayed excerpt", async () => {
+  const [owner, member] = await signInDemo();
+  const channel = await createChannel(owner, "workspace");
+  const query = term("rollout");
+  const root = await send(member, channel.id, `Plan for ${query}`);
+  const fileId = randomUUID();
+  const name = "customer-brief.txt";
+  await json(channelPath(channel.id) + "/attachments/" + fileId, {
+    cookie: owner, method: "PUT", type: "application/octet-stream", body: Buffer.from("Example brief"),
+    headers: { "X-Eldstad-Filename": name },
+  });
+  const reply = await send(owner, channel.id, `${query.toUpperCase()} details 📎 and\n\t${query} next steps.`, {
+    threadId: root.id, attachmentIds: [fileId],
+  });
+  const other = await send(owner, channel.id, `Follow-up for ${query}.`);
+
+  const author = { authorId: reply.author.id };
+  const authorHits = await search(member, query, channel.id, author);
+  assert.deepEqual(new Set(authorHits.results.map(({ messageId }) => messageId)), new Set([reply.id, other.id]));
+  const filters = { ...author, hasFile: true, since: reply.createdAt, until: new Date(Date.parse(reply.createdAt) + 1).toISOString() };
+  const { results } = await search(member, query, channel.id, filters);
+  assert.equal(results.length, 1);
+  const [hit] = results;
+  assert.equal(hit.messageId, reply.id);
+  assert.equal(hit.threadId, root.id);
+  assert.deepEqual(hit.attachmentFilenames, [name]);
+  assert.match(hit.snippet, /details 📎 and /u);
+  assert.deepEqual(hit.snippetMatches.map(({ start, end }) => hit.snippet.slice(start, end)), [query.toUpperCase(), query]);
+  assert.ok(hit.snippetMatches.every(({ start, end }, index) => start >= (hit.snippetMatches[index - 1]?.end ?? 0) && end <= hit.snippet.length));
+  assert.equal((await search(member, "", channel.id, filters)).results[0].messageId, reply.id);
+  const empty = { results: [], hasMore: false };
+  assert.deepEqual(await search(member, query, channel.id, { ...author, hasFile: true, until: reply.createdAt }), empty);
+  assert.deepEqual(await search(member, query, channel.id, { ...author, hasFile: true, since: filters.until }), empty);
 });
 
 test("search bounds the results and reports additional authorized matches", async () => {

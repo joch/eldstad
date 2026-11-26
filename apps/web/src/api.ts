@@ -1,6 +1,6 @@
 import type {
   ChannelCreationPolicy, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
-  ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
+  ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
@@ -350,9 +350,9 @@ export const api = {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ closed }), signal,
     });
   },
-  searchMessages: (query: string, channelId: string, signal: AbortSignal) => {
+  searchMessages: (query: string, filters: ChatSearchFilters, signal: AbortSignal) => {
     const params = new URLSearchParams({ q: query });
-    if (channelId) params.set("channelId", channelId);
+    for (const [key, value] of Object.entries(filters)) if (value !== undefined) params.set(key, String(value));
     return request<ChatSearchResponse>(`/api/chat/search?${params}`, { signal });
   },
   createChannel: (input: { name: string; description: string; visibility: ChannelVisibility }, signal: AbortSignal) =>

@@ -1,11 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { maxDirectMessageRecipients } from "@eldstad/protocol";
-import type { ChatChannel, ChatPerson, ChatSearchResponse, ChatSearchResult } from "@eldstad/protocol";
+import type { ChatChannel, ChatPerson, ChatSearchResponse, ChatSearchResult, ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
-import { SearchChannelPicker } from "./search-channel-picker";
+import { SearchFiltersPanel } from "./search-filters-panel";
+import { emptySearchFilters, searchDateOptions, searchRequestFilters } from "./search-filters";
+import type { SearchFilters } from "./search-filters";
 import { destinationKey, findDestinations, normalizeSearchText } from "./search-destinations";
 import type { SearchDestination } from "./search-destinations";
 
@@ -15,6 +17,7 @@ type SearchState = { key: string } & (
   { response: ChatSearchResponse; error?: never } | { response?: never; error: string }
 );
 export type SearchDraft = { key: string; label: string; text: string };
+export type SearchView = { text: string; filters: SearchFilters; selectedKey?: string; scrollTop?: number };
 
 type SearchOption = { key: string } & (
   { destination: SearchDestination; message?: never; draft?: never }
@@ -23,15 +26,18 @@ type SearchOption = { key: string } & (
 );
 type SearchGroup = { label: string; entries: SearchOption[] };
 
-export function Search({ channels, targets, recentKeys, drafts = [], initialRecipients, onClose, onOpenConversation, onOpenMessage, onOpenDraft, onSessionExpired }: {
+export function Search({ channels, targets, recentKeys, drafts = [], initialRecipients, viewer, restore,
+  onClose, onOpenConversation, onOpenMessage, onOpenDraft, onSessionExpired }: {
   channels: ChatChannel[];
   targets: SearchDestination[];
   recentKeys: readonly string[];
   drafts?: readonly SearchDraft[];
   initialRecipients?: readonly string[];
+  viewer: Pick<ChatUser, "id" | "name">;
+  restore?: SearchView;
   onClose: () => void;
   onOpenConversation: (kind: "channels" | "shared", id: string) => void;
-  onOpenMessage: (messageId: string) => void;
+  onOpenMessage: (messageId: string, restore: SearchView) => void;
   onOpenDraft?: (draft: SearchDraft) => void;
   onSessionExpired: () => void;
 }) {
@@ -39,31 +45,47 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
+  const filtersButton = useRef<HTMLButtonElement>(null);
   const pendingOpen = useRef<AbortController>(null);
-  const [text, setText] = useState("");
-  const [scope, setScope] = useState("");
+  const continueSearch = useRef(restore);
+  const returnToFiltersButton = useRef(false);
+  const [text, setText] = useState(restore?.text ?? "");
+  const [filters, setFilters] = useState(restore?.filters ?? emptySearchFilters);
+  const [pendingFilters, setPendingFilters] = useState<SearchFilters>();
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<SearchState>();
   const [people, setPeople] = useState<ChatPerson[]>([]);
   const [selectedRecipients, setSelectedRecipients] = useState<readonly string[]>(initialRecipients ?? []);
   const [peopleError, setPeopleError] = useState("");
   const [peopleAttempt, setPeopleAttempt] = useState(0);
-  const [selectedKey, setSelectedKey] = useState<string>();
+  const [selectedKey, setSelectedKey] = useState(restore?.selectedKey);
   const [openError, setOpenError] = useState("");
   const [opening, setOpening] = useState(false);
   const query = text.trim();
   const directMode = initialRecipients !== undefined;
   const recipients = people.filter(({ id }) => selectedRecipients.includes(id));
   const visibleIds = new Set(channels.map(({ id }) => id));
-  const channelId = visibleIds.has(scope) ? scope : "";
-  const key = JSON.stringify([query, channelId, [...visibleIds].sort(), revision]);
+  const channelChoices = [{ id: "", label: channels.some(({ direct }) => direct) ? "All local conversations" : "All local channels" },
+    ...channels.map(({ id, name, direct }) => ({ id, label: direct ? name : "#" + name }))];
+  const authorChoices = [{ id: "", label: "Anyone" }, { id: viewer.id, label: viewer.name + " (you)" },
+    ...people.filter(({ id }) => id !== viewer.id).map(({ id, name }) => ({ id, label: name }))];
+  const filterLabels = [
+    filters.channelId && (channelChoices.find(({ id }) => id === filters.channelId)?.label ?? "Unavailable conversation"),
+    filters.authorId && (authorChoices.find(({ id }) => id === filters.authorId)?.label ?? "Selected author"),
+    filters.date && searchDateOptions.find(({ id }) => id === filters.date)?.label,
+    filters.hasFile && "Has file",
+  ].filter(Boolean);
+  const requestSelection = pendingFilters ?? filters;
+  const requestFilters = useMemo(() => searchRequestFilters(requestSelection), [requestSelection]);
+  const shouldSearch = !directMode && (query.length >= 2 || (!query && Object.keys(requestFilters).length > 0));
+  const key = JSON.stringify([query, requestFilters, [...visibleIds].sort(), revision]);
   const current = state?.key === key ? state : undefined;
   const messages = current?.response?.results.filter((result) => visibleIds.has(result.channelId)) ?? [];
-  const groups: SearchGroup[] = findDestinations(directMode ? [] : targets, people, recentKeys, directMode ? "@" + query.replace(/^@/, "") : query)
+  const groups: SearchGroup[] = filterLabels.length ? [] : findDestinations(directMode ? [] : targets, people, recentKeys, directMode ? "@" + query.replace(/^@/, "") : query)
     .map(({ label, entries }) => ({
     label: directMode ? "Teammates" : label, entries: entries.map((destination) => ({ key: destinationKey(destination), destination })),
   }));
-  if (!directMode && onOpenDraft && drafts.length) {
+  if (!directMode && !filterLabels.length && onOpenDraft && drafts.length) {
     const term = normalizeSearchText(query);
     const matches = term ? drafts.filter(({ label, text: body }) =>
       normalizeSearchText(label).includes(term) || normalizeSearchText(body).includes(term)) : drafts;
@@ -80,18 +102,46 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
   useLayoutEffect(() => {
     const element = dialog.current;
     element?.showModal();
-    input.current?.focus({ preventScroll: true });
+    if (continueSearch.current) scrollArea.current?.focus({ preventScroll: true });
+    else input.current?.focus({ preventScroll: true });
+    const viewport = window.visualViewport;
+    function fitViewport() {
+      if (!viewport || !element) return;
+      element.style.setProperty("--search-viewport-height", `${viewport.height}px`);
+      element.style.setProperty("--search-viewport-top", `${viewport.offsetTop}px`);
+    }
+    fitViewport();
+    viewport?.addEventListener("resize", fitViewport);
+    viewport?.addEventListener("scroll", fitViewport);
     return () => {
       pendingOpen.current?.abort();
+      viewport?.removeEventListener("resize", fitViewport);
+      viewport?.removeEventListener("scroll", fitViewport);
       element?.close();
     };
   }, []);
 
   useLayoutEffect(() => {
-    if (!selectedKey || !activeId) return;
+    const previous = continueSearch.current;
+    if (previous) {
+      if (shouldSearch && !current) return;
+      continueSearch.current = undefined;
+      if (scrollArea.current) scrollArea.current.scrollTop = previous.scrollTop ?? 0;
+      const focus = activeId && document.getElementById(activeId);
+      if (focus && document.activeElement === scrollArea.current) focus.focus({ preventScroll: true });
+      return;
+    }
+    if (!selectedKey || !activeId || pendingFilters) return;
     const option = document.getElementById(activeId);
     if (option && scrollArea.current?.contains(option)) option.scrollIntoView({ block: "nearest" });
-  }, [selectedKey, activeId]);
+  }, [selectedKey, activeId, shouldSearch, current, pendingFilters]);
+
+  useLayoutEffect(() => {
+    if (!pendingFilters && returnToFiltersButton.current) {
+      returnToFiltersButton.current = false;
+      filtersButton.current?.focus({ preventScroll: true });
+    }
+  }, [pendingFilters]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -109,10 +159,10 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
   }, [peopleAttempt, onSessionExpired]);
 
   useEffect(() => {
-    if (directMode || query.length < 2) return;
+    if (!shouldSearch) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      api.searchMessages(query, channelId, controller.signal).then((response) => {
+      api.searchMessages(query, requestFilters, controller.signal).then((response) => {
         if (!controller.signal.aborted) setState({ key, response });
       }).catch((error) => {
         if (controller.signal.aborted) return;
@@ -124,7 +174,7 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [directMode, query, channelId, key, onSessionExpired]);
+  }, [shouldSearch, query, requestFilters, key, onSessionExpired]);
 
   async function open(option: SearchOption) {
     if (pendingOpen.current) return;
@@ -133,7 +183,7 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
       return;
     }
     if (option.message) {
-      onOpenMessage(option.message.messageId);
+      onOpenMessage(option.message.messageId, { text, filters, selectedKey: option.key, scrollTop: scrollArea.current?.scrollTop });
       return;
     }
     const target = option.destination;
@@ -188,31 +238,54 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
       onClose();
       return;
     }
-    if (event.target !== input.current || opening || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const inInput = event.target === input.current;
+    const inResults = !directMode && event.target instanceof HTMLElement
+      && (event.target === scrollArea.current || Boolean(scrollArea.current?.contains(event.target.closest('[role="option"]'))));
+    if ((!inInput && !inResults) || opening || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const focusedOption = inResults ? options.find((option) => optionId(option) === (event.target as HTMLElement).id) : undefined;
+    const selected = focusedOption ?? active;
     if (event.key === "Enter") {
       event.preventDefault();
       if (directMode && !query && recipients.length) void openDirect(recipients.map(({ id }) => id));
-      else if (active) void open(active);
-    } else if (active && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      else if (selected) void open(selected);
+    } else if (selected && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      const index = (options.indexOf(active) + step + options.length) % options.length;
-      setSelectedKey(options[index].key);
+      const index = (options.indexOf(selected) + step + options.length) % options.length;
+      const next = options[index];
+      setSelectedKey(next.key);
+      if (inResults) document.getElementById(optionId(next))?.focus();
     }
   }
 
   function resetSelection() {
+    continueSearch.current = undefined;
     setSelectedKey(undefined);
     setOpenError("");
     if (scrollArea.current) scrollArea.current.scrollTop = 0;
   }
 
+  function closeFilters(apply = false) {
+    if (apply && pendingFilters) {
+      if (JSON.stringify(pendingFilters) !== JSON.stringify(filters)) {
+        setFilters(pendingFilters);
+        resetSelection();
+      }
+    }
+    returnToFiltersButton.current = true;
+    setPendingFilters(undefined);
+  }
+
+  const resultCount = current?.response && !current.response.hasMore
+    ? `${messages.length} ${messages.length === 1 ? "result" : "results"}` : undefined;
+
   return (
-    <dialog className="search-dialog" ref={dialog} aria-labelledby={id + "-title"}
-      onCancel={(event) => { event.preventDefault(); onClose(); }}
+    <dialog className="search-dialog" ref={dialog} aria-labelledby={id + (pendingFilters ? "-filters-title" : "-title")}
+      data-filter-panel={Boolean(pendingFilters) || undefined}
+      onCancel={(event) => { event.preventDefault(); if (pendingFilters) closeFilters(); else onClose(); }}
       onKeyDown={handleKeys}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="search-controls">
+      onClick={(event) => { if (event.target === event.currentTarget) { if (pendingFilters) closeFilters(); else onClose(); } }}>
+      <div className="search-controls" hidden={Boolean(pendingFilters)}>
         <header className="search-header">
           <h2 id={id + "-title"}>{directMode ? "New direct message" : "Search"}</h2>
           <button type="button" className="icon-button" aria-label="Close search" onClick={onClose}><ChatIcon name="close" /></button>
@@ -221,7 +294,8 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
           <ChatIcon name="search" />
           <input ref={input} type="search" role="combobox" aria-label={directMode ? "Find teammates" : "Search people, channels, drafts, messages and files"}
             aria-autocomplete="list" aria-controls={id + "-results"} aria-expanded={options.length > 0}
-            aria-activedescendant={activeId} placeholder={directMode ? "Find teammates" : "People, channels, messages, files"}
+            aria-activedescendant={activeId} placeholder={directMode ? "Find teammates" : "People, channels, drafts, messages, files"}
+            enterKeyHint={directMode ? "done" : "search"}
             autoComplete="off" maxLength={200} value={text} readOnly={opening} onChange={(event) => {
               const value = event.currentTarget.value;
               if (value.trim() !== query) {
@@ -238,21 +312,27 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
             </button>
           </li>)}
         </ul>}
-        {!directMode && <SearchChannelPicker channels={channels} channelId={channelId} onChange={(next) => {
-          if (next === channelId) return;
-          setScope(next);
-          setRevision((previous) => previous + 1);
-          resetSelection();
-          input.current?.focus({ preventScroll: true });
-        }} />}
+        {!directMode && <div className="search-filter-bar">
+          <button type="button" className="text-button search-filter-trigger" ref={filtersButton}
+            aria-label={filterLabels.length ? `Filters, ${filterLabels.length} active` : "Filters"}
+            data-active={Boolean(filterLabels.length) || undefined}
+            onClick={() => { input.current?.blur(); setPendingFilters(filters); }}>
+            <ChatIcon name="filter" /> Filters
+            {filterLabels.length > 0 && <span className="search-filter-count" aria-hidden="true">{filterLabels.length}</span>}
+          </button>
+          <p className="search-filter-summary">{filterLabels.join(" · ") || channelChoices[0].label}</p>
+        </div>}
       </div>
-      <div className="search-results" ref={scrollArea}>
+      {pendingFilters && <SearchFiltersPanel titleId={id + "-filters-title"} pending={pendingFilters}
+        channelChoices={channelChoices} authorChoices={authorChoices} resultCount={resultCount}
+        onChange={setPendingFilters} onBack={() => closeFilters()} onApply={() => closeFilters(true)} />}
+      <div className="search-results" ref={scrollArea} tabIndex={-1} aria-label="Search results" hidden={Boolean(pendingFilters)}>
         <div id={id + "-results"} role="listbox" aria-label="Search results" aria-multiselectable={directMode || undefined} hidden={!options.length}>
           {groups.map(({ label, entries }) => entries.length > 0 && <div className="search-group" role="group" aria-label={label} key={label}>
             <p className="search-group-label" aria-hidden="true">{label}</p>
             {entries.map((option) => {
               if (option.message) return <SearchResult key={option.key} id={optionId(option)} result={option.message}
-                active={option === active} onOpen={() => void open(option)} />;
+                query={query} active={option === active} onOpen={() => void open(option)} />;
               const selectedRecipient = Boolean(option.destination && selectedRecipients.includes(option.destination.id));
               return <button key={option.key} type="button" className="search-destination" id={optionId(option)} role="option"
                 aria-selected={directMode ? selectedRecipient : option === active}
@@ -264,13 +344,14 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
             })}
           </div>)}
         </div>
-        {!directMode && query.length >= 2 && (current?.error ? <div className="search-error">
+        {shouldSearch && (current?.error ? <div className="search-error">
           <p role="alert">{current.error}</p>
           <button type="button" className="text-button" onClick={() => setRevision((previous) => previous + 1)}>Try again</button>
         </div> : !current ? <p className="search-status" role="status">Searching messages and files…</p>
-          : !messages.length ? <p className="search-status" role="status">No matching messages or files.</p>
+          : !messages.length ? <p className="search-status" role="status">{filterLabels.length
+            ? "No matches. Try changing a filter." : "No matching messages or files."}</p>
           : current.response?.hasMore && <p className="search-status" role="status">Narrow the search to see more message matches.</p>)}
-        {!options.length && (directMode || query.length < 2) && !peopleError && <p className="search-status" role="status">
+        {!options.length && !shouldSearch && !peopleError && <p className="search-status" role="status">
           {directMode ? "No matching teammates." : query ? "Keep typing to search messages and files." : "No recent conversations yet."}
         </p>}
         {peopleError && (directMode || query && !query.startsWith("#")) && <div className="search-error">
@@ -314,9 +395,27 @@ function Destination({ result }: { result: SearchDestination }) {
   </>;
 }
 
-function SearchResult({ id, result, active, onOpen }: {
-  id: string; result: ChatSearchResult; active: boolean; onOpen: () => void;
+function highlightedText(text: string, matches: readonly { start: number; end: number }[] = []) {
+  let cursor = 0;
+  const parts: ReactNode[] = [];
+  for (const { start, end } of matches) {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < cursor || end <= start || end > text.length) continue;
+    parts.push(text.slice(cursor, start), <mark key={start}>{text.slice(start, end)}</mark>);
+    cursor = end;
+  }
+  return [...parts, text.slice(cursor)];
+}
+
+function filenameHighlights(filename: string, query: string) {
+  const terms = new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+  return Array.from(filename.matchAll(/[\p{L}\p{N}]+/gu)).flatMap(({ 0: word, index }) =>
+    terms.has(word.toLowerCase()) ? [{ start: index, end: index + word.length }] : []);
+}
+
+function SearchResult({ id, result, query, active, onOpen }: {
+  id: string; result: ChatSearchResult; query: string; active: boolean; onOpen: () => void;
 }) {
+  const filenames = result.attachmentFilenames ?? result.matchedFilenames ?? [];
   return (
     <a className="search-result" id={id} role="option" tabIndex={-1} aria-selected={active}
       href={`/messages/${encodeURIComponent(result.messageId)}`} onClick={(event) => {
@@ -324,16 +423,21 @@ function SearchResult({ id, result, active, onOpen }: {
         event.preventDefault();
         onOpen();
       }}>
-      <span className="search-result-context">
-        <strong>{result.authorName}</strong>
-        <span>{result.direct ? result.channelName : "#" + result.channelName}</span>
-        {result.threadId && <span>Thread reply</span>}
-        <time dateTime={result.createdAt}>{RESULT_TIME.format(new Date(result.createdAt))}</time>
+      <Avatar name={result.authorName} />
+      <span className="search-result-body">
+        <span className="search-result-context">
+          <strong>{result.authorName}</strong>
+          <span>{result.direct ? result.channelName : "#" + result.channelName}</span>
+          {result.threadId && <span>Thread reply</span>}
+          <time dateTime={result.createdAt}>{RESULT_TIME.format(new Date(result.createdAt))}</time>
+        </span>
+        {result.snippet && <span className="search-result-snippet">{highlightedText(result.snippet, result.snippetMatches)}</span>}
+        {filenames.length > 0 && <span className="search-result-files"><ChatIcon name="file" />
+          <span>{filenames.map((name, index) => <Fragment key={index}>{index > 0 && ", "}
+            {highlightedText(name, result.matchedFilenames?.includes(name) ? filenameHighlights(name, query) : [])}
+          </Fragment>)}</span>
+        </span>}
       </span>
-      {result.snippet && <span className="search-result-snippet">{result.snippet}</span>}
-      {Boolean(result.matchedFilenames?.length) && <span className="search-result-files"><ChatIcon name="file" />
-        <span>{result.matchedFilenames?.join(", ")}</span>
-      </span>}
     </a>
   );
 }

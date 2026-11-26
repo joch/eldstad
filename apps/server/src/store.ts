@@ -5,7 +5,7 @@ import { carryMessageReferences, maxDirectMessageRecipients, maxWorkspaceInviteD
 import type {
   AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
-  ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
+  ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
   CustomWorkspaceRole, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
@@ -858,6 +858,24 @@ function personalAgentMessageOf(row: AttributedMessage): PersonalAgentContextMes
 export function activityPreview(body: string, limit: number): string {
   const characters = Array.from(body.replace(/\s+/gu, " ").trim());
   return characters.length > limit ? `${characters.slice(0, limit - 1).join("").trimEnd()}…` : characters.join("");
+}
+
+function searchPreview(headline: string, marker: string) {
+  let text = "";
+  const ranges: ChatSearchMatch[] = [];
+  for (const [index, part] of headline.split(marker).entries()) {
+    let fragment = part.replace(/\s+/gu, " ");
+    if (!text || text.endsWith(" ")) fragment = fragment.trimStart();
+    if (index % 2 === 1 && fragment.trim()) {
+      ranges.push({ start: text.length + fragment.length - fragment.trimStart().length, end: text.length + fragment.trimEnd().length });
+    }
+    text += fragment;
+  }
+  const snippet = activityPreview(text, 240);
+  const visibleLength = snippet === text.trimEnd() ? snippet.length : snippet.length - 1;
+  const snippetMatches = ranges.filter(({ start }) => start < visibleLength)
+    .map(({ start, end }) => ({ start, end: Math.min(end, visibleLength) }));
+  return { snippet, ...(snippetMatches.length && { snippetMatches }) };
 }
 
 function federatedAuthor(peerId: string, peerName: string, author: { id: string; name: string }): ChatAuthor {
@@ -2724,33 +2742,48 @@ export class ChatStore {
     return channel.id;
   }
 
-  async searchMessages(userId: string, term: string, channelId?: string, window?: { since: Date; until: Date }): Promise<ChatSearchResponse> {
+  async searchMessages(userId: string, term: string, channelId?: string, window?: { since?: Date; until?: Date },
+    filters?: { authorId?: string; hasFile?: boolean }): Promise<ChatSearchResponse> {
+    if (!term && !filters) return { results: [], hasMore: false };
     let visible = this.visibleChannelLabels(this.db, userId);
     if (channelId) visible = visible.where("channel.id", "=", channelId);
     const visibleIds = visible.clearSelect().select("channel.id");
 
     const query = sql`plainto_tsquery('simple', ${term})`;
     const bodyMatches = sql<boolean>`to_tsvector('simple', messages.body) @@ ${query}`;
-    const matchingFiles = this.db.selectFrom("message_attachments").where("message_id", "is not", null)
+    const publishedFiles = this.db.selectFrom("message_attachments").where("message_id", "is not", null);
+    const matchingFiles = publishedFiles
       .where(sql<boolean>`
         to_tsvector('simple', regexp_replace(file_name, '[^[:alnum:]]+', ' ', 'g'))
         @@ plainto_tsquery('simple', regexp_replace(${term}, '[^[:alnum:]]+', ' ', 'g'))
       `);
-    const matched = this.db.selectFrom("messages").select("id").where("channel_id", "in", visibleIds).where(bodyMatches)
-      .union(matchingFiles.select("message_id as id").where("channel_id", "in", visibleIds).$narrowType<{ id: string }>());
-
+    const messageFiles = publishedFiles.whereRef("message_attachments.channel_id", "=", sql.ref("messages.channel_id"))
+      .whereRef("message_attachments.message_id", "=", sql.ref("messages.id"));
     let matches = selectMessages(this.db, false)
       .innerJoin(visible.as("search_channel"), "search_channel.id", "messages.channel_id")
-      .where("messages.id", "in", matched).where("messages.deleted_at", "is", null);
-    if (window) matches = matches.where("messages.created_at", ">=", window.since).where("messages.created_at", "<", window.until);
+      .where("messages.deleted_at", "is", null);
+    if (term) {
+      const matched = this.db.selectFrom("messages").select("id").where("channel_id", "in", visibleIds).where(bodyMatches)
+        .union(matchingFiles.select("message_id as id").where("channel_id", "in", visibleIds).$narrowType<{ id: string }>());
+      matches = matches.where("messages.id", "in", matched);
+    }
+    if (filters?.authorId) matches = matches.where("messages.author_id", "=", filters.authorId);
+    if (window?.since) matches = matches.where("messages.created_at", ">=", window.since);
+    if (window?.until) matches = matches.where("messages.created_at", "<", window.until);
+    if (filters?.hasFile) matches = matches.where((filter) => filter.exists(messageFiles.select("id")));
+    // Per-query markers cannot be supplied by message authors. Only text and UTF-16 ranges leave the server.
+    const marker = "__eldstad_" + randomBytes(16).toString("hex") + "__";
+    const headlineOptions = `StartSel=${marker}, StopSel=${marker}, MinWords=8, MaxWords=24, MaxFragments=1`;
     const rows = await matches
       .select(["search_channel.name as channel_name", "search_channel.is_direct"])
-      .select(sql<string>`case when ${bodyMatches}
-        then ts_headline('simple', messages.body, ${query}, 'StartSel="", StopSel="", MinWords=8, MaxWords=24, MaxFragments=1')
-        else messages.body end`.as("snippet"))
-      .select(sql<string[]>`array${matchingFiles.select("file_name")
+      .select((term ? sql<string>`case when ${bodyMatches}
+        then ts_headline('simple', messages.body, ${query}, ${headlineOptions})
+        else messages.body end` : sql<string>`messages.body`).as("snippet"))
+      .$if(Boolean(term), (builder) => builder.select(sql<string[]>`array${matchingFiles.select("file_name")
         .whereRef("message_attachments.channel_id", "=", sql.ref("messages.channel_id"))
-        .whereRef("message_attachments.message_id", "=", sql.ref("messages.id")).orderBy("position")}`.as("filenames"))
+        .whereRef("message_attachments.message_id", "=", sql.ref("messages.id")).orderBy("position")}`.as("matched_filenames")))
+      .$if(filters?.hasFile === true, (builder) => builder.select(sql<string[]>`array${messageFiles.select("file_name")
+        .orderBy("position")}`.as("attachment_filenames")))
       .orderBy("messages.created_at", "desc").orderBy("messages.id", "desc").limit(SEARCH_RESULT_LIMIT + 1).execute();
 
     return {
@@ -2759,8 +2792,9 @@ export class ChatStore {
         ...(row.is_direct && { direct: true }),
         authorName: savedAuthor(row).name, createdAt: row.created_at.toISOString(),
         ...(row.edited_at && { editedAt: row.edited_at.toISOString() }),
-        snippet: activityPreview(row.snippet, 240),
-        ...(row.filenames.length && { matchedFilenames: row.filenames }),
+        ...searchPreview(row.snippet, marker),
+        ...(row.matched_filenames?.length && { matchedFilenames: row.matched_filenames }),
+        ...(row.attachment_filenames?.length && { attachmentFilenames: row.attachment_filenames }),
       })),
       hasMore: rows.length > SEARCH_RESULT_LIMIT,
     };

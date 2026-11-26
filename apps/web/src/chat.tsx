@@ -34,7 +34,7 @@ import { useRecentConversations } from "./recent-conversations";
 import { ReferenceTextarea } from "./reference-textarea";
 import { ResizableColumn } from "./resizable-column";
 import { Search } from "./search";
-import type { SearchDraft } from "./search";
+import type { SearchDraft, SearchView } from "./search";
 import type { SearchDestination } from "./search-destinations";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { ChannelGroupRows, DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-organization";
@@ -51,7 +51,20 @@ type ChatLink = { kind: "activity" }
   | { kind: "personal-agent"; runId?: string }
   | { kind: "channels" | ConversationLinkKind; id: string }
   | { kind: "shared"; id: string; threadId?: string; messageId?: string };
-type ChatRoute = { link: ChatLink | null; knownChannelId?: string; fromActivity?: boolean; activityReturn?: ActivityReturn; resumeDraft?: string };
+type ChatRoute = {
+  link: ChatLink | null;
+  knownChannelId?: string;
+  fromActivity?: boolean;
+  activityReturn?: ActivityReturn;
+  resumeDraft?: string;
+  fromSearch?: string;
+};
+type ChatHistoryState = {
+  eldstadFromActivity?: true;
+  eldstadActivityReturn?: ActivityReturn;
+  eldstadFromSearch?: string;
+  eldstadSearchReturn?: string;
+};
 type LinkResolution = { route: ChatRoute; channelId?: string; error?: "unavailable" | "offline" };
 type ConversationTarget = { kind: "channels" | "shared"; id: string };
 type DeleteTarget = { messageId: string; threadId: string | null; channelId: string; opener?: HTMLElement };
@@ -76,12 +89,13 @@ function currentLink(): ChatLink | null {
 
 function currentRoute(): ChatRoute {
   const link = currentLink();
-  const state = window.history.state as { eldstadFromActivity?: true; eldstadActivityReturn?: ActivityReturn } | null;
+  const state = window.history.state as ChatHistoryState | null;
   const activityReturn = link?.kind === "activity" && state?.eldstadActivityReturn;
   return {
     link,
     fromActivity: link?.kind !== "activity" && state?.eldstadFromActivity === true,
     activityReturn: activityReturn || undefined,
+    fromSearch: link?.kind === "messages" ? state?.eldstadFromSearch : undefined,
   };
 }
 
@@ -556,6 +570,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchRecipients, setSearchRecipients] = useState<readonly string[]>();
+  const [searchRestore, setSearchRestore] = useState<SearchView>();
   const [accountPanel, setAccountPanel] = useState<SettingsEntry | undefined>(() => openSettingsSection
     ? { section: openSettingsSection } : undefined);
   const [securityError, setSecurityError] = useState(googleLinkError);
@@ -579,6 +594,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const channelListButton = useRef<HTMLButtonElement>(null);
   const activeChannel = useRef<HTMLButtonElement>(null);
   const searchOpener = useRef<HTMLElement>(null);
+  const railSearch = useRef<HTMLButtonElement>(null);
+  const searchVisits = useRef(new Map<string, SearchView>());
+  const searchDestination = useRef<string>(undefined);
   const directMessageButton = useRef<HTMLButtonElement>(null);
   const conversationHeading = useRef<HTMLHeadingElement>(null);
   const focusConversation = useRef<ConversationTarget>(undefined);
@@ -611,6 +629,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     && unreadHandoffs.some(({ handoffId }) => handoffId === messageLink.id) ? messageLink.id : undefined;
   const agentRunAnchor = focusedRun && `personal-agent-run-${focusedRun.id}`;
   const activityAnchor = route.fromActivity && (focusId || agentRunAnchor);
+  const fromSearch = route.fromSearch !== undefined && searchVisits.current.has(route.fromSearch);
+  const searchAnchor = fromSearch && focusId;
   const acknowledgedId = mentionToAcknowledge ?? handoffToAcknowledge ?? scheduledToAcknowledge;
   const acknowledgeTarget = scheduledToAcknowledge ? agentRunAnchor : focusId;
   const acknowledgeActivity = mentionToAcknowledge ? api.markMentionRead
@@ -621,13 +641,20 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const openSearch = useCallback((opener = document.activeElement, recipients?: readonly string[]) => {
     searchOpener.current = opener instanceof HTMLElement ? opener : null;
     setSearchRecipients(recipients);
+    setSearchRestore(undefined);
     setSearchOpen(true);
   }, []);
 
   const closeSearch = useCallback(() => {
     const opener = searchOpener.current;
     setSearchOpen(false);
-    requestAnimationFrame(() => opener?.focus({ preventScroll: true }));
+    setSearchRestore(undefined);
+    requestAnimationFrame(() => {
+      const fallback = window.matchMedia(phoneLayoutQuery).matches
+        ? threadHeading.current ?? conversationHeading.current ?? activityHeading.current ?? agentHeading.current
+        : railSearch.current;
+      (opener?.isConnected && opener.getClientRects().length ? opener : fallback)?.focus({ preventScroll: true });
+    });
   }, []);
 
   const directoryReady = Boolean(directory);
@@ -718,9 +745,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   useLayoutEffect(() => {
     const updateLink = () => {
-      setRoute(currentRoute());
+      const next = currentRoute();
+      const historyState = window.history.state as ChatHistoryState | null;
+      const returnId = historyState?.eldstadSearchReturn;
+      const restore = returnId && returnId === searchDestination.current ? searchVisits.current.get(returnId) : undefined;
+      searchDestination.current = next.fromSearch;
+      setRoute(next);
       setMobileNav(false);
-      setSearchOpen(false);
+      setSearchRecipients(undefined);
+      setSearchRestore(restore);
+      setSearchOpen(Boolean(restore));
       setAccountPanel(undefined);
       setJoinOpen(false);
       setDeleteTarget(undefined);
@@ -732,25 +766,28 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, []);
 
   useLayoutEffect(() => {
+    if (searchRestore) return;
     if (route.resumeDraft && !unavailableLink && selectedChannelId
       && draftScope(sharedLink ? "shared" : "local", selectedChannelId, threadId) === route.resumeDraft) return;
     if (focusId) {
       const target = document.getElementById(focusId);
       target?.focus({ preventScroll: true });
-      target?.scrollIntoView({ block: route.fromActivity ? "start" : "nearest" });
+      target?.scrollIntoView({ block: route.fromActivity ? "start" : searchAnchor ? "center" : "nearest" });
       return;
     }
     if (!threadId) return;
     if (window.matchMedia(phoneLayoutQuery).matches) backButton.current?.focus({ preventScroll: true });
     else threadHeading.current?.focus({ preventScroll: true });
-  }, [focusId, threadId, route, selectedChannelId, sharedLink, unavailableLink]);
+  }, [focusId, threadId, route, selectedChannelId, sharedLink, unavailableLink, searchAnchor, searchRestore]);
 
   useLayoutEffect(() => {
-    if (!activityAnchor) return;
-    const target = document.getElementById(activityAnchor);
-    target?.setAttribute("data-activity-target", "");
-    return () => target?.removeAttribute("data-activity-target");
-  }, [activityAnchor, route]);
+    const anchor = searchAnchor || activityAnchor;
+    if (!anchor) return;
+    const attribute = searchAnchor ? "data-search-target" : "data-activity-target";
+    const target = document.getElementById(anchor);
+    target?.setAttribute(attribute, "");
+    return () => target?.removeAttribute(attribute);
+  }, [activityAnchor, searchAnchor, route]);
 
   useEffect(() => {
     if (!acknowledgedId || !acknowledgeTarget || activityCovered) return;
@@ -831,17 +868,36 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return () => phoneLayout.removeEventListener("change", onChange);
   }, []);
 
-  function openLink(next: ChatLink | null, channelId?: string, fromActivity = false, resumeDraft?: string) {
+  function openLink(next: ChatLink | null, channelId?: string,
+    { fromActivity, resumeDraft, fromSearch }: Pick<ChatRoute, "fromActivity" | "resumeDraft" | "fromSearch"> = {}) {
     const path = chatPath(next);
     const samePath = window.location.pathname + window.location.search === path;
-    if (samePath && !resumeDraft) return;
-    if (!samePath) window.history.pushState(fromActivity ? { eldstadFromActivity: true } : null, "", path);
-    setRoute({ link: next, knownChannelId: channelId, fromActivity: samePath ? route.fromActivity : fromActivity, resumeDraft });
+    if (samePath && !resumeDraft && !fromSearch) return;
+    const preserveVisit = samePath && !fromSearch;
+    if (!preserveVisit) {
+      const state: ChatHistoryState | null = fromSearch ? { eldstadFromSearch: fromSearch }
+        : fromActivity ? { eldstadFromActivity: true } : null;
+      window.history.pushState(state, "", path);
+    }
+    searchDestination.current = preserveVisit ? route.fromSearch : fromSearch;
+    setRoute({ link: next, knownChannelId: channelId, fromActivity: preserveVisit ? route.fromActivity : fromActivity,
+      resumeDraft, fromSearch: searchDestination.current });
     setSearchOpen(false);
+    setSearchRestore(undefined);
     setAccountPanel(undefined);
     setDeleteTarget(undefined);
     setActionError("");
     setActionNotice("");
+  }
+
+  function openSearchMessage(id: string, restore: SearchView) {
+    const visit = crypto.randomUUID();
+    searchVisits.current.set(visit, restore);
+    const state = window.history.state as ChatHistoryState | null;
+    window.history.replaceState({ ...state, eldstadSearchReturn: visit }, "");
+    setMobileNav(false);
+    // Even an identical permalink is a distinct visit when its predecessor is a Search overlay.
+    openLink({ kind: "messages", id }, undefined, { fromSearch: visit });
   }
 
   function resumeDraft({ key }: SearchDraft) {
@@ -854,7 +910,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     setPersonalPrompt(undefined);
     setSearchOpen(false);
     setMobileNav(false);
-    openLink(next, kind === "local" ? channelId : undefined, false, key);
+    openLink(next, kind === "local" ? channelId : undefined, { resumeDraft: key });
     if (kind === "local" && directMessages.find(({ id }) => id === channelId)?.direct?.sidebarClosed) reopenDirectMessage(channelId);
   }
 
@@ -870,11 +926,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   function openActivityItem(destination: ActivityDestination, key: string, scrollTop: number) {
     window.history.replaceState({ eldstadActivityReturn: { key, scrollTop } }, "");
-    openLink(destination, "channelId" in destination ? destination.channelId : undefined, true);
+    openLink(destination, "channelId" in destination ? destination.channelId : undefined, { fromActivity: true });
     setMobileNav(false);
   }
 
-  function backToActivity() {
+  function backToPreviousPage() {
     window.history.back();
   }
 
@@ -1065,9 +1121,17 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     </button>;
   }
 
-  function renderDestinationBack() {
+  function renderSearchBack() {
+    return <button type="button" className="text-button search-back" aria-label="Back to Search" aria-haspopup="dialog"
+      ref={backButton} onClick={backToPreviousPage}>
+      <ChatIcon name="chevronLeft" /> Search
+    </button>;
+  }
+
+  function renderDestinationBack(showSearch = true) {
+    if (fromSearch && showSearch) return renderSearchBack();
     return route.fromActivity
-      ? <button type="button" className="text-button mobile-only activity-back" aria-label="Back to Activity" onClick={backToActivity}>
+      ? <button type="button" className="text-button mobile-only activity-back" aria-label="Back to Activity" onClick={backToPreviousPage}>
         <ChatIcon name="chevronLeft" /> Activity
       </button>
       : renderChannelListButton();
@@ -1127,7 +1191,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           <button type="button" className="icon-button mobile-only" aria-label="Close channel list" onClick={closeChannels}>×</button>
         </div>
         <div className="rail-tools">
-          <button type="button" className="channel-entry rail-search" aria-haspopup="dialog" aria-label="Search"
+          <button type="button" className="channel-entry rail-search" aria-haspopup="dialog" aria-label="Search" ref={railSearch}
             aria-keyshortcuts="Meta+K Control+K" onClick={(event) => openSearch(event.currentTarget)}>
             <ChatIcon name="search" /><span className="channel-label">Search {workspaceName}</span>
             <kbd className="search-shortcut" aria-hidden="true">{/Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd>
@@ -1267,7 +1331,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       });
       else targets.push({ kind: "group", id: room.id, name: room.name, detail: "Group DM" });
     }
-    return <Search channels={channels} targets={targets} recentKeys={recentKeys} initialRecipients={searchRecipients}
+    return <Search channels={channels} targets={targets} recentKeys={recentKeys} initialRecipients={searchRecipients} viewer={user}
+      restore={searchRestore}
       drafts={[...draftDestinations.values()]} onOpenDraft={resumeDraft} onClose={closeSearch} onSessionExpired={onSignOut}
       onOpenConversation={(kind, id) => {
         focusConversation.current = { kind, id };
@@ -1275,14 +1340,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         setMobileNav(false);
         openLink({ kind, id });
         if (kind === "channels" && directMessages.find((entry) => entry.id === id)?.direct?.sidebarClosed) reopenDirectMessage(id);
-      }} onOpenMessage={(id) => {
-        setSearchOpen(false);
-        setMobileNav(false);
-        const destination = { kind: "messages" as const, id };
-        // Resolve again even at the same permalink, since channel access may have changed.
-        if (window.location.pathname + window.location.search === chatPath(destination)) setRoute({ link: destination });
-        else openLink(destination);
-      }} />;
+      }} onOpenMessage={openSearchMessage} />;
   }
 
   function renderJoinChannel() {
@@ -1589,7 +1647,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>
       <main className="channel" ref={sidebarSwipeRef}>
         <header className={direct ? "section-header" : "section-header room-header"}>
-          {renderDestinationBack()}
+          {renderDestinationBack(!parentMessage)}
           <div className="section-title">
             <h1 className={direct || privateChannel || sharedLink || channel.sharedWith ? "conversation-title" : undefined} title={direct ? undefined : channel.name}
               tabIndex={-1} ref={conversationHeading}>
@@ -1678,11 +1736,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <ResizableColumn pane="thread">
           <section className="thread" id="thread-view" aria-labelledby="thread-title" ref={sidebarSwipeRef}>
             <header className="section-header thread-header">
-              <button type="button" className={`text-button mobile-only${route.fromActivity ? " activity-back" : ""}`} ref={backButton}
+              {fromSearch ? renderSearchBack() : <button type="button" className={`text-button mobile-only${route.fromActivity ? " activity-back" : ""}`} ref={backButton}
                 aria-label={route.fromActivity ? "Back to Activity" : undefined}
-                onClick={route.fromActivity ? backToActivity : closeThread}>
+                onClick={route.fromActivity ? backToPreviousPage : closeThread}>
                 {route.fromActivity ? <><ChatIcon name="chevronLeft" /> Activity</> : <>← Back to {groupParticipants ? "conversation" : conversationName}</>}
-              </button>
+              </button>}
               <div className="section-title">
                 <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>
                 <p>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>

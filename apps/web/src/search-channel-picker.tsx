@@ -1,18 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import type { ChatChannel } from "@eldstad/protocol";
 import { ChatIcon } from "./chat-icons";
-
-export function SearchChannelPicker({ channels, channelId, onChange }: {
-  channels: ChatChannel[];
-  channelId: string;
-  onChange: (channelId: string) => void;
-}) {
-  const all = channels.some(({ direct }) => direct) ? "All local conversations" : "All local channels";
-  return <OptionPicker label="Messages in" value={channelId} onChange={onChange} options={[
-    { id: "", label: all }, ...channels.map(({ id, name, direct }) => ({ id, label: direct ? name : "#" + name })),
-  ]} />;
-}
 
 export function OptionPicker<Id extends string>({
   label, options, value, onChange, disabled = false, descriptionId, stacked = false, hideLabel = false,

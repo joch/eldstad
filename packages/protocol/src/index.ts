@@ -430,6 +430,19 @@ export interface ChatPushSubscription {
   keys: { p256dh: string; auth: string };
 }
 
+export interface ChatSearchFilters {
+  channelId?: string;
+  authorId?: string;
+  since?: string;
+  until?: string;
+  hasFile?: boolean;
+}
+
+export interface ChatSearchMatch {
+  start: number;
+  end: number;
+}
+
 export interface ChatSearchResult {
   messageId: string;
   channelId: string;
@@ -440,7 +453,9 @@ export interface ChatSearchResult {
   createdAt: string;
   editedAt?: string;
   snippet: string;
+  snippetMatches?: ChatSearchMatch[];
   matchedFilenames?: string[];
+  attachmentFilenames?: string[];
 }
 
 export interface ChatSearchResponse {
