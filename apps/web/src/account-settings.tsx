@@ -4,13 +4,14 @@ import type { BrowserSession, CompanySsoResult } from "./api";
 import { ChannelSettings, CreateChannel } from "./channel-management";
 import { useProfileSettings } from "./profile-settings";
 import type { ProfileSection } from "./profile-settings";
+import { SafeLink } from "./safe-link";
 import { SettingsDialog } from "./settings-dialog";
 import type { SettingsSection } from "./settings-dialog";
 import { WorkspaceChannels } from "./workspace-channels";
 import { useWorkspaceSettings } from "./workspace-settings";
 import type { WorkspaceSection } from "./workspace-settings";
 
-type AccountSection = ProfileSection | WorkspaceSection | "channels";
+type AccountSection = ProfileSection | WorkspaceSection | "channels" | "about";
 type ChannelView = { kind: "details"; id: string } | { kind: "create" };
 export type SettingsEntry = { section: AccountSection; channelView?: ChannelView };
 type LifecycleAction = "archived" | "restored" | "deleted";
@@ -59,7 +60,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
     active: personalActive ? active : undefined, googleSignIn, passkeySignIn, googleLinkError, demo,
     companySsoResult: entry.section === "security" ? companySsoResult : undefined, onUpdated: onProfileUpdated, onSignedOut });
   const workspaceSettings = useWorkspaceSettings({ workspace, channels: directory?.channels ?? [], onSignInOptionsChanged,
-    active: active === "channels" || personalActive ? undefined : active,
+    active: active === "channels" || active === "about" || personalActive ? undefined : active,
     companySsoResult: entry.section === "signin" ? companySsoResult : undefined,
     onChanged: onWorkspaceChanged, onSessionExpired: onSignedOut });
   const manageable = channel && (channel.canManageSettings || channel.canShare);
@@ -102,6 +103,12 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
           onCreateChannel={() => { setNotice(""); setChannelView({ kind: "create" }); }} />
       </> },
     ...workspaceSettings.sections.filter(({ id }) => id !== "general").map((item) => ({ ...item, group: "Workspace" })),
+    { id: "about", label: "About Eldstad", icon: "info", group: "Application",
+      panel: <div className="settings-about settings-panel-stack">
+        <p>Eldstad is self-hosted team chat for people and their agents. Teams can connect channels across independently hosted workspaces.</p>
+        <p className="settings-about-license">Licensed under AGPL-3.0-only.</p>
+        <SafeLink href="https://github.com/joch/eldstad" text="GitHub" />
+      </div> },
   ];
 
   return <SettingsDialog title="Settings" subtitle={workspace?.name} closeLabel="Close settings"

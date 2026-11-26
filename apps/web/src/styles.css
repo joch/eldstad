@@ -1534,6 +1534,9 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .ai-provider-endpoint dd { min-width: 0; overflow-wrap: anywhere; }
 .ai-provider-card .secondary { justify-self: start; }
 .settings-panel-stack { display: grid; gap: 16px; min-width: 0; }
+.settings-about { justify-items: start; max-width: 46ch; }
+.settings-about-license { color: var(--quiet); font-size: 13px; }
+.settings-about a { color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
 .channel-lifecycle { padding-block-start: 18px; border-block-start: 1px solid var(--hair); }
 :is(.channel-ownership-confirmation, .channel-ownership-notice) { overflow-wrap: anywhere; }
 .members-dialog.settings-dialog {
