@@ -1,0 +1,107 @@
+import { attachmentMaxPerMessage, messageReferenceLimit } from "@eldstad/protocol";
+import type { MessageReference, SendMessageInput } from "@eldstad/protocol";
+import type { Draft } from "./composer-attachments";
+
+type DraftScope = { kind: "local" | "shared"; channelId: string; threadId?: string };
+type SavedDraft = Pick<Draft, "text" | "references" | "attempt">;
+
+const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const maxDraftLength = 4000;
+
+export function draftScope(kind: DraftScope["kind"], channelId: string, threadId?: string | null): string {
+  return `${kind}:${channelId}:${threadId ?? ""}`;
+}
+
+export function parseDraftScope(scope: string): DraftScope | undefined {
+  const [kind, channelId, threadId, extra] = scope.split(":");
+  if ((kind !== "local" && kind !== "shared") || extra !== undefined || threadId === undefined
+    || !uuidPattern.test(channelId) || (threadId && !uuidPattern.test(threadId))) return;
+  return { kind, channelId, ...(threadId && { threadId }) };
+}
+
+export function draftStoragePrefix(userId: string): string {
+  return `eldstad.composer-drafts.v1:${encodeURIComponent(userId)}:`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseReferences(value: unknown, text: string): MessageReference[] | undefined {
+  if (!Array.isArray(value) || value.length > messageReferenceLimit) return;
+  let previousEnd = 0;
+  const references: MessageReference[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) return;
+    const { kind, id, start, end } = entry;
+    if ((kind !== "user" && kind !== "channel" && kind !== "role" && kind !== "agent")
+      || typeof id !== "string" || id.length === 0 || id.length > 128
+      || typeof start !== "number" || !Number.isInteger(start) || start < previousEnd
+      || typeof end !== "number" || !Number.isInteger(end) || end <= start || end > text.length) return;
+    references.push({ kind, id, start, end });
+    previousEnd = end;
+  }
+  return references;
+}
+
+function parseAttempt(value: unknown, text: string, scope: DraftScope): SendMessageInput | undefined {
+  if (!isRecord(value)) return;
+  const { idempotencyKey, body, threadId, attachmentIds } = value;
+  if (typeof idempotencyKey !== "string" || !uuidPattern.test(idempotencyKey)
+    || (typeof threadId !== "string" && threadId !== null)
+    || body !== text.trim() || threadId !== (scope.threadId ?? null)) return;
+  const references = parseReferences(value.references, body);
+  if (value.references !== undefined && !references) return;
+
+  let ids: string[] | undefined;
+  if (attachmentIds !== undefined) {
+    if (!Array.isArray(attachmentIds) || attachmentIds.length > attachmentMaxPerMessage
+      || new Set(attachmentIds).size !== attachmentIds.length
+      || !attachmentIds.every((id): id is string => typeof id === "string" && uuidPattern.test(id))) return;
+    ids = attachmentIds;
+  }
+  if (scope.kind === "shared" && (ids?.length || references?.length)) return;
+  if (!body && !ids?.length) return;
+
+  return {
+    idempotencyKey, body, threadId,
+    ...(ids?.length && { attachmentIds: ids }),
+    ...(references?.length && { references }),
+  };
+}
+
+export function parseSavedDraft(raw: string | null, scopeKey: string): SavedDraft | undefined {
+  const scope = parseDraftScope(scopeKey);
+  if (!raw || !scope) return;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || typeof parsed.text !== "string" || parsed.text.length > maxDraftLength) return;
+    const { text } = parsed;
+    const references = parseReferences(parsed.references, text);
+    const attempt = parseAttempt(parsed.attempt, text, scope);
+    if (!text.trim() && !attempt) return;
+    return { text, ...(references?.length && { references }), ...(attempt && { attempt }) };
+  } catch {
+    return;
+  }
+}
+
+export function serializeSavedDraft({ text, references, attempt }: SavedDraft): string | null {
+  if (!text.trim() && !attempt) return null;
+  // An attempt contains the IDs of files already uploaded and submitted to the server.
+  // The original payload and ID must travel together when retrying an unconfirmed send.
+  return JSON.stringify({ text, ...(references?.length && { references }), ...(attempt && { attempt }) });
+}
+
+export function readSavedDrafts(storage: Storage, prefix: string) {
+  const saved = new Map<string, { raw: string; draft: SavedDraft }>();
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index);
+    if (!key?.startsWith(prefix)) continue;
+    const scope = key.slice(prefix.length);
+    const raw = storage.getItem(key);
+    const draft = parseSavedDraft(raw, scope);
+    if (raw && draft) saved.set(scope, { raw, draft });
+  }
+  return saved;
+}

@@ -20,7 +20,9 @@ import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
+import { draftScope, parseDraftScope } from "./composer-draft-storage";
 import { continuesMessageGroup, threadReplyPreview } from "./conversation-timeline";
+import { useDraftDestinations } from "./draft-destinations";
 import { GuestAuthorLabels } from "./guest-chat";
 import { HandoffCard } from "./handoff-card";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
@@ -32,6 +34,7 @@ import { useRecentConversations } from "./recent-conversations";
 import { ReferenceTextarea } from "./reference-textarea";
 import { ResizableColumn } from "./resizable-column";
 import { Search } from "./search";
+import type { SearchDraft } from "./search";
 import type { SearchDestination } from "./search-destinations";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
 import { ChannelGroupRows, DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-organization";
@@ -48,7 +51,7 @@ type ChatLink = { kind: "activity" }
   | { kind: "personal-agent"; runId?: string }
   | { kind: "channels" | ConversationLinkKind; id: string }
   | { kind: "shared"; id: string; threadId?: string; messageId?: string };
-type ChatRoute = { link: ChatLink | null; knownChannelId?: string; fromActivity?: boolean; activityReturn?: ActivityReturn };
+type ChatRoute = { link: ChatLink | null; knownChannelId?: string; fromActivity?: boolean; activityReturn?: ActivityReturn; resumeDraft?: string };
 type LinkResolution = { route: ChatRoute; channelId?: string; error?: "unavailable" | "offline" };
 type ConversationTarget = { kind: "channels" | "shared"; id: string };
 type DeleteTarget = { messageId: string; threadId: string | null; channelId: string; opener?: HTMLElement };
@@ -95,6 +98,10 @@ function chatPath(link: ChatLink | null) {
 
 function messageAnchor(scope: "channel" | "thread", id: string) {
   return `${scope}-message-${id}`;
+}
+
+function DraftMarker() {
+  return <span className="conversation-draft-marker"><ChatIcon name="edit" /> Draft</span>;
 }
 
 export function Brand() {
@@ -415,7 +422,7 @@ function Timeline({
 }
 
 function Composer({ label, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
-  onSessionExpired, personalAgent, focusAtEnd, draftNotice, reply = false }: {
+  onSessionExpired, personalAgent, focusAtEnd, draftNotice, saved, reply = false }: {
   label: string;
   placeholder: string;
   draft: Draft;
@@ -428,8 +435,9 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
   onRetry: (id: string) => void;
   onSessionExpired: () => void;
   personalAgent?: { name: string; onSelect: () => void };
-  focusAtEnd?: boolean;
+  focusAtEnd?: boolean | ChatRoute;
   draftNotice?: string;
+  saved: boolean;
   reply?: boolean;
 }) {
   const form = useRef<HTMLFormElement>(null);
@@ -448,6 +456,7 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
     <form className="composer" ref={form} onSubmit={submit}>
       {error && <p className="composer-error" role="alert">{error}</p>}
       {draftNotice && <p className="personal-agent-draft-status" role="status">{draftNotice}</p>}
+      {saved && !error && !draftNotice && !draft.sending && <p className="composer-saved">Saved on this device</p>}
       <div className="composer-box">
         <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
           onRemove={onRemove} onRetry={onRetry} />
@@ -497,9 +506,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const { data: activityData, failed: activityFailed, refresh: refreshActivity } = useActivity(onSignOut);
   const directMessages = directory?.directMessages ?? [];
   const archivedChannels = directory?.archivedChannels ?? [];
-  const visibleDirectMessages = directMessages.filter(({ direct }) => !direct?.sidebarClosed);
   const visibleChannelIds = new Set([...(directory?.channels ?? []), ...archivedChannels, ...directMessages].map(({ id }) => id));
-  const unreadDirectCount = visibleDirectMessages.filter(({ direct }) => direct?.unread).length;
+  const unreadDirectCount = directMessages.filter(({ direct }) => !direct?.sidebarClosed && direct?.unread).length;
   const activityThreads = activityData?.threads.filter(({ channelId }) => visibleChannelIds.has(channelId));
   const activityMentions = activityData?.mentions?.filter(({ channelId }) => visibleChannelIds.has(channelId));
   const activityHandoffs = activityData?.handoffs?.filter(({ channelId }) => visibleChannelIds.has(channelId));
@@ -557,7 +565,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [joinOpen, setJoinOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
   const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget, setMobileNav);
-  const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment } = useComposerDrafts(onSignOut);
+  const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment, isDraftSaved } = useComposerDrafts(onSignOut, user.id);
+  const draftDestinations = useDraftDestinations(drafts, directory, sharedChannels, searchOpen && searchRecipients === undefined, onSignOut);
+  const draftConversations = new Set([...draftDestinations.values()].map(({ kind, channelId }) => draftScope(kind, channelId)));
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
   const [actionsInFlight, setActionsInFlight] = useState<string[]>([]);
@@ -722,6 +732,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, []);
 
   useLayoutEffect(() => {
+    if (route.resumeDraft && !unavailableLink && selectedChannelId
+      && draftScope(sharedLink ? "shared" : "local", selectedChannelId, threadId) === route.resumeDraft) return;
     if (focusId) {
       const target = document.getElementById(focusId);
       target?.focus({ preventScroll: true });
@@ -731,7 +743,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (!threadId) return;
     if (window.matchMedia(phoneLayoutQuery).matches) backButton.current?.focus({ preventScroll: true });
     else threadHeading.current?.focus({ preventScroll: true });
-  }, [focusId, threadId, route]);
+  }, [focusId, threadId, route, selectedChannelId, sharedLink, unavailableLink]);
 
   useLayoutEffect(() => {
     if (!activityAnchor) return;
@@ -819,16 +831,31 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return () => phoneLayout.removeEventListener("change", onChange);
   }, []);
 
-  function openLink(next: ChatLink | null, channelId?: string, fromActivity = false) {
+  function openLink(next: ChatLink | null, channelId?: string, fromActivity = false, resumeDraft?: string) {
     const path = chatPath(next);
-    if (window.location.pathname + window.location.search === path) return;
-    window.history.pushState(fromActivity ? { eldstadFromActivity: true } : null, "", path);
-    setRoute({ link: next, knownChannelId: channelId, fromActivity });
+    const samePath = window.location.pathname + window.location.search === path;
+    if (samePath && !resumeDraft) return;
+    if (!samePath) window.history.pushState(fromActivity ? { eldstadFromActivity: true } : null, "", path);
+    setRoute({ link: next, knownChannelId: channelId, fromActivity: samePath ? route.fromActivity : fromActivity, resumeDraft });
     setSearchOpen(false);
     setAccountPanel(undefined);
     setDeleteTarget(undefined);
     setActionError("");
     setActionNotice("");
+  }
+
+  function resumeDraft({ key }: SearchDraft) {
+    const target = draftDestinations.get(key);
+    if (!target) return;
+    const { kind, channelId, threadId } = target;
+    const next = kind === "shared" ? { kind: "shared" as const, id: channelId, threadId }
+      : threadId ? { kind: "threads" as const, id: threadId } : { kind: "channels" as const, id: channelId };
+    focusConversation.current = undefined;
+    setPersonalPrompt(undefined);
+    setSearchOpen(false);
+    setMobileNav(false);
+    openLink(next, kind === "local" ? channelId : undefined, false, key);
+    if (kind === "local" && directMessages.find(({ id }) => id === channelId)?.direct?.sidebarClosed) reopenDirectMessage(channelId);
   }
 
   function selectChannel(channelId: string) {
@@ -964,11 +991,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       }
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) refresh();
       const unconfirmed = !(error instanceof ApiError) || error.status >= 500 || error.status === 408 || error.status === 429;
+      const attachmentsNeedReplacing = error instanceof ApiError && error.status === 404
+        && Boolean(draft.attempt?.attachmentIds?.length) && !draft.attachments.length;
       updateDraft(scope, (previous) => ({
         ...previous,
         attempt: unconfirmed ? attempt : undefined,
         sending: false,
-        error: unconfirmed ? "Could not confirm delivery. Retry to send safely." : error.message,
+        error: unconfirmed ? "Could not confirm delivery. Retry to send safely."
+          : attachmentsNeedReplacing ? "Could not send these attachments. Add the files again to retry." : error.message,
       }));
     } finally {
       outgoing.current.delete(scope);
@@ -1060,6 +1090,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             : channel.visibility === "private" ? <span aria-hidden="true" className="private-lock" /> : <span aria-hidden="true" className="hash">#</span>}
         </span>
         <span className="channel-label" title={channel.name}>{channel.name}</span>
+        {draftConversations.has(draftScope("local", channel.id)) && <DraftMarker />}
         {unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
       </button>;
     }
@@ -1076,6 +1107,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           <span className="channel-label" title={entry.name}>{entry.name}</span>
           <small className="channel-label" title={entry.workspaceName}>{entry.workspaceName}</small>
         </span>
+        {draftConversations.has(draftScope("shared", entry.id)) && <DraftMarker />}
       </button>;
     }
 
@@ -1146,7 +1178,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               onClick={(event) => openSearch(event.currentTarget, [])}>+</button>
           </div>
           {sidebarError && <p className="form-error" role="alert">{sidebarError}</p>}
-          {visibleDirectMessages.filter(({ id }) => local.status !== "unavailable" || id !== selectedLocalId).map((entry) => {
+          {directMessages.filter(({ id, direct }) => !direct?.sidebarClosed && (local.status !== "unavailable" || id !== selectedLocalId)).map((entry) => {
             const selected = entry.id === selectedLocalId;
             return <DismissibleDirectMessage name={entry.name} key={entry.id} pending={Boolean(closingDirect)}
               onDismiss={() => void closeDirectMessage(entry.id)}>
@@ -1156,6 +1188,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 {entry.direct && "participants" in entry.direct ? <GroupAvatar />
                   : <Avatar name={entry.name} avatarId={entry.direct?.avatarId} />}
                 <span className="channel-label" title={entry.name}>{entry.name}</span>
+                {draftConversations.has(draftScope("local", entry.id)) && <DraftMarker />}
                 {entry.direct?.unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
               </button>
             </DismissibleDirectMessage>;
@@ -1235,7 +1268,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       else targets.push({ kind: "group", id: room.id, name: room.name, detail: "Group DM" });
     }
     return <Search channels={channels} targets={targets} recentKeys={recentKeys} initialRecipients={searchRecipients}
-      onClose={closeSearch} onSessionExpired={onSignOut}
+      drafts={[...draftDestinations.values()]} onOpenDraft={resumeDraft} onClose={closeSearch} onSessionExpired={onSignOut}
       onOpenConversation={(kind, id) => {
         focusConversation.current = { kind, id };
         setSearchOpen(false);
@@ -1408,7 +1441,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (!channelId) return null;
     if (archived) return <p className="archived-channel-notice">This channel is archived.</p>;
     const origin: PersonalAgentOrigin = { kind: sharedLink ? "shared" : "local", channelId, threadId: parent ?? undefined };
-    const scope = `${origin.kind}:${channelId}:${parent ?? ""}`;
+    const scope = draftScope(origin.kind, channelId, parent);
     const draft = drafts[scope] ?? EMPTY_DRAFT;
     const feedback = personalDraftFeedback?.scope === scope ? personalDraftFeedback : undefined;
     const privateOpen = personalAgent.data?.available && sameAgentOrigin(personalPrompt, origin);
@@ -1455,7 +1488,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           if (feedback) setPersonalDraftFeedback(undefined);
           void send(scope, parent);
         }}
-        channelId={selectedLocalId} onSessionExpired={onSignOut} draftNotice={feedback?.message} focusAtEnd={Boolean(feedback?.message)}
+        channelId={selectedLocalId} onSessionExpired={onSignOut} draftNotice={feedback?.message} saved={isDraftSaved(scope)}
+        focusAtEnd={route.resumeDraft === scope ? route : Boolean(feedback?.message)}
         personalAgent={personalAgent.data?.available ? { name: personalAgentName, onSelect: startPrompt } : undefined}
         onChange={(text, references) => {
           if (feedback) setPersonalDraftFeedback(undefined);
@@ -1530,7 +1564,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       setDeleteTarget({ messageId: message.id, threadId: message.threadId, channelId: selectedLocalId, opener });
     } : undefined;
     const onReply = inThread || archived ? undefined : () => openThread(message.id);
-    const replyTrigger = onReply && !replies.get(message.id)?.length && !pendingReplies.get(message.id)?.length
+    const replyTrigger = onReply && channel && !replies.get(message.id)?.length && !pendingReplies.get(message.id)?.length
+      && !draftDestinations.has(draftScope(sharedLink ? "shared" : "local", channel.id, message.id))
       ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id } : undefined;
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} reactions={message.reactions ?? []}
       disabled={actionsInFlight.includes("react:" + message.id)} unreadDisabled={actionsInFlight.includes(scope)}
@@ -1610,22 +1645,24 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             const unread = sharedLink ? 0 : entries.filter((reply) => !reply.deleted && reply.author.id !== user.id
               && reply.sequence > (readPositions[message.id] ?? 0)).length;
             const count = entries.length;
+            const threadDraft = draftDestinations.get(draftScope(sharedLink ? "shared" : "local", channel.id, message.id));
             const { people, latest } = threadReplyPreview(entries);
             const lastReply = latest && new Date(latest);
             const lastReplyLabel = lastReply && (lastReply.toDateString() === new Date().toDateString()
               ? TIME_FORMAT.format(lastReply) : EDITED_FORMAT.format(lastReply));
             return <div className="message-thread-details">
               {renderReactions(message)}
-              {(count > 0 || (!archived && queuedReplies?.length)) ? <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
+              {(count > 0 || threadDraft || (!archived && queuedReplies?.length)) ? <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
                 aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
-                aria-expanded={parentMessage?.id === message.id} onClick={() => openThread(message.id)}>
+                aria-expanded={parentMessage?.id === message.id} onClick={() => threadDraft ? resumeDraft(threadDraft) : openThread(message.id)}>
                 {people.length > 0 && <span className="thread-reply-people" aria-hidden="true">
                   {people.map((author) => <span key={JSON.stringify([author.workspaceName, author.kind, author.id])} title={author.name}>
                     <Avatar name={author.name} avatarId={author.workspaceName ? undefined : author.avatarId}
                       own={(author.owner?.id ?? author.id) === user.id && !author.workspaceName} kind={author.kind} />
                   </span>)}
                 </span>}
-                <span>{count ? `${count} ${count === 1 ? "reply" : "replies"}` : "Open thread"}</span>
+                <span>{count ? `${count} ${count === 1 ? "reply" : "replies"}` : threadDraft ? "Resume draft" : "Open thread"}</span>
+                {threadDraft && count > 0 && <DraftMarker />}
                 {people.length > 0 && <span className="sr-only">From {people.map(({ name }) => name).join(", ")}</span>}
                 {unread > 0 && <span className="new-count">{unread} new</span>}
                 {deliveryIssue && <span className="new-count thread-delivery-warning">Delivery issue</span>}

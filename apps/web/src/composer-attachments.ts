@@ -2,6 +2,7 @@ import { attachmentMaxBytes, attachmentMaxPerMessage } from "@eldstad/protocol";
 import type { ChatAttachment, MessageReference, SendMessageInput } from "@eldstad/protocol";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, messageForError } from "./api";
+import { draftStoragePrefix, parseDraftScope, parseSavedDraft, readSavedDrafts, serializeSavedDraft } from "./composer-draft-storage";
 
 type UploadState =
   | { state: "uploading"; progress?: number }
@@ -26,6 +27,32 @@ export type Draft = {
 
 export const EMPTY_DRAFT: Draft = { text: "", attachments: [] };
 const PREVIEW_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+const UNCONFIRMED_SEND = "Could not confirm delivery. Retry to send safely.";
+
+type ComposerDrafts = { drafts: Record<string, Draft>; saved: Record<string, string> };
+
+function restoreDraft(saved: ReturnType<typeof parseSavedDraft>): Draft {
+  if (!saved) return EMPTY_DRAFT;
+  return {
+    ...saved,
+    attachments: [],
+    ...(saved.attempt && { error: UNCONFIRMED_SEND }),
+  };
+}
+
+function loadDrafts(prefix: string): ComposerDrafts {
+  const drafts: Record<string, Draft> = {};
+  const saved: Record<string, string> = {};
+  try {
+    for (const [scope, entry] of readSavedDrafts(window.localStorage, prefix)) {
+      drafts[scope] = restoreDraft(entry.draft);
+      saved[scope] = entry.raw;
+    }
+  } catch {
+    // Browsers can disable local storage. The composer still keeps its drafts in memory.
+  }
+  return { drafts, saved };
+}
 
 export function canSendDraft(draft: Draft, allowAttachments: boolean) {
   if (draft.sending) return false;
@@ -34,9 +61,10 @@ export function canSendDraft(draft: Draft, allowAttachments: boolean) {
   return allowAttachments && draft.attachments.every((entry) => entry.state === "ready");
 }
 
-export function useComposerDrafts(onSessionExpired: () => void) {
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
-  const current = useRef(drafts);
+export function useComposerDrafts(onSessionExpired: () => void, userId: string) {
+  const storagePrefix = draftStoragePrefix(userId);
+  const [collection, setCollection] = useState(() => loadDrafts(storagePrefix));
+  const current = useRef(collection);
   const uploads = useRef(new Map<string, AbortController>());
   const previewUrls = useRef(new Set<string>());
 
@@ -51,16 +79,80 @@ export function useComposerDrafts(onSessionExpired: () => void) {
     };
   }, []);
 
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if (!event.key?.startsWith(storagePrefix)) return;
+      const scope = event.key.slice(storagePrefix.length);
+      if (!parseDraftScope(scope)) return;
+      const draft = getDraft(scope);
+      if (draft.sending) return;
+      const previous = current.current.saved[scope] ?? null;
+      let raw: string | null;
+      try {
+        if (event.storageArea !== window.localStorage) return;
+        raw = window.localStorage.getItem(event.key);
+      } catch {
+        return;
+      }
+      if (raw === previous) return;
+
+      const stored = parseSavedDraft(raw, scope);
+      const localChanges = draft.attachments.length > 0
+        || serializeSavedDraft(draft) !== serializeSavedDraft(restoreDraft(parseSavedDraft(previous, scope)));
+      replaceDraft(scope, localChanges ? draft : restoreDraft(stored), stored ? raw : null);
+    }
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [storagePrefix]);
+
   function getDraft(scope: string) {
-    return current.current[scope] ?? EMPTY_DRAFT;
+    return current.current.drafts[scope] ?? EMPTY_DRAFT;
+  }
+
+  function replaceDraft(scope: string, draft: Draft, raw: string | null) {
+    const drafts = { ...current.current.drafts };
+    if (draft === EMPTY_DRAFT) delete drafts[scope];
+    else drafts[scope] = draft;
+    const saved = { ...current.current.saved };
+    if (raw === null) delete saved[scope];
+    else saved[scope] = raw;
+    current.current = { drafts, saved };
+    setCollection(current.current);
   }
 
   function updateDraft(scope: string, update: (draft: Draft) => Draft) {
     const previous = getDraft(scope);
     const next = update(previous);
     if (previous === next) return;
-    current.current = { ...current.current, [scope]: next };
-    setDrafts(current.current);
+    let raw: string | null = current.current.saved[scope] ?? null;
+    const serialized = serializeSavedDraft(next);
+    if (serialized !== serializeSavedDraft(previous) || (previous.sending && !next.sending)) {
+      const key = storagePrefix + scope;
+      try {
+        const storage = window.localStorage;
+        const disk = storage.getItem(key);
+        if (previous.sending && !next.sending && disk !== raw) {
+          // A late response can finish after another tab has already changed this draft.
+          const latest = parseSavedDraft(disk, scope);
+          replaceDraft(scope, restoreDraft(latest), latest ? disk : null);
+          return;
+        }
+        if (serialized !== disk) {
+          if (serialized === null) storage.removeItem(key);
+          else storage.setItem(key, serialized);
+        }
+        raw = serialized;
+      } catch {
+        // Keep the current text and send state usable if the write is blocked or the quota is exhausted.
+      }
+    }
+    replaceDraft(scope, next, raw);
+  }
+
+  function isDraftSaved(scope: string): boolean {
+    const raw = collection.saved[scope];
+    const draft = collection.drafts[scope];
+    return Boolean(raw && draft && raw === serializeSavedDraft(draft));
   }
 
   function releasePreview(url?: string) {
@@ -162,5 +254,5 @@ export function useComposerDrafts(onSessionExpired: () => void) {
     void api.discardAttachment(channelId, id).catch(() => {});
   }
 
-  return { drafts, getDraft, updateDraft, clearDraft, addAttachments, retryAttachment, removeAttachment };
+  return { drafts: collection.drafts, getDraft, updateDraft, clearDraft, addAttachments, retryAttachment, removeAttachment, isDraftSaved };
 }

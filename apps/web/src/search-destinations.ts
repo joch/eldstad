@@ -11,18 +11,18 @@ export function destinationKey({ kind, id }: SearchDestination) {
 const SUGGESTION_LIMIT = 8;
 const MATCH_LIMIT = 6;
 
-function normalize(value: string) {
+export function normalizeSearchText(value: string) {
   return value.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase().replace(/[-_\s]+/gu, " ").trim();
 }
 
 function matchRank(target: SearchDestination, term: string) {
-  const name = normalize(target.name);
+  const name = normalizeSearchText(target.name);
   if (name === term) return 0;
   if (name.startsWith(term)) return 1;
   if (name.split(" ").some((word) => word.startsWith(term))) return 2;
   if (name.includes(term)) return 3;
   if (term.split(" ").every((word) => name.includes(word))) return 4;
-  if (target.kind !== "person" && target.detail && normalize(target.detail).includes(term)) return 5;
+  if (target.kind !== "person" && target.detail && normalizeSearchText(target.detail).includes(term)) return 5;
   return Infinity;
 }
 
@@ -49,7 +49,7 @@ export function findDestinations(
   }
   const channelsOnly = text.startsWith("#");
   const peopleOnly = text.startsWith("@");
-  const term = normalize(channelsOnly || peopleOnly ? text.slice(1) : text);
+  const term = normalizeSearchText(channelsOnly || peopleOnly ? text.slice(1) : text);
   const matches = [...directory.values()]
     .filter(({ kind }) => (!channelsOnly || kind === "channel" || kind === "shared") && (!peopleOnly || kind === "person"))
     .map((target) => ({ target, rank: matchRank(target, term) }))

@@ -81,7 +81,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   onSessionExpired: () => void;
   allowAgentMentions?: boolean;
   personalAgent?: { name: string; onSelect: () => void };
-  focusAtEnd?: boolean;
+  focusAtEnd?: boolean | object;
   rows?: number;
   maxLength?: number;
 }) {

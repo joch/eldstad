@@ -275,6 +275,10 @@ button:disabled { cursor: default; opacity: .6; }
 .channel-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .shared-channel-name { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
 .shared-channel-name small { color: var(--quiet); font-size: 11px; font-weight: 450; }
+.conversation-draft-marker { display: inline-flex; align-items: center; flex: none; gap: 4px; color: var(--accent); font-size: 11px; font-weight: 500; }
+.conversation-draft-marker svg { width: 12px; height: 12px; }
+.channel-entry .conversation-draft-marker { margin-inline-start: auto; }
+.channel-entry .conversation-draft-marker + .unread-dot { margin-inline-start: 1px; }
 
 .hash { color: var(--quiet); font-weight: 500; }
 .unread-dot { width: 7px; height: 7px; flex: none; margin-left: auto; border-radius: 50%; background: var(--accent); }
@@ -635,6 +639,8 @@ button:disabled { cursor: default; opacity: .6; }
 .search-destination-icon { display: grid; flex: none; place-items: center; color: var(--quiet); }
 .search-destination-name, .search-destination-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-destination-detail { max-width: 42%; margin-inline-start: auto; color: var(--quiet); font-size: 12px; }
+.search-draft-copy { display: grid; gap: 1px; min-width: 0; }
+.search-draft-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); font-size: 12px; }
 .search-scope { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; color: var(--quiet); font-size: 13px; }
 .search-scope > span { display: flex; align-items: center; min-height: 34px; }
 .search-scope-picker { position: relative; min-width: 0; width: min(100%, 260px); }
@@ -1144,6 +1150,7 @@ a.message-reference:hover { background: var(--panel); }
 
 .composer { min-width: 0; margin: 2px clamp(12px, 2.1vw, 20px) 18px; }
 .composer-error { margin: 0 4px 6px; }
+.composer-saved { margin: 0 4px 5px; color: var(--quiet); font-size: 12px; }
 
 .composer-box {
   display: grid;

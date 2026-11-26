@@ -6,7 +6,7 @@ import { api, ApiError, messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { SearchChannelPicker } from "./search-channel-picker";
-import { destinationKey, findDestinations } from "./search-destinations";
+import { destinationKey, findDestinations, normalizeSearchText } from "./search-destinations";
 import type { SearchDestination } from "./search-destinations";
 
 const RESULT_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -14,18 +14,25 @@ const RESULT_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", ti
 type SearchState = { key: string } & (
   { response: ChatSearchResponse; error?: never } | { response?: never; error: string }
 );
-type SearchOption = { key: string } & ({ destination: SearchDestination; message?: never }
-  | { destination?: never; message: ChatSearchResult });
+export type SearchDraft = { key: string; label: string; text: string };
+
+type SearchOption = { key: string } & (
+  { destination: SearchDestination; message?: never; draft?: never }
+  | { destination?: never; message: ChatSearchResult; draft?: never }
+  | { destination?: never; message?: never; draft: SearchDraft }
+);
 type SearchGroup = { label: string; entries: SearchOption[] };
 
-export function Search({ channels, targets, recentKeys, initialRecipients, onClose, onOpenConversation, onOpenMessage, onSessionExpired }: {
+export function Search({ channels, targets, recentKeys, drafts = [], initialRecipients, onClose, onOpenConversation, onOpenMessage, onOpenDraft, onSessionExpired }: {
   channels: ChatChannel[];
   targets: SearchDestination[];
   recentKeys: readonly string[];
+  drafts?: readonly SearchDraft[];
   initialRecipients?: readonly string[];
   onClose: () => void;
   onOpenConversation: (kind: "channels" | "shared", id: string) => void;
   onOpenMessage: (messageId: string) => void;
+  onOpenDraft?: (draft: SearchDraft) => void;
   onSessionExpired: () => void;
 }) {
   const id = useId();
@@ -56,6 +63,12 @@ export function Search({ channels, targets, recentKeys, initialRecipients, onClo
     .map(({ label, entries }) => ({
     label: directMode ? "Teammates" : label, entries: entries.map((destination) => ({ key: destinationKey(destination), destination })),
   }));
+  if (!directMode && onOpenDraft && drafts.length) {
+    const term = normalizeSearchText(query);
+    const matches = term ? drafts.filter(({ label, text: body }) =>
+      normalizeSearchText(label).includes(term) || normalizeSearchText(body).includes(term)) : drafts;
+    groups.unshift({ label: "Drafts", entries: matches.map((draft) => ({ key: "draft:" + draft.key, draft })) });
+  }
   if (messages.length) groups.push({
     label: "Messages and files", entries: messages.map((message) => ({ key: "message:" + message.messageId, message })),
   });
@@ -115,6 +128,10 @@ export function Search({ channels, targets, recentKeys, initialRecipients, onClo
 
   async function open(option: SearchOption) {
     if (pendingOpen.current) return;
+    if (option.draft) {
+      onOpenDraft?.(option.draft);
+      return;
+    }
     if (option.message) {
       onOpenMessage(option.message.messageId);
       return;
@@ -202,7 +219,7 @@ export function Search({ channels, targets, recentKeys, initialRecipients, onClo
         </header>
         <div className="search-input-row">
           <ChatIcon name="search" />
-          <input ref={input} type="search" role="combobox" aria-label={directMode ? "Find teammates" : "Search people, channels, messages and files"}
+          <input ref={input} type="search" role="combobox" aria-label={directMode ? "Find teammates" : "Search people, channels, drafts, messages and files"}
             aria-autocomplete="list" aria-controls={id + "-results"} aria-expanded={options.length > 0}
             aria-activedescendant={activeId} placeholder={directMode ? "Find teammates" : "People, channels, messages, files"}
             autoComplete="off" maxLength={200} value={text} readOnly={opening} onChange={(event) => {
@@ -233,16 +250,18 @@ export function Search({ channels, targets, recentKeys, initialRecipients, onClo
         <div id={id + "-results"} role="listbox" aria-label="Search results" aria-multiselectable={directMode || undefined} hidden={!options.length}>
           {groups.map(({ label, entries }) => entries.length > 0 && <div className="search-group" role="group" aria-label={label} key={label}>
             <p className="search-group-label" aria-hidden="true">{label}</p>
-            {entries.map((option) => option.destination
-              ? <button key={option.key} type="button" className="search-destination" id={optionId(option)} role="option"
-                aria-selected={directMode ? selectedRecipients.includes(option.destination.id) : option === active}
+            {entries.map((option) => {
+              if (option.message) return <SearchResult key={option.key} id={optionId(option)} result={option.message}
+                active={option === active} onOpen={() => void open(option)} />;
+              const selectedRecipient = Boolean(option.destination && selectedRecipients.includes(option.destination.id));
+              return <button key={option.key} type="button" className="search-destination" id={optionId(option)} role="option"
+                aria-selected={directMode ? selectedRecipient : option === active}
                 data-active={directMode && option === active || undefined}
                 tabIndex={-1} disabled={opening || (directMode && selectedRecipients.length >= maxDirectMessageRecipients
-                  && !selectedRecipients.includes(option.destination.id))} onClick={() => void open(option)}>
-                <Destination result={option.destination} />
-              </button>
-              : <SearchResult key={option.key} id={optionId(option)} result={option.message} active={option === active}
-                onOpen={() => void open(option)} />)}
+                  && !selectedRecipient)} onClick={() => void open(option)}>
+                {option.destination ? <Destination result={option.destination} /> : <DraftDestination draft={option.draft} />}
+              </button>;
+            })}
           </div>)}
         </div>
         {!directMode && query.length >= 2 && (current?.error ? <div className="search-error">
@@ -271,6 +290,17 @@ export function Search({ channels, targets, recentKeys, initialRecipients, onClo
       </footer>}
     </dialog>
   );
+}
+
+function DraftDestination({ draft }: { draft: SearchDraft }) {
+  const preview = draft.text.trim().replace(/\s+/gu, " ");
+  return <>
+    <span className="search-destination-icon"><ChatIcon name="edit" /></span>
+    <span className="search-draft-copy">
+      <strong className="search-destination-name">{draft.label}</strong>
+      <span className="search-draft-preview">{preview.length > 160 ? preview.slice(0, 160).trimEnd() + "…" : preview}</span>
+    </span>
+  </>;
 }
 
 function Destination({ result }: { result: SearchDestination }) {
