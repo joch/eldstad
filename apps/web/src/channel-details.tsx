@@ -1,28 +1,39 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { ChannelPerson, ChatChannel } from "@eldstad/protocol";
+import type { ChannelPerson, ChatChannel, ChatMessage } from "@eldstad/protocol";
 import { CopyLinkAction } from "./action-menu";
 import { api, ApiError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import "./channel-details.css";
 
-type DetailsTab = "overview" | "people";
+const detailsTabs = ["overview", "people", "pins"] as const;
+type DetailsTab = typeof detailsTabs[number];
+const detailsTabLabels: Record<DetailsTab, string> = { overview: "Overview", people: "People", pins: "Pins" };
 type Sharing = { workspace: string; direction: "incoming" | "outgoing" };
 type DetailsChannel = Pick<ChatChannel, "id" | "name" | "description" | "visibility" | "archivedAt">;
 
-export function ChannelDetails({ channel, workspace, sharing, url, onClose, onSessionExpired }: {
+function pinnedMessagePreview({ body, handoff, attachments }: ChatMessage) {
+  const text = handoff?.summary.trim() || body.trim() || attachments?.map(({ name }) => name).join(", ") || "Pinned message";
+  const characters = Array.from(text.replace(/\s+/gu, " "));
+  return characters.length > 180 ? characters.slice(0, 179).join("").trimEnd() + "…" : characters.join("");
+}
+
+export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenPin, onClose, onSessionExpired }: {
   channel: DetailsChannel;
   workspace: string;
   sharing?: Sharing;
   url: string;
+  pins?: readonly ChatMessage[];
+  onOpenPin?: (messageId: string) => void;
   onClose: () => void;
   onSessionExpired: () => void;
 }) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
-  const overviewTab = useRef<HTMLButtonElement>(null);
-  const peopleTab = useRef<HTMLButtonElement>(null);
-  const [tab, setTab] = useState<DetailsTab>("overview");
+  const tabButtons = useRef<Partial<Record<DetailsTab, HTMLButtonElement | null>>>({});
+  const [selectedTab, setTab] = useState<DetailsTab>("overview");
+  const tabs = pins === undefined ? detailsTabs.slice(0, 2) : detailsTabs;
+  const tab = tabs.includes(selectedTab) ? selectedTab : "overview";
   const isPrivate = channel.visibility === "private";
   const channelType = sharing ? "Shared channel" : isPrivate ? "Private channel" : "Workspace channel";
   const workspaceAccess = `Workspace members in ${workspace} can open this channel.`;
@@ -40,7 +51,7 @@ export function ChannelDetails({ channel, workspace, sharing, url, onClose, onSe
 
   function selectTab(next: DetailsTab) {
     setTab(next);
-    (next === "overview" ? overviewTab : peopleTab).current?.focus({ preventScroll: true });
+    tabButtons.current[next]?.focus({ preventScroll: true });
   }
 
   return <dialog className="channel-details-dialog" ref={dialog} aria-labelledby={id + "-title"}
@@ -61,13 +72,15 @@ export function ChannelDetails({ channel, workspace, sharing, url, onClose, onSe
       <div className="channel-details-tabs" role="tablist" aria-label="Channel details" onKeyDown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        const index = tabs.indexOf(tab);
+        const step = event.key === "ArrowLeft" ? -1 : 1;
         event.preventDefault();
-        selectTab(event.key === "Home" ? "overview" : event.key === "End" ? "people" : tab === "overview" ? "people" : "overview");
+        selectTab(event.key === "Home" ? tabs[0] : event.key === "End" ? tabs[tabs.length - 1]
+          : tabs[(index + step + tabs.length) % tabs.length]);
       }}>
-        <button type="button" role="tab" ref={overviewTab} id={id + "-overview-tab"} aria-selected={tab === "overview"}
-          aria-controls={id + "-overview"} tabIndex={tab === "overview" ? 0 : -1} onClick={() => selectTab("overview")}>Overview</button>
-        <button type="button" role="tab" ref={peopleTab} id={id + "-people-tab"} aria-selected={tab === "people"}
-          aria-controls={id + "-people"} tabIndex={tab === "people" ? 0 : -1} onClick={() => selectTab("people")}>People</button>
+        {tabs.map((value) => <button type="button" key={value} role="tab" id={id + "-" + value + "-tab"}
+          ref={(button) => { tabButtons.current[value] = button; }} aria-selected={tab === value} aria-controls={id + "-" + value}
+          tabIndex={tab === value ? 0 : -1} onClick={() => selectTab(value)}>{detailsTabLabels[value]}</button>)}
       </div>
       <section className="channel-details-panel" role="tabpanel" id={id + "-overview"} aria-labelledby={id + "-overview-tab"}
         hidden={tab !== "overview"}>
@@ -92,6 +105,24 @@ export function ChannelDetails({ channel, workspace, sharing, url, onClose, onSe
           </div>}
         </>}
       </section>
+      {pins !== undefined && <section className="channel-details-panel" role="tabpanel" id={id + "-pins"}
+        aria-labelledby={id + "-pins-tab"} hidden={tab !== "pins"}>
+        {!pins.length ? <p>{channel.archivedAt ? "No pinned messages yet." : "Pin a message from its actions menu to find it here."}</p>
+          : <ul className="channel-details-pins" aria-label="Pinned messages">
+            {pins.map((message) => <li key={message.id}>
+              <button type="button" disabled={!onOpenPin} onClick={() => onOpenPin?.(message.id)}>
+                <Avatar name={message.author.name} avatarId={message.author.avatarId} kind={message.author.kind} />
+                <span className="channel-details-pin-copy">
+                  <span className="channel-details-pin-meta">
+                    <strong>{message.author.name}</strong>{message.threadId && <small>Thread reply</small>}
+                  </span>
+                  <span className="channel-details-pin-preview">{pinnedMessagePreview(message)}</span>
+                </span>
+                <ChatIcon name="chevronRight" />
+              </button>
+            </li>)}
+          </ul>}
+      </section>}
     </div>
   </dialog>;
 }

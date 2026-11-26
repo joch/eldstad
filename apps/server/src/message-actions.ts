@@ -1,5 +1,5 @@
 import { toUSVString } from "node:util";
-import { reactionEmojis, type ChatUser, type EditMessageInput, type MarkUnreadInput, type SetReactionInput } from "@eldstad/protocol";
+import { reactionEmojis, type ChatUser, type EditMessageInput, type MarkUnreadInput, type SetMessagePinInput, type SetReactionInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { messageReferenceSchema } from "./message-reference-schema.js";
 import { RequestError, type ChatStore } from "./store.js";
@@ -28,6 +28,13 @@ const reactionSchema = {
   body: {
     type: "object", additionalProperties: false, required: ["emoji", "reacted"],
     properties: { emoji: { type: "string", enum: reactionEmojis }, reacted: { type: "boolean" } },
+  },
+};
+const pinSchema = {
+  params: messageParams,
+  body: {
+    type: "object", additionalProperties: false, required: ["pinned"],
+    properties: { pinned: { type: "boolean" } },
   },
 };
 const unreadSchema = {
@@ -67,6 +74,14 @@ export function registerMessageActions(
       const { id: userId } = await requireUser(request);
       const { channelId, messageId } = request.params;
       return { reactions: await store.setReaction(userId, channelId.toLowerCase(), messageId.toLowerCase(), request.body) };
+    },
+  );
+  app.put<{ Params: MessageParams; Body: SetMessagePinInput }>(
+    "/api/chat/channels/:channelId/messages/:messageId/pin", { schema: pinSchema }, async (request, reply) => {
+      const { id: userId } = await requireUser(request);
+      const { channelId, messageId } = request.params;
+      await store.setMessagePin(userId, channelId.toLowerCase(), messageId.toLowerCase(), request.body.pinned);
+      return reply.code(204).send();
     },
   );
   app.post<{ Params: ChannelParams; Body: MarkUnreadInput }>(

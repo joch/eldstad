@@ -211,6 +211,11 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   const { message: earlyRoot } = await postLocal(home, hosting.owner, shared.id, {
     ...messageInput("Before the invitation was accepted."), attachmentIds: [oldAttachment],
   });
+  const { message: localNote } = await postLocal(home, hosting.owner, shared.id, messageInput("Keep this local note pinned."));
+  const earlyPinPath = `${localChannels}/${shared.id}/messages/${localNote.id}/pin`;
+  await home.expectStatus(earlyPinPath, { method: "PUT", cookie: hosting.member, body: { pinned: true } }, 204);
+  const earlyPin = (await snapshot(home, hosting.owner, shared.id)).messages.find(({ id }) => id === localNote.id).pinnedAt;
+  assert.ok(Number.isFinite(Date.parse(earlyPin)));
   const { message: unrelated } = await postLocal(home, hosting.owner, privateOnly.id, messageInput("A local-only private thread."));
 
   await home.expectStatus(sharePath, { method: "GET", cookie: hosting.member }, 403);
@@ -258,6 +263,8 @@ test("a workspace channel shares two-way threads only after an owner invite and 
     `${mountedPath}/messages/${idempotencyKey}/retry`, { method: "POST", cookie }, status,
   );
   assert.equal((await home.json(sharePath, { cookie: hosting.owner })).share.state, "active");
+  await home.expectStatus(earlyPinPath, { method: "PUT", cookie: hosting.owner, body: { pinned: false } }, 409);
+  assert.equal((await snapshot(home, hosting.owner, shared.id)).messages.find(({ id }) => id === localNote.id).pinnedAt, undefined);
   await home.expectStatus(attachmentPath(randomUUID()), draftFile(), 409);
   await home.expectStatus(channelScope(`${localChat}/messages`, shared.id), {
     method: "POST", cookie: hosting.owner, body: { ...messageInput("Staged before sharing"), attachmentIds: [pendingAttachment] },
@@ -366,6 +373,7 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   assert.ok(!("email" in peerHistory[0].author));
   assert.equal(peerHistory[0].body, homeRoot.body);
   assert.ok(!("references" in peerHistory[0]), "federation keeps readable text and does not export local reference identifiers");
+  assert.ok(peerHistory.every((message) => !("pinnedAt" in message)), "federation does not export local pin metadata");
   const metadata = { name: `renamed-${suffix}`, description: "Updated shared channel description" };
   const { channel: renamed } = await home.json(`${localChannels}/${shared.id}`, {
     method: "PATCH", cookie: hosting.owner, body: metadata,
@@ -505,6 +513,7 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   await sendShared(denied, 404);
   await retryShared(replyInput.idempotencyKey, 404);
   const preserved = await snapshot(home, hosting.owner, shared.id);
+  assert.equal(preserved.messages.find(({ id }) => id === localNote.id).pinnedAt, earlyPin);
   assert.ok(preserved.messages.some(({ id }) => id === afterRevocation.id));
   assert.ok(preserved.messages.some(({ id }) => id === remoteRoot.id));
   assert.ok(!preserved.messages.some(({ body }) => body === denied.body));

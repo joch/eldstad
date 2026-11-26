@@ -30,6 +30,7 @@ type MessageRow = {
   created_at: Generated<Date>;
   edited_at: Generated<Date | null>;
   deleted_at: Generated<Date | null>;
+  pinned_at: Generated<Date | null>;
   edit_version: Generated<number>;
   original_body_digest: Generated<string | null>;
   original_reference_digest: Generated<string | null>;
@@ -882,12 +883,15 @@ function federatedAuthor(peerId: string, peerName: string, author: { id: string;
   return { id: `${peerId}:${author.id}`, name: author.name, kind: "person", workspaceName: peerName };
 }
 
-async function projectMessages(database: Database, channelId: string, rows: AttributedMessage[]): Promise<ChatMessage[]> {
+async function projectMessages(database: Database, channelId: string, rows: AttributedMessage[], includePins = false): Promise<ChatMessage[]> {
   const handoffMessages = rows.filter((row) => row.is_handoff).map((row) => row.id);
   const handoffs = handoffMessages.length === 0 ? [] : await selectHandoffs(database)
     .where("handoff.channel_id", "=", channelId).where("handoff.message_id", "in", handoffMessages).execute();
   const byMessage = new Map(handoffs.map((row) => [row.message_id, handoffOf(row)]));
-  return rows.map((row) => messageOf(row, savedAuthor(row), byMessage.get(row.id)));
+  return rows.map((row) => ({
+    ...messageOf(row, savedAuthor(row), byMessage.get(row.id)),
+    ...(includePins && row.pinned_at && !row.deleted_at && { pinnedAt: row.pinned_at.toISOString() }),
+  }));
 }
 
 export function connect(connectionString: string, attachmentQuota?: number, pushEnabled = false): { pool: Pool; store: ChatStore } {
@@ -3184,7 +3188,7 @@ export class ChatStore {
         if (existing) existing.push(reaction);
         else reactionsByMessage.set(message_id, [reaction]);
       }
-      const projectedMessages = await projectMessages(transaction, channel.id, messages);
+      const projectedMessages = await projectMessages(transaction, channel.id, messages, !channel.is_direct && !channel.shared_with);
       const attachmentsByMessage = new Map<string, ChatAttachment[]>();
       for (const item of await this.publishedAttachments(transaction, channel.id).execute()) {
         const files = attachmentsByMessage.get(item.message_id);
@@ -3347,8 +3351,9 @@ export class ChatStore {
     return channel;
   }
 
-  private async lockMemberChannel(database: Database, userId: string, channelId?: string, { allowArchived = false } = {}) {
+  private async lockMemberChannel(database: Database, userId: string, channelId?: string, { allowArchived = false, roomOnly = false } = {}) {
     const channel = await this.memberChannel(database, userId, channelId);
+    if (roomOnly && channel.is_direct) throw unavailable();
     const locked = await this.lockChannel(database, channel.id);
     const membership = await database.selectFrom("channel_members").select(["channel_id", "role"])
       .where("channel_id", "=", channel.id).where("user_id", "=", userId).forShare().executeTakeFirst();
@@ -3777,7 +3782,7 @@ export class ChatStore {
       if (message.deleted_at) return;
 
       await transaction.updateTable("messages").set({
-        body: "", slack_content: null, deleted_at: sql<Date>`clock_timestamp()`,
+        body: "", slack_content: null, deleted_at: sql<Date>`clock_timestamp()`, pinned_at: null,
         edited_at: null, edit_version: 0, original_body_digest: null, original_reference_digest: null,
       }).where("channel_id", "=", channelId).where("id", "=", messageId).execute();
       await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
@@ -4728,6 +4733,26 @@ export class ChatStore {
 
       const reactions = await selectReactions(transaction, channelId, userId).where("message_id", "=", messageId).execute();
       return reactions.map(({ emoji, count, reacted }) => ({ emoji, count, reacted }));
+    });
+  }
+
+  async setMessagePin(userId: string, selectedChannelId: string, messageId: string, pinned: boolean): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId, { roomOnly: true });
+      const shared = await transaction.selectFrom("channel_shares").select("id")
+        .where("channel_id", "=", channelId).where("revoked_at", "is", null).where("peer_id", "is not", null).executeTakeFirst();
+      if (shared) throw new RequestError(409, "Pins are unavailable while this channel is shared.");
+      const message = await transaction.selectFrom("messages").select("pinned_at")
+        .where("channel_id", "=", channelId).where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
+      if (!message) throw unavailable();
+      if (Boolean(message.pinned_at) === pinned) return;
+
+      await transaction.updateTable("messages").set({ pinned_at: pinned ? sql<Date>`clock_timestamp()` : null })
+        .where("channel_id", "=", channelId).where("id", "=", messageId).execute();
+      const sequence = await this.nextSequence(transaction, channelId);
+      await transaction.insertInto("channel_events").values({
+        channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
+      }).execute();
     });
   }
 

@@ -26,13 +26,14 @@ type SearchOption = { key: string } & (
 );
 type SearchGroup = { label: string; entries: SearchOption[] };
 
-export function Search({ channels, targets, recentKeys, drafts = [], initialRecipients, viewer, restore,
+export function Search({ channels, targets, recentKeys, drafts = [], initialRecipients, initialChannelId, viewer, restore,
   onClose, onOpenConversation, onOpenMessage, onOpenDraft, onSessionExpired }: {
   channels: ChatChannel[];
   targets: SearchDestination[];
   recentKeys: readonly string[];
   drafts?: readonly SearchDraft[];
   initialRecipients?: readonly string[];
+  initialChannelId?: string;
   viewer: Pick<ChatUser, "id" | "name">;
   restore?: SearchView;
   onClose: () => void;
@@ -50,7 +51,8 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
   const continueSearch = useRef(restore);
   const returnToFiltersButton = useRef(false);
   const [text, setText] = useState(restore?.text ?? "");
-  const [filters, setFilters] = useState(restore?.filters ?? emptySearchFilters);
+  const [filters, setFilters] = useState(() => restore?.filters
+    ?? (initialChannelId ? { ...emptySearchFilters, channelId: initialChannelId } : emptySearchFilters));
   const [pendingFilters, setPendingFilters] = useState<SearchFilters>();
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<SearchState>();

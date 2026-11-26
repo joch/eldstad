@@ -97,6 +97,65 @@ test("channel readers can see only the people with active access", async () => {
   assert.equal((await request(people(direct.id), { cookie: owner })).status, 404);
 });
 
+test("channel members share durable pins and can pin exact replies", async (t) => {
+  const [owner, member] = await signInDemo();
+  const { user, channel: home } = await snapshot(member);
+  const { channel } = await json(directory, { method: "POST", cookie: owner, body: {
+    name: `pins-${randomUUID().slice(0, 12)}`, visibility: "private",
+  } }, 201);
+  const root = await send(owner, channel.id, "The release checklist.");
+  const reply = await send(owner, channel.id, "The cutover starts at noon.", root.id);
+  const messagePath = (channelId, messageId) => `${directory}/${channelId}/messages/${messageId}`;
+  const pin = (cookie, channelId, messageId, pinned) =>
+    request(messagePath(channelId, messageId) + "/pin", { method: "PUT", cookie, body: { pinned } });
+
+  assert.equal((await pin(undefined, channel.id, root.id, true)).status, 401);
+  assert.equal((await pin(member, channel.id, root.id, true)).status, 404);
+  assert.equal((await pin(owner, home.id, root.id, true)).status, 404);
+  assert.equal((await pin(owner, channel.id, root.id, "yes")).status, 400);
+  assert.equal((await request(`${roster(channel.id)}/${user.id}`, { method: "PUT", cookie: owner })).status, 204);
+  const initial = await snapshot(member, channel.id);
+  const events = await subscribe(owner, channel.id, initial.cursor);
+  t.after(() => events.cancel());
+  assert.equal(await events.frame(), ": connected");
+
+  const results = await Promise.all([pin(member, channel.id, reply.id, true), pin(member, channel.id, reply.id, true)]);
+  assert.deepEqual(results.map(({ status }) => status), [204, 204]);
+  const pinned = await snapshot(owner, channel.id);
+  assert.equal(pinned.cursor, initial.cursor + 1);
+  assert.match(await events.frame(), /event: change/);
+  const timestamp = pinned.messages.find(({ id }) => id === reply.id).pinnedAt;
+  assert.ok(Number.isFinite(Date.parse(timestamp)));
+  assert.equal((await snapshot(member, channel.id)).messages.find(({ id }) => id === reply.id).pinnedAt, timestamp);
+  assert.deepEqual(await json(resolve("messages", reply.id), { cookie: member }), { channelId: channel.id });
+  assert.equal((await pin(owner, channel.id, reply.id, true)).status, 204);
+  assert.deepEqual(await snapshot(owner, channel.id), pinned, "pinning twice preserves the original timestamp and cursor");
+  assert.equal((await pin(member, channel.id, reply.id, false)).status, 204);
+  const unpinned = await snapshot(owner, channel.id);
+  assert.equal(unpinned.cursor, pinned.cursor + 1);
+  assert.equal(unpinned.messages.find(({ id }) => id === reply.id).pinnedAt, undefined);
+  assert.equal((await pin(member, channel.id, reply.id, false)).status, 204);
+  assert.equal((await snapshot(owner, channel.id)).cursor, unpinned.cursor);
+
+  assert.equal((await pin(member, channel.id, root.id, true)).status, 204);
+  const archive = (archived) => request(`${directory}/${channel.id}/archive`, { method: "PATCH", cookie: owner, body: { archived } });
+  assert.equal((await archive(true)).status, 200);
+  assert.equal((await pin(owner, channel.id, root.id, false)).status, 409);
+  assert.ok((await snapshot(member, channel.id)).messages.find(({ id }) => id === root.id).pinnedAt);
+  assert.equal((await archive(false)).status, 200);
+  assert.equal((await request(messagePath(channel.id, root.id), { method: "DELETE", cookie: owner })).status, 204);
+  const deletedRoot = (await snapshot(member, channel.id)).messages.find(({ id }) => id === root.id);
+  assert.equal(deletedRoot.deleted, true);
+  assert.equal(deletedRoot.pinnedAt, undefined);
+  assert.equal((await pin(member, channel.id, root.id, true)).status, 404);
+  assert.equal((await pin(member, channel.id, reply.id, true)).status, 204, "a live reply still has an exact permalink after its root is removed");
+
+  const { channel: direct } = await json(`${chat}/direct-messages`, { method: "POST", cookie: owner, body: { userId: user.id } });
+  const directMessage = await send(owner, direct.id, "This belongs to a direct conversation.");
+  assert.equal((await pin(owner, direct.id, directMessage.id, true)).status, 404);
+  assert.equal((await snapshot(owner, direct.id)).messages[0].pinnedAt, undefined);
+});
+
 test("channels isolate membership, links, live updates, webhooks, and agent grants", async (t) => {
   const [owner, member] = await signInDemo();
   const suffix = randomUUID().slice(0, 12);

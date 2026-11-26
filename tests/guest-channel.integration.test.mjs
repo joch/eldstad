@@ -117,6 +117,10 @@ test("a single-channel guest sees only eligible messages, replies, activity, sea
   await memberPost(channelId, "restrictedreply", preJoin.id, [hiddenReplyFile]);
   const visibleFile = await stageFile(channelId, "firstvisible.pdf");
   const visible = await memberPost(channelId, "Guest-visible conversation", null, [visibleFile]);
+  const pin = (messageId) => `${channelsPath}/${channelId}/messages/${messageId}/pin`;
+  await denied(pin(preJoin.id), 204, { method: "PUT", cookie: owner, body: { pinned: true } });
+  await denied(pin(visible.id), 403, { method: "PUT", cookie: guest, body: { pinned: true } });
+  await denied(pin(visible.id), 204, { method: "PUT", cookie: owner, body: { pinned: true } });
 
   const snapshot = await json(guestPath + "/chat", 200, { cookie: guest });
   assert.equal(snapshot.channel.id, channelId);
@@ -124,6 +128,7 @@ test("a single-channel guest sees only eligible messages, replies, activity, sea
   assert.deepEqual(snapshot.activity.map(({ id }) => id), [visible.id]);
   const [first] = snapshot.messages;
   assert.ok(first.sequence > 0 && first.sequence < visible.sequence, "Wire sequence starts at the guest's join cutoff.");
+  assert.equal(first.pinnedAt, undefined);
   assert.deepEqual(first.attachments.map(({ id }) => id), [visibleFile]);
 
   for (const term of ["historicalvault", "restrictedreply", "otherchannelvault"]) {
@@ -159,4 +164,5 @@ test("a single-channel guest sees only eligible messages, replies, activity, sea
   }
   const member = await json(`/api/chat?channelId=${channelId}`, 200, { cookie: owner });
   assert.equal(member.messages.find(({ id }) => id === sent.id).author.guest, true);
+  assert.ok(member.messages.find(({ id }) => id === visible.id).pinnedAt);
 });

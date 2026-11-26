@@ -244,6 +244,10 @@ export interface SetReactionInput {
   reacted: boolean;
 }
 
+export interface SetMessagePinInput {
+  pinned: boolean;
+}
+
 export const attachmentMaxBytes = 20 * 1024 * 1024;
 export const attachmentMaxPerMessage = 5;
 
@@ -366,6 +370,7 @@ export interface ChatMessage {
   editedAt?: string;
   editVersion?: number;
   deleted?: true;
+  pinnedAt?: string;
   sequence: number;
   threadId: string | null;
   steeredAgent?: true;

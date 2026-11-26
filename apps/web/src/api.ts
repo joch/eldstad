@@ -414,6 +414,11 @@ export const api = {
   deleteMessage: async (channelId: string, messageId: string): Promise<void> => {
     await requestResponse(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}`, { method: "DELETE" });
   },
+  setMessagePinned: async (channelId: string, messageId: string, pinned: boolean): Promise<void> => {
+    await requestResponse(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/pin`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned }),
+    });
+  },
   uploadAttachment,
   discardAttachment: async (channelId: string, attachmentId: string): Promise<void> => {
     await requestResponse(attachmentUrl(channelId, attachmentId), { method: "DELETE" });

@@ -23,6 +23,7 @@ import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachm
 import type { Draft } from "./composer-attachments";
 import { draftScope, parseDraftScope } from "./composer-draft-storage";
 import { continuesMessageGroup, threadReplyPreview } from "./conversation-timeline";
+import "./conversation-timeline.css";
 import { useDraftDestinations } from "./draft-destinations";
 import { GuestAuthorLabels } from "./guest-chat";
 import { HandoffCard } from "./handoff-card";
@@ -215,6 +216,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
           </div>
           {controls?.(canEdit && !editing ? () => setEditing(true) : undefined)}
         </div>
+        {message.pinnedAt && <p className="message-pin-label"><ChatIcon name="pin" /> Pinned</p>}
         {agent && owner && <p className="agent-owner">{owner.name}’s agent</p>}
         {editing && canEdit ? <MessageEditor body={content.body} references={content.references} channelId={attachmentChannelId}
           version={content.editVersion ?? 0} onSessionExpired={onSessionExpired}
@@ -314,12 +316,22 @@ function Timeline({
   onRetryDelivery?: (id: string, signal: AbortSignal) => Promise<void>;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  const jumpButton = useRef<HTMLButtonElement>(null);
+  const [showJump, setShowJump] = useState(false);
   const lastMessage = pending.at(-1)?.idempotencyKey ?? messages.at(-1)?.id;
   const positioned = useRef(false);
   const initialUnread = useRef(firstUnread);
   const stickToEnd = useRef(true);
   const lastSequence = messages.at(-1)?.sequence;
   const readProgress = useRef({ visit: readVisit, position: readPosition, heldUnread: false, attempted: undefined as number | undefined });
+
+  const updateJump = useCallback((element: HTMLDivElement) => {
+    const visible = element.clientHeight > 0 && element.scrollHeight - element.clientHeight - element.scrollTop > 120;
+    if (!visible && element.clientHeight > 0 && document.activeElement === jumpButton.current) {
+      element.focus({ preventScroll: true });
+    }
+    setShowJump(visible);
+  }, []);
 
   useLayoutEffect(() => {
     const progress = readProgress.current;
@@ -347,6 +359,18 @@ function Timeline({
     positioned.current = true;
     stickToEnd.current = element.scrollHeight - element.clientHeight - element.scrollTop < 64;
   }, [lastMessage, scope]);
+
+  useLayoutEffect(() => {
+    if (list.current) updateJump(list.current);
+  }, [messages, pending, updateJump]);
+
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => updateJump(element));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [updateJump]);
 
   const checkReadPosition = useEffectEvent((element: HTMLDivElement) => {
     const progress = readProgress.current;
@@ -389,49 +413,69 @@ function Timeline({
     };
   }, [autoRead, firstUnread, lastSequence, markingRead, offline, readPosition, readVisit]);
 
+  function jumpToLatest() {
+    const element = list.current;
+    if (!element) return;
+    stickToEnd.current = true;
+    element.scrollTop = element.scrollHeight;
+    if (document.activeElement === jumpButton.current) {
+      const latest = !pending.length && lastMessage ? document.getElementById(messageAnchor(scope, lastMessage)) : undefined;
+      (latest ?? element).focus({ preventScroll: true });
+    }
+    updateJump(element);
+  }
+
   return (
-    <div className="timeline" ref={list} role="log" aria-label={scope === "channel" ? "Channel messages" : "Thread replies"}
-      onLoad={({ currentTarget, target }) => {
-        if (target instanceof HTMLImageElement && stickToEnd.current) currentTarget.scrollTop = currentTarget.scrollHeight;
-      }}
-      onScroll={({ currentTarget }) => {
-        stickToEnd.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 64;
-      }}>
-      {threadParent && <>
-        <div className="thread-parent">{threadParent}</div>
-        {messages.length > 0 && <div className="thread-reply-divider">{messages.length} {messages.length === 1 ? "reply" : "replies"}</div>}
-      </>}
-      {messages.length === 0 && pending.length === 0 && <p className="empty">{emptyLabel}</p>}
-      {messages.map((message, index) => {
-        const date = new Date(message.createdAt);
-        const previous = messages[index - 1];
-        const newDay = scope === "channel" && date.toDateString() !== (previous && new Date(previous.createdAt).toDateString());
-        const dayLabel = newDay ? date.toDateString() === new Date().toDateString() ? "Today" : DATE_FORMAT.format(date) : undefined;
-        const unread = message.id === firstUnread;
-        const threadOpen = message.id === activeThreadId;
-        const continuation = !unread && !threadOpen && previous?.id !== activeThreadId && continuesMessageGroup(previous, message);
-        return (
-          <Fragment key={message.id}>
-            {dayLabel && !unread && <div className="day-divider">{dayLabel}</div>}
-            {unread && (
-              <div className="unread-line">
-                <span>Unread</span>{dayLabel && <span className="unread-date">{dayLabel}</span>}
-                <button type="button" className="text-button" aria-label={`Mark ${scope} as read`} disabled={markingRead}
-                  onClick={() => { if (lastSequence !== undefined) onRead(lastSequence); }}>Mark read</button>
-              </div>
-            )}
-            <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
-              controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit} onOpenChannel={onOpenChannel}
-              onSessionExpired={onSessionExpired} continuation={continuation} threadOpen={threadOpen}>
-              {renderActions?.(message)}
-            </Message>
-          </Fragment>
-        );
-      })}
-      {pending.map((entry) => (
-        <QueuedMessage key={entry.idempotencyKey} entry={entry} offline={sharedOffline}
-          orphanedReply={scope === "channel" && entry.threadId !== null} onRetry={onRetryDelivery} />
-      ))}
+    <div className="conversation-timeline">
+      {showJump && <button type="button" className="timeline-jump" ref={jumpButton} onClick={jumpToLatest}>
+        <ChatIcon name="chevronDown" /> Jump to latest
+      </button>}
+      <div className="timeline" ref={list} role="log" tabIndex={-1} aria-label={scope === "channel" ? "Channel messages" : "Thread replies"}
+        onLoad={({ currentTarget, target }) => {
+          if (!(target instanceof HTMLImageElement)) return;
+          if (stickToEnd.current) currentTarget.scrollTop = currentTarget.scrollHeight;
+          updateJump(currentTarget);
+        }}
+        onScroll={({ currentTarget }) => {
+          stickToEnd.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 64;
+          updateJump(currentTarget);
+        }}>
+        {threadParent && <>
+          <div className="thread-parent">{threadParent}</div>
+          {messages.length > 0 && <div className="thread-reply-divider">{messages.length} {messages.length === 1 ? "reply" : "replies"}</div>}
+        </>}
+        {messages.length === 0 && pending.length === 0 && <p className="empty">{emptyLabel}</p>}
+        {messages.map((message, index) => {
+          const date = new Date(message.createdAt);
+          const previous = messages[index - 1];
+          const newDay = scope === "channel" && date.toDateString() !== (previous && new Date(previous.createdAt).toDateString());
+          const dayLabel = newDay ? date.toDateString() === new Date().toDateString() ? "Today" : DATE_FORMAT.format(date) : undefined;
+          const unread = message.id === firstUnread;
+          const threadOpen = message.id === activeThreadId;
+          const continuation = !unread && !threadOpen && previous?.id !== activeThreadId && continuesMessageGroup(previous, message);
+          return (
+            <Fragment key={message.id}>
+              {dayLabel && !unread && <div className="day-divider">{dayLabel}</div>}
+              {unread && (
+                <div className="unread-line">
+                  <span>Unread</span>{dayLabel && <span className="unread-date">{dayLabel}</span>}
+                  <button type="button" className="text-button" aria-label={`Mark ${scope} as read`} disabled={markingRead}
+                    onClick={() => { if (lastSequence !== undefined) onRead(lastSequence); }}>Mark read</button>
+                </div>
+              )}
+              <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
+                controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit} onOpenChannel={onOpenChannel}
+                onSessionExpired={onSessionExpired} continuation={continuation} threadOpen={threadOpen}>
+                {renderActions?.(message)}
+              </Message>
+            </Fragment>
+          );
+        })}
+        {pending.map((entry) => (
+          <QueuedMessage key={entry.idempotencyKey} entry={entry} offline={sharedOffline}
+            orphanedReply={scope === "channel" && entry.threadId !== null} onRetry={onRetryDelivery} />
+        ))}
+      </div>
     </div>
   );
 }
@@ -571,6 +615,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchRecipients, setSearchRecipients] = useState<readonly string[]>();
+  const [searchChannelId, setSearchChannelId] = useState<string>();
   const [searchRestore, setSearchRestore] = useState<SearchView>();
   const [accountPanel, setAccountPanel] = useState<SettingsEntry | undefined>(() => openSettingsSection
     ? { section: openSettingsSection } : undefined);
@@ -642,9 +687,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const activityCovered = mobileNav || searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || detailsOpen
     || explicitUnread?.visit === route;
 
-  const openSearch = useCallback((opener = document.activeElement, recipients?: readonly string[]) => {
+  const openSearch = useCallback((opener = document.activeElement, recipients?: readonly string[], channelId?: string) => {
     searchOpener.current = opener instanceof HTMLElement ? opener : null;
     setSearchRecipients(recipients);
+    setSearchChannelId(channelId);
     setSearchRestore(undefined);
     setSearchOpen(true);
   }, []);
@@ -759,6 +805,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       setSearchRecipients(undefined);
       setSearchRestore(restore);
       setSearchOpen(Boolean(restore));
+      setSearchChannelId(undefined);
       setAccountPanel(undefined);
       setJoinOpen(false);
       setDeleteTarget(undefined);
@@ -1118,9 +1165,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     </button>;
   }
 
-  function renderSearchButton() {
-    return <button type="button" className="icon-button mobile-only" aria-label="Search" aria-haspopup="dialog"
-      onClick={(event) => openSearch(event.currentTarget)}>
+  function renderSearchButton(location?: "channel" | "thread") {
+    const room = location && channel && selectedLocalId === channel.id && visibleChannelIds.has(channel.id) ? channel : undefined;
+    const label = room ? `Search in ${direct ? room.name : "#" + room.name}` : "Search";
+    return <button type="button" className={room && location === "channel" ? "icon-button" : "icon-button mobile-only"}
+      aria-label={label} title={label} aria-haspopup="dialog"
+      onClick={(event) => openSearch(event.currentTarget, undefined, room?.id)}>
       <ChatIcon name="search" />
     </button>;
   }
@@ -1197,7 +1247,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <div className="rail-tools">
           <button type="button" className="channel-entry rail-search" aria-haspopup="dialog" aria-label="Search" ref={railSearch}
             aria-keyshortcuts="Meta+K Control+K" onClick={(event) => openSearch(event.currentTarget)}>
-            <ChatIcon name="search" /><span className="channel-label">Search {workspaceName}</span>
+            <ChatIcon name="search" /><span className="channel-label">Search</span>
             <kbd className="search-shortcut" aria-hidden="true">{/Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <button type="button" className="channel-entry" aria-current={activityOpen ? "page" : undefined}
@@ -1336,7 +1386,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       else targets.push({ kind: "group", id: room.id, name: room.name, detail: "Group DM" });
     }
     return <Search channels={channels} targets={targets} recentKeys={recentKeys} initialRecipients={searchRecipients} viewer={user}
-      restore={searchRestore}
+      restore={searchRestore} initialChannelId={searchChannelId}
       drafts={[...draftDestinations.values()]} onOpenDraft={resumeDraft} onClose={closeSearch} onSessionExpired={onSignOut}
       onOpenConversation={(kind, id) => {
         focusConversation.current = { kind, id };
@@ -1471,6 +1521,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
   const sharedWith = local.snapshot?.channel.sharedWith;
   const archived = Boolean(!sharedLink && local.snapshot?.channel.archivedAt);
+  const pinsSupported = Boolean(selectedLocalId && !direct && !sharedWith);
+  const pins = pinsSupported && detailsOpen ? messages.filter((message) => message.pinnedAt && !message.deleted)
+    .sort((first, second) => second.pinnedAt!.localeCompare(first.pinnedAt!) || second.sequence - first.sequence) : undefined;
   const attachmentChannelId = selectedLocalId;
   const allowAttachments = Boolean(attachmentChannelId && !sharedWith);
   const sharingLabel = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
@@ -1629,11 +1682,20 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       setDeleteTarget({ messageId: message.id, threadId: message.threadId, channelId: selectedLocalId, opener });
     } : undefined;
     const onReply = inThread || archived ? undefined : () => openThread(message.id);
+    const pinKey = "pin:" + message.id;
+    const onTogglePin = pinsSupported && selectedLocalId && !archived && !message.deleted ? () => {
+      const pinned = !message.pinnedAt;
+      void runChatAction(pinKey, () => api.setMessagePinned(selectedLocalId, message.id, pinned), {
+        error: pinned ? "Could not pin this message. Try again." : "Could not unpin this message. Try again.",
+        notice: pinned ? "Message pinned." : "Message unpinned.",
+      });
+    } : undefined;
     const replyTrigger = onReply && channel && !replies.get(message.id)?.length && !pendingReplies.get(message.id)?.length
       && !draftDestinations.has(draftScope(sharedLink ? "shared" : "local", channel.id, message.id))
       ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id } : undefined;
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} reactions={message.reactions ?? []}
       disabled={actionsInFlight.includes("react:" + message.id)} unreadDisabled={actionsInFlight.includes(scope)}
+      pinned={Boolean(message.pinnedAt)} pinDisabled={actionsInFlight.includes(pinKey)} onTogglePin={onTogglePin}
       onReaction={selectedLocalId && !archived ? (emoji, reacted) => reactTo(message, emoji, reacted) : undefined}
       onMarkUnread={markUnread} onReply={onReply} replyTrigger={replyTrigger} onEdit={onEdit} onDelete={onDelete} />;
   }
@@ -1671,7 +1733,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               onAddPeople={(recipients, opener) => openSearch(opener, recipients)} />}
             {channelDetail && <p title={channelDetail}>{channelDetail}</p>}
           </div>
-          {renderSearchButton()}
+          {renderSearchButton("channel")}
           {!direct && <button type="button" className="icon-button" aria-label="Channel details" aria-haspopup="dialog"
             ref={channelDetailsButton} onClick={() => setDetailsRoute(route)}><ChatIcon name="info" /></button>}
           {!direct && <div className="channel-actions">
@@ -1755,7 +1817,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 <p>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>
               </div>
               <div className="thread-tools">
-                {renderSearchButton()}
+                {renderSearchButton("thread")}
                 {selectedLocalId && !archived && <button type="button" className="follow-thread" aria-pressed={followed}
                   disabled={actionsInFlight.includes("follow:" + parentMessage.id)} onClick={() => void runChatAction("follow:" + parentMessage.id,
                     () => api.followThread(parentMessage.id, !followed), { error: "Could not update this thread. Try again.", activity: true })}>
@@ -1790,7 +1852,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       {renderSearch()}
       {renderAccountPanel()}
       {detailsOpen && !direct && <ChannelDetails channel={channel} workspace={directory.workspace.name} sharing={channelSharing}
-        url={channelUrl} onSessionExpired={onSignOut} onClose={() => {
+        url={channelUrl} onSessionExpired={onSignOut} pins={pins} onOpenPin={(id) => {
+          setDetailsRoute(undefined);
+          const destination = { kind: "messages" as const, id };
+          if (window.location.pathname + window.location.search === chatPath(destination)) setRoute({ ...route });
+          else openLink(destination, selectedLocalId);
+        }} onClose={() => {
           setDetailsRoute(undefined);
           requestAnimationFrame(() => channelDetailsButton.current?.focus({ preventScroll: true }));
         }} />}

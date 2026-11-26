@@ -21,8 +21,10 @@ export function ReactionList({ reactions, disabled, onReaction }: {
   </div>;
 }
 
-export function MessageControls({ url, reactions, disabled, unreadDisabled, onReaction, onMarkUnread, onReply, replyTrigger, onEdit, onDelete }: {
+export function MessageControls({ url, reactions, disabled, unreadDisabled, pinned, pinDisabled,
+  onReaction, onMarkUnread, onTogglePin, onReply, replyTrigger, onEdit, onDelete }: {
   url: string; reactions: MessageReaction[]; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
+  pinned?: boolean; pinDisabled?: boolean; onTogglePin?: () => void;
   onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void; onDelete?: () => void;
   replyTrigger?: { id: string; expanded: boolean };
 }) {
@@ -42,6 +44,9 @@ export function MessageControls({ url, reactions, disabled, unreadDisabled, onRe
       {onEdit && <button type="button" onClick={() => { close(); onEdit(); }}><ChatIcon name="edit" /> Edit message</button>}
       {onReply && !replyTrigger && <button type="button" onClick={() => { close(); onReply(); }}><ChatIcon name="reply" /> Reply in thread</button>}
       <CopyLinkAction url={url} target="message" />
+      {onTogglePin && <button type="button" disabled={pinDisabled} onClick={() => { close(); onTogglePin(); }}>
+        <ChatIcon name="pin" /> {pinned ? "Unpin from channel" : "Pin to channel"}
+      </button>}
       {onMarkUnread && <button type="button" disabled={unreadDisabled} onClick={() => { close(); onMarkUnread(); }}><ChatIcon name="unread" /> Mark unread</button>}
       {onDelete && <button type="button" className="delete-message-action" aria-haspopup="dialog"
         onClick={() => { close(); onDelete(); }}>
