@@ -28,6 +28,8 @@ A workspace admin can set up multiple named agents, each in a local channel they
 
 The server determines the run identity and destination from the triggering message. It rechecks current access before reading, calling tools, or posting. Removing a grant or the requester’s access stops the run before further reads or delivery. The model receives the context needed for the task, and the worker handles provider and connector authentication.
 
+Eldstad supplies fixed operating rules and the agent’s configured role before the run input. The input contains the channel, thread link, message authors and timestamps, the request, and the UTC clock at the start of the attempt. Steering arrives as follow-up input. Stable instructions and tool definitions come first so providers that cache shared prompt prefixes can reuse them where supported.
+
 ### Configure the pilot
 
 Set the provider key and optional base URL in the server environment or Compose environment file, then restart Eldstad. Keep each provider key with its matching base URL.

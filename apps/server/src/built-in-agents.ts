@@ -259,6 +259,7 @@ async function monitorJob(store: ChatStore, job: BuiltInAgentJob, signal: AbortS
 }
 
 async function handleJob(store: ChatStore, secret: string, origin: string, providers: AiProviderRegistry, job: BuiltInAgentJob, shutdown: AbortSignal) {
+  const startedAt = new Date();
   const timeout = AbortSignal.timeout(75_000);
   const stopMonitor = new AbortController();
   const revoke = new AbortController();
@@ -273,7 +274,7 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
       await store.finishBuiltInAgentRun(job, { error: "The agent or conversation is no longer available.", retryable: false });
       return;
     }
-    const { agent, input, connectors } = work;
+    const { agent, thread, precedingReplies, request, connectors } = work;
     steeringVersion = work.steeringVersion;
     const provider = providers[agent.provider_kind];
     if (!provider.apiKey) throw new BuiltInAgentRuntimeError("The agent’s model provider needs an API key on the server.", false);
@@ -284,7 +285,16 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
     const body = await runBuiltInAgent({
       name: agent.name,
       instructions: agent.instructions,
-      input,
+      input: JSON.stringify({
+        channel: { name: agent.channel_name, visibility: agent.visibility },
+        threadUrl: new URL(`/threads/${encodeURIComponent(job.thread_id)}`, origin).href,
+        thread,
+        precedingReplies,
+        request,
+        currentTime: { timestamp: startedAt.toISOString(), timezone: "UTC" },
+      }),
+      // Generated Eldstad links and author names do not qualify as user-supplied public URLs.
+      webContext: JSON.stringify([thread?.body, ...precedingReplies.map(({ body }) => body), request.body]),
       web: agent.web,
       signal,
       steering: async () => {

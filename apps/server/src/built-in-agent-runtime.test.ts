@@ -113,7 +113,7 @@ function mcpFixture(label: string, annotations: { readOnlyHint?: boolean; destru
 
 function connectorRun(...connectors: BuiltInAgentConnector[]) {
   return {
-    provider: profiles[0], name: "Sales", instructions: "Compare the two sources.", input: "Which record matches?",
+    provider: profiles[0], name: "Sales", instructions: "Compare the two sources.", input: "Which record matches?", webContext: "",
     authorize: async () => {}, signal: new AbortController().signal, web: false, connectors,
   };
 }
@@ -182,11 +182,38 @@ test("runtime cannot fetch a permitted page after the requester's access is revo
     name: "Sales",
     instructions: "Answer from the supplied source.",
     input: `Read ${page}.`,
+    webContext: `Read ${page}.`,
     authorize: async () => { if (revoked) throw new Error("This error is private."); },
     signal: new AbortController().signal,
     web: true,
   }, transport), (error) => error instanceof BuiltInAgentRuntimeError && !error.retryable && /no longer has access/.test(error.message));
   assert.equal(requests, 1);
+});
+
+test("Opper page reading keeps the generated Eldstad thread link out of the public allowlist", async () => {
+  const threadUrl = "https://chat.example.com/threads/example-thread";
+  const publicUrl = "https://public.example.com/report";
+  const provider = profiles[1];
+  const fetched: string[] = [];
+  let modelRequests = 0;
+  const transport: typeof fetch = async (input, options) => {
+    const request = new Request(input, options);
+    const body = await request.json();
+    if (request.url === "https://api.opper.ai/v3/tools/web/fetch") {
+      fetched.push(body.url);
+      return Response.json({ url: body.url, content: "A public report." });
+    }
+    assert.equal(request.url, `${provider.baseUrl}/responses`);
+    modelRequests++;
+    if (modelRequests === 1) return streamResponse(modelTool("read_public_page", { url: threadUrl }, "private"));
+    if (modelRequests === 2) return streamResponse(modelTool("read_public_page", { url: publicUrl }, "public"));
+    return streamResponse(modelText("The public report is available."));
+  };
+  const input = `Read ${publicUrl}.`;
+  assert.equal(await runBuiltInAgent({ ...connectorRun(), provider, web: true, webContext: input,
+    input: JSON.stringify({ threadUrl, request: { body: input } }),
+  }, transport), "The public report is available.");
+  assert.deepEqual(fetched, [publicUrl]);
 });
 
 test("Opper page reading accepts a named domain and keeps unrelated addresses outside its allowlist", async () => {
@@ -247,7 +274,7 @@ test("OpenAI uses hosted web search and includes clickable links from provider c
   };
   const answer = await runBuiltInAgent({
     provider, name: "Sales", instructions: "Find the public report.", input: "Find the public report.",
-    authorize: async () => {}, signal: new AbortController().signal, web: true,
+    authorize: async () => {}, signal: new AbortController().signal, web: true, webContext: "",
   }, transport);
   assert.equal(answer, `The report is public.\n\nSources\n${page}`);
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { get as getHttp } from "node:http";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -13,7 +13,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
-  sampleAnswer, secondConnectorAnswer, secondConnectorUrl, steeringFixtures, waitForSteeringSignal,
+  contextFixtures, sampleAnswer, secondConnectorAnswer, secondConnectorUrl, steeringFixtures, waitForSteeringSignal,
 } from "./built-in-agent-provider-fixture.mjs";
 import {
   oauthAnswer, oauthAuthorizationPath, oauthCallbackPath, oauthIssuer, oauthRefreshedAnswer, oauthScope, oauthServer,
@@ -74,6 +74,7 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
     await health?.body.cancel();
     if (health?.ok) return {
       origin, logs: () => logs, close,
+      readAgentContext: async (kind) => JSON.parse(await readFile(join(steeringDirectory, `context-${kind}.json`), "utf8")),
       waitForSteeringRequest: (kind) => waitForSteeringSignal(steeringDirectory, `${kind}-arrived`),
       releaseSteeringRequest: (kind) => writeFile(join(steeringDirectory, `${kind}-released`), ""),
     };
@@ -410,6 +411,61 @@ test("channel agents can run independently with separate MCP credentials", {
   const connectorRun = await status(lookup.id, "succeeded");
   assert.equal((await getThread(lookup.id)).find(({ id }) => id === connectorRun.replyMessageId)?.body,
     `${connectorAnswer} ${secondConnectorAnswer}`);
+
+  await t.test("keeps thread context and the run clock outside reusable instructions and tools", async () => {
+    const firstStarted = Date.now();
+    const standalone = await send(draft(contextFixtures.root));
+    await status(standalone.id, "succeeded");
+    const first = await app.readAgentContext("root");
+    const messageContext = (message, name) => ({
+      author: { name, kind: "person" }, createdAt: message.createdAt,
+      ...(message.editedAt && { editedAt: message.editedAt }), body: message.body,
+    });
+    function checkRunContext(context, threadId, runStarted) {
+      assert.deepEqual(context.channel, { name: "agent-private", visibility: "private" });
+      assert.equal(context.threadUrl, `${app.origin}/threads/${threadId}`);
+      assert.equal(Object.keys(context).at(-1), "currentTime", "changing timestamps appear at the end of run input");
+      assert.equal(context.currentTime.timezone, "UTC");
+      assert.match(context.currentTime.timestamp, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+      const time = Date.parse(context.currentTime.timestamp);
+      assert.ok(time >= runStarted && time <= Date.now(), "the clock is captured during the run attempt");
+    }
+    checkRunContext(first.context, standalone.id, firstStarted);
+    assert.equal(first.context.thread, undefined, "a top-level request is not copied into the thread root");
+    assert.deepEqual(first.context.precedingReplies, []);
+    assert.deepEqual(first.context.request, messageContext(standalone, "Requester"));
+
+    await write(`/api/chat/messages?channelId=${defaultChannelId}`,
+      post(draft("Unrelated channel sentinel", null, false), owner));
+    await send(draft("Unrelated thread sentinel", null, false), owner);
+    const parent = await send(draft("Discussion root from the owner", null, false), owner);
+    const earlier = await send(draft("First chronological reply", parent.id, false));
+    const later = await send(draft("Second chronological reply before editing", parent.id, false), owner);
+    const { message: edited } = await json(`${channelPath}/messages/${later.id}`, { method: "PATCH", cookie: owner,
+      body: { body: "Second chronological reply after editing", expectedVersion: 0, references: [] } });
+    assert.ok(edited.editedAt);
+    const secondStarted = Date.now();
+    const trigger = await send(draft(contextFixtures.reply, parent.id));
+    await status(parent.id, "succeeded", trigger.id);
+    const second = await app.readAgentContext("reply");
+    checkRunContext(second.context, parent.id, secondStarted);
+    assert.notEqual(first.context.currentTime.timestamp, second.context.currentTime.timestamp);
+    assert.deepEqual(second.context.thread, messageContext(parent, "Workspace owner"));
+    assert.deepEqual(second.context.precedingReplies, [messageContext(earlier, "Requester"), messageContext(edited, "Workspace owner")]);
+    assert.deepEqual(second.context.request, messageContext(trigger, "Requester"));
+    assert.doesNotMatch(JSON.stringify(second.context), /Unrelated (?:thread|channel) sentinel/);
+
+    assert.match(first.instructions, /Help with sales questions\./);
+    assert.match(first.instructions, /Eldstad/);
+    assert.equal(first.instructions, second.instructions, "separate runs on the same agent use byte-identical instructions");
+    assert.ok(first.tools.length > 0, "the agent call includes its configured MCP tools");
+    assert.deepEqual(first.tools, second.tools, "separate runs use the same ordered tool definitions");
+    for (const { context, instructions } of [first, second]) {
+      for (const dynamic of [context.currentTime.timestamp, context.threadUrl, context.request.body, context.request.createdAt]) {
+        assert.ok(!instructions.includes(dynamic), "dynamic run data belongs in user input");
+      }
+    }
+  });
 
   await t.test("delivers steering alongside the tool result on the next model call", async () => {
     const { tool } = steeringFixtures;

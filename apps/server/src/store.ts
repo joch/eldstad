@@ -13,6 +13,7 @@ import type {
 import { hashPassword } from "better-auth/crypto";
 import { type ColumnType, type Expression, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
+import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
 import { signInMethodFlags, signInMethods, type SignInCapabilities, type SignInMethod, type SignInMethods } from "./sign-in-methods.js";
 import { admitsSignupEmail } from "./signup-domains.js";
 
@@ -825,6 +826,16 @@ function savedAuthor(row: AttributedMessage): ChatAuthor {
     return federatedAuthor(row.peer_id, row.peer_name, { id: row.federated_author_id, name: row.federated_author_name });
   }
   throw new Error("A message is missing its author.");
+}
+
+function builtInAgentMessageOf(row: AttributedMessage, limit: number): BuiltInAgentMessage {
+  const { name, kind } = savedAuthor(row);
+  return {
+    author: { name, kind: kind ?? "person", ...(row.is_guest && { guest: true as const }) },
+    createdAt: row.created_at.toISOString(),
+    ...(row.edited_at && { editedAt: row.edited_at.toISOString() }),
+    body: row.body.slice(0, limit),
+  };
 }
 
 function activityPreview(body: string, limit: number): string {
@@ -4051,7 +4062,7 @@ export class ChatStore {
       .where("requester.revoked_at", "is", null)
       .where((eb) => eb.exists(eb.selectFrom("message_references").select("agent_id")
         .where("message_id", "=", run.trigger_message_id).where("agent_id", "=", run.agent_id)))
-      .selectAll("settings").select(["agent.name", "trigger.body as trigger_body", "trigger.sequence as trigger_sequence", "root.body as root_body"])
+      .selectAll("settings").select(["agent.name", "trigger.sequence as trigger_sequence", "channel.name as channel_name", "channel.visibility"])
       .executeTakeFirst();
   }
 
@@ -4073,16 +4084,22 @@ export class ChatStore {
       const run = await this.currentBuiltInAgentJob(transaction, job);
       const agent = run && await this.authorizedBuiltInAgentRun(transaction, run);
       if (!run || !agent) return undefined;
-      const replies = await transaction.selectFrom("messages").select("body").where("channel_id", "=", run.channel_id)
+      const recentReplies = transaction.selectFrom("messages").select("id").where("channel_id", "=", run.channel_id)
         .where("thread_id", "=", run.thread_id).where("sequence", "<", agent.trigger_sequence)
-        .where("deleted_at", "is", null).orderBy("sequence", "desc").limit(20).execute();
-      const input = JSON.stringify({
-        thread: agent.root_body.slice(0, 4_000),
-        precedingReplies: replies.reverse().map(({ body }) => body.slice(0, 2_000)),
-        request: agent.trigger_body.slice(0, 8_000),
-      });
+        .where("deleted_at", "is", null).orderBy("sequence", "desc").limit(20);
+      const messages = await selectMessages(transaction, false).where("messages.channel_id", "=", run.channel_id)
+        .where((eb) => eb.or([
+          eb("messages.id", "in", [run.thread_id, run.trigger_message_id]), eb("messages.id", "in", recentReplies),
+        ])).orderBy("messages.sequence").execute();
+      const trigger = messages.find(({ id }) => id === run.trigger_message_id);
+      const root = messages.find(({ id }) => id === run.thread_id);
+      if (!trigger || !root) return undefined;
+      const thread = root.id === trigger.id ? undefined : builtInAgentMessageOf(root, 4_000);
+      const precedingReplies = messages.filter(({ id }) => id !== root.id && id !== trigger.id)
+        .map((reply) => builtInAgentMessageOf(reply, 2_000));
+      const request = builtInAgentMessageOf(trigger, 8_000);
       const connectors = await this.builtInAgentConnectors(transaction).where("agent_id", "=", run.agent_id).execute();
-      return { agent, input, connectors, steeringVersion: run.steering_version };
+      return { agent, thread, precedingReplies, request, connectors, steeringVersion: run.steering_version };
     });
   }
 
@@ -4090,22 +4107,22 @@ export class ChatStore {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const run = await this.currentBuiltInAgentJob(transaction, job);
       if (!run) throw unavailable();
-      const requests = run.steering_version === 0 ? [] : await transaction.selectFrom("built_in_agent_steering as steering")
-        .innerJoin("messages as message", (join) => join.onRef("message.channel_id", "=", "steering.channel_id")
-          .onRef("message.id", "=", "steering.message_id"))
+      const requests = run.steering_version === 0 ? [] : await selectMessages(transaction, false)
+        .innerJoin("built_in_agent_steering as steering", (join) => join.onRef("messages.channel_id", "=", "steering.channel_id")
+          .onRef("messages.id", "=", "steering.message_id"))
         .where("steering.run_id", "=", run.id).where("steering.channel_id", "=", run.channel_id)
-        .where("message.thread_id", "=", run.thread_id).where("message.author_id", "=", run.requester_id)
-        .where("message.deleted_at", "is", null)
+        .where("messages.thread_id", "=", run.thread_id).where("messages.author_id", "=", run.requester_id)
+        .where("messages.deleted_at", "is", null)
         .where((eb) => eb.exists(eb.selectFrom("message_references as mention").select("mention.agent_id")
-          .whereRef("mention.channel_id", "=", "message.channel_id").whereRef("mention.message_id", "=", "message.id")
+          .whereRef("mention.channel_id", "=", "messages.channel_id").whereRef("mention.message_id", "=", "messages.id")
           .where("mention.agent_id", "=", run.agent_id)))
-        .select("message.body").orderBy("message.sequence", "desc").limit(20).execute();
-      const input: string[] = [];
+        .orderBy("messages.sequence", "desc").limit(20).execute();
+      const input: BuiltInAgentMessage[] = [];
       let remaining = 40_000;
-      for (const { body } of requests) {
-        if (body.length > remaining) break;
-        input.push(body);
-        remaining -= body.length;
+      for (const request of requests) {
+        if (request.body.length > remaining) break;
+        input.push(builtInAgentMessageOf(request, remaining));
+        remaining -= request.body.length;
       }
       return { version: run.steering_version, requests: input.reverse() };
     });

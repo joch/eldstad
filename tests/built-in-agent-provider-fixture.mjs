@@ -15,6 +15,10 @@ export const publicPage = "https://public.eldstad.example.test/about";
 export const connectorAnswer = "Contoso's renewal is in March.";
 export const secondConnectorAnswer = "Contoso's billing contact is Dana.";
 export const publicPageAnswer = `Contoso builds wind turbines. ${publicPage}`;
+export const contextFixtures = {
+  root: "@sales fixture prompt context with a root request",
+  reply: "@sales fixture prompt context with a thread request",
+};
 export const steeringFixtures = {
   running: {
     request: "fixture steering before a terminal reply",
@@ -60,14 +64,22 @@ function steeringCase(input) {
   const [original, ...updates] = userTexts(input);
   if (!original?.startsWith("{")) return undefined;
   const { request } = JSON.parse(original);
-  const match = Object.entries(steeringFixtures).find(([, fixture]) => request === `@sales ${fixture.request}`);
+  const match = Object.entries(steeringFixtures).find(([, fixture]) => request?.body === `@sales ${fixture.request}`);
   if (!match) return undefined;
   const [kind, fixture] = match;
+  const steeringPrefix = "Follow-up instructions from the requester, oldest first:\n";
+  const followUps = updates.flatMap((text) => text.startsWith(steeringPrefix) ? JSON.parse(text.slice(steeringPrefix.length)) : []);
   if (kind === "queued") {
     assert.ok(updates.every((text) => !text.includes(fixture.beforeEdit) && !text.includes(fixture.deleted)),
       "the model receives the current steering message bodies");
   }
-  return { kind, answer: fixture.answer, updated: updates.some((text) => text.includes(fixture.followUp)) };
+  const steering = followUps.find((message) => message.body === `@sales ${fixture.followUp}`);
+  if (steering) {
+    assert.deepEqual(steering.author, { name: "Requester", kind: "person" });
+    assert.match(steering.createdAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    if (kind === "queued") assert.ok(steering.editedAt, "edited steering keeps its original and edited timestamps");
+  }
+  return { kind, answer: fixture.answer, updated: Boolean(steering) };
 }
 
 function streamResponse(request, output) {
@@ -97,7 +109,7 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     { baseUrl: openaiBaseUrl, key: process.env.OPENAI_API_KEY, models: ["fixture-openai-tools", "fixture-model", "fixture-model"] },
     { baseUrl: opperBaseUrl, key: process.env.OPPER_API_KEY, models: ["fixture/model-zeta", "fixture/model-alpha"] },
   ];
-  const failed = new Set();
+  const failedRetries = new Set();
   const connectorEndpoints = new Map([
     [connectorUrl, { token: process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN, answer: connectorAnswer }],
     [secondConnectorUrl, { token: process.env.ELDSTAD_AGENT_FIXTURE_SECOND_CONNECTOR_TOKEN, answer: secondConnectorAnswer }],
@@ -106,6 +118,7 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
   const pendingConnectorCalls = new Set();
   const oauth = createConnectorOAuthFixture(process.env.BETTER_AUTH_URL);
   const steeringDirectory = process.env.ELDSTAD_AGENT_FIXTURE_STEERING_DIR;
+  let steeringToolPrefix;
   async function holdSteeringRequest(name, request) {
     assert.ok(steeringDirectory);
     await writeFile(join(steeringDirectory, `${name}-arrived`), "");
@@ -184,10 +197,22 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     assert.equal(body.store, false, "Eldstad owns conversation state");
     assert.equal(body.stream, true, "the SDK requests a stream");
     assert.equal(body.previous_response_id, undefined);
+    const [initialInput] = userTexts(body.input);
+    const context = initialInput?.startsWith("{") ? JSON.parse(initialInput) : undefined;
+    if (context) {
+      // Recognize the old wire format as well so the regression reports the missing context directly.
+      const requestBody = typeof context.request === "string" ? context.request : context.request?.body;
+      const contextCase = Object.entries(contextFixtures).find(([, value]) => value === requestBody)?.[0];
+      if (contextCase) await writeFile(join(steeringDirectory, `context-${contextCase}.json`),
+        JSON.stringify({ instructions: body.instructions, tools: body.tools, context }));
+    }
     const transcript = JSON.stringify(body.input);
-    if (transcript.includes("fixture retry") && !failed.has(transcript)) {
-      failed.add(transcript);
-      return Response.json({ error: { message: "Fixture service is temporarily unavailable." } }, { status: 503 });
+    if (context?.request?.body === "@sales fixture retry") {
+      const trigger = JSON.stringify([context.threadUrl, context.request.createdAt, context.request.body]);
+      if (!failedRetries.has(trigger)) {
+        failedRetries.add(trigger);
+        return Response.json({ error: { message: "Fixture service is temporarily unavailable." } }, { status: 503 });
+      }
     }
     if (transcript.includes("fixture hold")) await wait(25_000, undefined, { signal: request.signal });
 
@@ -195,9 +220,15 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     const toolResult = toolResults.at(-1);
     const steering = steeringCase(body.input);
     if (steering?.kind === "running" && !steering.updated) await holdSteeringRequest("running", request);
-    if (steering?.kind === "tool" && !toolResult) {
-      assert.equal(steering.updated, false, "steering should preserve the original model/tool step");
-      await holdSteeringRequest("tool", request);
+    if (steering?.kind === "tool") {
+      const prefix = { instructions: body.instructions, tools: body.tools, initialInput };
+      if (!toolResult) {
+        assert.equal(steering.updated, false, "steering should preserve the original model/tool step");
+        steeringToolPrefix = prefix;
+        await holdSteeringRequest("tool", request);
+      } else {
+        assert.deepEqual(prefix, steeringToolPrefix, "tool use and steering preserve the initial run input and reusable prompt");
+      }
     }
     const probe = body.tools?.some(({ name }) => name === "connection_check");
     const connector = transcript.includes("fixture connector lookup");
