@@ -220,11 +220,21 @@ button:disabled { cursor: default; opacity: .6; }
 .rail-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 9px;
   padding-inline: 5px;
 }
-.rail-brand { min-width: 0; }
-.rail-workspace-name { margin: 5px 0 0; color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
+.rail-header .brand-mark { flex: none; width: 25px; height: 25px; border-radius: 8px; }
+.rail-header .brand-mark::before { width: 10px; height: 12px; border-width: 1.5px; }
+.rail-workspace-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.25;
+}
 
 .channel-nav { display: grid; gap: 6px; }
 .channel-nav h2 { margin-inline: 7px; font-size: 11px; letter-spacing: .08em; color: var(--quiet); text-transform: uppercase; }
@@ -1756,7 +1766,6 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   .workspace { grid-template-columns: var(--sidebar-width, 150px) minmax(0, 1fr); }
   .workspace.has-thread { grid-template-columns: var(--sidebar-width, 142px) minmax(0, 1fr) var(--thread-width, minmax(238px, 33vw)); }
   .rail { padding-inline: 9px; }
-  .rail .brand { font-size: 26px; }
 }
 
 @media (max-width: 680px) {

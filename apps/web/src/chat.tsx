@@ -995,13 +995,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         .map((entry) => [channelGroupKey("shared", entry.id), { content: sharedRow(entry) }] as const),
     ]);
     const ungroupedShared = sharedChannels.filter(({ id }) => !grouped.has(channelGroupKey("shared", id)));
+    const workspaceName = workspace?.name ?? "Eldstad";
     return (
       <aside className="rail" id="channel-list" aria-label="Channel list">
         <div className="rail-header">
-          <div className="rail-brand">
-            <Brand />
-            {workspace && workspace.name !== "Eldstad" && <p className="rail-workspace-name">{workspace.name}</p>}
-          </div>
+          <span className="brand-mark" aria-hidden="true" />
+          <h2 className="rail-workspace-name" title={workspaceName}>{workspaceName}</h2>
           <button type="button" className="icon-button mobile-only" aria-label="Close channel list" onClick={closeChannels}>×</button>
         </div>
         <div className="rail-tools">
