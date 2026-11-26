@@ -210,6 +210,7 @@ export async function runBuiltInAgent(request: BuiltInAgentRequest, transport?: 
 
 export async function runPersonalAgentModel(request: Pick<ModelRun, "provider" | "input" | "authorize" | "signal"> & {
   search?: (query: string) => Promise<unknown>;
+  scheduled?: boolean;
 }): Promise<string> {
   const { search } = request;
   const timeout = AbortSignal.timeout(runTimeout);
@@ -228,9 +229,10 @@ export async function runPersonalAgentModel(request: Pick<ModelRun, "provider" |
       return search(query);
     },
   })] : [];
-  const purpose = search
-    ? "Answer in a private conversation with the requester. Search when the question depends on workspace facts. Cite retrieved records by their bracketed source numbers."
-    : "Draft an editable message in the requester's voice for the originating conversation. Rely on the supplied channel context and the user's request. Return only the suggested message.";
+  const purpose = request.scheduled
+    ? "Deliver the scheduled task result in the requester's private chat. Use the supplied recent messages and search for more in the same time window when needed. Cite message records by their bracketed source numbers. If no relevant messages are available, say so. You can read and summarize messages; you cannot send messages or take external actions."
+    : search ? "Answer in a private conversation with the requester. Search when the question depends on workspace facts. Cite retrieved records by their bracketed source numbers."
+      : "Draft an editable message in the requester's voice for the originating conversation. Rely on the supplied channel context and the user's request. Return only the suggested message.";
   try {
     await authorize();
     const answer = await modelRun({ ...request, name: "Eldstad personal agent", signal, authorize, tools,

@@ -5,7 +5,7 @@ import type {
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
-import type { PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun } from "@eldstad/protocol";
+import type { PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentTaskActivity, PersonalAgentTaskInput } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -97,6 +97,11 @@ const builtInAgentSettingsPath = "/api/workspace/built-in-agent";
 const builtInAgentConnectorOAuthPath = `${builtInAgentSettingsPath}/connector/oauth`;
 const aiProvidersPath = "/api/workspace/ai-providers";
 const personalAgentPath = "/api/personal-agent";
+const personalAgentTasksPath = `${personalAgentPath}/tasks`;
+
+function personalAgentTaskPath(id: string) {
+  return `${personalAgentTasksPath}/${encodeURIComponent(id)}`;
+}
 
 function agentRunsPath(channelId: string, threadId: string) {
   return `${channelPath(channelId)}/threads/${encodeURIComponent(threadId)}/agent-runs`;
@@ -153,6 +158,20 @@ function uploadAttachment(channelId: string, attachmentId: string, file: File, s
 
 export const api = {
   personalAgent: (signal: AbortSignal) => request<PersonalAgentResponse>(personalAgentPath, { signal }),
+  personalAgentRun: (id: string, signal: AbortSignal) => request<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs/${encodeURIComponent(id)}`, { signal }),
+  personalAgentTasks: (signal: AbortSignal) => request<{ tasks: PersonalAgentTask[] }>(personalAgentTasksPath, { signal }),
+  previewPersonalAgentTask: (input: Pick<PersonalAgentTaskInput, "recurrence" | "time" | "timeZone" | "date" | "weekday">, signal: AbortSignal) =>
+    post<{ nextRunAt: string | null }>(`${personalAgentTasksPath}/preview`, input, signal),
+  createPersonalAgentTask: ({ idempotencyKey, ...task }: PersonalAgentTaskInput & { idempotencyKey: string }, signal: AbortSignal) =>
+    post<{ task: PersonalAgentTask }>(personalAgentTasksPath, { task, idempotencyKey }, signal),
+  updatePersonalAgentTask: (id: string, task: PersonalAgentTaskInput, signal: AbortSignal) => request<{ task: PersonalAgentTask }>(personalAgentTaskPath(id), {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(task), signal,
+  }),
+  pausePersonalAgentTask: (id: string, paused: boolean, signal: AbortSignal) =>
+    post<{ task: PersonalAgentTask }>(`${personalAgentTaskPath(id)}/pause`, { paused }, signal),
+  deletePersonalAgentTask: async (id: string, signal: AbortSignal) => {
+    await requestResponse(personalAgentTaskPath(id), { method: "DELETE", signal });
+  },
   savePersonalAgent: (name: string, signal: AbortSignal) => request<{ agent: { name: string } }>(personalAgentPath, {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }), signal,
   }),
@@ -398,7 +417,10 @@ export const api = {
     await requestResponse(attachmentUrl(channelId, attachmentId), { method: "DELETE" });
   },
   markRead: (channelId: string, input: MarkReadInput) => post<{ through: number }>(inChannel("/api/chat/read", channelId), input),
-  activity: (signal: AbortSignal) => request<{ threads: ThreadActivityEntry[]; mentions: MentionActivityEntry[]; handoffs: HandoffActivityEntry[] }>("/api/chat/activity", { signal }),
+  activity: (signal: AbortSignal) => request<{ threads: ThreadActivityEntry[]; mentions: MentionActivityEntry[]; handoffs: HandoffActivityEntry[]; scheduledTasks: PersonalAgentTaskActivity[] }>("/api/chat/activity", { signal }),
+  markPersonalAgentTaskRead: async (id: string, signal: AbortSignal) => {
+    await requestResponse(`/api/chat/activity/scheduled-tasks/${encodeURIComponent(id)}/read`, { method: "POST", signal });
+  },
   markMentionRead: async (messageId: string, signal: AbortSignal) => {
     await requestResponse(`/api/chat/activity/mentions/${encodeURIComponent(messageId)}/read`, { method: "POST", signal });
   },

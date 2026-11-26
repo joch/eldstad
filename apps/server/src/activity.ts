@@ -1,13 +1,29 @@
 import type { ChatUser } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { PersonalAgentStore } from "./personal-agent-store.js";
 import type { ChatStore } from "./store.js";
 
 export function registerActivityRoutes(
   app: FastifyInstance,
   store: ChatStore,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+  personalAgents: PersonalAgentStore,
 ): void {
-  app.get("/api/chat/activity", async (request) => store.activity((await requireUser(request)).id));
+  app.get("/api/chat/activity", async (request) => {
+    const { id } = await requireUser(request);
+    const [activity, scheduledTasks] = await Promise.all([store.activity(id), personalAgents.taskActivity(id)]);
+    return { ...activity, scheduledTasks };
+  });
+  app.post<{ Params: { runId: string } }>("/api/chat/activity/scheduled-tasks/:runId/read", {
+    schema: {
+      params: {
+        type: "object", required: ["runId"], properties: { runId: { type: "string", format: "uuid" } },
+      },
+    },
+  }, async (request, reply) => {
+    await personalAgents.markTaskActivityRead((await requireUser(request)).id, request.params.runId.toLowerCase());
+    return reply.code(204).send();
+  });
   app.post<{ Params: { messageId: string } }>("/api/chat/activity/mentions/:messageId/read", {
     schema: {
       params: {

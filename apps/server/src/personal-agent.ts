@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { AiProviderRegistry } from "./ai-providers.js";
 import { BuiltInAgentRuntimeError, runPersonalAgentModel, type BuiltInAgentProvider } from "./built-in-agent-runtime.js";
 import type { PersonalAgentJob, PersonalAgentStore } from "./personal-agent-store.js";
+import { nextTaskRun, taskScheduleFields, taskScheduleInput } from "./personal-agent-task-clock.js";
 import { RequestError, type ChatStore } from "./store.js";
 
 const uuid = z.uuid().transform((value) => value.toLowerCase());
@@ -16,6 +17,9 @@ const askInput = z.strictObject({
   origin: z.strictObject({ kind: z.enum(["local", "shared"]), channelId: uuid, threadId: uuid.optional() }).optional(),
 });
 const route = "/api/personal-agent";
+const tasksRoute = `${route}/tasks`;
+const createTaskInput = z.strictObject({ idempotencyKey: uuid, task: taskScheduleInput });
+const taskPauseInput = z.strictObject({ paused: z.boolean() });
 const maxSearchSources = 12;
 const sourceUnavailable = "The conversation or source changed while the agent was working. Try again.";
 
@@ -40,11 +44,14 @@ export function personalAgentContext(store: ChatStore, peerContext: ContextReade
 type ReadContext = ReturnType<typeof personalAgentContext>;
 
 export function registerPersonalAgentRoutes(app: FastifyInstance, store: PersonalAgentStore,
-  provider: BuiltInAgentProvider | undefined, readContext: ReadContext, requireUser: (request: FastifyRequest) => Promise<ChatUser>) {
+  provider: BuiltInAgentProvider | undefined, readContext: ReadContext, requireUser: (request: FastifyRequest) => Promise<ChatUser>, chat: ChatStore) {
   app.get(route, async (request): Promise<PersonalAgentResponse> => {
     const user = await requireUser(request);
     return { available: Boolean(provider), ...await store.get(user.id) };
   });
+  app.get<{ Params: { runId: string } }>(`${route}/runs/:runId`, async (request) => ({
+    run: await store.getRun((await requireUser(request)).id, checked(uuid, request.params.runId)),
+  }));
   app.put(route, async (request) => {
     const user = await requireUser(request);
     const input = nameInput.safeParse(request.body);
@@ -61,6 +68,52 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
     const run = await store.enqueue(user.id, { idempotencyKey, question, origin: destination });
     return reply.code(202).send({ run });
   });
+
+  const taskId = (id: string) => checked(uuid, id);
+  const next = (input: z.infer<typeof taskScheduleFields>) => {
+    const date = nextTaskRun(input, new Date());
+    if (!date) throw new RequestError(400, "Choose a future date and time.");
+    return date;
+  };
+  const checkSource = async (userId: string, input: { channelId?: string }) => {
+    if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
+    if (input.channelId) await chat.checkPersonalTaskChannel(userId, input.channelId);
+  };
+
+  app.get(tasksRoute, async (request) => ({ tasks: await store.listTasks((await requireUser(request)).id) }));
+  app.post(`${tasksRoute}/preview`, async (request) => {
+    await requireUser(request);
+    const input = checked(taskScheduleFields, request.body);
+    return { nextRunAt: nextTaskRun(input, new Date())?.toISOString() ?? null };
+  });
+  app.post(tasksRoute, async (request, reply) => {
+    const { id } = await requireUser(request);
+    const { task, idempotencyKey } = checked(createTaskInput, request.body);
+    await checkSource(id, task);
+    return reply.code(201).send({ task: await store.createTask(id, task, nextTaskRun(task, new Date()), idempotencyKey) });
+  });
+  app.put<{ Params: { taskId: string } }>(`${tasksRoute}/:taskId`, async (request) => {
+    const { id } = await requireUser(request);
+    const task = checked(taskScheduleInput, request.body);
+    await checkSource(id, task);
+    return { task: await store.updateTask(id, taskId(request.params.taskId), task, next(task)) };
+  });
+  app.post<{ Params: { taskId: string } }>(`${tasksRoute}/:taskId/pause`, async (request) => {
+    const { id } = await requireUser(request);
+    const { paused } = checked(taskPauseInput, request.body);
+    if (!paused) await checkSource(id, {});
+    return { task: await store.setTaskPaused(id, taskId(request.params.taskId), paused, nextTaskRun) };
+  });
+  app.delete<{ Params: { taskId: string } }>(`${tasksRoute}/:taskId`, async (request, reply) => {
+    await store.deleteTask((await requireUser(request)).id, taskId(request.params.taskId));
+    return reply.code(204).send();
+  });
+}
+
+function checked<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new RequestError(400, "Check the task name, instructions, date, time, and time zone.");
+  return result.data;
 }
 
 function sameMessage(first: ChannelContext["messages"][number], second: ChannelContext["messages"][number]) {
@@ -71,11 +124,16 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
   origin: string, provider: BuiltInAgentProvider, readContext: ReadContext, signal: AbortSignal) {
   const originals = new Map<string, SourceMessage>();
   const destination = job.origin;
+  const scheduled = job.scheduled;
+  const until = job.scheduledUntil && new Date(job.scheduledUntil);
+  const messageWindow = until ? { until, since: new Date(Math.max(until.getTime() - 7 * 86_400_000,
+    job.scheduledSince ? Date.parse(job.scheduledSince) : until.getTime() - 86_400_000)) } : undefined;
   const channelContext = destination && await readContext(job.userId, destination);
   const channelSourceIds = channelContext?.messages.map(({ id }) => id);
   const authorize = async () => {
     signal.throwIfAborted();
     if (!await store.mayRun(job)) throw new BuiltInAgentRuntimeError("Your agent no longer has access to this request.", false);
+    if (job.taskChannelId) await chat.checkPersonalTaskChannel(job.userId, job.taskChannelId);
     if (destination && channelContext) {
       const current = await readContext(job.userId, destination, channelSourceIds);
       if (current.label !== channelContext.label
@@ -89,8 +147,12 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
     }));
     if (sourcesStillReadable.some((allowed) => !allowed)) throw new BuiltInAgentRuntimeError(sourceUnavailable, true);
   };
+  function sourceContext(entry: SourceMessage) {
+    const { id, author, body, createdAt, label } = entry;
+    return { source: [...originals.keys()].indexOf(id) + 1, author, body, createdAt, label };
+  }
   const search = destination ? undefined : async (query: string) => {
-    const { results } = await chat.searchMessages(job.userId, query);
+    const { results } = await chat.searchMessages(job.userId, query, job.taskChannelId, messageWindow);
     const matches = [];
     for (const { messageId } of results.slice(0, 5)) {
       let entry = originals.get(messageId);
@@ -98,19 +160,20 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
         entry = await chat.readPersonalAgentSource(job.userId, messageId);
         if (entry) originals.set(messageId, entry);
       }
-      if (entry) {
-        const { author, body, createdAt, label } = entry;
-        matches.push({ source: [...originals.keys()].indexOf(messageId) + 1, author, body, createdAt, label });
-      }
+      if (entry) matches.push(sourceContext(entry));
     }
     return { matches };
   };
+  const recent = messageWindow ? await chat.personalTaskRecentMessages(job.userId, messageWindow, job.taskChannelId) : [];
+  for (const entry of recent) originals.set(entry.id, entry);
   const response = await runPersonalAgentModel({
-    provider, authorize, signal, search,
+    provider, authorize, signal, search, scheduled: Boolean(scheduled),
     input: JSON.stringify({ question: job.question, currentTime: new Date().toISOString(),
       ...(channelContext ? { conversation: channelContext.label,
         messages: channelContext.messages.map(({ author, body, createdAt }) => ({ author, body, createdAt })) }
-        : { earlierQuestions: await store.previousQuestions(job) }),
+        : messageWindow ? { scheduledTask: scheduled?.name, lookBackSince: messageWindow.since.toISOString(),
+          lookBackUntil: messageWindow.until.toISOString(), recentMessages: recent.map(sourceContext) }
+          : { earlierQuestions: await store.previousQuestions(job) }),
     }),
   });
   const answer = response.replaceAll("\u0000", "").trim();
@@ -127,8 +190,13 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
 
 export async function runPersonalAgentWorker(store: PersonalAgentStore, chat: ChatStore, origin: string,
   provider: BuiltInAgentProvider, readContext: ReadContext, shutdown: AbortSignal, onError: () => void) {
+  let nextSweep = 0;
   while (!shutdown.aborted) {
     try {
+      if (Date.now() >= nextSweep) {
+        nextSweep = Date.now() + 5_000;
+        await store.enqueueDueTasks(nextTaskRun);
+      }
       const job = await store.claim();
       if (job) {
         let result: { answer: string; sources?: PersonalAgentRun["sources"] } | { error: string };

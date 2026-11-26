@@ -1,8 +1,8 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type {
-  ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, HandoffActivityEntry, MentionActivityEntry, MessageReactionEmoji,
-  MessageReference, PersonalAgentOrigin, SendMessageInput, ThreadActivityEntry,
+  ChatAuthor, ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, HandoffActivityEntry, MentionActivityEntry, MessageReactionEmoji,
+  MessageReference, PersonalAgentOrigin, PersonalAgentTaskActivity, SendMessageInput, ThreadActivityEntry,
 } from "@eldstad/protocol";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
@@ -379,11 +379,13 @@ function Timeline({
   );
 }
 
-function ActivityInbox({ threads, mentions, handoffs, failed, onRetry, onOpen, ownId }: {
+function ActivityInbox({ threads, mentions, handoffs, scheduledTasks, agentName, failed, onRetry, onOpen, onOpenTask, ownId }: {
   threads: ThreadActivityEntry[] | undefined; mentions: MentionActivityEntry[] | undefined; failed: boolean; onRetry: () => void;
   handoffs: HandoffActivityEntry[] | undefined;
+  scheduledTasks: PersonalAgentTaskActivity[] | undefined; agentName: string; onOpenTask: (runId: string) => void;
   onOpen: (kind: ConversationLinkKind, id: string, channelId: string) => void; ownId: string;
 }) {
+  const agentAuthor: ChatAuthor = { id: "personal-agent", name: agentName, kind: "agent" };
   const entries = [
     ...(threads ?? []).map(({ threadId, channelId, channelName, direct, subject, latestReply, unreadCount }) => ({
       kind: "threads" as const, id: threadId, channelId, channelName, direct, subject, ...latestReply, unread: unreadCount > 0,
@@ -397,6 +399,11 @@ function ActivityInbox({ threads, mentions, handoffs, failed, onRetry, onOpen, o
       kind: "handoffs" as const, id: handoffId, channelId, channelName, direct: false, subject: undefined,
       author, body: summary, createdAt, unread, detail: HANDOFF_LABELS[state],
     })),
+    ...(scheduledTasks ?? []).map(({ runId, name, createdAt, unread }) => ({
+      kind: "scheduled" as const, id: runId, channelId: undefined, channelName: agentName, direct: true, subject: undefined,
+      author: agentAuthor, body: name, createdAt, unread,
+      detail: "Scheduled task",
+    })),
   ].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 
   function renderGroup(title: string, rows: typeof entries, emptyLabel: string) {
@@ -409,7 +416,7 @@ function ActivityInbox({ threads, mentions, handoffs, failed, onRetry, onOpen, o
           const label = date.toDateString() === new Date().toDateString() ? TIME_FORMAT.format(date) : DATE_FORMAT.format(date);
           return (
             <button type="button" className="activity-row" data-unread={unread}
-              key={kind + ":" + id} onClick={() => onOpen(kind, id, channelId)}>
+              key={kind + ":" + id} onClick={() => kind === "scheduled" ? onOpenTask(id) : onOpen(kind, id, channelId)}>
               <Avatar name={author.name} avatarId={author.avatarId} own={(author.owner?.id ?? author.id) === ownId} kind={author.kind} />
               <span className="activity-content">
                 <span className="activity-context">{kind === "handoffs" && "Handoff · "}{direct ? channelName : "#" + channelName}
@@ -505,7 +512,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const resolution = linkResolution?.route === route ? linkResolution : undefined;
   const activityOpen = link?.kind === "activity";
   const personalAgentLink = link?.kind === "personal-agent" ? link : null;
-  const personalAgent = usePersonalAgent(Boolean(personalAgentLink), onSignOut);
+  const personalAgent = usePersonalAgent(Boolean(personalAgentLink), onSignOut, personalAgentLink?.runId);
   const personalAgentName = personalAgent.data?.agent?.name ?? defaultPersonalAgentName;
   const [personalPrompt, setPersonalPrompt] = useState<PersonalAgentOrigin>();
   const [agentSetupOrigin, setAgentSetupOrigin] = useState<PersonalAgentOrigin>();
@@ -526,13 +533,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const activityThreads = activityData?.threads.filter(({ channelId }) => visibleChannelIds.has(channelId));
   const activityMentions = activityData?.mentions?.filter(({ channelId }) => visibleChannelIds.has(channelId));
   const activityHandoffs = activityData?.handoffs?.filter(({ channelId }) => visibleChannelIds.has(channelId));
+  const scheduledActivity = activityData?.scheduledTasks;
+  const unreadScheduledActivity = scheduledActivity?.filter(({ unread }) => unread).length ?? 0;
+  const scheduledToAcknowledge = scheduledActivity?.find(({ runId, unread }) => unread && runId === personalAgentLink?.runId)?.runId;
   const unreadMentions = activityMentions?.filter(({ unread }) => unread) ?? [];
   const unreadHandoffs = activityHandoffs?.filter(({ unread }) => unread) ?? [];
   const unreadTargetedActivity = [...unreadMentions, ...unreadHandoffs];
   const targetedThreads = new Set(unreadTargetedActivity.map(({ threadId }) => threadId));
-  const unreadActivityCount = unreadTargetedActivity.length
+  const unreadActivityCount = unreadTargetedActivity.length + unreadScheduledActivity
     + (activityThreads?.filter(({ unreadCount, threadId }) => unreadCount > 0 && !targetedThreads.has(threadId)).length ?? 0);
-  const activityBadgeNoun = unreadTargetedActivity.length ? "item" : "thread";
+  const activityBadgeNoun = unreadTargetedActivity.length || unreadScheduledActivity ? "item" : "thread";
   const activityBadgeLabel = `${unreadActivityCount} unread ${activityBadgeNoun}${unreadActivityCount === 1 ? "" : "s"}`;
   const workspace = directory?.workspace;
   const groups = directory?.channelGroups ?? [];
@@ -650,6 +660,15 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   useEffect(() => {
     refreshActivity();
   }, [activityOpen, selectedLocalId, local.snapshot?.cursor, directory?.profileVersion, refreshActivity]);
+
+  useEffect(() => {
+    if (!scheduledToAcknowledge) return;
+    const controller = new AbortController();
+    void api.markPersonalAgentTaskRead(scheduledToAcknowledge, controller.signal).then(refreshActivity).catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 401) onSignOut();
+    });
+    return () => controller.abort();
+  }, [scheduledToAcknowledge, refreshActivity, onSignOut]);
 
   useEffect(() => {
     const next = directory?.profileVersion;
@@ -1244,17 +1263,19 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
         {personalAgentLink ? <PersonalAgentPage agent={personalAgent} user={user} focusRun={personalAgentLink.runId}
           sidebar={renderChannelListButton()} headingRef={agentHeading} search={renderSearchButton()} sidebarSwipeRef={sidebarSwipeRef}
-          originLink={personalAgentOriginLink} onStarted={resumeAgentSetup} onSessionExpired={onSignOut} />
+          originLink={personalAgentOriginLink} onStarted={resumeAgentSetup} onSessionExpired={onSignOut}
+          taskChannels={directory?.channels ?? []} onOpenRun={selectPersonalAgent} />
         : <main className="activity" aria-labelledby="activity-title" ref={sidebarSwipeRef}>
           <header className="section-header activity-header">
             {renderChannelListButton()}
             <div className="section-title">
               <h1 id="activity-title" tabIndex={-1} ref={activityHeading}>Activity</h1>
-              <p>Handoffs, mentions, and replies in followed threads</p>
+              <p>Handoffs, mentions, followed threads, and scheduled tasks</p>
             </div>
             {renderSearchButton()}
           </header>
           <ActivityInbox threads={activityThreads} mentions={activityMentions} handoffs={activityHandoffs}
+            scheduledTasks={scheduledActivity} agentName={personalAgentName} onOpenTask={selectPersonalAgent}
             failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
             onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)} />
         </main>}

@@ -463,7 +463,34 @@ export interface PersonalAgentRun {
   answer?: string;
   error?: string;
   origin?: PersonalAgentOrigin;
+  scheduled?: { taskId: string; name: string; scheduledFor: string };
   sources?: { href: string; label: string }[];
+}
+
+export interface PersonalAgentTaskInput {
+  name: string;
+  instructions: string;
+  recurrence: "once" | "daily" | "weekdays" | "weekly";
+  time: string;
+  timeZone: string;
+  date?: string;
+  weekday?: number;
+  channelId?: string;
+  notify: boolean;
+}
+
+export interface PersonalAgentTask extends PersonalAgentTaskInput {
+  id: string;
+  paused: boolean;
+  nextRunAt: string | null;
+  lastRun?: { id: string; status: PersonalAgentRun["status"]; createdAt: string };
+}
+
+export interface PersonalAgentTaskActivity {
+  runId: string;
+  name: string;
+  createdAt: string;
+  unread: boolean;
 }
 
 export interface PersonalAgentResponse {

@@ -117,6 +117,19 @@ function personalResponse(request, context) {
     assert.ok(!JSON.stringify(context).includes(privateBeacon) && context.earlierQuestions === undefined,
       "channel drafts use only the destination conversation");
     text = personalDraft;
+  } else if (context.scheduledTask) {
+    assert.deepEqual(tools, ["search_eldstad_messages"]);
+    assert.equal(context.earlierQuestions, undefined);
+    assert.ok(context.lookBackSince);
+    assert.match(JSON.stringify(context.recentMessages), new RegExp(privateBeacon));
+    assert.ok(!JSON.stringify(context).includes(publicBeacon), "a scoped schedule receives no messages from other channels");
+    const toolResult = request.input.find(({ type }) => type === "function_call_output");
+    if (!toolResult) return streamResponse(request, [{ type: "function_call", id: "fc_scheduled_fixture",
+      call_id: "call_scheduled_fixture", status: "completed", name: "search_eldstad_messages", arguments: '{"query":"beacon"}' }]);
+    assert.match(JSON.stringify(toolResult.output), new RegExp(privateBeacon));
+    assert.ok(!JSON.stringify(toolResult.output).includes(publicBeacon), "search also respects the selected channel");
+    const beacon = context.recentMessages.find(({ body }) => body.includes(privateBeacon));
+    text = `Cedar is the private beacon. [${beacon.source}]`;
   } else {
     assert.deepEqual(tools, ["search_eldstad_messages"]);
     const toolResult = request.input.find(({ type }) => type === "function_call_output");

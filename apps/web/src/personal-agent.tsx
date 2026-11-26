@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent, ReactNode, RefObject } from "react";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
-import type { ChatUser, PersonalAgentOrigin, PersonalAgentRun } from "@eldstad/protocol";
+import type { ChatUser, PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask } from "@eldstad/protocol";
 import { ActionMenu } from "./action-menu";
 import { messageForError } from "./api";
 import { Avatar } from "./avatar";
@@ -9,6 +9,10 @@ import { ChatIcon } from "./chat-icons";
 import { MessageText } from "./message-text";
 import { defaultPersonalAgentName } from "./personal-agent-data";
 import type { usePersonalAgent } from "./personal-agent-data";
+import { proposePersonalAgentTask } from "./personal-agent-task-draft";
+import type { PersonalAgentTaskChannel } from "./personal-agent-task-draft";
+import { defaultTaskTimeZone, PersonalAgentTasks } from "./personal-agent-tasks";
+import type { TaskPaneEntry } from "./personal-agent-tasks";
 import { ReferenceTextarea } from "./reference-textarea";
 import { SafeLink } from "./safe-link";
 import "./personal-agent.css";
@@ -21,8 +25,8 @@ type AgentData = ReturnType<typeof usePersonalAgent>;
 
 function runStatus(run: PersonalAgentRun) {
   if (run.status === "queued") return "Queued";
-  if (run.status === "running") return "Working on your question…";
-  return run.error || "Your agent couldn’t answer this question.";
+  if (run.status === "running") return run.scheduled ? "Working on the scheduled task…" : "Working on your question…";
+  return run.error || (run.scheduled ? "Your agent couldn’t complete this task." : "Your agent couldn’t answer this question.");
 }
 
 function AgentAvatar() {
@@ -38,11 +42,12 @@ function PersonalAgentReply({ run }: { run: PersonalAgentRun }) {
   </> : <p className="personal-agent-status" role="status">{runStatus(run)}</p>;
 }
 
-export function PersonalAgentComposer({ label, placeholder, context, onAsk, onCancel, onSessionExpired, focus = false }: {
+export function PersonalAgentComposer({ label, placeholder, context, onAsk, onSchedule, onCancel, onSessionExpired, focus = false }: {
   label: string;
   placeholder: string;
   context?: string;
   onAsk: (question: string, idempotencyKey: string) => Promise<unknown>;
+  onSchedule?: (question: string) => boolean;
   onCancel?: () => void;
   onSessionExpired: () => void;
   focus?: boolean;
@@ -58,6 +63,7 @@ export function PersonalAgentComposer({ label, placeholder, context, onAsk, onCa
     event.preventDefault();
     const question = text.trim();
     if (!question || sending.current) return;
+    if (onSchedule?.(question)) return;
     if (attempt.current?.question !== question) attempt.current = { question, id: crypto.randomUUID() };
     sending.current = true;
     setPending(true);
@@ -167,13 +173,15 @@ function date(value: string) {
   return dateFormat.format(new Date(value));
 }
 
-function AgentExchange({ run, user, name, originLink }: {
+function AgentExchange({ run, user, name, originLink, onOpenTask }: {
   run: PersonalAgentRun;
   user: ChatUser;
   name: string;
   originLink: (origin: PersonalAgentOrigin) => { href: string; label: string; open: () => void };
+  onOpenTask: (taskId: string) => void;
 }) {
   const origin = run.origin && originLink(run.origin);
+  const task = run.scheduled;
   function openOrigin(event: MouseEvent<HTMLAnchorElement>) {
     if (!origin || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
     event.preventDefault();
@@ -181,7 +189,7 @@ function AgentExchange({ run, user, name, originLink }: {
   }
 
   return <div id={`personal-agent-run-${run.id}`} tabIndex={-1} className="personal-agent-exchange">
-    <article className="message">
+    {!task && <article className="message">
       <Avatar name={user.name} avatarId={user.avatarId} own />
       <div className="message-content">
         <div className="message-byline"><strong>{user.name}</strong>
@@ -189,11 +197,16 @@ function AgentExchange({ run, user, name, originLink }: {
         {origin && <p className="personal-agent-origin">From <a href={origin.href} onClick={openOrigin}>{origin.label}</a></p>}
         <MessageText body={run.question} />
       </div>
-    </article>
+    </article>}
     <article className="message">
       <AgentAvatar />
       <div className="message-content">
-        <div className="message-byline"><strong>{name}</strong></div>
+        <div className="message-byline"><strong>{name}</strong>
+          {task && <time dateTime={run.createdAt}>{timeFormat.format(new Date(run.createdAt))}</time>}
+        </div>
+        {task && <button type="button" className="text-button personal-task-run"
+          aria-label={`Scheduled task · ${task.name}`}
+          onClick={() => onOpenTask(task.taskId)}><ChatIcon name="clock" />{task.name}</button>}
         <PersonalAgentReply run={run} />
       </div>
     </article>
@@ -201,7 +214,7 @@ function AgentExchange({ run, user, name, originLink }: {
 }
 
 export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, search, sidebarSwipeRef, originLink,
-  onStarted, onSessionExpired }: {
+  taskChannels, onOpenRun, onStarted, onSessionExpired }: {
   agent: AgentData;
   user: ChatUser;
   focusRun?: string;
@@ -210,6 +223,8 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
   search: ReactNode;
   sidebarSwipeRef: (element: HTMLElement | null) => void | (() => void);
   originLink: (origin: PersonalAgentOrigin) => { href: string; label: string; open: () => void };
+  taskChannels: PersonalAgentTaskChannel[];
+  onOpenRun: (runId: string) => void;
   onStarted: () => void;
   onSessionExpired: () => void;
 }) {
@@ -217,7 +232,11 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
   const name = data?.agent?.name ?? defaultPersonalAgentName;
   const runs = data?.runs ?? noRuns;
   const [renaming, setRenaming] = useState(false);
+  const [taskPane, setTaskPane] = useState<TaskPaneEntry>();
+  const [saved, setSaved] = useState("");
+  const [composerRevision, setComposerRevision] = useState(0);
   const options = useRef<HTMLElement>(null);
+  const taskToggle = useRef<HTMLButtonElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const focused = useRef<string>(undefined);
@@ -226,6 +245,7 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
   const canAsk = Boolean(data?.available && data.agent);
 
   useLayoutEffect(() => {
+    if (taskPane) return;
     if (!focusRun) focused.current = undefined;
     if (focusRun && targetExists && focusRun !== focused.current) {
       const target = document.getElementById(`personal-agent-run-${focusRun}`);
@@ -235,7 +255,7 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
       target.focus({ preventScroll: true });
       target.scrollIntoView({ block: "nearest" });
     } else if (timeline.current && stickToBottom.current) timeline.current.scrollTop = timeline.current.scrollHeight;
-  }, [focusRun, targetExists, latest?.id, latest?.status, latest?.answer, renaming]);
+  }, [focusRun, targetExists, latest?.id, latest?.status, latest?.answer, renaming, taskPane]);
 
   async function start(name: string) {
     await agent.saveName(name);
@@ -247,6 +267,39 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
     requestAnimationFrame(() => options.current?.focus({ preventScroll: true }));
   }
 
+  function openTasks(taskId?: string) {
+    setSaved("");
+    setRenaming(false);
+    setTaskPane({ view: "list", taskId });
+  }
+
+  function closeTasks() {
+    setTaskPane(undefined);
+    agent.refresh();
+    requestAnimationFrame(() => taskToggle.current?.focus({ preventScroll: true }));
+  }
+
+  function suggestTask(question: string) {
+    const proposal = proposePersonalAgentTask(question, taskChannels, defaultTaskTimeZone());
+    if (!proposal) return false;
+    setSaved("");
+    setTaskPane({ view: "proposal", proposal });
+    return true;
+  }
+
+  function savedProposal(task: PersonalAgentTask) {
+    setSaved(`${task.name} scheduled.`);
+    setComposerRevision((revision) => revision + 1);
+    closeTasks();
+  }
+
+  function openTaskResult(runId: string) {
+    focused.current = undefined;
+    setTaskPane(undefined);
+    agent.refresh();
+    onOpenRun(runId);
+  }
+
   return <main className="channel personal-agent-page" ref={sidebarSwipeRef} aria-labelledby="personal-agent-title">
     <header className="section-header room-header">
       {sidebar}
@@ -255,7 +308,12 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
         <p className="personal-agent-private"><ChatIcon name="lock" />Private to you</p>
       </div>
       {search}
-      {canAsk && <ActionMenu kind="personalAgent" openerRef={options}>{(close) =>
+      {data?.agent && <button type="button" className="secondary personal-task-toggle" ref={taskToggle}
+        aria-label={taskPane ? "Back to Agent chat" : "Scheduled tasks"} title={taskPane ? "Back to Agent chat" : "Scheduled tasks"}
+        onClick={() => taskPane ? closeTasks() : openTasks()}><ChatIcon name={taskPane ? "reply" : "clock"} />
+        <span>{taskPane ? "Agent chat" : "Scheduled tasks"}</span>
+      </button>}
+      {canAsk && !taskPane && <ActionMenu kind="personalAgent" openerRef={options}>{(close) =>
         <button type="button" onClick={() => { close(); setRenaming(true); }}><ChatIcon name="edit" />Rename agent</button>
       }</ActionMenu>}
     </header>
@@ -271,19 +329,26 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
     </div> : data?.available && !data.agent ? <div className="timeline">
       <AgentNameForm onSave={start} />
     </div> : data?.agent && <>
-      <div className="timeline personal-agent-history" ref={timeline} role="log" aria-label="Private conversation"
-        onScroll={(event) => {
-          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-          stickToBottom.current = scrollHeight - scrollTop - clientHeight < 40;
-        }}>
-        {!runs.length && <p className="empty">Start with a question about your workspace.</p>}
-        {runs.map((run, index) => <Fragment key={run.id}>
-          {(index === 0 || date(runs[index - 1].createdAt) !== date(run.createdAt)) && <div className="day-divider">{date(run.createdAt)}</div>}
-          <AgentExchange run={run} user={user} name={name} originLink={originLink} />
-        </Fragment>)}
+      {taskPane && <PersonalAgentTasks entry={taskPane} channels={taskChannels} available={data.available}
+        onClose={closeTasks} onSaved={savedProposal}
+        onOpenRun={openTaskResult} onSessionExpired={onSessionExpired} />}
+      <div className="personal-task-chat" hidden={Boolean(taskPane)}>
+        <div className="timeline personal-agent-history" ref={timeline} role="log" aria-label="Private conversation"
+          onScroll={(event) => {
+            const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+            stickToBottom.current = scrollHeight - scrollTop - clientHeight < 40;
+          }}>
+          {!runs.length && <p className="empty">Start with a question about your workspace.</p>}
+          {runs.map((run, index) => <Fragment key={run.id}>
+            {(index === 0 || date(runs[index - 1].createdAt) !== date(run.createdAt)) && <div className="day-divider">{date(run.createdAt)}</div>}
+            <AgentExchange run={run} user={user} name={name} originLink={originLink} onOpenTask={openTasks} />
+          </Fragment>)}
+        </div>
+        {saved && <p className="personal-task-saved" role="status">{saved}</p>}
+        {canAsk && <PersonalAgentComposer key={composerRevision} label="Message to your agent" placeholder={`Message ${name}`}
+          onAsk={(question, key) => { setSaved(""); return agent.ask(question, key); }}
+          onSchedule={suggestTask} onSessionExpired={onSessionExpired} />}
       </div>
-      {canAsk && <PersonalAgentComposer label="Message to your agent" placeholder={`Message ${name}`}
-        onAsk={(question, key) => agent.ask(question, key)} onSessionExpired={onSessionExpired} />}
     </>}
   </main>;
 }

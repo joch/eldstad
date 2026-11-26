@@ -2722,7 +2722,7 @@ export class ChatStore {
     return channel.id;
   }
 
-  async searchMessages(userId: string, term: string, channelId?: string): Promise<ChatSearchResponse> {
+  async searchMessages(userId: string, term: string, channelId?: string, window?: { since: Date; until: Date }): Promise<ChatSearchResponse> {
     let visible = this.visibleChannelLabels(this.db, userId);
     if (channelId) visible = visible.where("channel.id", "=", channelId);
     const visibleIds = visible.clearSelect().select("channel.id");
@@ -2737,9 +2737,11 @@ export class ChatStore {
     const matched = this.db.selectFrom("messages").select("id").where("channel_id", "in", visibleIds).where(bodyMatches)
       .union(matchingFiles.select("message_id as id").where("channel_id", "in", visibleIds).$narrowType<{ id: string }>());
 
-    const rows = await selectMessages(this.db, false)
+    let matches = selectMessages(this.db, false)
       .innerJoin(visible.as("search_channel"), "search_channel.id", "messages.channel_id")
-      .where("messages.id", "in", matched).where("messages.deleted_at", "is", null)
+      .where("messages.id", "in", matched).where("messages.deleted_at", "is", null);
+    if (window) matches = matches.where("messages.created_at", ">=", window.since).where("messages.created_at", "<", window.until);
+    const rows = await matches
       .select(["search_channel.name as channel_name", "search_channel.is_direct"])
       .select(sql<string>`case when ${bodyMatches}
         then ts_headline('simple', messages.body, ${query}, 'StartSel="", StopSel="", MinWords=8, MaxWords=24, MaxFragments=1')
@@ -2760,6 +2762,24 @@ export class ChatStore {
       })),
       hasMore: rows.length > SEARCH_RESULT_LIMIT,
     };
+  }
+
+  async checkPersonalTaskChannel(userId: string, channelId: string): Promise<void> {
+    const channel = await this.visibleChannelLabels(this.db, userId).where("channel.id", "=", channelId).executeTakeFirst();
+    if (!channel) throw unavailable();
+  }
+
+  async personalTaskRecentMessages(userId: string, window: { since: Date; until: Date }, channelId?: string) {
+    let visible = this.visibleChannelLabels(this.db, userId);
+    if (channelId) visible = visible.where("channel.id", "=", channelId);
+    const rows = await selectMessages(this.db, false)
+      .innerJoin(visible.as("source_channel"), "source_channel.id", "messages.channel_id")
+      .select(["source_channel.name as channel_name", "source_channel.is_direct"])
+      .where("messages.created_at", ">=", window.since).where("messages.created_at", "<", window.until)
+      .where("messages.deleted_at", "is", null)
+      .where("messages.is_handoff", "=", false).where("messages.body", "!=", "")
+      .orderBy("messages.created_at", "desc").orderBy("messages.id", "desc").limit(8).execute();
+    return rows.map((row) => ({ ...personalAgentMessageOf(row), label: row.is_direct ? row.channel_name : `#${row.channel_name}` }));
   }
 
   async readPersonalAgentSource(userId: string, messageId: string): Promise<(PersonalAgentContextMessage & { label: string }) | undefined> {

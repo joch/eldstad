@@ -69,6 +69,12 @@ Open **Agent** below **Activity** to start your private chat. Keep the default n
 
 In a channel or thread, select your agent from the `@` picker to open a private composer. The agent uses the requested conversation and checks what its audience can see. The question and reply are visible only to you. **Use as draft** adds the proposed reply to the regular composer for you to edit and send. The Agent chat links back to the originating conversation. Shared-channel requests use history within the active share.
 
+### Scheduled tasks
+
+Open **Scheduled tasks** in Agent, or ask in chat using a phrase such as “Every weekday at 09:00, summarize new posts in #releases.” Review the instructions, time zone, next run, and message source before saving. A task can run once, daily, on weekdays, or weekly. You can edit, pause, resume, or remove it from the list. Removing a task keeps its previous results in your private chat.
+
+Tasks run on the server, including when your browser is closed. Each run uses messages from local conversations you can read at that time and delivers its result in the private Agent chat. You can also show completed runs in Activity. The first run looks back up to 24 hours. Later runs look back to the previous successful run with the same instructions and source, up to seven days. After downtime, the server catches up one overdue run per task and then resumes the regular schedule. Pausing or removing a task stops pending work and prevents delivery of an in-flight answer.
+
 ## Pilot acceptance
 
 - With each provider, an admin tests the profile, deploys `@sales`, and a member receives a sourced reply in the originating thread from a mention. The member sees progress and can reopen the thread after disconnecting.

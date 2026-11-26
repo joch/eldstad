@@ -16,7 +16,7 @@ function sortRuns(runs: PersonalAgentRun[]) {
   return [...runs].sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
 }
 
-export function usePersonalAgent(open: boolean, onSessionExpired: () => void) {
+export function usePersonalAgent(open: boolean, onSessionExpired: () => void, focusRun?: string) {
   const [data, setData] = useState<PersonalAgentResponse>();
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -36,6 +36,14 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void) {
       let delay = open ? 12_000 : 0;
       try {
         const result = await api.personalAgent(controller.signal);
+        if (result.agent && focusRun && !result.runs.some(({ id }) => id === focusRun)) {
+          try {
+            const { run } = await api.personalAgentRun(focusRun, controller.signal);
+            result.runs.push(run);
+          } catch (error) {
+            if (!(error instanceof ApiError && error.status === 404)) throw error;
+          }
+        }
         if (controller.signal.aborted) return;
         setData({ ...result, runs: sortRuns(result.runs) });
         setFailed(false);
@@ -67,7 +75,7 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void) {
       window.removeEventListener("focus", checkVisibility);
       window.removeEventListener("online", checkVisibility);
     };
-  }, [open, revision, onSessionExpired]);
+  }, [open, revision, onSessionExpired, focusRun]);
 
   useEffect(() => {
     const active = requests.current;

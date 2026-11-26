@@ -394,7 +394,7 @@ async function serve(config: Config): Promise<void> {
     return reply.code(204).send();
   });
   registerIncomingWebhooks(app, store);
-  registerActivityRoutes(app, store, requireUser);
+  registerActivityRoutes(app, store, requireUser, personalAgents);
   registerAgentRoutes(app, store, config.origin, requireUser);
   if (config.aiProviders) registerBuiltInAgentRoutes(app, store, config.secret, config.origin, config.aiProviders, requireUser);
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
@@ -411,7 +411,7 @@ async function serve(config: Config): Promise<void> {
   registerFederationHome(app, store, config.origin, requireUser);
   const federation = registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
   const readPersonalContext = personalAgentContext(store, federation.personalAgentContext);
-  registerPersonalAgentRoutes(app, personalAgents, personalProvider, readPersonalContext, requireUser);
+  registerPersonalAgentRoutes(app, personalAgents, personalProvider, readPersonalContext, requireUser, store);
 
   app.get<{ Querystring: ChannelQuery & { after?: unknown } }>("/api/chat/events", {
     schema: { querystring: channelQuerySchema },

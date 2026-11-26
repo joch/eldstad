@@ -254,6 +254,73 @@ test("channel agents can run independently with separate MCP credentials", {
       await write(`${channelPath}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
     }
   });
+  await t.test("scheduled personal tasks persist, run privately, and respect current channel access", async () => {
+    const tasksPath = "/api/personal-agent/tasks";
+    const activityPath = "/api/chat/activity";
+    const input = { name: "Beacon digest", instructions: "Check scheduled beacons", recurrence: "daily",
+      time: "09:00", timeZone: "Europe/Stockholm", channelId: channel.id, notify: true };
+    const draft = { task: input, idempotencyKey: randomUUID() };
+    const tasks = async (cookie) => (await json(tasksPath, { cookie })).tasks;
+    const activity = async (cookie) => (await json(activityPath, { cookie })).scheduledTasks;
+    const pause = async (id, paused) => (await json(`${tasksPath}/${id}/pause`, post({ paused }, owner))).task;
+    const forceDue = (id) => pool.query("update personal_agent_tasks set next_run_at = clock_timestamp() - interval '2 days' where id = $1", [id]);
+    async function waitForScheduledRun(cookie, id, status) {
+      for (let attempt = 0; attempt < 130; attempt += 1) {
+        const task = (await tasks(cookie)).find((task) => task.id === id);
+        if (task?.lastRun?.status === status) return task.lastRun.id;
+        if (task?.lastRun?.status === "failed") assert.fail(`Unexpected scheduled task failure.\n${logs()}`);
+        await wait(100);
+      }
+      assert.fail(`Scheduled task did not become ${status}.\n${logs()}`);
+    }
+
+    await write(tasksPath, {}, 401);
+    await write(tasksPath, post(draft, outsider.cookie), 404);
+    const { task } = await json(tasksPath, post(draft, owner), 201);
+    assert.deepEqual((await json(tasksPath, post(draft, owner), 201)).task, task);
+    assert.deepEqual(await tasks(outsider.cookie), []);
+    await write(`${tasksPath}/${task.id}`, put(input, outsider.cookie), 404);
+    assert.equal((await pause(task.id, true)).nextRunAt, null);
+    assert.equal((await pause(task.id, true)).paused, true);
+    assert.ok(Date.parse((await pause(task.id, false)).nextRunAt) > Date.now());
+
+    await app.close();
+    await forceDue(task.id);
+    app = await launch(opperKey);
+    const runId = await waitForScheduledRun(owner, task.id, "succeeded");
+    const runPath = `/api/personal-agent/runs/${runId}`;
+    const { run } = await json(runPath, { cookie: owner });
+    assert.equal(run.scheduled.taskId, task.id);
+    assert.match(run.answer, /Cedar is the private beacon/);
+    assert.equal(run.sources.length, 1);
+    assert.match(run.sources[0].label, /#agent-private/);
+    assert.ok(Date.parse((await tasks(owner))[0].nextRunAt) > Date.now());
+    assert.equal((await pool.query("select count(*)::int as count from personal_agent_runs where task_id = $1", [task.id])).rows[0].count, 1);
+    await write(runPath, { cookie: outsider.cookie }, 404);
+    assert.deepEqual(await activity(outsider.cookie), []);
+    assert.equal((await activity(owner)).find((entry) => entry.runId === runId)?.unread, true);
+    await write(`${activityPath}/scheduled-tasks/${runId}/read`, { method: "POST", cookie: owner }, 204);
+    assert.equal((await activity(owner)).find((entry) => entry.runId === runId)?.unread, false);
+    const { messages } = await json(`/api/chat?channelId=${channel.id}`, { cookie: owner });
+    assert.ok(messages.every(({ body }) => !body.includes("Cedar is the private beacon")));
+
+    const { task: restricted } = await json(tasksPath, post({ ...draft, idempotencyKey: randomUUID() }, requester.cookie), 201);
+    await write(`${channelPath}/members/${requester.id}`, { method: "DELETE", cookie: owner }, 204);
+    try {
+      await forceDue(restricted.id);
+      const restrictedRunId = await waitForScheduledRun(requester.cookie, restricted.id, "failed");
+      const { run: failed } = await json(`/api/personal-agent/runs/${restrictedRunId}`, { cookie: requester.cookie });
+      assert.equal(failed.answer, undefined);
+      assert.equal(failed.sources, undefined);
+      assert.deepEqual(await activity(requester.cookie), []);
+    } finally {
+      await write(`${channelPath}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
+    }
+    await write(`${tasksPath}/${restricted.id}`, { method: "DELETE", cookie: requester.cookie }, 204);
+    await write(`${tasksPath}/${task.id}`, { method: "DELETE", cookie: owner }, 204);
+    assert.deepEqual(await tasks(owner), []);
+    assert.equal((await json(runPath, { cookie: owner })).run.id, runId, "removing a schedule keeps prior private results");
+  });
   await write(settingsPath, {}, 401);
   await write(settingsPath, { cookie: requester.cookie }, 403);
   const discoverConnector = { channelId: channel.id, url: connectorUrl, token: connectorToken };
