@@ -5,6 +5,7 @@ import type {
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
+import type { PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -95,6 +96,7 @@ const workspaceSignInPolicyPath = "/api/workspace/sign-in-policy";
 const builtInAgentSettingsPath = "/api/workspace/built-in-agent";
 const builtInAgentConnectorOAuthPath = `${builtInAgentSettingsPath}/connector/oauth`;
 const aiProvidersPath = "/api/workspace/ai-providers";
+const personalAgentPath = "/api/personal-agent";
 
 function agentRunsPath(channelId: string, threadId: string) {
   return `${channelPath(channelId)}/threads/${encodeURIComponent(threadId)}/agent-runs`;
@@ -150,6 +152,12 @@ function uploadAttachment(channelId: string, attachmentId: string, file: File, s
 }
 
 export const api = {
+  personalAgent: (signal: AbortSignal) => request<PersonalAgentResponse>(personalAgentPath, { signal }),
+  savePersonalAgent: (name: string, signal: AbortSignal) => request<{ agent: { name: string } }>(personalAgentPath, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }), signal,
+  }),
+  askPersonalAgent: (input: { idempotencyKey: string; question: string; origin?: Omit<PersonalAgentOrigin, "label"> }, signal: AbortSignal) =>
+    post<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs`, input, signal),
   session: (signal?: AbortSignal) => request<BrowserSession>("/api/session", { signal }),
   signIn: (email: string, password: string) => post<{ twoFactorRedirect?: boolean }>("/api/auth/sign-in/email", { email, password }),
   twoFactorStatus: (signal: AbortSignal) => request<TwoFactorStatus>(`${twoFactorPath}/status`, { signal }),

@@ -15,6 +15,10 @@ export const publicPage = "https://public.eldstad.example.test/about";
 export const connectorAnswer = "Contoso's renewal is in March.";
 export const secondConnectorAnswer = "Contoso's billing contact is Dana.";
 export const publicPageAnswer = `Contoso builds wind turbines. ${publicPage}`;
+export const personalAgentModel = "fixture-personal";
+export const privateBeacon = "beacon confidential source is Cedar";
+export const publicBeacon = "beacon shared source is Pine";
+export const personalDraft = "I’ll check Pine and post the result here.";
 export const contextFixtures = {
   root: "@sales fixture prompt context with a root request",
   reply: "@sales fixture prompt context with a thread request",
@@ -101,6 +105,31 @@ function streamResponse(request, output) {
     + event("response.completed", { response }, 3),
     { headers: { "Content-Type": "text/event-stream" } },
   );
+}
+
+function personalResponse(request, context) {
+  assert.ok(context?.question, "the personal request includes its question");
+  const tools = (request.tools ?? []).map(({ name }) => name);
+  let text;
+  if (context.conversation) {
+    assert.deepEqual(tools, [], "channel drafts have no workspace search or external tools");
+    assert.match(JSON.stringify(context.messages), new RegExp(publicBeacon));
+    assert.ok(!JSON.stringify(context).includes(privateBeacon) && context.earlierQuestions === undefined,
+      "channel drafts use only the destination conversation");
+    text = personalDraft;
+  } else {
+    assert.deepEqual(tools, ["search_eldstad_messages"]);
+    const toolResult = request.input.find(({ type }) => type === "function_call_output");
+    if (!toolResult) return streamResponse(request, [{ type: "function_call", id: "fc_personal_fixture",
+      call_id: "call_personal_fixture", status: "completed", name: "search_eldstad_messages", arguments: '{"query":"beacon"}' }]);
+    const contextResult = JSON.stringify(toolResult.output);
+    assert.match(contextResult, new RegExp(publicBeacon));
+    text = contextResult.includes(privateBeacon) ? "Cedar and Pine are the beacons. [1] [2]" : "Pine is the beacon. [1]";
+  }
+  return streamResponse(request, [{
+    type: "message", id: "msg_" + randomUUID().replaceAll("-", ""), role: "assistant", status: "completed",
+    content: [{ type: "output_text", text, annotations: [] }],
+  }]);
 }
 
 if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
@@ -199,6 +228,12 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     assert.equal(body.previous_response_id, undefined);
     const [initialInput] = userTexts(body.input);
     const context = initialInput?.startsWith("{") ? JSON.parse(initialInput) : undefined;
+    if (body.model === personalAgentModel) {
+      if (context?.question === "Suggest a reply privately") await holdSteeringRequest("personal-draft", request);
+      if (context?.question === "Check beacon access during this run"
+        && body.input.some(({ type }) => type === "function_call_output")) await holdSteeringRequest("personal-revoke", request);
+      return personalResponse(body, context);
+    }
     if (context) {
       // Recognize the old wire format as well so the regression reports the missing context directly.
       const requestBody = typeof context.request === "string" ? context.request : context.request?.body;

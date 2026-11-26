@@ -10,7 +10,8 @@ import { isCodeAtEnd } from "./message-code";
 type Caret = { start: number; end: number };
 type Token = { kind: "user" | "channel"; start: number; end: number; query: string };
 type ReferenceOption = (ChatPerson & { kind: "user" | "channel" | "agent" })
-  | (NonNullable<MessageReferenceChoices["roles"]>[number] & { kind: "role" });
+  | (NonNullable<MessageReferenceChoices["roles"]>[number] & { kind: "role" })
+  | { kind: "personal-agent"; id: "personal"; name: string };
 type OptionGroup = { label: string; options: ReferenceOption[] };
 const MAX_DRAFT_LENGTH = 4000;
 const EMPTY_REFERENCES: MessageReference[] = [];
@@ -18,7 +19,7 @@ const QUERY = /(^|[\s([{])([@#])([\p{L}\p{M}\p{N}_-]*)$/u;
 const TOKEN_SUFFIX = /^[\p{L}\p{M}\p{N}_-]*/u;
 
 function tokenAt(text: string, caret: Caret | undefined, references: MessageReference[]): Token | undefined {
-  if (!caret || caret.start !== caret.end || references.length >= messageReferenceLimit) return;
+  if (!caret || caret.start !== caret.end) return;
   const before = text.slice(0, caret.start);
   const match = QUERY.exec(before);
   if (!match || isCodeAtEnd(before)) return;
@@ -39,28 +40,36 @@ function previewText(text: string, references: MessageReference[]) {
   return <>{chips}{text.slice(offset)}{text.endsWith("\n") && "\u200b"}</>;
 }
 
-function optionGroups(choices: MessageReferenceChoices, token: Token, allowAgentMentions: boolean): OptionGroup[] {
+function optionGroups(choices: MessageReferenceChoices | undefined, token: Token, allowAgentMentions: boolean,
+  personalName: string | undefined): OptionGroup[] {
   const term = token.query.toLocaleLowerCase();
   const matches = (name: string) => name.toLocaleLowerCase().includes(term);
-  if (token.kind === "channel") return [{ label: "Channels", options: choices.channels.filter(({ name }) => matches(name))
+  if (token.kind === "channel") return [{ label: "Channels", options: (choices?.channels ?? []).filter(({ name }) => matches(name))
     .slice(0, 8).map((channel) => ({ ...channel, kind: "channel" })) }];
 
-  const roles = (choices.roles ?? []).filter(({ name, handle }) => matches(name) || matches(handle));
-  const agents = allowAgentMentions ? (choices.agents ?? []).filter(({ name }) => matches(name)).slice(0, 1) : [];
-  const people = choices.users.filter(({ name }) => matches(name));
-  const available = 8 - agents.length;
+  const personal = personalName && matches(personalName) ? personalName : undefined;
+  const roles = (choices?.roles ?? []).filter(({ name, handle }) => matches(name) || matches(handle));
+  const agents = allowAgentMentions ? (choices?.agents ?? []).filter(({ name }) => matches(name)).slice(0, 1) : [];
+  const people = (choices?.users ?? []).filter(({ name }) => matches(name));
+  const available = 8 - agents.length - Number(Boolean(personal));
   const shownPeople = people.slice(0, available - Math.min(roles.length, 3));
   const groups: OptionGroup[] = [
     { label: "People", options: shownPeople.map((person) => ({ ...person, kind: "user" })) },
     { label: "Roles", options: roles.slice(0, available - shownPeople.length).map((role) => ({ ...role, kind: "role" })) },
   ];
-  if (!agents.length) return groups;
   const agentGroup: OptionGroup = { label: "Agents", options: agents.map((agent) => ({ ...agent, kind: "agent" })) };
-  return agents.some(({ name }) => name.toLocaleLowerCase() === term) ? [agentGroup, ...groups] : [...groups, agentGroup];
+  if (agents.some(({ name }) => name.toLocaleLowerCase() === term)) groups.unshift(agentGroup);
+  else if (agents.length) groups.push(agentGroup);
+  if (personal) {
+    const option: OptionGroup = { label: "Your agent", options: [{ kind: "personal-agent", id: "personal", name: personal }] };
+    if (personal.toLocaleLowerCase() === term) groups.unshift(option);
+    else groups.push(option);
+  }
+  return groups;
 }
 
 export function ReferenceTextarea({ label, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
-  onChange, onSubmit, onSessionExpired, allowAgentMentions = false, focusAtEnd = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
+  onChange, onSubmit, onSessionExpired, allowAgentMentions = false, personalAgent, focusAtEnd = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
   label: string;
   placeholder?: string;
   text: string;
@@ -71,6 +80,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   onSubmit?: () => void;
   onSessionExpired: () => void;
   allowAgentMentions?: boolean;
+  personalAgent?: { name: string; onSelect: () => void };
   focusAtEnd?: boolean;
   rows?: number;
   maxLength?: number;
@@ -85,11 +95,15 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   const [dismissed, setDismissed] = useState<string>();
   const [highlight, setHighlight] = useState<{ key: string; index: number }>();
   const [choices, setChoices] = useState<{ channelId: string; values?: MessageReferenceChoices }>();
-  const token = channelId && !readOnly && !composing ? tokenAt(text, caret, references) : undefined;
+  const hasReferenceRoom = references.length < messageReferenceLimit;
+  const token = (channelId && hasReferenceRoom || personalAgent) && !readOnly && !composing
+    ? tokenAt(text, caret, references) : undefined;
   const tokenKey = token && String(token.start) + ":" + token.kind + ":" + token.query;
   const opened = Boolean(tokenKey && tokenKey !== dismissed);
-  const groups = opened && token && choices?.channelId === channelId && choices?.values
-    ? optionGroups(choices.values, token, allowAgentMentions) : [];
+  const waitingForChoices = Boolean(channelId && hasReferenceRoom && choices?.channelId !== channelId);
+  const groups = opened && token
+    ? optionGroups(hasReferenceRoom && choices?.channelId === channelId ? choices?.values : undefined, token,
+      allowAgentMentions, personalAgent?.name) : [];
   const options = groups.flatMap(({ options }) => options);
   const active = Math.min(Math.max(0, options.length - 1), highlight?.key === tokenKey ? highlight?.index ?? 0 : 0);
   const showList = opened && options.length > 0;
@@ -138,7 +152,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   }, []);
 
   useEffect(() => {
-    if (!opened || !channelId) return;
+    if (!opened || !channelId || !hasReferenceRoom) return;
     const controller = new AbortController();
     void api.messageReferenceChoices(channelId, controller.signal).then((values) => {
       if (!controller.signal.aborted) setChoices({ channelId, values });
@@ -148,7 +162,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       else setChoices({ channelId });
     });
     return () => controller.abort();
-  }, [opened, channelId, onSessionExpired]);
+  }, [opened, channelId, hasReferenceRoom, onSessionExpired]);
 
   useLayoutEffect(() => {
     const offset = restoreCaret.current;
@@ -170,6 +184,14 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
 
   function choose(choice: ReferenceOption) {
     if (!token) return;
+    if (choice.kind === "personal-agent") {
+      if (!personalAgent) return;
+      const next = text.slice(0, token.start) + text.slice(token.end);
+      onChange(next, carryMessageReferences(text, next, references));
+      setDismissed(tokenKey);
+      personalAgent.onSelect();
+      return;
+    }
     const referenceText = choice.kind === "channel" ? `#${choice.name}` : `@${choice.kind === "role" ? choice.handle : choice.name}`;
     const suffix = text.slice(token.end);
     const space = /^[\s.,!?;:)\]}]/u.test(suffix) ? "" : " ";
@@ -200,7 +222,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
     if (event.key === "Enter" && !event.shiftKey && (showList || onSubmit)) {
       event.preventDefault();
       if (showList) choose(options[active]);
-      else if (!opened || choices?.channelId === channelId) onSubmit?.();
+      else if (!opened || !waitingForChoices) onSubmit?.();
     }
   }
 
@@ -210,7 +232,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
     {showPreview && <div className="reference-preview" ref={preview} aria-hidden="true">{previewText(text, references)}</div>}
     <textarea ref={field} className={showPreview ? "has-reference-preview" : undefined}
       aria-label={label} rows={rows} value={text} placeholder={placeholder} maxLength={maxLength}
-      readOnly={readOnly} aria-autocomplete={channelId ? "list" : undefined} aria-controls={showList ? id : undefined}
+      readOnly={readOnly} aria-autocomplete={channelId || personalAgent ? "list" : undefined} aria-controls={showList ? id : undefined}
       aria-activedescendant={showList ? id + "-" + active : undefined}
       onFocus={(event) => updateCaret(event.currentTarget)} onSelect={(event) => updateCaret(event.currentTarget)}
       onChange={(event) => {
@@ -235,9 +257,11 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
             aria-selected={index === active} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(choice)}>
             {choice.kind === "user" ? <Avatar name={choice.name} avatarId={choice.avatarId} />
               : choice.kind === "role" ? <ChatIcon name="people" />
-              : choice.kind === "agent" ? <ChatIcon name="agent" /> : <span aria-hidden="true">#</span>}
+              : choice.kind === "agent" ? <ChatIcon name="agent" />
+              : choice.kind === "personal-agent" ? <ChatIcon name="sparkles" /> : <span aria-hidden="true">#</span>}
             <span className="reference-option-name">{choice.name}
               {choice.kind === "role" && <small>@{choice.handle} · {choice.memberCount} {choice.memberCount === 1 ? "member" : "members"}</small>}
+              {choice.kind === "personal-agent" && <small>Only you</small>}
             </span>
           </div>;
         })}

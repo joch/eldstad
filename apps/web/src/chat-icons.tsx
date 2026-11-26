@@ -9,6 +9,7 @@ const shapes = {
   check: <path d="m5 12 4 4 10-10" />,
   people: <><circle cx="9" cy="8" r="3" /><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-14a3 3 0 0 1 0 6m4 8v-2a4 4 0 0 0-3-4" /></>,
   agent: <><rect x="4" y="8" width="16" height="12" rx="4" /><path d="M12 4v4M8.5 13.5h.01m7 0h.01M10 16.5h4" /></>,
+  sparkles: <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Zm7 10v6m-3-3h6M5 3v4M3 5h4" />,
   inbox: <><path d="m4 4-2 9v5a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5l-2-9Z" /><path d="M2 13h6l2 3h4l2-3h6" /></>,
   bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
   smile: <><path d="M20.8 13.8a9 9 0 1 1-9.6-10.7M8 14a5 5 0 0 0 8 0M9 9h.01M15 9h.01M19 2v6m-3-3h6" /></>,

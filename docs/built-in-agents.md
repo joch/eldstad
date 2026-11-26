@@ -1,6 +1,6 @@
 # Built-in agents
 
-Eldstad runs named agents inside the workspace. A channel agent answers in the thread where someone asks it a question. A personal agent will answer privately using messages the requester can currently see. Both use the same execution model. People can bring their own sessions through [external agent connections and handoffs](agent-participation.md).
+Eldstad runs named agents inside the workspace. A channel agent answers in the thread where someone asks it a question. A personal agent answers privately using messages the requester can currently see. People can bring their own sessions through [external agent connections and handoffs](agent-participation.md).
 
 ## First pilot
 
@@ -59,8 +59,15 @@ The OAuth callback is `/api/workspace/built-in-agent/connector/oauth/callback` o
 
 - **Channel admins.** Keep one transferable owner per channel. Let the owner appoint multiple existing channel members to manage day-to-day settings, membership, and channel agents using workspace-approved connectors. Reserve ownership transfer and admin appointments for the channel owner.
 - **More channels and workspace availability.** Make the same agent available in multiple channels or offer it workspace-wide. Availability defines where members can invoke it. Each run still uses explicit access grants, connector data approved for the destination audience, and the destination conversation for its reply.
-- **Personal agents.** Open **Ask Eldstad** as a private conversation. Search discussions the user can currently see, including private channels and DMs, through permission-checked retrieval, with links back to source messages. Use connectors authorized by that user. Keep answers private by default. When a user chooses to share an answer, generate a preview from sources the destination audience can access.
 - **Actions and proactivity.** Add approvals for writes such as updating a CRM record or sending an email. A later phase can add opt-in briefings or agent handoff triggers with a defined audience, schedule, and pause control.
+
+## Personal agent
+
+Set `ELDSTAD_PERSONAL_AGENT_PROVIDER` to `openai` or `opper` and `ELDSTAD_PERSONAL_AGENT_MODEL` to a Responses-compatible model that supports function calls. Use the provider key and optional base URL from the table above. Restart Eldstad after configuring the environment. The configured provider processes questions and relevant chat messages.
+
+Open **Agent** below **Activity** to start your private chat. Keep the default name or give it a name. You can rename it from the conversation menu. Ask about local discussions you can read, including private channels, threads, and direct messages. The agent cites retrieved messages with links. Your recent personal requests and answers stay in your Agent chat.
+
+In a channel or thread, select your agent from the `@` picker to open a private composer. The agent uses the requested conversation and checks what its audience can see. The question and reply are visible only to you. **Use as draft** adds the proposed reply to the regular composer for you to edit and send. The Agent chat links back to the originating conversation. Shared-channel requests use history within the active share.
 
 ## Pilot acceptance
 

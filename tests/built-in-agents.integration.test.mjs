@@ -13,7 +13,8 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
-  contextFixtures, sampleAnswer, secondConnectorAnswer, secondConnectorUrl, steeringFixtures, waitForSteeringSignal,
+  contextFixtures, personalAgentModel, personalDraft, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
+  secondConnectorUrl, steeringFixtures, waitForSteeringSignal,
 } from "./built-in-agent-provider-fixture.mjs";
 import {
   oauthAnswer, oauthAuthorizationPath, oauthCallbackPath, oauthIssuer, oauthRefreshedAnswer, oauthScope, oauthServer,
@@ -49,6 +50,7 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
       ELDSTAD_DEMO: "false", ELDSTAD_SETUP_TOKEN: setupToken, ELDSTAD_UPLOAD_DIR: uploads,
       OPENAI_BASE_URL: openaiBaseUrl, OPENAI_API_KEY: openaiKey,
       OPPER_BASE_URL: opperBaseUrl, ...(opperKey && { OPPER_API_KEY: opperKey }),
+      ELDSTAD_PERSONAL_AGENT_PROVIDER: "openai", ELDSTAD_PERSONAL_AGENT_MODEL: personalAgentModel,
       ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN: connectorToken,
       ELDSTAD_AGENT_FIXTURE_SECOND_CONNECTOR_TOKEN: secondConnectorToken,
       ELDSTAD_AGENT_FIXTURE_STEERING_DIR: steeringDirectory,
@@ -175,6 +177,83 @@ test("channel agents can run independently with separate MCP credentials", {
   }
 
   await write(`${channelPath}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
+  await t.test("personal agent search and channel drafts keep the requester and audience boundaries", async () => {
+    const path = "/api/personal-agent";
+    const getAgent = (cookie) => json(path, { cookie });
+    const question = "What are the beacons?";
+    const ask = (cookie, body) => json(`${path}/runs`, post(body, cookie), 202);
+    const channelMessages = `/api/chat/messages?channelId=${defaultChannelId}`;
+    const sendPlain = (path, body, threadId = null) => json(path, post({ idempotencyKey: randomUUID(), threadId, body }, owner));
+    const { message: visibleMessage } = await sendPlain(channelMessages, publicBeacon);
+    const { message: restrictedMessage } = await sendPlain(messagePath, privateBeacon);
+
+    await write(path, {}, 401);
+    assert.deepEqual(await getAgent(owner), { available: true, agent: null, runs: [] });
+    await write(`${path}/runs`, post({ idempotencyKey: randomUUID(), question }, owner), 409);
+    assert.deepEqual(await json(path, put({ name: "" }, owner)), { agent: { name: "Agent" } });
+    assert.deepEqual(await json(path, put({ name: "Ember" }, outsider.cookie)), { agent: { name: "Ember" } });
+    await write(`${path}/runs`, post({ idempotencyKey: randomUUID(), question,
+      origin: { kind: "local", channelId: channel.id } }, outsider.cookie), 404);
+
+    async function finish(cookie, id) {
+      for (let check = 0; check < 100; check += 1) {
+        const { runs } = await getAgent(cookie);
+        const run = runs.find((entry) => entry.id === id);
+        if (run?.status === "succeeded") return run;
+        assert.notEqual(run?.status, "failed", `${JSON.stringify(run)}\n${logs()}`);
+        await wait(80);
+      }
+      assert.fail(`Personal run did not finish.\n${logs()}`);
+    }
+
+    const ownerAsk = { question, idempotencyKey: randomUUID() };
+    const { run: ownerRun } = await ask(owner, ownerAsk);
+    assert.equal((await ask(owner, ownerAsk)).run.id, ownerRun.id);
+    const { run: outsiderRun } = await ask(outsider.cookie, { question, idempotencyKey: randomUUID() });
+    const ownerAnswer = await finish(owner, ownerRun.id);
+    const outsiderAnswer = await finish(outsider.cookie, outsiderRun.id);
+    assert.match(ownerAnswer.answer, /Cedar and Pine/);
+    assert.match(outsiderAnswer.answer, /Pine/);
+    assert.doesNotMatch(outsiderAnswer.answer, /Cedar/);
+    assert.deepEqual(new Set(ownerAnswer.sources.map(({ href }) => new URL(href).pathname)),
+      new Set([`/messages/${visibleMessage.id}`, `/messages/${restrictedMessage.id}`]));
+    assert.deepEqual(outsiderAnswer.sources.map(({ href }) => new URL(href).pathname), [`/messages/${visibleMessage.id}`]);
+
+    await sendPlain(channelMessages, "This reply was visible when the draft started.", visibleMessage.id);
+    const { run: draftRun } = await ask(owner, { question: "Suggest a reply privately", idempotencyKey: randomUUID(),
+      origin: { kind: "local", channelId: defaultChannelId, threadId: visibleMessage.id } });
+    await app.waitForSteeringRequest("personal-draft");
+    for (let reply = 1; reply <= 16; reply += 1) await sendPlain(channelMessages, `New thread reply ${reply}`, visibleMessage.id);
+    await app.releaseSteeringRequest("personal-draft");
+    const draft = await finish(owner, draftRun.id);
+    assert.equal(draft.answer, personalDraft);
+    assert.equal(draft.origin.threadId, visibleMessage.id);
+    assert.match(draft.origin.label, /^#/);
+    assert.deepEqual((await getAgent(outsider.cookie)).runs.map(({ id }) => id), [outsiderRun.id]);
+    const { messages } = await json(`/api/chat?channelId=${defaultChannelId}`, { cookie: outsider.cookie });
+    assert.equal(messages.some(({ body }) => body === personalDraft || body === draftRun.question), false);
+
+    await json(path, put({ name: "Agent" }, requester.cookie));
+    const { run: revokedRun } = await ask(requester.cookie, { question: "Check beacon access during this run", idempotencyKey: randomUUID() });
+    await app.waitForSteeringRequest("personal-revoke");
+    try {
+      await write(`${channelPath}/members/${requester.id}`, { method: "DELETE", cookie: owner }, 204);
+      await app.releaseSteeringRequest("personal-revoke");
+      for (let check = 0; check < 100; check += 1) {
+        const run = (await getAgent(requester.cookie)).runs.find(({ id }) => id === revokedRun.id);
+        assert.notEqual(run.status, "succeeded", "a run can’t deliver content from a source the requester just lost");
+        if (run.status === "failed") {
+          assert.equal(run.answer, undefined);
+          assert.equal(run.sources, undefined);
+          return;
+        }
+        await wait(80);
+      }
+      assert.fail(`A personal run with revoked source access did not fail.\n${logs()}`);
+    } finally {
+      await write(`${channelPath}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
+    }
+  });
   await write(settingsPath, {}, 401);
   await write(settingsPath, { cookie: requester.cookie }, 403);
   const discoverConnector = { channelId: channel.id, url: connectorUrl, token: connectorToken };

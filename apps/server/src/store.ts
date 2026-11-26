@@ -838,6 +838,21 @@ function builtInAgentMessageOf(row: AttributedMessage, limit: number): BuiltInAg
   };
 }
 
+export type PersonalAgentContextMessage = { id: string; author: string; body: string; createdAt: string; href: string };
+export type PersonalAgentChannelContext = { label: string; messages: PersonalAgentContextMessage[] };
+export const personalAgentContextLimit = 16;
+export const personalAgentMessageLimit = 1_200;
+
+function personalAgentMessageOf(row: AttributedMessage): PersonalAgentContextMessage {
+  return {
+    id: row.id,
+    author: savedAuthor(row).name,
+    body: row.body.slice(0, personalAgentMessageLimit),
+    createdAt: row.created_at.toISOString(),
+    href: `/messages/${row.id}`,
+  };
+}
+
 function activityPreview(body: string, limit: number): string {
   const characters = Array.from(body.replace(/\s+/gu, " ").trim());
   return characters.length > limit ? `${characters.slice(0, limit - 1).join("").trimEnd()}…` : characters.join("");
@@ -2745,6 +2760,56 @@ export class ChatStore {
       })),
       hasMore: rows.length > SEARCH_RESULT_LIMIT,
     };
+  }
+
+  async readPersonalAgentSource(userId: string, messageId: string): Promise<(PersonalAgentContextMessage & { label: string }) | undefined> {
+    const visible = this.visibleChannelLabels(this.db, userId);
+    const row = await selectMessages(this.db, false)
+      .innerJoin(visible.as("source_channel"), "source_channel.id", "messages.channel_id")
+      .select(["source_channel.name as channel_name", "source_channel.is_direct"])
+      .where("messages.id", "=", messageId).where("messages.deleted_at", "is", null)
+      .where("messages.is_handoff", "=", false).where("messages.body", "!=", "").executeTakeFirst();
+    return row && { ...personalAgentMessageOf(row), label: row.is_direct ? row.channel_name : `#${row.channel_name}` };
+  }
+
+  async personalAgentChannelContext(userId: string, channelId: string, threadId?: string,
+    sourceIds?: string[]): Promise<PersonalAgentChannelContext> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const channel = await this.memberChannel(transaction, userId, channelId);
+      requireWritableChannel(channel);
+      await this.checkThread(transaction, channel.id, threadId ?? null);
+      const label = channel.is_direct ? channel.name : `#${channel.name}`;
+      const guest = await transaction.selectFrom("guest_channel_access").select("joined_sequence")
+        .where("channel_id", "=", channel.id).where("revoked_at", "is", null)
+        .orderBy("joined_sequence", "desc").executeTakeFirst();
+      const share = await transaction.selectFrom("channel_shares").select(["id", "start_sequence"])
+        .where("channel_id", "=", channel.id).where("peer_id", "is not", null).where("revoked_at", "is", null).executeTakeFirst();
+
+      // Use the intersection of full-member, guest and active peer history. A reply inherits its root's boundary.
+      let audience = selectMessages(transaction, false).where("messages.channel_id", "=", channel.id);
+      if (guest) audience = audience.where("messages.sequence", ">", guest.joined_sequence);
+      if (share?.start_sequence != null) {
+        audience = audience.where("messages.sequence", ">", share.start_sequence)
+          .where((filter) => filter.or([filter("messages.author_id", "is not", null), filter("messages.channel_share_id", "=", share.id)]));
+      }
+      if (sourceIds?.length === 0) return { label, messages: [] };
+      let usable = audience.where("messages.deleted_at", "is", null).where("messages.is_handoff", "=", false).where("messages.body", "!=", "");
+      if (sourceIds) usable = usable.where("messages.id", "in", sourceIds);
+      if (threadId === undefined) {
+        const rows = await usable.where("messages.thread_id", "is", null).orderBy("messages.sequence", "desc")
+          .limit(personalAgentContextLimit).execute();
+        return { label, messages: rows.reverse().map(personalAgentMessageOf) };
+      }
+      const root = await audience.where("messages.id", "=", threadId).where("messages.thread_id", "is", null).executeTakeFirst();
+      if (!root) return { label, messages: [] };
+      const replies = await usable.where("messages.thread_id", "=", threadId).orderBy("messages.sequence", "desc")
+        .limit(personalAgentContextLimit - 1).execute();
+      const messages = replies.reverse().map(personalAgentMessageOf);
+      if (root.deleted_at === null && !root.is_handoff && root.body && (!sourceIds || sourceIds.includes(root.id))) {
+        messages.unshift(personalAgentMessageOf(root));
+      }
+      return { label, messages };
+    });
   }
 
   private visibleChannelLabels(database: Database, userId: string) {

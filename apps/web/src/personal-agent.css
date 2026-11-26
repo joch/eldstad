@@ -1,0 +1,78 @@
+.personal-agent-page .section-title { flex: 1; }
+.personal-agent-page .section-title .personal-agent-private { margin-top: 3px; }
+.personal-agent-page .personal-agent-private,
+.personal-agent-composer .personal-agent-private,
+.personal-agent-preview .personal-agent-private {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--quiet);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.personal-agent-private .chat-icon { width: 14px; height: 14px; }
+
+.personal-agent-setup {
+  width: min(100%, 405px);
+  margin: 14px auto 20px;
+  gap: 10px;
+  padding: clamp(16px, 4vw, 26px);
+  border: 1px solid var(--hair);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.personal-agent-setup h2 { margin: 0; font-size: 18px; }
+.personal-agent-setup .personal-agent-buttons .primary { margin-top: 0; }
+.personal-agent-setup label { margin-top: 4px; }
+.personal-agent-setup input { min-width: 0; }
+.personal-agent-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.personal-agent-avatar {
+  background: var(--heat-wash);
+  color: var(--accent);
+}
+.personal-agent-avatar .chat-icon { width: 20px; height: 20px; }
+.personal-agent-status, .personal-agent-origin { color: var(--quiet); font-size: 13px; }
+.personal-agent-exchange:focus-visible { outline-offset: -2px; }
+.personal-agent-origin a, .personal-agent-sources a { color: var(--accent); text-underline-offset: 2px; }
+.personal-agent-sources {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  margin: 5px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.personal-agent-preview {
+  min-width: 0;
+  max-block-size: 34dvh;
+  overflow: auto;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  margin: 2px clamp(12px, 2.1vw, 20px) 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--hair);
+  border-radius: 9px;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.personal-agent-preview .personal-agent-private,
+.personal-agent-composer .personal-agent-private { color: var(--accent); }
+.personal-agent-preview .message-text, .personal-agent-preview .personal-agent-sources { margin: 0; }
+.personal-agent-preview .primary,
+.personal-agent-preview .secondary,
+.personal-agent-composer .personal-agent-ask { min-height: 36px; padding: 5px 9px; font-size: 13px; }
+.personal-agent-composer .personal-agent-private { margin: 2px 5px; }
+.personal-agent-composer .personal-agent-cancel { justify-self: start; font-size: 12px; }
+.personal-agent-composer .personal-agent-ask { flex: none; }
+.personal-agent-draft-status { margin: 0 4px 6px; color: var(--quiet); font-size: 13px; }
+
+@media (pointer: coarse) {
+  .personal-agent-setup input { font-size: 16px; }
+  .personal-agent-origin a { display: inline-flex; align-items: center; min-height: 44px; }
+  .personal-agent-preview :is(.primary, .secondary), .personal-agent-composer .personal-agent-ask { min-height: 44px; }
+}

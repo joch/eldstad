@@ -446,6 +446,32 @@ export interface ChatSearchResponse {
   hasMore: boolean;
 }
 
+export const personalAgentQuestionLimit = 4_000;
+
+export interface PersonalAgentOrigin {
+  kind: "local" | "shared";
+  channelId: string;
+  threadId?: string;
+  label?: string;
+}
+
+export interface PersonalAgentRun {
+  id: string;
+  question: string;
+  createdAt: string;
+  status: "queued" | "running" | "succeeded" | "failed";
+  answer?: string;
+  error?: string;
+  origin?: PersonalAgentOrigin;
+  sources?: { href: string; label: string }[];
+}
+
+export interface PersonalAgentResponse {
+  available: boolean;
+  agent: { name: string } | null;
+  runs: PersonalAgentRun[];
+}
+
 export interface SendMessageInput {
   idempotencyKey: string;
   body: string;

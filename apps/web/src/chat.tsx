@@ -2,8 +2,9 @@ import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffec
 import type { FormEvent, ReactNode } from "react";
 import type {
   ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, HandoffActivityEntry, MentionActivityEntry, MessageReactionEmoji,
-  MessageReference, SendMessageInput, ThreadActivityEntry,
+  MessageReference, PersonalAgentOrigin, SendMessageInput, ThreadActivityEntry,
 } from "@eldstad/protocol";
+import { personalAgentQuestionLimit } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { BrowserSession, CompanySsoResult, ConversationLinkKind } from "./api";
 import { AccountSettings } from "./account-settings";
@@ -22,6 +23,8 @@ import { HANDOFF_LABELS, HandoffCard } from "./handoff-card";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
+import { PersonalAgentComposer, PersonalAgentPage, PersonalAgentPreview } from "./personal-agent";
+import { defaultPersonalAgentName, sameAgentOrigin, usePersonalAgent } from "./personal-agent-data";
 import { useRecentConversations } from "./recent-conversations";
 import { ReferenceTextarea } from "./reference-textarea";
 import { ResizableColumn } from "./resizable-column";
@@ -38,6 +41,7 @@ const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: 
 const EDITED_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 type SaveMessageEdit = (messageId: string, edit: EditMessageInput) => Promise<ChatMessage>;
 type ChatLink = { kind: "activity" }
+  | { kind: "personal-agent"; runId?: string }
   | { kind: "channels" | ConversationLinkKind; id: string }
   | { kind: "shared"; id: string; threadId?: string; messageId?: string };
 type ChatRoute = { link: ChatLink | null; knownChannelId?: string };
@@ -47,6 +51,10 @@ type DeleteTarget = { messageId: string; threadId: string | null; channelId: str
 
 function currentLink(): ChatLink | null {
   if (/^\/activity\/?$/.test(window.location.pathname)) return { kind: "activity" };
+  if (/^\/personal-agent\/?$/.test(window.location.pathname)) {
+    const runId = new URLSearchParams(window.location.search).get("run")?.toLowerCase();
+    return { kind: "personal-agent", runId: runId && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(runId) ? runId : undefined };
+  }
   const shared = /^\/shared\/([^/]+)(?:\/threads\/([^/]+))?\/?$/.exec(window.location.pathname);
   if (shared?.[1]) return {
     kind: "shared", id: shared[1].toLowerCase(), threadId: shared[2]?.toLowerCase(),
@@ -62,6 +70,7 @@ function currentLink(): ChatLink | null {
 function chatPath(link: ChatLink | null) {
   if (!link) return "/";
   if (link.kind === "activity") return "/activity";
+  if (link.kind === "personal-agent") return link.runId ? `/personal-agent?run=${encodeURIComponent(link.runId)}` : "/personal-agent";
   const base = "/" + link.kind + "/" + encodeURIComponent(link.id);
   if (link.kind !== "shared") return base;
   const thread = link.threadId ? "/threads/" + encodeURIComponent(link.threadId) : "";
@@ -429,7 +438,7 @@ function ActivityInbox({ threads, mentions, handoffs, failed, onRetry, onOpen, o
 }
 
 function Composer({ label, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
-  onSessionExpired, reply = false }: {
+  onSessionExpired, personalAgent, focusAtEnd, draftNotice, reply = false }: {
   label: string;
   placeholder: string;
   draft: Draft;
@@ -441,6 +450,9 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
   onRemove: (id: string) => void;
   onRetry: (id: string) => void;
   onSessionExpired: () => void;
+  personalAgent?: { name: string; onSelect: () => void };
+  focusAtEnd?: boolean;
+  draftNotice?: string;
   reply?: boolean;
 }) {
   const form = useRef<HTMLFormElement>(null);
@@ -458,6 +470,7 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
   return (
     <form className="composer" ref={form} onSubmit={submit}>
       {error && <p className="composer-error" role="alert">{error}</p>}
+      {draftNotice && <p className="personal-agent-draft-status" role="status">{draftNotice}</p>}
       <div className="composer-box">
         <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
           onRemove={onRemove} onRetry={onRetry} />
@@ -465,7 +478,7 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
           {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
           <ReferenceTextarea label={label} placeholder={placeholder} text={draft.text} references={draft.references}
             channelId={channelId} readOnly={locked} onChange={onChange} onSessionExpired={onSessionExpired} allowAgentMentions
-            onSubmit={() => form.current?.requestSubmit()} />
+            personalAgent={personalAgent} focusAtEnd={focusAtEnd} onSubmit={() => form.current?.requestSubmit()} />
           <button type="submit" className="send" disabled={!ready}
             aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
             {draft.sending ? "…" : draft.attempt ? "Retry" : <span aria-hidden="true">↑</span>}
@@ -491,8 +504,15 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const { link, knownChannelId } = route;
   const resolution = linkResolution?.route === route ? linkResolution : undefined;
   const activityOpen = link?.kind === "activity";
+  const personalAgentLink = link?.kind === "personal-agent" ? link : null;
+  const personalAgent = usePersonalAgent(Boolean(personalAgentLink), onSignOut);
+  const personalAgentName = personalAgent.data?.agent?.name ?? defaultPersonalAgentName;
+  const [personalPrompt, setPersonalPrompt] = useState<PersonalAgentOrigin>();
+  const [agentSetupOrigin, setAgentSetupOrigin] = useState<PersonalAgentOrigin>();
+  const [usedAgentRuns, setUsedAgentRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const [personalDraftFeedback, setPersonalDraftFeedback] = useState<{ scope: string; message?: string; error?: string }>();
   const sharedLink = link?.kind === "shared" ? link : null;
-  const selectedLocalId = sharedLink || activityOpen ? undefined : link?.kind === "channels" ? link.id
+  const selectedLocalId = sharedLink || activityOpen || personalAgentLink ? undefined : link?.kind === "channels" ? link.id
     : link ? knownChannelId ?? resolution?.channelId : directory?.defaultChannelId;
   const selectedChannelId = sharedLink?.id ?? selectedLocalId;
   const local = useChatData(activityOpen ? directory?.defaultChannelId : selectedLocalId, onSignOut, refreshDirectory);
@@ -575,6 +595,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const conversationHeading = useRef<HTMLHeadingElement>(null);
   const focusConversation = useRef<ConversationTarget>(undefined);
   const activityHeading = useRef<HTMLHeadingElement>(null);
+  const agentHeading = useRef<HTMLHeadingElement>(null);
   const accountButton = useRef<HTMLElement>(null);
   const settingsOpener = useRef<HTMLElement>(null);
   const channelMenuButton = useRef<HTMLElement>(null);
@@ -582,7 +603,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const focusAfterDelete = useRef<{ target: DeleteTarget; route: ChatRoute }>(undefined);
   const profileVersion = useRef<string>(undefined);
   const profileEdits = useRef(0);
-  const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity" ? link : null;
+  const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity"
+    && link.kind !== "personal-agent" ? link : null;
   const linkedMessage = messageLink && messages?.find((message) => messageLink.kind === "handoffs"
     ? message.handoff?.id === messageLink.id : message.id === messageLink.id);
   const missingSharedThread = Boolean(sharedLink?.threadId && !messages?.some(({ id, threadId }) => id === sharedLink.threadId && threadId === null));
@@ -649,6 +671,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, [activityOpen, Boolean(directory)]);
 
   useEffect(() => {
+    if (personalAgentLink && directory && !personalAgentLink.runId) agentHeading.current?.focus({ preventScroll: true });
+  }, [personalAgentLink, Boolean(directory)]);
+
+  useEffect(() => {
     if (loadedChannelId && directory && !listedChannel && !emptyDirectMessage) local.refresh();
   }, [directory, loadedChannelId, listedChannel, emptyDirectMessage, local.refresh]);
 
@@ -679,7 +705,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   useEffect(() => {
     const target = route.link;
-    if (!target || target.kind === "activity" || target.kind === "channels" || target.kind === "shared" || route.knownChannelId) return;
+    if (!target || target.kind === "activity" || target.kind === "personal-agent" || target.kind === "channels"
+      || target.kind === "shared" || route.knownChannelId) return;
     const controller = new AbortController();
     api.resolveLink(target.kind, target.id, controller.signal).then(({ channelId }) => {
       if (!controller.signal.aborted) setLinkResolution({ route, channelId });
@@ -789,6 +816,29 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   function selectActivity() {
     openLink({ kind: "activity" });
     setMobileNav(false);
+  }
+
+  function selectPersonalAgent(runId?: string) {
+    setAgentSetupOrigin(undefined);
+    setMobileNav(false);
+    openLink({ kind: "personal-agent", runId });
+  }
+
+  function personalAgentOriginLink(origin: PersonalAgentOrigin) {
+    const { kind, channelId, threadId } = origin;
+    const destination: ChatLink = kind === "shared" ? { kind: "shared", id: channelId, threadId }
+      : threadId ? { kind: "threads", id: threadId } : { kind: "channels", id: channelId };
+    const room = kind === "shared" ? sharedDirectory?.channels.find(({ id }) => id === channelId)
+      : [...(directory?.channels ?? []), ...archivedChannels, ...directMessages].find(({ id }) => id === channelId);
+    const label = room ? `${"direct" in room && room.direct ? "" : "#"}${room.name}` : origin.label ?? "conversation";
+    return { href: chatPath(destination), label, open: () => { setMobileNav(false); openLink(destination, channelId); } };
+  }
+
+  function resumeAgentSetup() {
+    if (!agentSetupOrigin || window.location.pathname !== "/personal-agent") return;
+    setAgentSetupOrigin(undefined);
+    setPersonalPrompt(agentSetupOrigin);
+    personalAgentOriginLink(agentSetupOrigin).open();
   }
 
   function closeThread() {
@@ -1015,6 +1065,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             <ChatIcon name="inbox" /><span>Activity</span>
             {unreadActivityCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadActivityCount}</span>}
           </button>
+          <button type="button" className="channel-entry" aria-current={personalAgentLink ? "page" : undefined}
+            ref={personalAgentLink ? activeChannel : undefined} onClick={() => selectPersonalAgent()}>
+            <ChatIcon name="sparkles" /><span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
+          </button>
         </div>
         <nav aria-label="Channels" className="channel-nav">
           <div className="channel-nav-heading">
@@ -1182,13 +1236,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     );
   }
 
-  if (activityOpen) {
+  if (activityOpen || personalAgentLink) {
     return (
       <div className={`workspace${mobileNav ? " show-channels" : ""}`} onKeyDown={(event) => {
         if (event.key === "Escape" && mobileNav) closeChannels();
       }}>
         <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
-        <main className="activity" aria-labelledby="activity-title" ref={sidebarSwipeRef}>
+        {personalAgentLink ? <PersonalAgentPage agent={personalAgent} user={user} focusRun={personalAgentLink.runId}
+          sidebar={renderChannelListButton()} headingRef={agentHeading} search={renderSearchButton()} sidebarSwipeRef={sidebarSwipeRef}
+          originLink={personalAgentOriginLink} onStarted={resumeAgentSetup} onSessionExpired={onSignOut} />
+        : <main className="activity" aria-labelledby="activity-title" ref={sidebarSwipeRef}>
           <header className="section-header activity-header">
             {renderChannelListButton()}
             <div className="section-title">
@@ -1200,7 +1257,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           <ActivityInbox threads={activityThreads} mentions={activityMentions} handoffs={activityHandoffs}
             failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
             onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)} />
-        </main>
+        </main>}
         {renderJoinChannel()}
         {renderSearch()}
         {renderAccountPanel()}
@@ -1308,14 +1365,64 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const channelId = channel?.id;
     if (!channelId) return null;
     if (archived) return <p className="archived-channel-notice">This channel is archived.</p>;
-    const scope = `${sharedLink ? "shared" : "local"}:${channelId}:${parent ?? ""}`;
-    return <Composer key={scope} label={label} placeholder={placeholder} draft={drafts[scope] ?? EMPTY_DRAFT}
-      reply={parent !== null} allowAttachments={allowAttachments} onSend={() => void send(scope, parent)}
-      channelId={selectedLocalId} onSessionExpired={onSignOut}
-      onChange={(text, references) => updateDraft(scope, (previous) => ({ ...previous, text, references, error: undefined }))}
-      onAdd={(files) => { if (allowAttachments) addAttachments(scope, channelId, files); }}
-      onRemove={(id) => removeAttachment(scope, channelId, id)}
-      onRetry={(id) => { if (allowAttachments) retryAttachment(scope, channelId, id); }} />;
+    const origin: PersonalAgentOrigin = { kind: sharedLink ? "shared" : "local", channelId, threadId: parent ?? undefined };
+    const scope = `${origin.kind}:${channelId}:${parent ?? ""}`;
+    const draft = drafts[scope] ?? EMPTY_DRAFT;
+    const feedback = personalDraftFeedback?.scope === scope ? personalDraftFeedback : undefined;
+    const privateOpen = personalAgent.data?.available && sameAgentOrigin(personalPrompt, origin);
+    const recentRun = [...(personalAgent.data?.runs ?? [])].reverse().find((run) => sameAgentOrigin(run.origin, origin));
+    const preview = recentRun && !usedAgentRuns.has(recentRun.id) ? recentRun : undefined;
+
+    function startPrompt() {
+      setPersonalDraftFeedback(undefined);
+      if (personalAgent.data?.agent) setPersonalPrompt(origin);
+      else {
+        selectPersonalAgent();
+        setAgentSetupOrigin(origin);
+      }
+    }
+
+    function closePrompt() {
+      setPersonalPrompt((current) => sameAgentOrigin(current, origin) ? undefined : current);
+    }
+
+    function useAsDraft(answer: string) {
+      if (!preview) return;
+      const current = getDraft(scope);
+      if (current.sending || current.attempt) return;
+      const next = current.text.trim() ? `${current.text}\n\n${answer}` : answer;
+      if (next.length > personalAgentQuestionLimit) {
+        setPersonalDraftFeedback({ scope, error: "This reply doesn’t fit in the draft. Copy the part you want from the private chat." });
+        return;
+      }
+      updateDraft(scope, (previous) => ({ ...previous, text: next, error: undefined }));
+      setUsedAgentRuns((previous) => new Set([...previous, preview.id]));
+      setPersonalDraftFeedback({ scope, message: "Draft added. You can edit it before sending." });
+    }
+
+    return <Fragment key={scope}>
+      {preview && !privateOpen && <PersonalAgentPreview run={preview} name={personalAgentName}
+        allowDraft={!draft.sending && !draft.attempt} draftError={feedback?.error} onUseDraft={useAsDraft}
+        onOpen={() => selectPersonalAgent(preview.id)} />}
+      {privateOpen ? <PersonalAgentComposer label="Private question for your agent" placeholder="Help me write a reply…"
+        context={`Asking ${personalAgentName} privately in ${conversationName}`} focus onCancel={closePrompt}
+        onAsk={async (question, key) => { await personalAgent.ask(question, key, origin); closePrompt(); }}
+        onSessionExpired={onSignOut} />
+      : <Composer label={label} placeholder={placeholder} draft={draft}
+        reply={parent !== null} allowAttachments={allowAttachments} onSend={() => {
+          if (feedback) setPersonalDraftFeedback(undefined);
+          void send(scope, parent);
+        }}
+        channelId={selectedLocalId} onSessionExpired={onSignOut} draftNotice={feedback?.message} focusAtEnd={Boolean(feedback?.message)}
+        personalAgent={personalAgent.data?.available ? { name: personalAgentName, onSelect: startPrompt } : undefined}
+        onChange={(text, references) => {
+          if (feedback) setPersonalDraftFeedback(undefined);
+          updateDraft(scope, (previous) => ({ ...previous, text, references, error: undefined }));
+        }}
+        onAdd={(files) => { if (allowAttachments) addAttachments(scope, channelId, files); }}
+        onRemove={(id) => removeAttachment(scope, channelId, id)}
+        onRetry={(id) => { if (allowAttachments) retryAttachment(scope, channelId, id); }} />}
+    </Fragment>;
   }
 
   function openThread(rootId: string) {

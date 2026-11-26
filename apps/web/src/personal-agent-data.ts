@@ -1,0 +1,108 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun } from "@eldstad/protocol";
+import { api, ApiError } from "./api";
+
+export const defaultPersonalAgentName = "Agent";
+
+export function agentRunPending(run: PersonalAgentRun) {
+  return run.status === "queued" || run.status === "running";
+}
+
+export function sameAgentOrigin(left: PersonalAgentOrigin | undefined, right: PersonalAgentOrigin) {
+  return left?.kind === right.kind && left.channelId === right.channelId && left.threadId === right.threadId;
+}
+
+function sortRuns(runs: PersonalAgentRun[]) {
+  return [...runs].sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
+}
+
+export function usePersonalAgent(open: boolean, onSessionExpired: () => void) {
+  const [data, setData] = useState<PersonalAgentResponse>();
+  const [failed, setFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const requests = useRef(new Set<AbortController>());
+  const refresh = useCallback(() => setRevision((current) => current + 1), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let reading = false;
+    let timer: number | undefined;
+    const visible = () => document.visibilityState === "visible";
+
+    async function load() {
+      if (controller.signal.aborted || reading) return;
+      window.clearTimeout(timer);
+      reading = true;
+      let delay = open ? 12_000 : 0;
+      try {
+        const result = await api.personalAgent(controller.signal);
+        if (controller.signal.aborted) return;
+        setData({ ...result, runs: sortRuns(result.runs) });
+        setFailed(false);
+        if (result.runs.some(agentRunPending)) delay = 1_500;
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.status === 401) return onSessionExpired();
+        if (error instanceof ApiError && error.status === 403) setData(undefined);
+        setFailed(true);
+        delay = 12_000;
+      } finally {
+        reading = false;
+        if (!controller.signal.aborted && delay && visible()) timer = window.setTimeout(() => void load(), delay);
+      }
+    }
+
+    const checkVisibility = () => {
+      if (visible()) void load();
+      else window.clearTimeout(timer);
+    };
+    document.addEventListener("visibilitychange", checkVisibility);
+    window.addEventListener("focus", checkVisibility);
+    window.addEventListener("online", checkVisibility);
+    void load();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", checkVisibility);
+      window.removeEventListener("focus", checkVisibility);
+      window.removeEventListener("online", checkVisibility);
+    };
+  }, [open, revision, onSessionExpired]);
+
+  useEffect(() => {
+    const active = requests.current;
+    return () => {
+      for (const request of active) request.abort();
+    };
+  }, []);
+
+  async function mutate<T>(execute: (signal: AbortSignal) => Promise<T>, update: (current: PersonalAgentResponse, result: T) => PersonalAgentResponse) {
+    const controller = new AbortController();
+    requests.current.add(controller);
+    try {
+      const result = await execute(controller.signal);
+      controller.signal.throwIfAborted();
+      setData((current) => current && update(current, result));
+      return result;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onSessionExpired();
+      throw error;
+    } finally {
+      requests.current.delete(controller);
+      if (!controller.signal.aborted) refresh();
+    }
+  }
+
+  const saveName = (name: string) => mutate((signal) => api.savePersonalAgent(name, signal),
+    (current, { agent }) => ({ ...current, agent }));
+  const ask = (question: string, idempotencyKey: string, origin?: PersonalAgentOrigin) => mutate(
+    (signal) => api.askPersonalAgent({
+      question,
+      idempotencyKey,
+      ...(origin && { origin: { kind: origin.kind, channelId: origin.channelId, threadId: origin.threadId } }),
+    }, signal),
+    (current, { run }) => ({ ...current, runs: sortRuns([...current.runs.filter(({ id }) => id !== run.id), run]) }),
+  );
+
+  return { data, failed, refresh, saveName, ask };
+}

@@ -30,6 +30,8 @@ import { messageReferenceSchema } from "./message-reference-schema.js";
 import { createGuestSignupMailer, createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
 import { bindPasswordProof, confirmTwoFactorSetupPath, passwordAttempt, passwordProofField, passwordTwoFactor,
   registerPasswordTwoFactor, verifyRecoveryCodePath, verifyTotpPath, type PasswordAttempt } from "./password-two-factor.js";
+import { personalAgentContext, readPersonalAgentProvider, registerPersonalAgentRoutes, runPersonalAgentWorker } from "./personal-agent.js";
+import { PersonalAgentStore } from "./personal-agent-store.js";
 import { registerProfileRoutes } from "./profile.js";
 import { isLoopback, readPublicOrigin } from "./public-origin.js";
 import { registerSearchRoutes } from "./search.js";
@@ -193,15 +195,18 @@ async function serve(config: Config): Promise<void> {
   const streams = new Set<AbortController>();
   const pushShutdown = new AbortController();
   const agentShutdown = new AbortController();
+  const personalAgents = new PersonalAgentStore(pool);
+  const personalProvider = readPersonalAgentProvider(config.aiProviders, process.env);
   let pushWorker: Promise<void> | undefined;
   let agentWorker: Promise<void> | undefined;
+  let personalAgentWorker: Promise<void> | undefined;
   pool.on("error", (error) => app.log.error(error, "Idle PostgreSQL connection failed"));
 
   app.addHook("preClose", async () => {
     for (const stream of streams) stream.abort();
     pushShutdown.abort();
     agentShutdown.abort();
-    await Promise.all([pushWorker, agentWorker, passwordResetMailer?.close(), signupMailer?.close(), guestMailer?.close()]);
+    await Promise.all([pushWorker, agentWorker, personalAgentWorker, passwordResetMailer?.close(), signupMailer?.close(), guestMailer?.close()]);
   });
   app.addHook("onClose", () => store.close());
   app.addHook("onRequest", async (request, reply) => {
@@ -404,7 +409,9 @@ async function serve(config: Config): Promise<void> {
     registerGuestChatRoutes(app, store, attachmentStorage, requireGuest);
   }
   registerFederationHome(app, store, config.origin, requireUser);
-  registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
+  const federation = registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
+  const readPersonalContext = personalAgentContext(store, federation.personalAgentContext);
+  registerPersonalAgentRoutes(app, personalAgents, personalProvider, readPersonalContext, requireUser);
 
   app.get<{ Querystring: ChannelQuery & { after?: unknown } }>("/api/chat/events", {
     schema: { querystring: channelQuerySchema },
@@ -474,6 +481,10 @@ async function serve(config: Config): Promise<void> {
     if (config.aiProviders) {
       agentWorker = runBuiltInAgentWorker(store, config.secret, config.origin, config.aiProviders, agentShutdown.signal,
         () => app.log.warn("Could not process a built-in agent run."));
+    }
+    if (personalProvider) {
+      personalAgentWorker = runPersonalAgentWorker(personalAgents, store, config.origin, personalProvider, readPersonalContext,
+        agentShutdown.signal, () => app.log.warn("Could not process a personal agent run."));
     }
     if (config.push) {
       pushWorker = runPushWorker(store, config.push, config.origin, pushShutdown.signal,
