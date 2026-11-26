@@ -41,7 +41,11 @@ Open **Settings → AI providers** as a workspace owner or admin to test a model
 
 With **Allow public web access** enabled, OpenAI uses the Responses web search tool. Page opening depends on model support. Opper AI uses its public search and page-fetch endpoints with the configured Opper AI key. It can open a public HTTPS link or domain named in the conversation, or a public HTTPS link returned by search.
 
-Choose **Add MCP server** and enter the public HTTPS streamable endpoint and its bearer token if required. Select **Load tools**, choose up to 12 tools marked read-only by the server, then save. The agent checks the selected tools again when it runs. Anyone who can read a thread can read its agent replies, so use a connector credential scoped to data appropriate for that channel’s audience.
+Choose **Add MCP server** and enter its public HTTPS Streamable HTTP endpoint. For **OAuth**, choose **Connect with OAuth**, open the authorization link, and approve access. Return to Eldstad, select the agent’s tools, and save. Each MCP server on an agent has its own connection. Eldstad refreshes access when the server issues a refresh token. Use **Reconnect** when the provider requires consent again. Choose **Bearer token** for a server that provides a static credential, or **No authentication** for a public server, then select **Load tools**.
+
+Choose up to 12 tools marked read-only by the server. The agent checks the selected tools again when it runs. Anyone who can read the thread can read the agent’s replies. Use an OAuth account or bearer token with access appropriate for that channel’s audience.
+
+The OAuth callback is `/api/workspace/built-in-agent/connector/oauth/callback` on your Eldstad instance. For HTTPS deployments, the client metadata document is `/.well-known/eldstad-mcp-client`. The authorization server must support PKCE S256 and either Client ID Metadata Documents for public clients or dynamic client registration.
 
 ## Execution and provider profiles
 

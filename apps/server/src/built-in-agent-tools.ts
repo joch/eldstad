@@ -3,8 +3,12 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { tool, type Tool } from "@openai/agents";
 import { z } from "zod";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
+import { McpOAuthReconnectError } from "./built-in-agent-oauth.js";
 
-type ConnectorConnection = { url: string; token?: string };
+type ConnectorConnection = { url: string; token?: string; oauth?: {
+  token: (rejected?: string) => Promise<string>;
+  reject: (rejected: string) => Promise<void>;
+} };
 type ConnectorTool = Awaited<ReturnType<Client["listTools"]>>["tools"][number];
 export type BuiltInAgentConnector = ConnectorConnection & { tools: string[] };
 export const connectorToolName = /^[a-zA-Z0-9_.-]{1,64}$/;
@@ -108,9 +112,30 @@ async function loadConnectorTools(config: ConnectorConnection, access: ToolAcces
   const endpoint = parseBuiltInAgentUrl(config.url);
   const fetchConnector = publicAgentFetch({ ...access, endpoint, timeout: toolTimeout, maxBytes: 256 * 1024 });
   const fetchDisconnect = publicAgentFetch({ ...access, endpoint, timeout: 1_000, maxBytes: 2_048 });
+  const oauth = config.oauth;
+  let token = oauth ? await oauth.token() : config.token;
+  const fetchMcp: typeof fetch = async (input, options) => {
+    const disconnect = options?.method === "DELETE";
+    const send = (accessToken?: string) => {
+      const headers = new Headers(options?.headers ?? (input instanceof Request ? input.headers : undefined));
+      if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+      return (disconnect ? fetchDisconnect : fetchConnector)(input instanceof Request ? input.clone() : input, { ...options, headers });
+    };
+    const presented = token;
+    const response = await send(presented);
+    if (response.status !== 401 || disconnect || !oauth || !presented) return response;
+    await response.body?.cancel();
+    const refreshed = await oauth.token(presented);
+    token = refreshed;
+    const retry = await send(refreshed);
+    if (retry.status !== 401) return retry;
+    await retry.body?.cancel();
+    await oauth.reject(refreshed);
+    throw new McpOAuthReconnectError();
+  };
   const transport = new StreamableHTTPClientTransport(endpoint, {
-    fetch: (input, options) => (options?.method === "DELETE" ? fetchDisconnect : fetchConnector)(input, options),
-    requestInit: { redirect: "error", headers: config.token ? { authorization: `Bearer ${config.token}` } : undefined },
+    fetch: fetchMcp,
+    requestInit: { redirect: "error" },
   });
   const client = new Client({ name: "Eldstad", version: "0.1.0" }, { listMaxPages: 3 });
   const close = async () => {

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { createConnectorOAuthFixture, oauthAnswer, oauthRefreshedAnswer, oauthServer } from "./built-in-agent-oauth-fixture.mjs";
 
 export const openaiBaseUrl = "https://openai.eldstad.example.test/v1";
 export const opperBaseUrl = "https://opper.eldstad.example.test/compat";
@@ -103,6 +104,7 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     [alternateConnectorUrl, {}],
   ]);
   const pendingConnectorCalls = new Set();
+  const oauth = createConnectorOAuthFixture(process.env.BETTER_AUTH_URL);
   const steeringDirectory = process.env.ELDSTAD_AGENT_FIXTURE_STEERING_DIR;
   async function holdSteeringRequest(name, request) {
     assert.ok(steeringDirectory);
@@ -113,6 +115,8 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
   globalThis.fetch = async (input, options) => {
     const request = new Request(input, options);
     const url = new URL(request.url);
+    const oauthResponse = await oauth.authorizationRequest(request);
+    if (oauthResponse) return oauthResponse;
     if (url.href === searchUrl) {
       assert.ok(request.headers.get("Authorization") === `Bearer ${process.env.OPPER_API_KEY}`,
         "Opper search receives the configured provider key");
@@ -133,10 +137,14 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     }
     assert.notEqual(url.href, publicPage, "Eldstad must let the provider fetch public pages");
     assert.notEqual(url.hostname, "api.opper.ai", "fixture requests must use the configured Opper endpoint");
-    const endpoint = connectorEndpoints.get(url.href);
+    const oauthAccess = url.href === oauthServer ? oauth.accessToken(request) : undefined;
+    if (url.href === oauthServer && !oauthAccess) return oauth.challenge();
+    const endpoint = oauthAccess
+      ? { answer: oauthAccess.refreshed ? oauthRefreshedAnswer : oauthAnswer }
+      : connectorEndpoints.get(url.href);
     if (endpoint) {
       const authorization = endpoint.token ? `Bearer ${endpoint.token}` : null;
-      if (request.headers.get("Authorization") !== authorization) return new Response(null, { status: 401 });
+      if (!oauthAccess && request.headers.get("Authorization") !== authorization) return new Response(null, { status: 401 });
       assert.equal(request.method, "POST");
       assert.equal(request.redirect, "error");
       const message = await request.json();
@@ -193,9 +201,10 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     }
     const probe = body.tools?.some(({ name }) => name === "connection_check");
     const connector = transcript.includes("fixture connector lookup");
+    const oauthLookup = transcript.includes("fixture OAuth lookup");
     const web = transcript.includes("fixture public source");
-    const connectorAliases = ["connector_1", "connector_2_1"];
-    const connectorSteps = connector ? connectorAliases.length : steering?.kind === "tool" ? 1 : 0;
+    const connectorAliases = oauthLookup ? ["connector_1"] : ["connector_1", "connector_2_1"];
+    const connectorSteps = connector || oauthLookup ? connectorAliases.length : steering?.kind === "tool" ? 1 : 0;
     if (transcript.includes("fixture two agents")) {
       const availableTools = body.instructions.includes("Help with sales questions.") ? connectorAliases : [];
       assert.deepEqual((body.tools ?? []).map(({ name }) => name).sort(), availableTools,
@@ -218,6 +227,14 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     }
     if (toolResult) {
       if (probe) answer = "eldstad-connected";
+      if (oauthLookup) {
+        const outcome = JSON.stringify(toolResult.output);
+        if (outcome.includes(oauthRefreshedAnswer)) answer = oauthRefreshedAnswer;
+        else {
+          assert.ok(outcome.includes(oauthAnswer));
+          answer = oauthAnswer;
+        }
+      }
       if (connector && toolResults.length === 2) {
         assert.ok(JSON.stringify(toolResults[0].output).includes(connectorAnswer));
         assert.ok(JSON.stringify(toolResults[1].output).includes(secondConnectorAnswer));
@@ -233,7 +250,7 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         connectorSteps ? connectorAliases : [expectedTool.name];
       assert.deepEqual(body.tools.map(({ name }) => name).sort(), availableTools);
       if (web && toolResult) assert.match(JSON.stringify(toolResult.output), /About Contoso/);
-      if (connectorSteps) pendingConnectorCalls.add(toolResults.length === 0 ? connectorUrl : secondConnectorUrl);
+      if (connectorSteps) pendingConnectorCalls.add(oauthLookup ? oauthServer : toolResults.length === 0 ? connectorUrl : secondConnectorUrl);
       return streamResponse(body, [{
         type: "function_call", id: `fc_fixture_${toolResults.length}`, call_id: `call_fixture_${toolResults.length}`, status: "completed",
         name: expectedTool.name, arguments: JSON.stringify(expectedTool.arguments),

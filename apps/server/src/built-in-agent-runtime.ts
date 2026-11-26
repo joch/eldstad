@@ -3,6 +3,7 @@ import { Agent, MaxTurnsExceededError, ModelTimeoutError, OpenAIResponsesModel, 
 import OpenAI from "openai";
 import { z } from "zod";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
+import { McpOAuthReconnectError } from "./built-in-agent-oauth.js";
 import { opperWebTools, openBuiltInAgentConnector, type BuiltInAgentConnector } from "./built-in-agent-tools.js";
 
 export { parseBuiltInAgentUrl } from "./built-in-agent-http.js";
@@ -172,6 +173,9 @@ export async function runBuiltInAgent(request: BuiltInAgentRequest, transport?: 
       if (connection.status === "fulfilled") connectors.push(connection.value);
     }
     if (connectors.length !== connections.length) {
+      if (connections.some((connection) => connection.status === "rejected" && connection.reason instanceof McpOAuthReconnectError)) {
+        throw new BuiltInAgentRuntimeError("Reconnect an MCP server in agent settings, then retry this run.", true);
+      }
       throw new BuiltInAgentRuntimeError("An MCP server or a selected read-only tool was unavailable.", true);
     }
     for (const connector of connectors) tools.push(...connector.tools);

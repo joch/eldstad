@@ -1448,6 +1448,9 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 }
 .connector-tool-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .connector-tool-header h4 { margin: 0; font-size: 13px; }
+.connector-oauth { display: grid; gap: 6px; }
+.connector-oauth-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.connector-oauth-link { display: inline-flex; align-items: center; color: var(--ink); text-decoration: none; }
 .connector-tool-list {
   max-block-size: 260px;
   overflow: auto;

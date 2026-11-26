@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { get as getHttp } from "node:http";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,6 +15,9 @@ import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
   sampleAnswer, secondConnectorAnswer, secondConnectorUrl, steeringFixtures, waitForSteeringSignal,
 } from "./built-in-agent-provider-fixture.mjs";
+import {
+  oauthAnswer, oauthAuthorizationPath, oauthCallbackPath, oauthIssuer, oauthRefreshedAnswer, oauthScope, oauthServer,
+} from "./built-in-agent-oauth-fixture.mjs";
 
 const databaseSetting = process.env.ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL;
 const requireServer = createRequire(new URL("../apps/server/package.json", import.meta.url));
@@ -23,6 +27,7 @@ const fixture = fileURLToPath(new URL("./built-in-agent-provider-fixture.mjs", i
 const secret = () => randomBytes(32).toString("base64url");
 const settingsPath = "/api/workspace/built-in-agent";
 const connectorToolsPath = `${settingsPath}/connector/tools`;
+const connectorOAuthPath = `${settingsPath}/connector/oauth`;
 const providersPath = "/api/workspace/ai-providers";
 const channelsPath = "/api/chat/channels";
 const avatarImage = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf9sAAAAASUVORK5CYII=", "base64");
@@ -435,6 +440,129 @@ test("channel agents can run independently with separate MCP credentials", {
   for (const name of ["sales", "support"]) await status(both.id, "succeeded", both.id, requester.cookie, name);
   assert.deepEqual((await getRuns(both.id)).map(({ name }) => name).sort(), ["sales", "support"]);
   assert.deepEqual((await getThread(both.id)).map(({ author }) => author.name).sort(), ["sales", "support"]);
+
+  await t.test("links, scopes, saves and refreshes an OAuth connection for one agent and MCP server", async () => {
+    const startInput = { channelId: channel.id, url: oauthServer };
+    const startPath = `${connectorOAuthPath}/start`;
+    await write(startPath, post(startInput), 401);
+    await write(startPath, post(startInput, requester.cookie), 403);
+    await write(startPath, post({ ...startInput, url: "http://oauth-crm.eldstad.example.test/mcp" }, owner), 400);
+
+    async function startOAuth(agentId) {
+      const { flowId, authorizationUrl } = await json(startPath, post({ ...startInput, ...(agentId && { agentId }) }, owner));
+      assert.match(flowId, /^[a-z\d-]{36}$/i);
+      const authorize = new URL(authorizationUrl);
+      assert.equal(authorize.origin, oauthIssuer);
+      assert.equal(authorize.pathname, oauthAuthorizationPath);
+      assert.equal(authorize.searchParams.get("response_type"), "code");
+      assert.equal(authorize.searchParams.get("resource"), oauthServer);
+      assert.equal(authorize.searchParams.get("scope"), oauthScope);
+      assert.equal(authorize.searchParams.get("code_challenge_method"), "S256");
+      assert.match(authorize.searchParams.get("client_id") ?? "", /^oauth-fixture-client-/);
+      const state = authorize.searchParams.get("state");
+      const challenge = authorize.searchParams.get("code_challenge");
+      assert.ok(state && state.length >= 32);
+      assert.match(challenge ?? "", /^[A-Za-z0-9_-]{43}$/);
+      const callback = new URL(authorize.searchParams.get("redirect_uri"));
+      assert.equal(callback.origin, app.origin);
+      assert.equal(callback.pathname, oauthCallbackPath);
+      callback.searchParams.set("code", `fixture-code-${challenge}`);
+      callback.searchParams.set("state", state);
+      callback.searchParams.set("iss", oauthIssuer);
+      const poll = `${connectorOAuthPath}/${flowId}`;
+      assert.equal((await json(poll, { cookie: owner })).status, "pending");
+      return { flowId, callback, poll };
+    }
+
+    async function authorizeOAuth(callback, cookie, expected = [200], fetchMode = "navigate") {
+      assert.equal(callback.origin, app.origin);
+      const response = await new Promise((resolve, reject) => {
+        getHttp(callback, { signal: AbortSignal.timeout(8_000), headers: {
+          Cookie: cookie, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": fetchMode,
+        } }, (message) => {
+          const chunks = [];
+          message.setEncoding("utf8");
+          message.on("data", (chunk) => chunks.push(chunk));
+          message.once("end", () => resolve({ status: message.statusCode, headers: message.headers, body: chunks.join("") }));
+          message.once("error", reject);
+        }).once("error", reject);
+      });
+      assert.ok(expected.includes(response.status), `OAuth callback returned ${response.status}, wanted ${expected.join(" or ")}.`);
+      return response;
+    }
+
+    const metadata = await json("/.well-known/eldstad-mcp-client");
+    assert.deepEqual(metadata.redirect_uris, [new URL(oauthCallbackPath, app.origin).href]);
+    assert.equal(metadata.token_endpoint_auth_method, "none");
+
+    const { flowId, callback, poll } = await startOAuth();
+    await write(poll, { cookie: outsider.cookie }, [403, 404]);
+    await authorizeOAuth(callback, outsider.cookie, [400, 403, 404]);
+    await authorizeOAuth(callback, owner, [403], "cors");
+    const response = await authorizeOAuth(callback, owner);
+    assert.match(response.headers["content-type"] ?? "", /^text\/html/);
+    assert.equal(response.headers["referrer-policy"], "no-referrer");
+    assert.ok(!response.body.includes(callback.searchParams.get("code")));
+    assert.doesNotMatch(logs(), /fixture-code-/, "the callback query is omitted from application logs");
+    assert.equal((await json(poll, { cookie: owner })).status, "connected");
+    await authorizeOAuth(callback, owner, [400, 404, 409, 410]);
+    const oauthTools = { ...startInput, auth: "oauth", oauthFlowId: flowId };
+    await write(connectorToolsPath, post({ ...oauthTools, url: alternateConnectorUrl }, owner), [400, 403, 404, 409, 422]);
+    await write(connectorToolsPath, post({ ...oauthTools, agentId: support.id }, owner), [400, 403, 404, 409, 422]);
+    assert.deepEqual(await json(connectorToolsPath, post(oauthTools, owner)), connectorCatalog);
+
+    const connector = { url: oauthServer, tools: ["customer_lookup"], auth: "oauth" };
+    const payload = { ...setup, name: "oauth-sales", instructions: "Help the team with the OAuth CRM.", connectors: [connector] };
+    const create = { ...payload, connectors: [{ ...connector, oauthFlowId: flowId }] };
+    const { agent: oauthAgent } = await json(settingsPath, post(create, owner), 201);
+    const oauthAgentPath = `${settingsPath}/${oauthAgent.id}`;
+    const display = { url: oauthServer, tools: connector.tools, hasToken: false, oauthStatus: "connected" };
+    assert.deepEqual(oauthAgent.connectors, [display]);
+    await write(settingsPath, post({ ...create, name: "oauth-replay" }, owner), [400, 403, 404, 409, 422]);
+    assert.deepEqual((await json(oauthAgentPath, put(payload, owner))).agent.connectors, [display]);
+    const savedTools = { ...startInput, auth: "oauth", agentId: oauthAgent.id };
+    assert.deepEqual(await json(connectorToolsPath, post(savedTools, owner)), connectorCatalog);
+    await write(connectorToolsPath, post({ ...savedTools, agentId: support.id }, owner), [400, 403, 404, 409, 422]);
+
+    async function lookupOAuth(expectedAnswer) {
+      const message = draft("@oauth-sales fixture OAuth lookup", null, false);
+      message.references = [{ kind: "agent", id: oauthAgent.id, start: 0, end: "@oauth-sales".length }];
+      const root = await send(message);
+      const run = await status(root.id, "succeeded");
+      assert.equal((await getThread(root.id)).find(({ id }) => id === run.replyMessageId)?.body, expectedAnswer);
+    }
+    await lookupOAuth(oauthAnswer);
+
+    const reconnect = await startOAuth(oauthAgent.id);
+    await authorizeOAuth(reconnect.callback, owner);
+    assert.equal((await json(reconnect.poll, { cookie: owner })).status, "connected");
+    const updated = await json(oauthAgentPath, put({
+      ...payload, connectors: [{ ...connector, oauthFlowId: reconnect.flowId }],
+    }, owner));
+    assert.deepEqual(updated.agent.connectors, [display]);
+    await lookupOAuth(oauthRefreshedAnswer);
+    await lookupOAuth(oauthRefreshedAnswer);
+
+    const settings = await json(settingsPath, { cookie: owner });
+    assert.deepEqual(settings.agents.find(({ id }) => id === oauthAgent.id)?.connectors, [display]);
+    for (const serialized of [JSON.stringify(settings), JSON.stringify(updated), logs()]) {
+      assert.doesNotMatch(serialized, /oauth-fixture-(?:access|refresh)-|fixture-code-/,
+        "connector tokens and callback codes stay out of responses and logs");
+    }
+
+    const revoked = await startOAuth(oauthAgent.id);
+    await authorizeOAuth(revoked.callback, owner);
+    await json(oauthAgentPath, put({
+      ...payload, connectors: [{ ...connector, oauthFlowId: revoked.flowId }],
+    }, owner));
+    await write(connectorToolsPath, post(savedTools, owner), 409);
+    const revokedSettings = await json(settingsPath, { cookie: owner });
+    assert.equal(revokedSettings.agents.find(({ id }) => id === oauthAgent.id)?.connectors[0].oauthStatus, "reconnect");
+    await write(connectorToolsPath, post(savedTools, owner), 409);
+
+    const removed = await json(oauthAgentPath, put({ ...payload, enabled: false, connectors: [] }, owner));
+    assert.deepEqual(removed.agent.connectors, []);
+  });
 
   const webSettings = await json(agentPath, put({ ...setup, provider: opperProvider, web: true }, owner));
   assert.deepEqual(webSettings.agent.provider, opperProvider);

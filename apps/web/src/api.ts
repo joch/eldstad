@@ -4,7 +4,7 @@ import type {
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
-import type { AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
+import type { AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -93,6 +93,7 @@ const companySsoPath = "/api/auth/company-sso";
 const workspaceSsoPath = "/api/workspace/company-sso";
 const workspaceSignInPolicyPath = "/api/workspace/sign-in-policy";
 const builtInAgentSettingsPath = "/api/workspace/built-in-agent";
+const builtInAgentConnectorOAuthPath = `${builtInAgentSettingsPath}/connector/oauth`;
 const aiProvidersPath = "/api/workspace/ai-providers";
 
 function agentRunsPath(channelId: string, threadId: string) {
@@ -250,8 +251,12 @@ export const api = {
   testAiProvider: (kind: AiProviderKind, model: string, signal: AbortSignal) =>
     post<{ ok: true }>(`${aiProvidersPath}/${encodeURIComponent(kind)}/test`, { model }, signal),
   builtInAgentSettings: (signal: AbortSignal) => request<BuiltInAgentSettings>(builtInAgentSettingsPath, { signal }),
-  builtInAgentConnectorTools: (input: { agentId?: string; channelId: string; url: string; token?: string }, signal: AbortSignal) =>
+  builtInAgentConnectorTools: (input: Omit<BuiltInAgentConnectorInput, "tools"> & { agentId?: string; channelId: string }, signal: AbortSignal) =>
     post<{ tools: BuiltInAgentConnectorTool[] }>(`${builtInAgentSettingsPath}/connector/tools`, input, signal),
+  startBuiltInAgentConnectorOAuth: (input: { agentId?: string; channelId: string; url: string }, signal: AbortSignal) =>
+    post<{ flowId: string; authorizationUrl: string }>(`${builtInAgentConnectorOAuthPath}/start`, input, signal),
+  builtInAgentConnectorOAuthStatus: (flowId: string, signal: AbortSignal) =>
+    request<{ status: "pending" | "connected" | "failed" }>(`${builtInAgentConnectorOAuthPath}/${encodeURIComponent(flowId)}`, { signal }),
   createBuiltInAgent: (input: BuiltInAgentConfigInput, signal: AbortSignal) =>
     post<{ agent: BuiltInAgentConfig }>(builtInAgentSettingsPath, input, signal),
   updateBuiltInAgent: (agentId: string, input: BuiltInAgentConfigInput, signal: AbortSignal) =>

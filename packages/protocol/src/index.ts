@@ -281,6 +281,8 @@ export interface BuiltInAgentConnectorInput {
   url: string;
   tools: string[];
   token?: string;
+  auth?: "none" | "bearer" | "oauth";
+  oauthFlowId?: string;
 }
 
 export const maxBuiltInAgentConnectors = 8;
@@ -305,7 +307,10 @@ export interface BuiltInAgentConfigInput {
 export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "connectors"> {
   id: string;
   avatarId?: string;
-  connectors: (Omit<BuiltInAgentConnectorInput, "token"> & { hasToken: boolean })[];
+  connectors: (Pick<BuiltInAgentConnectorInput, "url" | "tools"> & {
+    hasToken: boolean;
+    oauthStatus?: "connected" | "reconnect";
+  })[];
 }
 
 export interface BuiltInAgentSettings {

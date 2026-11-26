@@ -17,6 +17,7 @@ import { registerAttachmentRoutes } from "./attachments.js";
 import { createAttachmentStorage } from "./attachment-storage.js";
 import { registerBrowserSecurity } from "./browser-security.js";
 import { registerBuiltInAgentRoutes, runBuiltInAgentWorker } from "./built-in-agents.js";
+import { mcpOAuthCallbackPath } from "./built-in-agent-oauth.js";
 import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerFederationHome } from "./federation-home.js";
@@ -210,8 +211,9 @@ async function serve(config: Config): Promise<void> {
     if (!request.url.startsWith("/api/")) return;
     reply.header("Cache-Control", "no-store");
     const origin = request.headers.origin;
-    // Google sends the browser back as a top-level navigation. Better Auth checks the state and its cookie.
-    if (((config.google && isGoogleCallback(request)) || (!config.demo && isCompanyOidcCallback(request))) && origin === undefined
+    const mcpOAuthCallback = config.aiProviders && request.method === "GET" && request.routeOptions.url === mcpOAuthCallbackPath;
+    // OAuth providers return the browser by top-level navigation. Each callback validates its own state.
+    if (((config.google && isGoogleCallback(request)) || (!config.demo && isCompanyOidcCallback(request)) || mcpOAuthCallback) && origin === undefined
         && (request.headers["sec-fetch-mode"] === "navigate" || request.headers["sec-fetch-site"] !== "cross-site")) return;
     if ((origin !== undefined && origin !== config.origin) || request.headers["sec-fetch-site"] === "cross-site") {
       throw new RequestError(403, "This request must come from the Eldstad application.");
@@ -389,7 +391,7 @@ async function serve(config: Config): Promise<void> {
   registerIncomingWebhooks(app, store);
   registerActivityRoutes(app, store, requireUser);
   registerAgentRoutes(app, store, config.origin, requireUser);
-  if (config.aiProviders) registerBuiltInAgentRoutes(app, store, config.secret, config.aiProviders, requireUser);
+  if (config.aiProviders) registerBuiltInAgentRoutes(app, store, config.secret, config.origin, config.aiProviders, requireUser);
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
@@ -470,7 +472,7 @@ async function serve(config: Config): Promise<void> {
     await app.listen({ host: config.host, port: config.port });
     startAttachmentCleanup();
     if (config.aiProviders) {
-      agentWorker = runBuiltInAgentWorker(store, config.secret, config.aiProviders, agentShutdown.signal,
+      agentWorker = runBuiltInAgentWorker(store, config.secret, config.origin, config.aiProviders, agentShutdown.signal,
         () => app.log.warn("Could not process a built-in agent run."));
     }
     if (config.push) {

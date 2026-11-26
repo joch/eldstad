@@ -79,7 +79,17 @@ type BuiltInAgentRecord = {
   provider_kind: BuiltInAgentProviderInput["kind"]; provider_model: string;
   web: boolean;
 };
-type BuiltInAgentConnectorRecord = { agent_id: string; url: string; position: number; tools: string[]; token: string | null };
+type BuiltInAgentConnectorRecord = {
+  agent_id: string; url: string; position: number; tools: string[]; token: string | null;
+  oauth_state: string | null; oauth_needs_reconnect: boolean;
+};
+type BuiltInAgentOAuthFlow = {
+  id: string; state_digest: string; user_id: string; channel_id: string; agent_id: string | null; url: string;
+  status: "pending" | "exchanging" | "connected" | "failed"; secret: string | null; expires_at: Date;
+};
+export type BuiltInAgentOAuthDraft = { flowId: string; userId: string; channelId: string; agentId?: string; url: string };
+export type BuiltInAgentOAuthBinding = BuiltInAgentOAuthDraft | { agentId: string; url: string };
+type OAuthChange<T> = { value: T; secret?: string; reconnect?: true };
 type BuiltInAgentDetails = BuiltInAgentRecord & { name: string; avatar_id: string | null };
 
 function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAgentConnectorRecord[]): BuiltInAgentConfig {
@@ -88,7 +98,10 @@ function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAg
     id: agent_id, name, channelId: channel_id, enabled, instructions, web,
     provider: { kind: provider_kind, model: provider_model },
     ...(avatar_id && { avatarId: avatar_id }),
-    connectors: connectors.map(({ url, tools, token }) => ({ url, tools, hasToken: Boolean(token) })),
+    connectors: connectors.map(({ url, tools, token, oauth_state, oauth_needs_reconnect }) => ({
+      url, tools, hasToken: Boolean(token),
+      ...(oauth_state && { oauthStatus: oauth_needs_reconnect ? "reconnect" : "connected" }),
+    })),
   };
 }
 type BuiltInAgentRunRecord = {
@@ -224,6 +237,7 @@ interface Tables {
   agent_channel_grants: { channel_id: string; agent_id: string; revoked_at: Generated<Date | null> };
   built_in_agent_settings: BuiltInAgentRecord;
   built_in_agent_connectors: BuiltInAgentConnectorRecord;
+  built_in_agent_oauth_flows: Omit<BuiltInAgentOAuthFlow, "id"> & { id: Generated<string> };
   built_in_agent_avatars: { agent_id: string; id: string; content_type: string; bytes: Buffer };
   built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "retryable" | "steering_version"> & {
     id: Generated<string>; status: Generated<BuiltInAgentRun["status"]>; created_at: Generated<Date>; retryable: Generated<boolean>;
@@ -3748,18 +3762,99 @@ export class ChatStore {
     await this.workspaceForRole(this.db, userId, "admin");
   }
 
-  async builtInAgentConnectorToken(userId: string, channelId: string, url: string, agentId?: string): Promise<string | undefined> {
+  private async authorizeBuiltInAgentConnector(database: Database, userId: string, channelId: string, agentId?: string) {
+    const { id: workspaceId } = await this.workspaceForRole(database, userId, "admin");
+    const channel = await this.memberChannel(database, userId, channelId);
+    if (!ownsRoom(channel) || channel.workspace_id !== workspaceId) {
+      throw new RequestError(403, "Choose a channel you manage.");
+    }
+    if (agentId) await this.managedBuiltInAgent(database, workspaceId, userId, agentId);
+    return channel;
+  }
+
+  async requireBuiltInAgentConnectorAccess(userId: string, channelId: string, agentId?: string) {
+    const channel = await this.authorizeBuiltInAgentConnector(this.db, userId, channelId, agentId);
+    if (channel.archived_at || channel.shared_with) throw new RequestError(409, "Choose an active, unshared channel.");
+  }
+
+  async builtInAgentConnectorCredentials(userId: string, channelId: string, url: string, agentId?: string) {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin");
-      const channel = await this.memberChannel(transaction, userId, channelId);
-      if (!ownsRoom(channel) || channel.workspace_id !== workspaceId) {
-        throw new RequestError(403, "Choose a channel you manage.");
-      }
+      await this.authorizeBuiltInAgentConnector(transaction, userId, channelId, agentId);
       if (!agentId) return undefined;
-      await this.managedBuiltInAgent(transaction, workspaceId, userId, agentId);
-      const connector = await this.builtInAgentConnectors(transaction).where("agent_id", "=", agentId).where("url", "=", url)
-        .executeTakeFirst();
-      return connector?.token ?? undefined;
+      return this.builtInAgentConnectors(transaction).where("agent_id", "=", agentId).where("url", "=", url).executeTakeFirst();
+    });
+  }
+
+  private oauthFlow(database: Database, userId: string) {
+    return database.selectFrom("built_in_agent_oauth_flows").selectAll()
+      .where("user_id", "=", userId).where("expires_at", ">", sql<Date>`clock_timestamp()`);
+  }
+
+  private boundOAuthFlow(database: Database, binding: BuiltInAgentOAuthDraft) {
+    const flow = this.oauthFlow(database, binding.userId).where("id", "=", binding.flowId)
+      .where("channel_id", "=", binding.channelId).where("url", "=", binding.url).where("status", "=", "connected");
+    return binding.agentId ? flow.where("agent_id", "=", binding.agentId) : flow.where("agent_id", "is", null);
+  }
+
+  async createBuiltInAgentOAuthFlow(input: Omit<BuiltInAgentOAuthFlow, "id" | "status" | "expires_at">) {
+    return this.db.transaction().execute(async (transaction) => {
+      await this.authorizeBuiltInAgentConnector(transaction, input.user_id, input.channel_id, input.agent_id ?? undefined);
+      await transaction.deleteFrom("built_in_agent_oauth_flows").where("expires_at", "<=", sql<Date>`clock_timestamp()`).execute();
+      const row = await transaction.insertInto("built_in_agent_oauth_flows").values({
+        ...input, status: "pending", expires_at: sql<Date>`clock_timestamp() + interval '15 minutes'`,
+      }).returning("id").executeTakeFirstOrThrow();
+      return row.id;
+    });
+  }
+
+  async claimBuiltInAgentOAuthFlow(userId: string, stateDigest: string) {
+    return this.db.transaction().execute(async (transaction) => {
+      const flow = await this.oauthFlow(transaction, userId).where("state_digest", "=", stateDigest)
+        .where("status", "=", "pending").forUpdate().executeTakeFirst();
+      if (!flow?.secret) throw unavailable();
+      await this.authorizeBuiltInAgentConnector(transaction, userId, flow.channel_id, flow.agent_id ?? undefined);
+      await transaction.updateTable("built_in_agent_oauth_flows").set({ status: "exchanging" }).where("id", "=", flow.id).execute();
+      return { ...flow, secret: flow.secret };
+    });
+  }
+
+  async finishBuiltInAgentOAuthFlow(flowId: string, secret: string | null) {
+    const updated = await this.db.updateTable("built_in_agent_oauth_flows")
+      .set({ status: secret ? "connected" : "failed", secret }).where("id", "=", flowId)
+      .where("status", "=", "exchanging").where("expires_at", ">", sql<Date>`clock_timestamp()`).returning("id").executeTakeFirst();
+    return Boolean(updated);
+  }
+
+  async builtInAgentOAuthStatus(userId: string, flowId: string) {
+    const flow = await this.oauthFlow(this.db, userId).where("id", "=", flowId).executeTakeFirst();
+    if (!flow) throw unavailable();
+    await this.requireBuiltInAgentConnectorAccess(userId, flow.channel_id, flow.agent_id ?? undefined);
+    return flow.status === "exchanging" ? "pending" : flow.status;
+  }
+
+  async withBuiltInAgentOAuth<T>(binding: BuiltInAgentOAuthBinding,
+    change: (secret: string | null, reconnect: boolean) => Promise<OAuthChange<T>>) {
+    return this.db.transaction().execute(async (transaction) => {
+      // Token refresh can rotate the credential. Serialize it with other refreshes and editor saves.
+      await sql`set local lock_timeout = '4s'`.execute(transaction);
+      if ("flowId" in binding) {
+        const flow = await this.boundOAuthFlow(transaction, binding).forUpdate().executeTakeFirst();
+        if (!flow?.secret) throw unavailable();
+        const result = await change(flow.secret, false);
+        if (result.secret || result.reconnect) await transaction.updateTable("built_in_agent_oauth_flows")
+          .set(result.reconnect ? { status: "failed", secret: null } : { secret: result.secret })
+          .where("id", "=", flow.id).execute();
+        return result.value;
+      }
+      const connector = await this.builtInAgentConnectors(transaction).where("agent_id", "=", binding.agentId)
+        .where("url", "=", binding.url).forUpdate().executeTakeFirst();
+      const result = await change(connector?.oauth_state ?? null, connector?.oauth_needs_reconnect ?? false);
+      if (connector?.oauth_state && (result.secret || result.reconnect)) {
+        await transaction.updateTable("built_in_agent_connectors")
+          .set({ ...(result.secret && { oauth_state: result.secret }), oauth_needs_reconnect: Boolean(result.reconnect) })
+          .where("agent_id", "=", binding.agentId).where("url", "=", binding.url).execute();
+      }
+      return result.value;
     });
   }
 
@@ -3784,11 +3879,28 @@ export class ChatStore {
       const agentId = previous?.agent_id ?? (await transaction.insertInto("agents").values({
         name: input.name, owner_id: userId, secret_digest: null, revoked_at: new Date(), built_in: true, scopes: [],
       }).returning("id").executeTakeFirstOrThrow()).id;
-      const savedConnectors = previous ? await this.builtInAgentConnectors(transaction).where("agent_id", "=", agentId).execute() : [];
-      const savedTokens = new Map(savedConnectors.map(({ url, token }) => [url, token]));
-      const connectors = input.connectors.map(({ url, tools, token }, position) => ({
-        agent_id: agentId, url, position, tools, token: token ?? savedTokens.get(url) ?? null,
-      }));
+      const savedConnectors = previous ? await this.builtInAgentConnectors(transaction)
+        .where("agent_id", "=", agentId).forUpdate().execute() : [];
+      const savedByUrl = new Map(savedConnectors.map((connector) => [connector.url, connector]));
+      const connectors: BuiltInAgentConnectorRecord[] = [];
+      for (const [position, { url, tools, token, auth, oauthFlowId }] of input.connectors.entries()) {
+        const saved = savedByUrl.get(url);
+        let oauthState = auth === "oauth" || (auth === undefined && !token) ? saved?.oauth_state ?? null : null;
+        let needsReconnect = Boolean(oauthState && saved?.oauth_needs_reconnect);
+        if (oauthFlowId) {
+          const flow = await this.boundOAuthFlow(transaction, { flowId: oauthFlowId, url, userId,
+            channelId: input.channelId, agentId: updateId }).forUpdate().executeTakeFirst();
+          if (!flow?.secret) throw new RequestError(422, "Connect this MCP server with OAuth before saving it.");
+          oauthState = flow.secret;
+          needsReconnect = false;
+          await transaction.deleteFrom("built_in_agent_oauth_flows").where("id", "=", flow.id).execute();
+        }
+        if (auth === "oauth" && !oauthState) throw new RequestError(422, "Connect this MCP server with OAuth before saving it.");
+        const bearer = auth === "none" || oauthState ? null : token ?? saved?.token ?? null;
+        if (auth === "bearer" && !bearer) throw new RequestError(422, "Enter a bearer token for this MCP server.");
+        connectors.push({ agent_id: agentId, url, position, tools, token: bearer,
+          oauth_state: oauthState, oauth_needs_reconnect: needsReconnect });
+      }
       if (previous?.name === input.name && previous.channel_id === input.channelId && previous.enabled === input.enabled
         && previous.instructions === input.instructions && previous.web === input.web
         && previous.provider_kind === input.provider.kind && previous.provider_model === input.provider.model
