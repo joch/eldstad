@@ -1,6 +1,6 @@
 import type {
   ChannelCreationPolicy, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
-  ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
+  ChannelPeople, ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
@@ -372,6 +372,8 @@ export const api = {
   },
   channelMembers: (id: string, signal: AbortSignal) =>
     request<{ members: ChannelMemberChoice[] }>(`${channelPath(id)}/members`, { signal }),
+  channelPeople: (id: string, shared: boolean, signal: AbortSignal) =>
+    request<ChannelPeople>(`${shared ? federationChannelPath(id) : channelPath(id)}/people`, { signal }),
   channelOwnershipChoices: (id: string, signal: AbortSignal) =>
     request<{ members: ChatPerson[] }>(`${channelPath(id)}/ownership`, { signal }),
   transferChannelOwnership: (id: string, memberId: string, signal: AbortSignal) =>

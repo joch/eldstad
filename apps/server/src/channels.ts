@@ -142,6 +142,8 @@ export function registerChannelRoutes(
     const user = await requireUser(request);
     return store.getChannelMembers(user.id, request.params.id.toLowerCase());
   });
+  app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/people", { schema: { params: channelParams } }, async (request) =>
+    store.getChannelPeople((await requireUser(request)).id, request.params.id.toLowerCase()));
   app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/ownership", { schema: { params: channelParams } }, async (request) => ({
     members: await store.channelOwnershipCandidates((await requireUser(request)).id, request.params.id.toLowerCase()),
   }));

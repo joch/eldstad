@@ -119,6 +119,14 @@ export interface ChannelMemberChoice {
   role: "owner" | "member" | null;
 }
 
+export interface ChannelPerson extends ChatPerson {
+  role: "owner" | "member" | "guest";
+}
+
+export interface ChannelPeople {
+  people: ChannelPerson[];
+}
+
 export interface FederationShare {
   id: string;
   state: "pending" | "active";

@@ -240,6 +240,18 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   assert.equal(mounted.origin, home.origin);
   assert.equal(mounted.workspaceName, localHome.workspace.name);
   const mountedPath = `${peerChannels}/${mounted.id}`;
+  const mountedPeoplePath = `${mountedPath}/people`;
+  const homePeoplePath = `${localChannels}/${shared.id}/people`;
+  const { id: localPeerId, name: localPeerName, avatarId: localPeerAvatar } = localPeer.user;
+  assert.deepEqual(await peer.json(mountedPeoplePath, { cookie: receiving.owner }), {
+    people: [{ id: localPeerId, name: localPeerName, ...(localPeerAvatar && { avatarId: localPeerAvatar }), role: "member" }],
+  });
+  await peer.expectStatus(mountedPeoplePath, {}, 401);
+  await peer.expectStatus(mountedPeoplePath, { cookie: receiving.member }, 404);
+  await home.expectStatus(homePeoplePath, { bearer: invitation.hash.slice(1) }, 401);
+  const localRoster = await home.json(homePeoplePath, { cookie: hosting.member });
+  assert.ok(localRoster.people.some(({ id, role }) => id === localHome.user.id && role === "owner"));
+  assert.ok(localRoster.people.every(({ id }) => id !== localPeerId));
   const getShared = () => peer.json(mountedPath, { cookie: receiving.owner });
   const sendShared = (body, status) => peer.expectStatus(`${mountedPath}/messages`, { method: "POST", cookie: receiving.owner, body }, status);
   const retryShared = (idempotencyKey, status, cookie = receiving.owner) => peer.expectStatus(
@@ -282,6 +294,7 @@ test("a workspace channel shares two-way threads only after an owner invite and 
     try {
       await peer.expectStatus(peerChannels, { method: "POST", cookie: receiving.member, body: { url } }, 404);
       await peer.expectStatus(mountedPath, { cookie: receiving.member }, 404);
+      await peer.expectStatus(mountedPeoplePath, { cookie: receiving.member }, 404);
       await assignMount(receiving.member, 404);
       assert.deepEqual(await mountedGroup(receiving.member), { ...group, canManage: true, channels: [] });
       assert.deepEqual(await peer.json(peerChannels, { method: "POST", cookie: receiving.owner, body: { url } }, 201), { channel: mounted });
@@ -486,6 +499,7 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   revoked = true;
   const { message: afterRevocation } = await postLocal(home, hosting.owner, shared.id, messageInput("Only local members can see this now."));
   await peer.expectStatus(mountedPath, { cookie: receiving.owner }, 404);
+  await peer.expectStatus(mountedPeoplePath, { cookie: receiving.owner }, 404);
   assert.ok(!(await peer.json(peerChannels, { cookie: receiving.owner })).channels.some(({ id }) => id === mounted.id));
   const denied = messageInput("Revoked peer has no write access.", homeRoot.id);
   await sendShared(denied, 404);

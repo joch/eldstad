@@ -107,6 +107,11 @@ test("a single-channel guest sees only eligible messages, replies, activity, sea
   const guest = await signIn(guestEmail);
   assert.equal((await json("/api/session", 200, { cookie: guest })).user.guest, true);
   assert.equal((await json(guestPath + "/chat", 200, { cookie: guest })).readThrough, 0);
+  const people = `${channelsPath}/${channelId}/people`;
+  const initialRoster = await json(people, 200, { cookie: owner });
+  assert.deepEqual(initialRoster.people.find(({ id }) => id === guestId), { id: guestId, name: "Scoped Guest", role: "guest" });
+  assert.ok(!(await json(`${channelsPath}/${otherChannel}/people`, 200, { cookie: owner })).people.some(({ id }) => id === guestId));
+  await denied(people, 403, { cookie: guest });
 
   const hiddenReplyFile = await stageFile(channelId, "restrictedreply.pdf");
   await memberPost(channelId, "restrictedreply", preJoin.id, [hiddenReplyFile]);
@@ -148,6 +153,7 @@ test("a single-channel guest sees only eligible messages, replies, activity, sea
   assert.deepEqual(read.activity, []);
 
   await denied(`${management}/members/${guestId}`, 204, { method: "DELETE", cookie: owner });
+  assert.ok(!(await json(people, 200, { cookie: owner })).people.some(({ id }) => id === guestId));
   for (const path of [guestPath + "/chat", `${guestPath}/files/${visibleFile}`, `${guestPath}/search?q=visible`]) {
     await denied(path, [401, 404], { cookie: guest });
   }

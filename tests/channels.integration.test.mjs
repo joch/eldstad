@@ -9,6 +9,7 @@ const origin = new URL(process.env.ELDSTAD_TEST_URL ?? "http://localhost:4178").
 const scoped = (path, channelId) => `${path}?channelId=${channelId}`;
 const settings = (channelId) => scoped(`${chat}/webhooks`, channelId);
 const roster = (channelId) => `${directory}/${channelId}/members`;
+const people = (channelId) => `${directory}/${channelId}/people`;
 const agents = (channelId) => `${directory}/${channelId}/agents`;
 const resolve = (kind, id) => `${chat}/resolve/${kind}/${id}`;
 
@@ -56,6 +57,45 @@ async function subscribe(cookie, channelId, after) {
     cancel: () => reader.cancel(),
   };
 }
+
+test("channel readers can see only the people with active access", async () => {
+  const [owner, member] = await signInDemo();
+  const [home, teammate] = await Promise.all([snapshot(owner), snapshot(member)]);
+  const suffix = randomUUID().slice(0, 12);
+  const { channel: privateChannel } = await json(directory, {
+    method: "POST", cookie: owner, body: { name: `roster-${suffix}`, visibility: "private" },
+  }, 201);
+  const ownerPerson = { id: home.user.id, name: home.user.name, avatarId: home.user.avatarId, role: "owner" };
+  const memberPerson = { id: teammate.user.id, name: teammate.user.name, avatarId: teammate.user.avatarId, role: "member" };
+  for (const person of [ownerPerson, memberPerson]) if (person.avatarId === undefined) delete person.avatarId;
+
+  assert.equal((await request(people(privateChannel.id))).status, 401);
+  assert.deepEqual(await json(people(privateChannel.id), { cookie: member }, 404), await json(people(randomUUID()), { cookie: member }, 404));
+  assert.deepEqual(await json(people(privateChannel.id), { cookie: owner }), { people: [ownerPerson] });
+  const workspace = await json(people(home.channel.id), { cookie: member });
+  assert.deepEqual(workspace.people.find(({ id }) => id === memberPerson.id), memberPerson);
+  assert.ok(workspace.people.some(({ id }) => id === ownerPerson.id));
+
+  const grant = `${roster(privateChannel.id)}/${teammate.user.id}`;
+  assert.equal((await request(grant, { method: "PUT", cookie: owner })).status, 204);
+  assert.deepEqual(await json(people(privateChannel.id), { cookie: member }), { people: [ownerPerson, memberPerson] });
+  assert.equal((await request(roster(privateChannel.id), { cookie: member })).status, 403);
+  assert.equal((await request(`${directory}/${privateChannel.id}/archive`, {
+    method: "PATCH", cookie: owner, body: { archived: true },
+  })).status, 200);
+  assert.deepEqual(await json(people(privateChannel.id), { cookie: member }), { people: [ownerPerson, memberPerson] });
+  assert.equal((await request(`${directory}/${privateChannel.id}/archive`, {
+    method: "PATCH", cookie: owner, body: { archived: false },
+  })).status, 200);
+  assert.equal((await request(grant, { method: "DELETE", cookie: owner })).status, 204);
+  assert.equal((await request(people(privateChannel.id), { cookie: member })).status, 404);
+  assert.deepEqual(await json(people(privateChannel.id), { cookie: owner }), { people: [ownerPerson] });
+
+  const { channel: direct } = await json(`${chat}/direct-messages`, {
+    method: "POST", cookie: owner, body: { userId: teammate.user.id },
+  });
+  assert.equal((await request(people(direct.id), { cookie: owner })).status, 404);
+});
 
 test("channels isolate membership, links, live updates, webhooks, and agent grants", async (t) => {
   const [owner, member] = await signInDemo();

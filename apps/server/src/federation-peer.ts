@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import type { ChatMessage, ChatUser, FederationChannel, FederationPending, SendMessageInput } from "@eldstad/protocol";
+import type { ChannelPeople, ChatMessage, ChatUser, FederationChannel, FederationPending, SendMessageInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { personalAgentContextLimit, personalAgentMessageLimit, RequestError, type PersonalAgentChannelContext } from "./store.js";
@@ -210,6 +210,12 @@ class FederationPeer {
     return rows;
   }
 
+  async people({ id: userId, name, avatarId }: ChatUser, id: string): Promise<ChannelPeople> {
+    await this.joined(userId, id);
+    // The joined channel is accessible only to the active workspace owner who accepted it.
+    return { people: [{ id: userId, name, ...(avatarId && { avatarId }), role: "member" }] };
+  }
+
   async snapshot(userId: string, id: string) {
     const joined = await this.joined(userId, id);
     let result: unknown;
@@ -416,6 +422,8 @@ export function registerFederationPeer(
   });
   app.get<{ Params: { id: string } }>("/api/federation/channels/:id", { schema: { params: aliasParams } }, async (request) =>
     peer.snapshot((await requireUser(request)).id, request.params.id));
+  app.get<{ Params: { id: string } }>("/api/federation/channels/:id/people", { schema: { params: aliasParams } }, async (request) =>
+    peer.people(await requireUser(request), request.params.id));
   app.post<{ Params: { id: string }; Body: SendMessageInput }>("/api/federation/channels/:id/messages", {
     schema: { params: aliasParams, body: messageBody },
   }, async (request, reply) => {

@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences, maxDirectMessageRecipients, maxWorkspaceInviteDays, maxWorkspaceInviteJoins } from "@eldstad/protocol";
 import type {
-  AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
+  AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
@@ -2183,12 +2183,17 @@ export class ChatStore {
     });
   }
 
-  private otherChannelPeople(database: Database, userId: string, channel: { id: string; workspace_id: string }) {
+  private activeChannelMembers(database: Database, channel: { id: string; workspace_id: string }) {
     return this.activeWorkspaceMembers(database, channel.workspace_id)
       .innerJoin("channel_members as membership", "membership.user_id", "person.id")
+      .where("membership.channel_id", "=", channel.id);
+  }
+
+  private otherChannelPeople(database: Database, userId: string, channel: { id: string; workspace_id: string }) {
+    return this.activeChannelMembers(database, channel)
       .leftJoin("user_avatars as avatar", "avatar.user_id", "person.id")
       .select(["person.id", "person.name", "avatar.id as avatar_id"])
-      .where("membership.channel_id", "=", channel.id).where("person.id", "!=", userId);
+      .where("person.id", "!=", userId);
   }
 
   private async channelPeople(database: Database, userId: string, channel: { id: string; workspace_id: string }): Promise<ChatPerson[]> {
@@ -2680,6 +2685,28 @@ export class ChatStore {
         .where("membership.workspace_id", "=", channel.workspace_id).where("membership.revoked_at", "is", null)
         .orderBy("person.name").orderBy("person.id").execute();
       return { members };
+    });
+  }
+
+  async getChannelPeople(userId: string, channelId: string): Promise<ChannelPeople> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const channel = await this.memberChannel(transaction, userId, channelId);
+      if (channel.is_direct) throw unavailable();
+      const members = await this.activeChannelMembers(transaction, channel)
+        .leftJoin("user_avatars as avatar", "avatar.user_id", "person.id")
+        .select(["person.id", "person.name", "avatar.id as avatar_id", "membership.role"])
+        .orderBy(sql`case membership.role when 'owner' then 0 else 1 end`)
+        .orderBy("person.name").orderBy("person.id").execute();
+      const guests = channel.visibility === "private"
+        ? await transaction.selectFrom("guest_channel_access as guest").innerJoin("user as person", "person.id", "guest.user_id")
+          .select(["person.id", "person.name"])
+          .where("guest.channel_id", "=", channelId).where("guest.revoked_at", "is", null)
+          .orderBy("person.name").orderBy("person.id").execute()
+        : [];
+      return { people: [
+        ...members.map(({ id, name, avatar_id, role }) => ({ ...chatPerson(id, name, avatar_id), role })),
+        ...guests.map(({ id, name }) => ({ id, name, role: "guest" as const })),
+      ] };
     });
   }
 

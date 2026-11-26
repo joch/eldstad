@@ -14,6 +14,7 @@ import { ActivityInbox } from "./activity-inbox";
 import type { ActivityDestination, ActivityReturn } from "./activity-inbox";
 import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attachments";
 import { Avatar } from "./avatar";
+import { ChannelDetails } from "./channel-details";
 import { channelGroupKey, groupedChannelKeys } from "./channel-groups";
 import { JoinSharedChannel } from "./channel-sharing";
 import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
@@ -578,8 +579,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [closingDirect, setClosingDirect] = useState<string>();
   const [sidebarError, setSidebarError] = useState("");
   const [joinOpen, setJoinOpen] = useState(false);
+  const [detailsRoute, setDetailsRoute] = useState<ChatRoute>();
+  const detailsOpen = detailsRoute === route;
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
-  const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget, setMobileNav);
+  const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen, setMobileNav);
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment, isDraftSaved } = useComposerDrafts(onSignOut, user.id);
   const draftDestinations = useDraftDestinations(drafts, directory, sharedChannels, searchOpen && searchRecipients === undefined, onSignOut);
   const draftConversations = new Set([...draftDestinations.values()].map(({ kind, channelId }) => draftScope(kind, channelId)));
@@ -605,6 +608,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const accountButton = useRef<HTMLElement>(null);
   const settingsOpener = useRef<HTMLElement>(null);
   const channelMenuButton = useRef<HTMLElement>(null);
+  const channelDetailsButton = useRef<HTMLButtonElement>(null);
   const joinButton = useRef<HTMLButtonElement>(null);
   const focusAfterDelete = useRef<{ target: DeleteTarget; route: ChatRoute }>(undefined);
   const profileVersion = useRef<string>(undefined);
@@ -635,7 +639,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const acknowledgeTarget = scheduledToAcknowledge ? agentRunAnchor : focusId;
   const acknowledgeActivity = mentionToAcknowledge ? api.markMentionRead
     : handoffToAcknowledge ? api.markHandoffRead : api.markPersonalAgentTaskRead;
-  const activityCovered = mobileNav || searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget)
+  const activityCovered = mobileNav || searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || detailsOpen
     || explicitUnread?.visit === route;
 
   const openSearch = useCallback((opener = document.activeElement, recipients?: readonly string[]) => {
@@ -1463,7 +1467,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const unreadChannel = firstUnread(roots, channel.id);
   const autoReadScope = parentMessage?.id ?? channel.id;
   const autoRead = !sharedLink && !mobileNav && !unavailableLink && !searchOpen
-    && !accountPanel && !joinOpen && !deleteTarget
+    && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
   const sharedWith = local.snapshot?.channel.sharedWith;
   const archived = Boolean(!sharedLink && local.snapshot?.channel.archivedAt);
@@ -1471,6 +1475,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const allowAttachments = Boolean(attachmentChannelId && !sharedWith);
   const sharingLabel = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
     : sharedWith ? `Shared with ${sharedWith}` : "";
+  const channelSharing = shared.snapshot
+    ? { workspace: shared.snapshot.channel.workspaceName, direction: "incoming" as const }
+    : sharedWith ? { workspace: sharedWith, direction: "outgoing" as const } : undefined;
   const channelDetail = direct ? "" : [channel.description, sharingLabel].filter(Boolean).join(" · ");
   const channelUrl = new URL(chatPath({ kind: sharedLink ? "shared" : "channels", id: channel.id }), publicOrigin).href;
   const conversationName = direct ? channel.name : "#" + channel.name;
@@ -1665,6 +1672,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             {channelDetail && <p title={channelDetail}>{channelDetail}</p>}
           </div>
           {renderSearchButton()}
+          {!direct && <button type="button" className="icon-button" aria-label="Channel details" aria-haspopup="dialog"
+            ref={channelDetailsButton} onClick={() => setDetailsRoute(route)}><ChatIcon name="info" /></button>}
           {!direct && <div className="channel-actions">
             <ActionMenu key={channel.id} kind="channel" openerRef={channelMenuButton}>{(close) => <>
               <CopyLinkAction url={channelUrl} target="channel" />
@@ -1780,6 +1789,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       {renderJoinChannel()}
       {renderSearch()}
       {renderAccountPanel()}
+      {detailsOpen && !direct && <ChannelDetails channel={channel} workspace={directory.workspace.name} sharing={channelSharing}
+        url={channelUrl} onSessionExpired={onSignOut} onClose={() => {
+          setDetailsRoute(undefined);
+          requestAnimationFrame(() => channelDetailsButton.current?.focus({ preventScroll: true }));
+        }} />}
       {deleteTarget && <DeleteMessageDialog
         hasReplies={Boolean(replies.get(deleteTarget.messageId)?.length)} onConfirm={() => deleteMessage(deleteTarget)}
         onCancel={() => {
