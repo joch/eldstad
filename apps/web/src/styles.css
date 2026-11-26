@@ -26,6 +26,23 @@
 :root[data-appearance="light"] { color-scheme: light; }
 :root[data-appearance="dark"] { color-scheme: dark; }
 
+.standalone-status-bar { display: none; }
+@supports (-webkit-touch-callout: none) and (background-clip: text) {
+  @media (display-mode: standalone) {
+    .standalone-status-bar {
+      /* Give iOS an opaque top edge to sample. Clipping to empty text keeps the surface unpainted. */
+      display: block;
+      position: fixed;
+      z-index: 1;
+      inset: 0 0 auto;
+      height: 11px;
+      pointer-events: none;
+      background-color: var(--paper);
+      background-clip: text;
+    }
+  }
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
 h1, h2, p, form { margin: 0; }
