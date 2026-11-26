@@ -521,39 +521,6 @@ button:disabled { cursor: default; opacity: .6; }
 .notification-preference input:focus-visible + .notification-preference-switch { outline: 2px solid var(--accent); outline-offset: 3px; }
 .notification-preference input[aria-disabled="true"] + .notification-preference-switch { opacity: .6; }
 .activity-error { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; color: var(--quiet); font-size: 13px; }
-.activity-group h2 { padding-block-end: 8px; border-bottom: 1px solid var(--hair); color: var(--quiet); font-size: 12px; font-weight: 650; }
-.activity-group .empty { padding: 13px 10px; font-size: 13px; }
-.activity-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 11px;
-  width: 100%;
-  min-height: 76px;
-  padding: 12px 10px;
-  border: 0;
-  border-bottom: 1px solid var(--hair);
-  background: transparent;
-  text-align: start;
-}
-.activity-row:hover { background: var(--panel); }
-.activity-row[data-unread="true"] { box-shadow: inset 2px 0 var(--accent); }
-.activity-row .avatar { margin-block-start: 2px; }
-.activity-content, .activity-meta { display: grid; gap: 2px; min-width: 0; }
-.activity-content strong {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow-wrap: anywhere;
-  font-size: 14px;
-}
-.activity-context, .activity-meta time { color: var(--quiet); font-size: 12px; }
-.activity-context { overflow-wrap: anywhere; }
-.activity-preview { overflow: hidden; color: var(--quiet); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.activity-meta { justify-items: end; white-space: nowrap; }
-.activity-count { color: var(--accent); font-size: 12px; font-weight: 650; }
-.activity-row[data-unread="false"] .activity-count { color: var(--quiet); }
 
 .search-dialog {
   position: fixed;
@@ -1857,9 +1824,6 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   .connection.mobile-only { display: flex; }
   .desktop-only { display: none; }
   .icon-button { width: 44px; height: 44px; }
-  .activity-inbox { gap: 20px; padding-block-start: 18px; }
-  .activity-row { grid-template-columns: auto minmax(0, 1fr); gap: 4px 9px; }
-  .activity-meta { grid-column: 2; display: flex; flex-wrap: wrap; gap: 4px 9px; align-items: baseline; }
   .search-dialog { top: max(12px, var(--safe-area-top)); max-height: 75dvh; }
   .search-shortcut { display: none; }
   .search-scope:not(.settings-picker) > span, .search-scope-trigger, .search-scope-options [role="option"] { min-height: 44px; }

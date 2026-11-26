@@ -35,6 +35,17 @@ export function registerActivityRoutes(
     await store.markMentionRead(user.id, request.params.messageId.toLowerCase());
     return reply.code(204).send();
   });
+  app.post<{ Params: { handoffId: string } }>("/api/chat/activity/handoffs/:handoffId/read", {
+    schema: {
+      params: {
+        type: "object", required: ["handoffId"], properties: { handoffId: { type: "string", format: "uuid" } },
+      },
+    },
+  }, async (request, reply) => {
+    const user = await requireUser(request);
+    await store.markHandoffRead(user.id, request.params.handoffId.toLowerCase());
+    return reply.code(204).send();
+  });
   app.post<{ Params: { threadId: string }; Body: { following: boolean } }>("/api/chat/threads/:threadId/follow", {
     schema: {
       params: {

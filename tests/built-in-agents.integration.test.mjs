@@ -298,7 +298,9 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.equal((await pool.query("select count(*)::int as count from personal_agent_runs where task_id = $1", [task.id])).rows[0].count, 1);
     await write(runPath, { cookie: outsider.cookie }, 404);
     assert.deepEqual(await activity(outsider.cookie), []);
-    assert.equal((await activity(owner)).find((entry) => entry.runId === runId)?.unread, true);
+    const scheduledActivity = (await activity(owner)).find((entry) => entry.runId === runId);
+    assert.equal(scheduledActivity?.unread, true);
+    assert.match(scheduledActivity.preview, /Cedar is the private beacon/);
     await write(`${activityPath}/scheduled-tasks/${runId}/read`, { method: "POST", cookie: owner }, 204);
     assert.equal((await activity(owner)).find((entry) => entry.runId === runId)?.unread, false);
     const { messages } = await json(`/api/chat?channelId=${channel.id}`, { cookie: owner });

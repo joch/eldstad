@@ -424,6 +424,9 @@ export const api = {
   markMentionRead: async (messageId: string, signal: AbortSignal) => {
     await requestResponse(`/api/chat/activity/mentions/${encodeURIComponent(messageId)}/read`, { method: "POST", signal });
   },
+  markHandoffRead: async (handoffId: string, signal: AbortSignal) => {
+    await requestResponse(`/api/chat/activity/handoffs/${encodeURIComponent(handoffId)}/read`, { method: "POST", signal });
+  },
   followThread: (threadId: string, following: boolean) =>
     post<{ following: boolean }>(`/api/chat/threads/${encodeURIComponent(threadId)}/follow`, { following }),
   threadAgentRuns: (channelId: string, threadId: string, signal: AbortSignal) =>

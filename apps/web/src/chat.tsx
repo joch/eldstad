@@ -1,8 +1,8 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type {
-  ChatAuthor, ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, HandoffActivityEntry, MentionActivityEntry, MessageReactionEmoji,
-  MessageReference, PersonalAgentOrigin, PersonalAgentTaskActivity, SendMessageInput, ThreadActivityEntry,
+  ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, MessageReactionEmoji,
+  MessageReference, PersonalAgentOrigin, SendMessageInput,
 } from "@eldstad/protocol";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
@@ -10,6 +10,8 @@ import type { BrowserSession, CompanySsoResult, ConversationLinkKind } from "./a
 import { AccountSettings } from "./account-settings";
 import type { SettingsEntry } from "./account-settings";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
+import { ActivityInbox } from "./activity-inbox";
+import type { ActivityDestination, ActivityReturn } from "./activity-inbox";
 import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attachments";
 import { Avatar } from "./avatar";
 import { channelGroupKey, groupedChannelKeys } from "./channel-groups";
@@ -20,7 +22,7 @@ import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachm
 import type { Draft } from "./composer-attachments";
 import { continuesMessageGroup, threadReplyPreview } from "./conversation-timeline";
 import { GuestAuthorLabels } from "./guest-chat";
-import { HANDOFF_LABELS, HandoffCard } from "./handoff-card";
+import { HandoffCard } from "./handoff-card";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
@@ -46,7 +48,7 @@ type ChatLink = { kind: "activity" }
   | { kind: "personal-agent"; runId?: string }
   | { kind: "channels" | ConversationLinkKind; id: string }
   | { kind: "shared"; id: string; threadId?: string; messageId?: string };
-type ChatRoute = { link: ChatLink | null; knownChannelId?: string };
+type ChatRoute = { link: ChatLink | null; knownChannelId?: string; fromActivity?: boolean; activityReturn?: ActivityReturn };
 type LinkResolution = { route: ChatRoute; channelId?: string; error?: "unavailable" | "offline" };
 type ConversationTarget = { kind: "channels" | "shared"; id: string };
 type DeleteTarget = { messageId: string; threadId: string | null; channelId: string; opener?: HTMLElement };
@@ -67,6 +69,17 @@ function currentLink(): ChatLink | null {
   const [, kind, id] = match;
   if (!(kind === "channels" || kind === "threads" || kind === "messages" || kind === "handoffs") || !id) return null;
   return { kind, id: id.toLowerCase() };
+}
+
+function currentRoute(): ChatRoute {
+  const link = currentLink();
+  const state = window.history.state as { eldstadFromActivity?: true; eldstadActivityReturn?: ActivityReturn } | null;
+  const activityReturn = link?.kind === "activity" && state?.eldstadActivityReturn;
+  return {
+    link,
+    fromActivity: link?.kind !== "activity" && state?.eldstadFromActivity === true,
+    activityReturn: activityReturn || undefined,
+  };
 }
 
 function chatPath(link: ChatLink | null) {
@@ -401,71 +414,6 @@ function Timeline({
   );
 }
 
-function ActivityInbox({ threads, mentions, handoffs, scheduledTasks, agentName, failed, onRetry, onOpen, onOpenTask, ownId }: {
-  threads: ThreadActivityEntry[] | undefined; mentions: MentionActivityEntry[] | undefined; failed: boolean; onRetry: () => void;
-  handoffs: HandoffActivityEntry[] | undefined;
-  scheduledTasks: PersonalAgentTaskActivity[] | undefined; agentName: string; onOpenTask: (runId: string) => void;
-  onOpen: (kind: ConversationLinkKind, id: string, channelId: string) => void; ownId: string;
-}) {
-  const agentAuthor: ChatAuthor = { id: "personal-agent", name: agentName, kind: "agent" };
-  const entries = [
-    ...(threads ?? []).map(({ threadId, channelId, channelName, direct, subject, latestReply, unreadCount }) => ({
-      kind: "threads" as const, id: threadId, channelId, channelName, direct, subject, ...latestReply, unread: unreadCount > 0,
-      detail: unreadCount ? `${unreadCount} ${unreadCount === 1 ? "new reply" : "new replies"}` : undefined,
-    })),
-    ...(mentions ?? []).map(({ messageId, channelId, channelName, direct, author, body, createdAt, unread }) => ({
-      kind: "messages" as const, id: messageId, channelId, channelName, direct, subject: undefined, author, body, createdAt, unread,
-      detail: unread ? "New mention" : "Mention",
-    })),
-    ...(handoffs ?? []).map(({ handoffId, channelId, channelName, author, summary, createdAt, state, unread }) => ({
-      kind: "handoffs" as const, id: handoffId, channelId, channelName, direct: false, subject: undefined,
-      author, body: summary, createdAt, unread, detail: HANDOFF_LABELS[state],
-    })),
-    ...(scheduledTasks ?? []).map(({ runId, name, createdAt, unread }) => ({
-      kind: "scheduled" as const, id: runId, channelId: undefined, channelName: agentName, direct: true, subject: undefined,
-      author: agentAuthor, body: name, createdAt, unread,
-      detail: "Scheduled task",
-    })),
-  ].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-
-  function renderGroup(title: string, rows: typeof entries, emptyLabel: string) {
-    return (
-      <section className="activity-group" aria-label={title + " activity"}>
-        <h2>{title}</h2>
-        {rows.length === 0 && <p className="empty">{emptyLabel}</p>}
-        {rows.map(({ kind, id, channelId, channelName, direct, author, body, createdAt, unread, subject, detail }) => {
-          const date = new Date(createdAt);
-          const label = date.toDateString() === new Date().toDateString() ? TIME_FORMAT.format(date) : DATE_FORMAT.format(date);
-          return (
-            <button type="button" className="activity-row" data-unread={unread}
-              key={kind + ":" + id} onClick={() => kind === "scheduled" ? onOpenTask(id) : onOpen(kind, id, channelId)}>
-              <Avatar name={author.name} avatarId={author.avatarId} own={(author.owner?.id ?? author.id) === ownId} kind={author.kind} />
-              <span className="activity-content">
-                <span className="activity-context">{kind === "handoffs" && "Handoff · "}{direct ? channelName : "#" + channelName}
-                  {(!direct || channelName !== author.name) && <> · {author.name}</>}</span>
-                <strong>{subject ?? body}</strong>
-                {subject !== undefined && <span className="activity-preview">{body}</span>}
-              </span>
-              <span className="activity-meta">
-                <time dateTime={createdAt}>{label}</time>
-                {detail && <span className="activity-count">{detail}</span>}
-              </span>
-            </button>
-          );
-        })}
-      </section>
-    );
-  }
-
-  return <div className="activity-inbox">
-    {failed && <div className="activity-error" role="status">Could not refresh Activity. <button type="button" className="text-button" onClick={onRetry}>Try again</button></div>}
-    {threads ? <>
-      {renderGroup("Unread", entries.filter(({ unread }) => unread), "You’re all caught up.")}
-      {renderGroup("Earlier", entries.filter(({ unread }) => !unread), "No earlier activity.")}
-    </> : !failed && <p className="empty" role="status">Loading Activity…</p>}
-  </div>;
-}
-
 function Composer({ label, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
   onSessionExpired, personalAgent, focusAtEnd, draftNotice, reply = false }: {
   label: string;
@@ -527,7 +475,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 }) {
   const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
-  const [route, setRoute] = useState<ChatRoute>(() => ({ link: currentLink() }));
+  const [route, setRoute] = useState(currentRoute);
   const [linkResolution, setLinkResolution] = useState<LinkResolution>();
   const [linkAttempt, setLinkAttempt] = useState(0);
   const { link, knownChannelId } = route;
@@ -557,15 +505,13 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const activityHandoffs = activityData?.handoffs?.filter(({ channelId }) => visibleChannelIds.has(channelId));
   const scheduledActivity = activityData?.scheduledTasks;
   const unreadScheduledActivity = scheduledActivity?.filter(({ unread }) => unread).length ?? 0;
-  const scheduledToAcknowledge = scheduledActivity?.find(({ runId, unread }) => unread && runId === personalAgentLink?.runId)?.runId;
+  const focusedRun = personalAgentLink?.runId ? personalAgent.data?.runs.find(({ id }) => id === personalAgentLink.runId) : undefined;
+  const scheduledToAcknowledge = scheduledActivity?.find(({ runId, unread }) => unread && runId === focusedRun?.id)?.runId;
   const unreadMentions = activityMentions?.filter(({ unread }) => unread) ?? [];
   const unreadHandoffs = activityHandoffs?.filter(({ unread }) => unread) ?? [];
-  const unreadTargetedActivity = [...unreadMentions, ...unreadHandoffs];
-  const targetedThreads = new Set(unreadTargetedActivity.map(({ threadId }) => threadId));
-  const unreadActivityCount = unreadTargetedActivity.length + unreadScheduledActivity
-    + (activityThreads?.filter(({ unreadCount, threadId }) => unreadCount > 0 && !targetedThreads.has(threadId)).length ?? 0);
-  const activityBadgeNoun = unreadTargetedActivity.length || unreadScheduledActivity ? "item" : "thread";
-  const activityBadgeLabel = `${unreadActivityCount} unread ${activityBadgeNoun}${unreadActivityCount === 1 ? "" : "s"}`;
+  const unreadActivityCount = unreadMentions.length + unreadHandoffs.length + unreadScheduledActivity
+    + (activityThreads?.filter(({ unreadCount }) => unreadCount > 0).length ?? 0);
+  const activityBadgeLabel = `${unreadActivityCount} unread ${unreadActivityCount === 1 ? "item" : "items"}`;
   const workspace = directory?.workspace;
   const groups = directory?.channelGroups ?? [];
   const { collapsedGroups, toggleGroup } = useCollapsedChannelGroups(user.id, workspace?.id);
@@ -651,6 +597,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       : messageLink?.kind === "messages" ? messageAnchor(threadId ? "thread" : "channel", linkedMessage.id) : null);
   const mentionToAcknowledge = messageLink?.kind === "messages" && linkedMessage && !linkedMessage.deleted
     && unreadMentions.some(({ messageId }) => messageId === linkedMessage.id) ? linkedMessage.id : undefined;
+  const handoffToAcknowledge = messageLink?.kind === "handoffs" && linkedMessage && !linkedMessage.deleted
+    && unreadHandoffs.some(({ handoffId }) => handoffId === messageLink.id) ? messageLink.id : undefined;
+  const agentRunAnchor = focusedRun && `personal-agent-run-${focusedRun.id}`;
+  const activityAnchor = route.fromActivity && (focusId || agentRunAnchor);
+  const acknowledgedId = mentionToAcknowledge ?? handoffToAcknowledge ?? scheduledToAcknowledge;
+  const acknowledgeTarget = scheduledToAcknowledge ? agentRunAnchor : focusId;
+  const acknowledgeActivity = mentionToAcknowledge ? api.markMentionRead
+    : handoffToAcknowledge ? api.markHandoffRead : api.markPersonalAgentTaskRead;
+  const activityCovered = mobileNav || searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget)
+    || explicitUnread?.visit === route;
 
   const openSearch = useCallback((opener = document.activeElement, recipients?: readonly string[]) => {
     searchOpener.current = opener instanceof HTMLElement ? opener : null;
@@ -684,15 +640,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, [activityOpen, selectedLocalId, local.snapshot?.cursor, directory?.profileVersion, refreshActivity]);
 
   useEffect(() => {
-    if (!scheduledToAcknowledge) return;
-    const controller = new AbortController();
-    void api.markPersonalAgentTaskRead(scheduledToAcknowledge, controller.signal).then(refreshActivity).catch((error: unknown) => {
-      if (error instanceof ApiError && error.status === 401) onSignOut();
-    });
-    return () => controller.abort();
-  }, [scheduledToAcknowledge, refreshActivity, onSignOut]);
-
-  useEffect(() => {
     const next = directory?.profileVersion;
     if (next === undefined || next === profileVersion.current) return;
     const firstLoad = profileVersion.current === undefined;
@@ -708,8 +655,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, [directory?.profileVersion, local.refresh, onProfileUpdated, user.id]);
 
   useEffect(() => {
-    if (activityOpen && directory) activityHeading.current?.focus({ preventScroll: true });
-  }, [activityOpen, Boolean(directory)]);
+    if (activityOpen && directory && !route.activityReturn) activityHeading.current?.focus({ preventScroll: true });
+  }, [activityOpen, Boolean(directory), route.activityReturn]);
 
   useEffect(() => {
     if (personalAgentLink && directory && !personalAgentLink.runId) agentHeading.current?.focus({ preventScroll: true });
@@ -761,7 +708,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   useLayoutEffect(() => {
     const updateLink = () => {
-      setRoute({ link: currentLink() });
+      setRoute(currentRoute());
       setMobileNav(false);
       setSearchOpen(false);
       setAccountPanel(undefined);
@@ -778,7 +725,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (focusId) {
       const target = document.getElementById(focusId);
       target?.focus({ preventScroll: true });
-      target?.scrollIntoView({ block: "nearest" });
+      target?.scrollIntoView({ block: route.fromActivity ? "start" : "nearest" });
       return;
     }
     if (!threadId) return;
@@ -786,16 +733,51 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     else threadHeading.current?.focus({ preventScroll: true });
   }, [focusId, threadId, route]);
 
+  useLayoutEffect(() => {
+    if (!activityAnchor) return;
+    const target = document.getElementById(activityAnchor);
+    target?.setAttribute("data-activity-target", "");
+    return () => target?.removeAttribute("data-activity-target");
+  }, [activityAnchor, route]);
+
   useEffect(() => {
-    if (!mentionToAcknowledge) return;
+    if (!acknowledgedId || !acknowledgeTarget || activityCovered) return;
+    const target = document.getElementById(acknowledgeTarget);
+    if (!target) return;
+    const id = acknowledgedId;
     const controller = new AbortController();
-    void api.markMentionRead(mentionToAcknowledge, controller.signal).then(() => {
-      if (!controller.signal.aborted) refreshActivity();
-    }).catch((error: unknown) => {
-      if (!controller.signal.aborted && error instanceof ApiError && error.status === 401) onSignOut();
+    let visible = false;
+    let requested = false;
+    function acknowledge() {
+      if (requested || !visible || document.visibilityState !== "visible" || !document.hasFocus() || document.querySelector("dialog:modal")) return;
+      requested = true;
+      void acknowledgeActivity(id, controller.signal).then(() => {
+        if (!controller.signal.aborted) refreshActivity();
+      }).catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        requested = false;
+        if (error instanceof ApiError && error.status === 401) onSignOut();
+      });
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting && entry.intersectionRect.height > 0;
+      acknowledge();
     });
-    return () => controller.abort();
-  }, [mentionToAcknowledge, route, refreshActivity, onSignOut]);
+    observer.observe(target);
+    document.addEventListener("visibilitychange", acknowledge);
+    document.addEventListener("close", acknowledge, true);
+    window.addEventListener("focus", acknowledge);
+    window.addEventListener("online", acknowledge);
+    return () => {
+      // Let the acknowledgement finish after the viewer returns to Activity.
+      if (!requested) controller.abort();
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", acknowledge);
+      document.removeEventListener("close", acknowledge, true);
+      window.removeEventListener("focus", acknowledge);
+      window.removeEventListener("online", acknowledge);
+    };
+  }, [acknowledgedId, acknowledgeTarget, acknowledgeActivity, activityCovered, route, refreshActivity, onSignOut]);
 
   useEffect(() => {
     const deletion = focusAfterDelete.current;
@@ -837,11 +819,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return () => phoneLayout.removeEventListener("change", onChange);
   }, []);
 
-  function openLink(next: ChatLink | null, channelId?: string) {
+  function openLink(next: ChatLink | null, channelId?: string, fromActivity = false) {
     const path = chatPath(next);
     if (window.location.pathname + window.location.search === path) return;
-    window.history.pushState(null, "", path);
-    setRoute({ link: next, knownChannelId: channelId });
+    window.history.pushState(fromActivity ? { eldstadFromActivity: true } : null, "", path);
+    setRoute({ link: next, knownChannelId: channelId, fromActivity });
     setSearchOpen(false);
     setAccountPanel(undefined);
     setDeleteTarget(undefined);
@@ -857,6 +839,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   function selectActivity() {
     openLink({ kind: "activity" });
     setMobileNav(false);
+  }
+
+  function openActivityItem(destination: ActivityDestination, key: string, scrollTop: number) {
+    window.history.replaceState({ eldstadActivityReturn: { key, scrollTop } }, "");
+    openLink(destination, "channelId" in destination ? destination.channelId : undefined, true);
+    setMobileNav(false);
+  }
+
+  function backToActivity() {
+    window.history.back();
   }
 
   function selectPersonalAgent(runId?: string) {
@@ -1041,6 +1033,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       onClick={(event) => openSearch(event.currentTarget)}>
       <ChatIcon name="search" />
     </button>;
+  }
+
+  function renderDestinationBack() {
+    return route.fromActivity
+      ? <button type="button" className="text-button mobile-only activity-back" aria-label="Back to Activity" onClick={backToActivity}>
+        <ChatIcon name="chevronLeft" /> Activity
+      </button>
+      : renderChannelListButton();
   }
 
   function renderRail(unreadChannel?: boolean) {
@@ -1284,7 +1284,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       }}>
         <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
         {personalAgentLink ? <PersonalAgentPage agent={personalAgent} user={user} focusRun={personalAgentLink.runId}
-          sidebar={renderChannelListButton()} headingRef={agentHeading} search={renderSearchButton()} sidebarSwipeRef={sidebarSwipeRef}
+          sidebar={renderDestinationBack()} headingRef={agentHeading} search={renderSearchButton()} sidebarSwipeRef={sidebarSwipeRef}
           originLink={personalAgentOriginLink} onStarted={resumeAgentSetup} onSessionExpired={onSignOut}
           taskChannels={directory?.channels ?? []} onOpenRun={selectPersonalAgent} />
         : <main className="activity" aria-labelledby="activity-title" ref={sidebarSwipeRef}>
@@ -1292,14 +1292,13 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             {renderChannelListButton()}
             <div className="section-title">
               <h1 id="activity-title" tabIndex={-1} ref={activityHeading}>Activity</h1>
-              <p>Handoffs, mentions, followed threads, and scheduled tasks</p>
             </div>
             {renderSearchButton()}
           </header>
           <ActivityInbox threads={activityThreads} mentions={activityMentions} handoffs={activityHandoffs}
-            scheduledTasks={scheduledActivity} agentName={personalAgentName} onOpenTask={selectPersonalAgent}
+            scheduledTasks={scheduledActivity} agentName={personalAgentName} restore={route.activityReturn}
             failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
-            onOpen={(kind, id, channelId) => openLink({ kind, id }, channelId)} />
+            onOpen={openActivityItem} />
         </main>}
         {renderJoinChannel()}
         {renderSearch()}
@@ -1320,7 +1319,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
         <main className="channel" ref={sidebarSwipeRef}>
           <header className="section-header">
-            {renderChannelListButton()}
+            {renderDestinationBack()}
             <div className="section-title"><h1>{sharedLink ? "Shared channel" : "Channel"}</h1></div>
             {renderSearchButton()}
           </header>
@@ -1555,7 +1554,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>
       <main className="channel" ref={sidebarSwipeRef}>
         <header className={direct ? "section-header" : "section-header room-header"}>
-          {renderChannelListButton()}
+          {renderDestinationBack()}
           <div className="section-title">
             <h1 className={direct || privateChannel || sharedLink || channel.sharedWith ? "conversation-title" : undefined} title={direct ? undefined : channel.name}
               tabIndex={-1} ref={conversationHeading}>
@@ -1642,8 +1641,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <ResizableColumn pane="thread">
           <section className="thread" id="thread-view" aria-labelledby="thread-title" ref={sidebarSwipeRef}>
             <header className="section-header thread-header">
-              <button type="button" className="text-button mobile-only" ref={backButton} onClick={closeThread}>
-                ← Back to {groupParticipants ? "conversation" : conversationName}
+              <button type="button" className={`text-button mobile-only${route.fromActivity ? " activity-back" : ""}`} ref={backButton}
+                aria-label={route.fromActivity ? "Back to Activity" : undefined}
+                onClick={route.fromActivity ? backToActivity : closeThread}>
+                {route.fromActivity ? <><ChatIcon name="chevronLeft" /> Activity</> : <>← Back to {groupParticipants ? "conversation" : conversationName}</>}
               </button>
               <div className="section-title">
                 <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>

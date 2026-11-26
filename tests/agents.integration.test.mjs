@@ -386,6 +386,16 @@ test("two MCP-connected agents can hand off work and reply in one deploy thread"
   await readSse(replay, ({ cursor }) => cursor >= picked.cursor);
   const incomingHandoff = async () => (await activity(nora)).handoffs.find(({ handoffId }) => handoffId === pending.id);
   assert.deepEqual(await incomingHandoff(), { ...entry, state: "picked_up" });
+  const acknowledge = (cookie) => request(`/api/chat/activity/handoffs/${pending.id}/read`, { method: "POST", cookie });
+  assert.equal((await acknowledge(undefined)).status, 401);
+  assert.equal((await acknowledge(johnny)).status, 204);
+  assert.equal((await incomingHandoff()).unread, true, "the sender cannot acknowledge the recipient’s handoff");
+  assert.equal((await acknowledge(nora)).status, 204);
+  assert.equal((await acknowledge(nora)).status, 204);
+  assert.equal((await incomingHandoff()).unread, false);
+  assert.deepEqual((await json("/api/chat", { cookie: nora })).readPositions, picked.readPositions);
+  await json(`/api/chat/channels/${channel.id}/unread`, { cookie: nora, method: "POST", body: { messageId: card.id } });
+  assert.equal((await incomingHandoff()).unread, true);
   await json(`/api/chat/read?channelId=${channel.id}`, {
     method: "POST", cookie: nora, body: { threadId: thread.id, through: card.sequence },
   });

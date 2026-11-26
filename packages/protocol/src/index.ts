@@ -388,6 +388,8 @@ export interface ThreadActivityEntry {
   direct?: boolean;
   subject: string;
   latestReply: { author: ChatAuthor; body: string; createdAt: string };
+  latestReplyId?: string;
+  firstUnreadReplyId?: string;
   unreadCount: number;
 }
 
@@ -489,6 +491,7 @@ export interface PersonalAgentTask extends PersonalAgentTaskInput {
 export interface PersonalAgentTaskActivity {
   runId: string;
   name: string;
+  preview?: string;
   createdAt: string;
   unread: boolean;
 }

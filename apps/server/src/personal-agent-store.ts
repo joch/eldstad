@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask, PersonalAgentTaskActivity, PersonalAgentTaskInput } from "@eldstad/protocol";
 import type { Pool, PoolClient } from "pg";
-import { RequestError } from "./store.js";
+import { activityPreview, RequestError } from "./store.js";
 
 type Profile = { name: string };
 type RunInput = { idempotencyKey: string; question: string; origin?: PersonalAgentOrigin };
@@ -357,8 +357,8 @@ export class PersonalAgentStore {
   }
 
   async taskActivity(userId: string): Promise<PersonalAgentTaskActivity[]> {
-    const { rows } = await this.pool.query<{ id: string; task_name: string; task_finished_at: Date; unread: boolean }>(
-      `select run.id, run.task_name, run.task_finished_at, run.task_activity_read_at is null as unread
+    const { rows } = await this.pool.query<{ id: string; task_name: string; task_finished_at: Date; answer: string; unread: boolean }>(
+      `select run.id, run.task_name, run.task_finished_at, left(run.answer, 240) as answer, run.task_activity_read_at is null as unread
        from personal_agent_runs run join (
          select workspace_id, user_id from workspace_members
          where user_id = $1 and revoked_at is null and role in ('owner', 'admin', 'member')
@@ -367,7 +367,10 @@ export class PersonalAgentStore {
        where run.task_notify and run.status = 'succeeded'
        order by run.task_finished_at desc, run.id desc limit $2`, [userId, historyLimit],
     );
-    return rows.map(({ id, task_name, task_finished_at, unread }) => ({ runId: id, name: task_name, createdAt: task_finished_at.toISOString(), unread }));
+    return rows.map(({ id, task_name, task_finished_at, answer, unread }) => {
+      const preview = activityPreview(answer, 160);
+      return { runId: id, name: task_name, ...(preview && { preview }), createdAt: task_finished_at.toISOString(), unread };
+    });
   }
 
   async markTaskActivityRead(userId: string, runId: string): Promise<void> {

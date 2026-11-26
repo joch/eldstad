@@ -90,6 +90,11 @@ test("mention push queues authorized recipients once and respects read, enrollme
   assert.equal(await deliver(), true);
   assert.equal(attempts.length, 1, "read mentions do not notify");
 
+  const activityRead = await store.post(johnny, draft(), defaultChannelId);
+  await store.markMentionRead(nora.id, activityRead.id);
+  assert.equal(await deliver(), true);
+  assert.equal(attempts.length, 1, "acknowledging a mention directly in Activity suppresses its pending push");
+
   const changed = await store.post(johnny, draft(), defaultChannelId);
   await store.editMessage(johnny, defaultChannelId, changed.id, { body: "Any teammate can check.", expectedVersion: 0 });
   assert.equal(await deliver(), true);
@@ -233,6 +238,11 @@ test("mention push queues authorized recipients once and respects read, enrollme
     assert.equal(await deliver(), true);
     assertDestination(attempts[5].payload, dmReply.id, "direct");
     assert.equal(await deliver(), false);
+
+    const mentionedInThread = await store.post(johnny, draft(root.id), defaultChannelId);
+    await store.markMentionRead(nora.id, mentionedInThread.id);
+    assert.equal(await deliver(), true);
+    assertDestination(attempts.at(-1).payload, mentionedInThread.id, "thread");
   });
 
   await t.test("deleting a message cancels its push even after a worker claims the job", async () => {

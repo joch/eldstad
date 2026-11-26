@@ -93,6 +93,18 @@ test("mentions reach Activity in channel posts and unfollowed replies, with inde
   assert.equal(hits[0].body, replyBody);
   assert.equal((await json(chat + "/resolve/messages/" + hits[0].messageId, { cookie: member })).channelId, source.id);
 
+  const ack = (cookie, messageId) => request(`${chat}/activity/mentions/${messageId}/read`, { method: "POST", cookie });
+  const isUnread = async (id) => (await activity(member)).mentions.find(({ messageId }) => messageId === id).unread;
+  assert.equal((await ack(undefined, reply.id)).status, 401);
+  assert.equal((await ack(owner, reply.id)).status, 204);
+  assert.equal(await isUnread(reply.id), true, "another member cannot acknowledge the recipient’s mention");
+  assert.equal((await ack(member, reply.id)).status, 204);
+  assert.equal(await isUnread(reply.id), false);
+  assert.equal(await isUnread(root.id), true);
+  assert.deepEqual((await snapshot(member, source.id)).readPositions, state.readPositions);
+  await json(`${channelPath(source.id)}/unread`, { cookie: member, method: "POST", body: { messageId: reply.id } });
+  assert.equal(await isUnread(reply.id), true, "explicit Mark unread rearms the mention even before catching up in the thread");
+
   await markRead(member, source.id, null, root.sequence);
   assert.equal((await activity(member)).mentions.find(({ messageId }) => messageId === root.id).unread, false);
   assert.equal((await activity(member)).mentions.find(({ messageId }) => messageId === reply.id).unread, true);

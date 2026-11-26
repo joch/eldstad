@@ -259,6 +259,7 @@ interface Tables {
     picked_up_agent_id: string | null;
     picked_up_at: Date | null;
     reply_message_id: string | null;
+    activity_read: Generated<boolean>;
   };
   messages: MessageRow;
   message_attachments: AttachmentRow;
@@ -271,6 +272,7 @@ interface Tables {
     first_mentioned_at: Generated<Date | null>;
     active: Generated<boolean>;
     unread_edit: Generated<boolean>;
+    activity_read: Generated<boolean>;
     push_queued: Generated<boolean>;
   };
   push_subscriptions: {
@@ -853,7 +855,7 @@ function personalAgentMessageOf(row: AttributedMessage): PersonalAgentContextMes
   };
 }
 
-function activityPreview(body: string, limit: number): string {
+export function activityPreview(body: string, limit: number): string {
   const characters = Array.from(body.replace(/\s+/gu, " ").trim());
   return characters.length > limit ? `${characters.slice(0, limit - 1).join("").trimEnd()}…` : characters.join("");
 }
@@ -2867,18 +2869,18 @@ export class ChatStore {
         .whereRef("reply.channel_id", "=", "root.channel_id").whereRef("reply.thread_id", "=", "root.id")
         .where("reply.deleted_at", "is", null)
         .orderBy("reply.sequence", "desc").limit(1).as("latest"), (join) => join.onTrue())
+      .leftJoinLateral((query) => query.selectFrom("messages as unread")
+        .select(["unread.id", sql<string>`count(*) over ()`.as("count")])
+        .whereRef("unread.channel_id", "=", "root.channel_id").whereRef("unread.thread_id", "=", "root.id")
+        .where("unread.sequence", ">", sql<string>`coalesce(position.through_sequence, 0)`)
+        .where("unread.author_id", "is distinct from", userId).where("unread.deleted_at", "is", null)
+        .orderBy("unread.sequence").limit(1).as("first_unread"), (join) => join.onTrue())
       .select(["root.id as root_id", "root.body as root_body", "root.deleted_at as root_deleted_at",
         "activity_channel.name as channel_name", "activity_channel.is_direct",
-        "latest.id as reply_id"])
-      .select(sql<string>`(
-        select count(*) from messages as unread
-        where unread.channel_id = root.channel_id and unread.thread_id = root.id
-          and unread.sequence > coalesce(position.through_sequence, 0)
-          and unread.author_id is distinct from ${userId} and unread.deleted_at is null
-      )`.as("unread_count"));
+        "latest.id as reply_id", "first_unread.id as first_unread_reply_id", "first_unread.count as unread_count"]);
     const rows = await selectMessages(database).innerJoin(followed.as("activity"), "activity.reply_id", "messages.id")
       .select(["activity.root_id", "activity.root_body", "activity.root_deleted_at",
-        "activity.channel_name", "activity.is_direct", "activity.unread_count"])
+        "activity.channel_name", "activity.is_direct", "activity.first_unread_reply_id", "activity.unread_count"])
       .orderBy("messages.created_at", "desc").orderBy("messages.id").execute();
     return rows.map((row) => ({
       threadId: row.root_id,
@@ -2887,7 +2889,9 @@ export class ChatStore {
       ...(row.is_direct && { direct: true }),
       subject: activityPreview(row.root_body, 160) || (row.root_deleted_at ? "Message deleted" : "Attachment"),
       latestReply: { author: savedAuthor(row), body: activityPreview(row.body, 240) || "Attachment", createdAt: row.created_at.toISOString() },
-      unreadCount: cursorOf(row.unread_count),
+      latestReplyId: row.id,
+      ...(row.first_unread_reply_id && { firstUnreadReplyId: row.first_unread_reply_id }),
+      unreadCount: row.unread_count === null ? 0 : cursorOf(row.unread_count),
     }));
   }
 
@@ -2903,7 +2907,7 @@ export class ChatStore {
         .on("position.user_id", "=", userId))
       .where("messages.author_id", "!=", userId).where("messages.deleted_at", "is", null)
       .select(["activity_channel.name as channel_name", "activity_channel.is_direct", "mention.first_mentioned_at"])
-      .select(sql<boolean>`mention.unread_edit or messages.sequence > coalesce(position.through_sequence, 0)`.as("unread"))
+      .select(sql<boolean>`not mention.activity_read and (mention.unread_edit or messages.sequence > coalesce(position.through_sequence, 0))`.as("unread"))
       .orderBy("mention.first_mentioned_at", "desc").orderBy("messages.id").execute();
     return rows.map((row) => ({
       messageId: row.id, threadId: row.thread_id, channelId: row.channel_id, channelName: row.channel_name,
@@ -2924,7 +2928,7 @@ export class ChatStore {
       .where("messages.deleted_at", "is", null)
       .select(["handoff.id as handoff_id", "handoff.thread_id as handoff_thread_id", "handoff.summary",
         "handoff.picked_up_agent_id", "handoff.reply_message_id", "activity_channel.name as channel_name"])
-      .select(sql<boolean>`messages.sequence > coalesce(position.through_sequence, 0)`.as("unread"))
+      .select(sql<boolean>`not handoff.activity_read and messages.sequence > coalesce(position.through_sequence, 0)`.as("unread"))
       .orderBy("messages.created_at", "desc").orderBy("messages.id").execute();
     return rows.map((row) => ({
       handoffId: row.handoff_id, threadId: row.handoff_thread_id, channelId: row.channel_id, channelName: row.channel_name,
@@ -2943,8 +2947,15 @@ export class ChatStore {
 
   async markMentionRead(userId: string, messageId: string): Promise<void> {
     const visible = this.visibleChannels(this.db, userId).clearSelect().select("channel.id");
-    await this.db.updateTable("message_mention_recipients").set({ unread_edit: false })
-      .where("user_id", "=", userId).where("message_id", "=", messageId).where("unread_edit", "=", true)
+    await this.db.updateTable("message_mention_recipients").set({ unread_edit: false, activity_read: true })
+      .where("user_id", "=", userId).where("message_id", "=", messageId).where("active", "=", true).where("activity_read", "=", false)
+      .where("channel_id", "in", visible).execute();
+  }
+
+  async markHandoffRead(userId: string, handoffId: string): Promise<void> {
+    const visible = this.visibleChannels(this.db, userId).clearSelect().select("channel.id");
+    await this.db.updateTable("agent_handoffs").set({ activity_read: true })
+      .where("recipient_id", "=", userId).where("id", "=", handoffId).where("activity_read", "=", false)
       .where("channel_id", "in", visible).execute();
   }
 
@@ -3049,7 +3060,7 @@ export class ChatStore {
         ])).then("direct" as const)
         .when(filter.and([
           isRoomChannel,
-          filter("mention.user_id", "is not", null),
+          filter("mention.activity_read", "=", false),
         ])).then("mention" as const)
         .when(filter.and([
           isRoomChannel,
@@ -3391,7 +3402,7 @@ export class ChatStore {
       await database.insertInto("message_mention_recipients").values(added.map((user_id) => ({
         channel_id: channelId, message_id: messageId, user_id, active: true, unread_edit: edit, first_mentioned_at: now,
       }))).onConflict((conflict) => conflict.columns(["channel_id", "message_id", "user_id"])
-        .doUpdateSet({ active: true, unread_edit: edit, first_mentioned_at: now })).execute();
+        .doUpdateSet({ active: true, unread_edit: edit, activity_read: false, first_mentioned_at: now })).execute();
     }
     return added;
   }
@@ -4688,6 +4699,17 @@ export class ChatStore {
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
       if (!message) throw unavailable();
       const scopeId = message.thread_id ?? channelId;
+      const targets = transaction.selectFrom("messages").select("id")
+        .where("channel_id", "=", channelId).where("sequence", ">=", message.sequence).where("deleted_at", "is", null)
+        .where("thread_id", message.thread_id === null ? "is" : "=", message.thread_id);
+      await transaction.updateTable("message_mention_recipients").set({ activity_read: false })
+        .where("channel_id", "=", channelId).where("user_id", "=", userId).where("activity_read", "=", true)
+        .where("message_id", "in", targets).execute();
+      if (message.thread_id) {
+        await transaction.updateTable("agent_handoffs").set({ activity_read: false })
+          .where("channel_id", "=", channelId).where("recipient_id", "=", userId).where("activity_read", "=", true)
+          .where("message_id", "in", targets).execute();
+      }
       const current = await this.readPosition(transaction, channelId, userId, scopeId);
       if (cursorOf(message.sequence) > current) return { scopeId, through: current };
 

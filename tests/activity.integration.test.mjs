@@ -41,9 +41,13 @@ test("Activity surfaces followed replies and keeps read threads available", asyn
   const ownerEntry = (await activity(owner)).threads.find(({ threadId }) => threadId === root.id);
   assert.deepEqual(ownerEntry, {
     threadId: root.id, channelId: channel.id, channelName: channel.name, subject: root.body,
-    latestReply: { author: reply.author, body: reply.body, createdAt: reply.createdAt }, unreadCount: 1,
+    latestReply: { author: reply.author, body: reply.body, createdAt: reply.createdAt },
+    latestReplyId: reply.id, firstUnreadReplyId: reply.id, unreadCount: 1,
   });
-  assert.equal((await activity(member)).threads.find(({ threadId }) => threadId === root.id).unreadCount, 0);
+  const memberEntry = (await activity(member)).threads.find(({ threadId }) => threadId === root.id);
+  assert.equal(memberEntry.unreadCount, 0);
+  assert.equal(memberEntry.latestReplyId, reply.id);
+  assert.equal(memberEntry.firstUnreadReplyId, undefined);
   assert.deepEqual((await snapshot(member, channel.id)).followedThreadIds, [root.id]);
 
   await markRead(owner, channel.id, null, root.sequence);
@@ -72,6 +76,19 @@ test("Activity surfaces followed replies and keeps read threads available", asyn
   assert.equal((await request(`${chat}/threads/${newReply.id}/follow`, {
     method: "POST", cookie: owner, body: { following: true },
   })).status, 404);
+
+  const deleted = await send(member, channel.id, "Removed from history", root.id);
+  const otherUnread = await send(member, channel.id, "The later unread reply", root.id);
+  const latestOwn = await send(owner, channel.id, "My latest reply", root.id);
+  assert.equal((await request(`${chat}/channels/${channel.id}/messages/${deleted.id}`, { method: "DELETE", cookie: member })).status, 204);
+  const multiple = (await activity(owner)).threads.find(({ threadId }) => threadId === root.id);
+  assert.equal(multiple.unreadCount, 2);
+  assert.equal(multiple.firstUnreadReplyId, newReply.id);
+  assert.equal(multiple.latestReplyId, latestOwn.id);
+  await markRead(owner, channel.id, root.id, newReply.sequence);
+  const afterFirst = (await activity(owner)).threads.find(({ threadId }) => threadId === root.id);
+  assert.equal(afterFirst.unreadCount, 1);
+  assert.equal(afterFirst.firstUnreadReplyId, otherUnread.id);
 });
 
 test("Activity and follow changes respect private channel access", async () => {
