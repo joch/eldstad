@@ -174,7 +174,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
           : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
           : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
           : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel}
-            linkSources={agent && !owner} /> : null}
+            markdown={agent} /> : null}
         {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments} channelId={attachmentChannelId} />}
         {children}
       </div>

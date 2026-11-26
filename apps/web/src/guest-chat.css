@@ -169,7 +169,7 @@
 .guest-file .chat-icon { flex: none; }
 
 .guest-composer {
-  padding: 11px max(12px, calc((100% - 880px) / 2)) max(11px, env(safe-area-inset-bottom));
+  padding: 11px max(12px, calc((100% - 880px) / 2));
   border-top: 1px solid var(--hair);
   background: var(--paper);
 }

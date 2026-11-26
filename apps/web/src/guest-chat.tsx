@@ -72,7 +72,8 @@ function GuestMessage({ message, replyCount, onOpenLink }: {
           <time dateTime={message.createdAt}>{timeFormat.format(new Date(message.createdAt))}</time>
         </a>
       </div>
-      {message.slack ? <SlackMessage content={message.slack} fallback={message.body} /> : <MessageText body={message.body} />}
+      {message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
+        : <MessageText body={message.body} markdown={message.author.kind === "agent"} />}
       {Boolean(message.attachments?.length) && <ul className="guest-files" aria-label="Attachments">
         {message.attachments?.map((attachment) => {
           const path = "/api/guest/files/" + encodeURIComponent(attachment.id);
