@@ -18,6 +18,7 @@ import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
+import { continuesMessageGroup, threadReplyPreview } from "./conversation-timeline";
 import { GuestAuthorLabels } from "./guest-chat";
 import { HANDOFF_LABELS, HandoffCard } from "./handoff-card";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
@@ -37,6 +38,7 @@ import { SlackMessage } from "./slack-message";
 import { ThreadAgentRuns } from "./thread-agent-runs";
 
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const COMPACT_TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 const EDITED_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 type SaveMessageEdit = (messageId: string, edit: EditMessageInput) => Promise<ChatMessage>;
@@ -126,8 +128,10 @@ function canChangeMessage(message: ChatMessage, userId: string) {
     && !message.handoff && !message.slack && !message.deleted;
 }
 
-function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, controls, onSaveEdit, onOpenChannel, onSessionExpired, children }: {
+function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, continuation, threadOpen,
+  controls, onSaveEdit, onOpenChannel, onSessionExpired, children }: {
   message: ChatMessage; ownId: string; publicOrigin: string; attachmentChannelId?: string;
+  continuation?: boolean; threadOpen?: boolean;
   anchor?: string; controls?: (onEdit?: () => void) => ReactNode; onSaveEdit?: SaveMessageEdit; children?: ReactNode;
   onOpenChannel?: (id: string) => void;
   onSessionExpired: () => void;
@@ -142,6 +146,8 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
   const own = agent ? owner?.id === ownId : message.author.id === ownId;
   const canEdit = onSaveEdit && canChangeMessage(message, ownId);
   const editedLabel = content.editedAt && EDITED_FORMAT.format(new Date(content.editedAt));
+  const sentAt = new Date(message.createdAt);
+  const compact = continuation && !editing;
 
   function closeEditor() {
     setEditing(false);
@@ -149,23 +155,25 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
   }
 
   if (message.deleted) {
-    return <article className="message deleted-message" id={anchor} tabIndex={anchor ? -1 : undefined}>
+    return <article className="message deleted-message" id={anchor} tabIndex={anchor ? -1 : undefined} data-thread-open={threadOpen || undefined}>
       <div className="message-content"><p>Message deleted</p>{children}</div>
     </article>;
   }
 
   return (
-    <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined} ref={article}>
-      <Avatar name={message.author.name} avatarId={message.author.avatarId} own={own} kind={message.author.kind} />
+    <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined} ref={article}
+      data-continuation={compact || undefined} data-thread-open={threadOpen || undefined}>
+      {compact ? <time className="message-continuation-time" dateTime={message.createdAt} aria-hidden="true">{COMPACT_TIME_FORMAT.format(sentAt)}</time>
+        : <Avatar name={message.author.name} avatarId={message.author.avatarId} own={own} kind={message.author.kind} />}
       <div className="message-content">
         <div className="message-header">
-          <div className="message-byline">
+          <div className={compact ? "message-byline sr-only" : "message-byline"}>
             <strong>{message.author.name}</strong>
             {integration && <span className="integration-label">Webhook</span>}
             {agent && <span className="integration-label agent-label">Agent</span>}
             <GuestAuthorLabels author={message.author} />
             {content.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
-            <time dateTime={message.createdAt}>{TIME_FORMAT.format(new Date(message.createdAt))}</time>
+            <time dateTime={message.createdAt}>{TIME_FORMAT.format(sentAt)}</time>
             {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
               Edited<span className="sr-only"> {editedLabel}</span>
             </time>}
@@ -184,6 +192,8 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
           : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
           : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel}
             markdown={agent} /> : null}
+        {compact && editedLabel && <time className="message-edited continuation-edited" dateTime={content.editedAt}
+          title={`Edited ${editedLabel}`} aria-hidden="true">Edited</time>}
         {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments} channelId={attachmentChannelId} />}
         {children}
       </div>
@@ -242,6 +252,7 @@ function QueuedMessage({ entry, offline, orphanedReply, onRetry }: {
 function Timeline({
   scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
   onSaveEdit, onOpenChannel, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
+  threadParent, activeThreadId,
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
@@ -256,6 +267,8 @@ function Timeline({
   readVisit: ChatRoute;
   offline: boolean;
   emptyLabel: string;
+  threadParent?: ReactNode;
+  activeThreadId?: string;
   renderActions?: (message: ChatMessage) => ReactNode;
   renderControls?: (message: ChatMessage, onEdit?: () => void) => ReactNode;
   onSaveEdit?: SaveMessageEdit;
@@ -267,7 +280,7 @@ function Timeline({
 }) {
   const list = useRef<HTMLDivElement>(null);
   const lastMessage = pending.at(-1)?.idempotencyKey ?? messages.at(-1)?.id;
-  const priorLastMessage = useRef<string | undefined>(undefined);
+  const positioned = useRef(false);
   const initialUnread = useRef(firstUnread);
   const stickToEnd = useRef(true);
   const lastSequence = messages.at(-1)?.sequence;
@@ -287,17 +300,18 @@ function Timeline({
 
   useLayoutEffect(() => {
     const element = list.current;
-    if (!element || !lastMessage) return;
-    if (!priorLastMessage.current && initialUnread.current) {
+    if (!element) return;
+    if (!positioned.current && initialUnread.current) {
       const marker = element.querySelector(".unread-line");
       if (marker) {
         element.scrollTop += marker.getBoundingClientRect().top - element.getBoundingClientRect().top - 16;
       }
-    } else if (stickToEnd.current) {
+    } else if (stickToEnd.current && (positioned.current || scope === "channel")) {
       element.scrollTop = element.scrollHeight;
     }
-    priorLastMessage.current = lastMessage;
-  }, [lastMessage]);
+    positioned.current = true;
+    stickToEnd.current = element.scrollHeight - element.clientHeight - element.scrollTop < 64;
+  }, [lastMessage, scope]);
 
   const checkReadPosition = useEffectEvent((element: HTMLDivElement) => {
     const progress = readProgress.current;
@@ -348,24 +362,32 @@ function Timeline({
       onScroll={({ currentTarget }) => {
         stickToEnd.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 64;
       }}>
+      {threadParent && <>
+        <div className="thread-parent">{threadParent}</div>
+        {messages.length > 0 && <div className="thread-reply-divider">{messages.length} {messages.length === 1 ? "reply" : "replies"}</div>}
+      </>}
       {messages.length === 0 && pending.length === 0 && <p className="empty">{emptyLabel}</p>}
       {messages.map((message, index) => {
         const date = new Date(message.createdAt);
-        const previous = index > 0 ? new Date(messages[index - 1].createdAt) : undefined;
-        const newDay = scope === "channel" && date.toDateString() !== previous?.toDateString();
+        const previous = messages[index - 1];
+        const newDay = scope === "channel" && date.toDateString() !== (previous && new Date(previous.createdAt).toDateString());
+        const dayLabel = newDay ? date.toDateString() === new Date().toDateString() ? "Today" : DATE_FORMAT.format(date) : undefined;
+        const unread = message.id === firstUnread;
+        const threadOpen = message.id === activeThreadId;
+        const continuation = !unread && !threadOpen && previous?.id !== activeThreadId && continuesMessageGroup(previous, message);
         return (
           <Fragment key={message.id}>
-            {newDay && <div className="day-divider">{date.toDateString() === new Date().toDateString() ? "Today" : DATE_FORMAT.format(date)}</div>}
-            {message.id === firstUnread && (
+            {dayLabel && !unread && <div className="day-divider">{dayLabel}</div>}
+            {unread && (
               <div className="unread-line">
-                <span>{scope === "channel" ? "New messages" : "New replies"}</span>
+                <span>Unread</span>{dayLabel && <span className="unread-date">{dayLabel}</span>}
                 <button type="button" className="text-button" aria-label={`Mark ${scope} as read`} disabled={markingRead}
                   onClick={() => { if (lastSequence !== undefined) onRead(lastSequence); }}>Mark read</button>
               </div>
             )}
             <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
               controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit} onOpenChannel={onOpenChannel}
-              onSessionExpired={onSessionExpired}>
+              onSessionExpired={onSessionExpired} continuation={continuation} threadOpen={threadOpen}>
               {renderActions?.(message)}
             </Message>
           </Fragment>
@@ -1073,9 +1095,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           <button type="button" className="icon-button mobile-only" aria-label="Close channel list" onClick={closeChannels}>×</button>
         </div>
         <div className="rail-tools">
-          <button type="button" className="channel-entry" aria-haspopup="dialog"
+          <button type="button" className="channel-entry rail-search" aria-haspopup="dialog" aria-label="Search"
             aria-keyshortcuts="Meta+K Control+K" onClick={(event) => openSearch(event.currentTarget)}>
-            <ChatIcon name="search" /><span>Search</span>
+            <ChatIcon name="search" /><span className="channel-label">Search {workspaceName}</span>
             <kbd className="search-shortcut" aria-hidden="true">{/Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <button type="button" className="channel-entry" aria-current={activityOpen ? "page" : undefined}
@@ -1508,10 +1530,13 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       setActionNotice("");
       setDeleteTarget({ messageId: message.id, threadId: message.threadId, channelId: selectedLocalId, opener });
     } : undefined;
+    const onReply = inThread || archived ? undefined : () => openThread(message.id);
+    const replyTrigger = onReply && !replies.get(message.id)?.length && !pendingReplies.get(message.id)?.length
+      ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id } : undefined;
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} reactions={message.reactions ?? []}
       disabled={actionsInFlight.includes("react:" + message.id)} unreadDisabled={actionsInFlight.includes(scope)}
       onReaction={selectedLocalId && !archived ? (emoji, reacted) => reactTo(message, emoji, reacted) : undefined}
-      onMarkUnread={markUnread} onReply={inThread || archived ? undefined : () => openThread(message.id)} onEdit={onEdit} onDelete={onDelete} />;
+      onMarkUnread={markUnread} onReply={onReply} replyTrigger={replyTrigger} onEdit={onEdit} onDelete={onDelete} />;
   }
 
   function renderReactions(message: ChatMessage) {
@@ -1570,6 +1595,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         {unavailableLink && (status !== "offline" || !sharedLink) && <div className="connection"><p role="alert">{messageLink?.kind === "handoffs" ? "This handoff is unavailable." : "This conversation link is unavailable."}</p>
           <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
         <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
+          activeThreadId={parentMessage?.id}
           onSessionExpired={onSignOut}
           autoRead={autoRead && !parentMessage} readPosition={readPositions[channel.id] ?? 0} readVisit={route} offline={status === "offline"}
           emptyLabel={shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
@@ -1582,19 +1608,32 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             const queuedReplies = pendingReplies.get(message.id);
             const deliveryIssue = parentMessage?.id !== message.id
               && queuedReplies?.some((entry) => entry.status === "rejected" || entry.delayed || shared.snapshot?.offline);
-            const unread = sharedLink ? 0 : entries.filter((reply) => reply.author.id !== user.id && reply.sequence > (readPositions[message.id] ?? 0)).length;
+            const unread = sharedLink ? 0 : entries.filter((reply) => !reply.deleted && reply.author.id !== user.id
+              && reply.sequence > (readPositions[message.id] ?? 0)).length;
             const count = entries.length;
-            return <>
-              {(!archived || count > 0) && <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
+            const { people, latest } = threadReplyPreview(entries);
+            const lastReply = latest && new Date(latest);
+            const lastReplyLabel = lastReply && (lastReply.toDateString() === new Date().toDateString()
+              ? TIME_FORMAT.format(lastReply) : EDITED_FORMAT.format(lastReply));
+            return <div className="message-thread-details">
+              {renderReactions(message)}
+              {(count > 0 || (!archived && queuedReplies?.length)) ? <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
                 aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
                 aria-expanded={parentMessage?.id === message.id} onClick={() => openThread(message.id)}>
-                {count ? `${count} ${count === 1 ? "reply" : "replies"}` : queuedReplies?.length ? "Open thread" : "Reply in thread"}
+                {people.length > 0 && <span className="thread-reply-people" aria-hidden="true">
+                  {people.map((author) => <span key={JSON.stringify([author.workspaceName, author.kind, author.id])} title={author.name}>
+                    <Avatar name={author.name} avatarId={author.workspaceName ? undefined : author.avatarId}
+                      own={(author.owner?.id ?? author.id) === user.id && !author.workspaceName} kind={author.kind} />
+                  </span>)}
+                </span>}
+                <span>{count ? `${count} ${count === 1 ? "reply" : "replies"}` : "Open thread"}</span>
+                {people.length > 0 && <span className="sr-only">From {people.map(({ name }) => name).join(", ")}</span>}
                 {unread > 0 && <span className="new-count">{unread} new</span>}
                 {deliveryIssue && <span className="new-count thread-delivery-warning">Delivery issue</span>}
-                <span aria-hidden="true">›</span>
-              </button>}
-              {renderReactions(message)}
-            </>;
+                {lastReplyLabel ? <time className="thread-reply-time" dateTime={latest}>Last reply {lastReplyLabel}</time>
+                  : <span aria-hidden="true">›</span>}
+              </button> : null}
+            </div>;
           }} />
         {composer(null, groupParticipants ? "Message group" : direct ? `Message ${channel.name}` : "Message to channel",
           groupParticipants ? "Message group" : `Message ${conversationName}`)}
@@ -1617,16 +1656,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                     () => api.followThread(parentMessage.id, !followed), { error: "Could not update this thread. Try again.", activity: true })}>
                   <ChatIcon name="bell" /> {followed ? "Following" : "Follow"}
                 </button>}
-                <button type="button" className="icon-button desktop-only" aria-label="Close thread" onClick={closeThread}>×</button>
+                <button type="button" className="icon-button desktop-only" aria-label="Close thread" onClick={closeThread}><ChatIcon name="close" /></button>
               </div>
             </header>
             {status === "offline" && <div className="connection mobile-only" role="status">{offlineNotice}</div>}
             {actionError && <p className="connection mobile-only" role="alert">{actionError}</p>}
-            <div className="thread-parent"><Message key={parentMessage.id} message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
-              controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)} onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined}
-              onOpenChannel={selectChannel} onSessionExpired={onSignOut}>
-              {renderReactions(parentMessage)}</Message></div>
             <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
+              threadParent={<Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
+                anchor={messageAnchor("thread", parentMessage.id)} controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)}
+                onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel} onSessionExpired={onSignOut}>
+                {renderReactions(parentMessage)}</Message>}
               onSessionExpired={onSignOut}
               autoRead={autoRead} readPosition={readPositions[parentMessage.id] ?? 0} readVisit={route} offline={status === "offline"}
               pending={pendingReplies.get(parentMessage.id)} sharedOffline={shared.snapshot?.offline}

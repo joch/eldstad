@@ -21,9 +21,10 @@ export function ReactionList({ reactions, disabled, onReaction }: {
   </div>;
 }
 
-export function MessageControls({ url, reactions, disabled, unreadDisabled, onReaction, onMarkUnread, onReply, onEdit, onDelete }: {
+export function MessageControls({ url, reactions, disabled, unreadDisabled, onReaction, onMarkUnread, onReply, replyTrigger, onEdit, onDelete }: {
   url: string; reactions: MessageReaction[]; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
   onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void; onDelete?: () => void;
+  replyTrigger?: { id: string; expanded: boolean };
 }) {
   return <div className="message-controls">
     {onReaction && <ActionMenu kind="reactions">{(close) => reactionEmojis.map((emoji) => {
@@ -34,9 +35,12 @@ export function MessageControls({ url, reactions, disabled, unreadDisabled, onRe
           close();
         }}><span aria-hidden="true">{emoji}</span></button>;
     })}</ActionMenu>}
+    {onReply && replyTrigger && <button type="button" id={replyTrigger.id} className="message-action" aria-label="Reply in thread"
+      title="Reply in thread" aria-expanded={replyTrigger.expanded} aria-controls={replyTrigger.expanded ? "thread-view" : undefined}
+      onClick={onReply}><ChatIcon name="reply" /></button>}
     <ActionMenu kind="message">{(close) => <>
       {onEdit && <button type="button" onClick={() => { close(); onEdit(); }}><ChatIcon name="edit" /> Edit message</button>}
-      {onReply && <button type="button" onClick={() => { close(); onReply(); }}><ChatIcon name="reply" /> Reply in thread</button>}
+      {onReply && !replyTrigger && <button type="button" onClick={() => { close(); onReply(); }}><ChatIcon name="reply" /> Reply in thread</button>}
       <CopyLinkAction url={url} target="message" />
       {onMarkUnread && <button type="button" disabled={unreadDisabled} onClick={() => { close(); onMarkUnread(); }}><ChatIcon name="unread" /> Mark unread</button>}
       {onDelete && <button type="button" className="delete-message-action" aria-haspopup="dialog"
