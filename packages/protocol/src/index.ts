@@ -329,6 +329,10 @@ export interface BuiltInAgentProviderInput {
   model: string;
 }
 
+export interface PersonalAgentModelSettings {
+  provider: BuiltInAgentProviderInput | null;
+}
+
 export interface BuiltInAgentConnectorInput {
   url: string;
   /** Empty uses automatic discovery. Non-empty keeps a previously saved read-only selection. */

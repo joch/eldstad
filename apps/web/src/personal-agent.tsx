@@ -409,7 +409,9 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
       onSaved={() => { setSaved("MCP connections saved."); closeConnections(); }} />}
     {failed && <div className="connection"><p role="alert">Could not load your agent.</p>
       <button type="button" className="text-button" onClick={agent.refresh}>Try again</button></div>}
-    {data && !data.available && <div className="connection"><p>Your workspace operator needs to configure an AI model for personal agents.</p></div>}
+    {data && !data.available && <div className="connection">
+      <p>A workspace owner can set the personal agent’s model in Settings → Workspace → AI providers.</p>
+    </div>}
     {!data && !failed && <p className="timeline empty" role="status">Opening your agent…</p>}
     {renaming && data?.agent ? <div className="timeline">
       <AgentNameForm current={data.agent.name} onCancel={finishRename} onSave={async (name) => {

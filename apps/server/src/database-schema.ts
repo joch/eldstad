@@ -1,5 +1,5 @@
 import type {
-  AgentApprovalDraftEdits, AgentScope, BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
+  AgentApprovalDraftEdits, AgentScope, AiProviderKind, BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
   ChannelVisibility, ComposerDraftContent, MessageReactionEmoji, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { ColumnType, Generated, Kysely } from "kysely";
@@ -116,6 +116,8 @@ export interface Tables {
     signup_mode: Generated<WorkspaceSignupMode>;
     signup_domains: Generated<string[]>;
     sign_in_methods: Generated<SignInMethod[]>;
+    personal_agent_provider_kind: Generated<AiProviderKind | null>;
+    personal_agent_model: Generated<string | null>;
     profile_version: Generated<string>;
   };
   workspace_logos: { workspace_id: string; id: string; content_type: string; bytes: Buffer };

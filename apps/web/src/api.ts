@@ -4,7 +4,7 @@ import type {
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
-import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
+import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices, PersonalAgentModelSettings } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft,
   PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 
@@ -112,6 +112,7 @@ const workspaceSignInPolicyPath = "/api/workspace/sign-in-policy";
 const builtInAgentSettingsPath = "/api/workspace/built-in-agent";
 const builtInAgentConnectorOAuthPath = `${builtInAgentSettingsPath}/connector/oauth`;
 const aiProvidersPath = "/api/workspace/ai-providers";
+const personalAgentModelPath = `${aiProvidersPath}/personal-agent`;
 const personalAgentPath = "/api/personal-agent";
 const personalAgentConnectorsPath = `${personalAgentPath}/connectors`;
 const personalAgentTasksPath = `${personalAgentPath}/tasks`;
@@ -329,6 +330,11 @@ export const api = {
   }),
   removeWorkspaceLogo: (signal: AbortSignal) => request<{ logoId: string | null }>(workspaceLogoPath, { method: "DELETE", signal }),
   aiProviders: (signal: AbortSignal) => request<{ providers: AiProvider[] }>(aiProvidersPath, { signal }),
+  personalAgentModel: (signal: AbortSignal) => request<PersonalAgentModelSettings>(personalAgentModelPath, { signal }),
+  updatePersonalAgentModel: (provider: BuiltInAgentProviderInput, signal: AbortSignal) =>
+    request<PersonalAgentModelSettings>(personalAgentModelPath, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider }), signal,
+    }),
   aiProviderModels: (kind: AiProviderKind, signal: AbortSignal) =>
     request<{ models: string[] }>(`${aiProvidersPath}/${encodeURIComponent(kind)}/models`, { signal }),
   testAiProvider: (kind: AiProviderKind, model: string, signal: AbortSignal) =>

@@ -243,6 +243,7 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
   if (workspace?.canManageMembers) {
     sections.push({ id: "ai-providers", label: "AI providers", icon: "link",
       panel: (visited.has("ai-providers") || active === "ai-providers") && <WorkspaceAiProviders
+        canSetPersonalAgentModel={workspace.role === "owner"} onChanged={onChanged} onPendingChange={setPending}
         onSessionExpired={onSessionExpired} /> });
     sections.push({ id: "built-in-agent", label: "Agents", icon: "agent",
       panel: (visited.has("built-in-agent") || active === "built-in-agent") && <WorkspaceBuiltInAgent
