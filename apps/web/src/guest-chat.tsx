@@ -81,7 +81,7 @@ function GuestMessage({ message, replyCount, onOpenLink, onOpenProfile }: {
         </a>
       </div>
       {message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
-        : <MessageText body={message.body} markdown={message.author.kind === "agent"} />}
+        : <MessageText body={message.body} markdown={message.author.kind === "agent"} formatting={message.author.kind !== "integration"} />}
       {message.attachments && <MessageAttachments attachments={message.attachments} getUrl={guestFileUrl} />}
       {threadLink}
     </div>

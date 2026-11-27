@@ -281,6 +281,19 @@ export interface MessageReference {
   end: number;
 }
 
+export const composerDraftTextLimit = 4000;
+
+export interface ComposerDraftContent {
+  text: string;
+  references?: MessageReference[];
+}
+
+export interface SyncedComposerDraft {
+  scope: string;
+  revision: number;
+  content: ComposerDraftContent | null;
+}
+
 export interface MessageReferenceChoices {
   users: ChatPerson[];
   channels: { id: string; name: string }[];

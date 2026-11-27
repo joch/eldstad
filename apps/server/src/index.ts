@@ -20,6 +20,7 @@ import { registerBuiltInAgentRoutes, runBuiltInAgentWorker } from "./built-in-ag
 import { mcpOAuthCallbackPath } from "./built-in-agent-oauth.js";
 import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
 import { registerChannelRoutes } from "./channels.js";
+import { registerComposerDrafts } from "./composer-drafts.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
 import { googleAuthOptions, isGoogleCallback, readGoogleConfig, registerGoogleAuth } from "./google-auth.js";
@@ -399,6 +400,7 @@ async function serve(config: Config): Promise<void> {
   if (config.aiProviders) registerBuiltInAgentRoutes(app, store, config.secret, config.origin, config.aiProviders, requireUser);
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser);
+  registerComposerDrafts(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
   registerProfileRoutes(app, store, requireUser, currentUser);
   registerPushRoutes(app, store, config.push, requireUser);

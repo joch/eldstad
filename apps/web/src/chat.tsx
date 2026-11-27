@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffec
 import type { ClipboardEvent, FormEvent, ReactNode } from "react";
 import type {
   ChatAuthor, ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, MessageReactionEmoji,
-  MessageReference, PersonalAgentOrigin, SendMessageInput,
+  MessageReference, PersonalAgentOrigin, SendMessageInput, SyncedComposerDraft,
 } from "@eldstad/protocol";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
 import { api, ApiError, attachmentUrl, messageForError } from "./api";
@@ -237,7 +237,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
           : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
           : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
           : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel}
-            markdown={agent} /> : null}
+            markdown={agent} formatting={!integration} /> : null}
         {compact && editedLabel && <time className="message-edited continuation-edited" dateTime={content.editedAt}
           title={`Edited ${editedLabel}`} aria-hidden="true">Edited</time>}
         {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments}
@@ -492,7 +492,7 @@ function Timeline({
 }
 
 function Composer({ label, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
-  onSessionExpired, personalAgent, focusAtEnd, draftNotice, saved, reply = false }: {
+  onSessionExpired, personalAgent, focusAtEnd, draftNotice, saved, synced, conflict, onResolveDraft, reply = false }: {
   label: string;
   placeholder: string;
   draft: Draft;
@@ -508,6 +508,9 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
   focusAtEnd?: boolean | ChatRoute;
   draftNotice?: string;
   saved: boolean;
+  synced: boolean;
+  conflict?: SyncedComposerDraft;
+  onResolveDraft: (useOtherDevice: boolean) => void;
   reply?: boolean;
 }) {
   const form = useRef<HTMLFormElement>(null);
@@ -534,7 +537,18 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
     <form className="composer" ref={form} onSubmit={submit} onPaste={paste}>
       {error && <p className="composer-error" role="alert">{error}</p>}
       {draftNotice && <p className="personal-agent-draft-status" role="status">{draftNotice}</p>}
-      {saved && !error && !draftNotice && !draft.sending && <p className="composer-saved">Saved on this device</p>}
+      {conflict && !locked ? <div className="composer-sync-conflict">
+        <p role="status">{conflict.content ? "This draft changed on another device." : "This draft was cleared on another device."}</p>
+        {conflict.content && <p className="composer-sync-preview">{conflict.content.text}</p>}
+        <div className="composer-sync-actions">
+          <button className="secondary" type="button" onClick={() => onResolveDraft(true)}>
+            {conflict.content ? "Use synced draft" : "Discard this draft"}
+          </button>
+          <button className="secondary" type="button" onClick={() => onResolveDraft(false)}>Keep this draft</button>
+        </div>
+      </div> : (saved || synced) && !error && !draftNotice && !draft.sending && <p className="composer-saved">
+        {synced ? draft.attachments.length ? "Text synced · files on this device" : "Draft synced" : "Saved on this device"}
+      </p>}
       <div className="composer-box">
         <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
           onRemove={onRemove} onRetry={onRetry} />
@@ -542,7 +556,7 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
           {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
           <ReferenceTextarea label={label} placeholder={placeholder} text={draft.text} references={draft.references}
             channelId={channelId} readOnly={locked} onChange={onChange} onSessionExpired={onSessionExpired} allowAgentMentions
-            personalAgent={personalAgent} focusAtEnd={focusAtEnd} onSubmit={() => form.current?.requestSubmit()} />
+            personalAgent={personalAgent} focusAtEnd={focusAtEnd} enableFormatting onSubmit={() => form.current?.requestSubmit()} />
           <button type="submit" className="send" disabled={!ready}
             aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
             {draft.sending ? "…" : draft.attempt ? "Retry" : <span aria-hidden="true">↑</span>}
@@ -654,7 +668,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const activeProfile = profileTarget?.visit === route ? profileTarget : undefined;
   const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen
     && !activeReactionTarget && !activeProfile, setMobileNav);
-  const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment, isDraftSaved } = useComposerDrafts(onSignOut, user.id);
+  const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment, isDraftSaved,
+    resolveDraft, syncState } = useComposerDrafts(onSignOut, user.id);
   const draftDestinations = useDraftDestinations(drafts, directory, sharedChannels, searchOpen && searchRecipients === undefined, onSignOut);
   const draftConversations = new Set([...draftDestinations.values()].map(({ kind, channelId }) => draftScope(kind, channelId)));
   const [actionError, setActionError] = useState("");
@@ -1636,6 +1651,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const origin: PersonalAgentOrigin = { kind: sharedLink ? "shared" : "local", channelId, threadId: parent ?? undefined };
     const scope = draftScope(origin.kind, channelId, parent);
     const draft = drafts[scope] ?? EMPTY_DRAFT;
+    const sync = syncState(scope);
     const feedback = personalDraftFeedback?.scope === scope ? personalDraftFeedback : undefined;
     const privateOpen = personalAgent.data?.available && sameAgentOrigin(personalPrompt, origin);
     const recentRun = [...(personalAgent.data?.runs ?? [])].reverse().find((run) => sameAgentOrigin(run.origin, origin));
@@ -1682,6 +1698,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           void send(scope, parent);
         }}
         channelId={selectedLocalId} onSessionExpired={onSignOut} draftNotice={feedback?.message} saved={isDraftSaved(scope)}
+        synced={Boolean(draft.text.trim() && sync?.revision && sync.pending === undefined)} conflict={sync?.conflict}
+        onResolveDraft={(useOtherDevice) => resolveDraft(scope, useOtherDevice)}
         focusAtEnd={route.resumeDraft === scope ? route : Boolean(feedback?.message)}
         personalAgent={personalAgent.data?.available ? { name: personalAgentName, onSelect: startPrompt } : undefined}
         onChange={(text, references) => {

@@ -5,9 +5,9 @@ import { carryMessageReferences, maxDirectMessageRecipients, maxWorkspaceInviteD
 import type {
   AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
-  ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
+  ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, ComposerDraftContent, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
-  EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
+  EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
   CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
 } from "@eldstad/protocol";
@@ -20,6 +20,7 @@ import { admitsSignupEmail } from "./signup-domains.js";
 
 type Sequence = ColumnType<string, string | number | bigint, string | number | bigint>;
 type PasswordResetSource = "operator" | "email";
+type ComposerDraftScope = { kind: "local" | "shared"; channelId: string; threadId: string | null };
 type MessageRow = {
   id: Generated<string>;
   channel_id: string;
@@ -306,6 +307,16 @@ interface Tables {
     attempts: Generated<number>;
   };
   message_reactions: { channel_id: string; message_id: string; user_id: string; emoji: MessageReactionEmoji };
+  composer_drafts: {
+    user_id: string;
+    scope: string;
+    local_channel_id: string | null;
+    shared_channel_id: string | null;
+    thread_id: string | null;
+    revision: number;
+    content: ComposerDraftContent | null;
+    updated_at: Generated<Date>;
+  };
   read_positions: { channel_id: string; user_id: string; topic_id: string; through_sequence: Sequence };
   thread_follows: { channel_id: string; user_id: string; thread_id: string; following: boolean };
   channel_events: {
@@ -2054,6 +2065,65 @@ export class ChatStore {
       : visible.where("channel.id", "=", channelId)).executeTakeFirst();
     if (!channel) throw channelId === undefined ? new RequestError(403, "You do not have access to a channel.") : unavailable();
     return channel;
+  }
+
+  private visibleSharedDraftChannels(database: Database, userId: string) {
+    return database.selectFrom("joined_channels as joined")
+      .innerJoin("workspace_members as member", (join) => join.onRef("member.workspace_id", "=", "joined.workspace_id")
+        .onRef("member.user_id", "=", "joined.owner_id"))
+      .select("joined.id")
+      .where("joined.owner_id", "=", userId).where("joined.revoked_at", "is", null)
+      .where("member.role", "=", "owner").where("member.revoked_at", "is", null);
+  }
+
+  async listComposerDrafts(userId: string): Promise<SyncedComposerDraft[]> {
+    const visibleLocal = this.visibleChannels(this.db, userId).clearSelect().select("channel.id")
+      .where("channel.archived_at", "is", null);
+    return this.db.selectFrom("composer_drafts as draft")
+      .select(["draft.scope", "draft.revision", "draft.content"]).where("draft.user_id", "=", userId)
+      .where((filter) => filter.or([
+        filter.and([
+          filter("draft.local_channel_id", "in", visibleLocal),
+          filter.or([filter("draft.thread_id", "is", null), filter.exists(
+            filter.selectFrom("messages as root").select("root.id")
+              .whereRef("root.channel_id", "=", "draft.local_channel_id").whereRef("root.id", "=", "draft.thread_id")
+              .where("root.thread_id", "is", null).where(visibleMessage("root")),
+          )]),
+        ]),
+        filter("draft.shared_channel_id", "in", this.visibleSharedDraftChannels(this.db, userId)),
+      ])).orderBy("draft.updated_at").orderBy("draft.scope").execute();
+  }
+
+  async writeComposerDraft(userId: string, { kind, channelId, threadId }: ComposerDraftScope, expectedRevision: number,
+    input: ComposerDraftContent | null): Promise<{ draft: SyncedComposerDraft; conflict?: true }> {
+    const scope = `${kind}:${channelId}:${threadId ?? ""}`;
+    const references = input ? checkedReferenceRanges(input.text, input.references ?? []) : [];
+    const content = input ? { text: input.text, ...(references.length && { references }) } : null;
+    const fields = ["scope", "revision", "content"] as const;
+    return this.db.transaction().execute(async (transaction) => {
+      if (kind === "local") {
+        const channel = await this.memberChannel(transaction, userId, channelId);
+        if (channel.archived_at) throw unavailable();
+        await this.checkThread(transaction, channelId, threadId);
+      } else if (!await this.visibleSharedDraftChannels(transaction, userId).where("joined.id", "=", channelId).executeTakeFirst()) {
+        throw unavailable();
+      }
+
+      const match = { user_id: userId, scope };
+      // A cleared row keeps its revision so a stale device cannot recreate it by writing against version zero.
+      const updated = expectedRevision === 0
+        ? await transaction.insertInto("composer_drafts").values({
+          ...match, content, revision: 1, thread_id: threadId,
+          local_channel_id: kind === "local" ? channelId : null, shared_channel_id: kind === "shared" ? channelId : null,
+        }).onConflict((conflict) => conflict.columns(["user_id", "scope"]).doNothing()).returning(fields).executeTakeFirst()
+        : await transaction.updateTable("composer_drafts")
+          .set({ content, revision: expectedRevision + 1, updated_at: sql<Date>`clock_timestamp()` })
+          .where(({ and }) => and(match)).where("revision", "=", expectedRevision).returning(fields).executeTakeFirst();
+      if (updated) return { draft: updated };
+
+      const saved = await transaction.selectFrom("composer_drafts").select(fields).where(({ and }) => and(match)).executeTakeFirst();
+      return { draft: saved ?? { scope, revision: 0, content: null }, conflict: true };
+    });
   }
 
   async listChannels(userId: string): Promise<ChatChannelDirectory> {

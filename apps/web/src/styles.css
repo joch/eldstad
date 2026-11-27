@@ -1211,6 +1211,20 @@ a.message-reference:hover { background: var(--panel); }
 .composer { min-width: 0; margin: 2px clamp(12px, 2.1vw, 20px) 18px; }
 .composer-error { margin: 0 4px 6px; }
 .composer-saved { margin: 0 4px 5px; color: var(--quiet); font-size: 12px; }
+.composer-sync-conflict {
+  display: grid;
+  gap: 6px;
+  margin-block-end: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.composer-sync-preview { max-height: 64px; overflow: auto; color: var(--quiet); white-space: pre-wrap; overflow-wrap: anywhere; }
+.composer-sync-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.composer-sync-actions .secondary { min-height: 32px; background: var(--paper); }
+@media (pointer: coarse) { .composer-sync-actions .secondary { min-height: 44px; } }
 
 .composer-box {
   display: grid;

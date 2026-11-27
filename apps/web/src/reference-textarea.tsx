@@ -5,9 +5,13 @@ import type { ChatPerson, MessageReference, MessageReferenceChoices } from "@eld
 import { api, ApiError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
+import { ComposerFormatMenu, ComposerLinkDialog } from "./composer-format";
 import { isCodeAtEnd } from "./message-code";
+import { formatText, type MessageFormat, type TextSelection } from "./message-format";
 
-type Caret = { start: number; end: number };
+type Caret = TextSelection;
+type FormattedText = NonNullable<ReturnType<typeof formatText>>;
+type FormattingEdit = { before: { text: string; references: MessageReference[] }; after: FormattedText };
 type Token = { kind: "user" | "channel"; start: number; end: number; query: string };
 type ReferenceOption = (ChatPerson & { kind: "user" | "channel" | "agent" })
   | (NonNullable<MessageReferenceChoices["roles"]>[number] & { kind: "role" })
@@ -15,7 +19,7 @@ type ReferenceOption = (ChatPerson & { kind: "user" | "channel" | "agent" })
 type OptionGroup = { label: string; options: ReferenceOption[] };
 const MAX_DRAFT_LENGTH = 4000;
 const EMPTY_REFERENCES: MessageReference[] = [];
-const QUERY = /(^|[\s([{])([@#])([\p{L}\p{M}\p{N}_-]*)$/u;
+const QUERY = /(^|[\s([{])(\*{0,3})([@#])([\p{L}\p{M}\p{N}_-]*)$/u;
 const TOKEN_SUFFIX = /^[\p{L}\p{M}\p{N}_-]*/u;
 
 function tokenAt(text: string, caret: Caret | undefined, references: MessageReference[]): Token | undefined {
@@ -23,8 +27,8 @@ function tokenAt(text: string, caret: Caret | undefined, references: MessageRefe
   const before = text.slice(0, caret.start);
   const match = QUERY.exec(before);
   if (!match || isCodeAtEnd(before)) return;
-  const [, boundary, indicator, query] = match;
-  const start = match.index + boundary.length;
+  const [, boundary, emphasis, indicator, query] = match;
+  const start = match.index + boundary.length + emphasis.length;
   const end = caret.start + (TOKEN_SUFFIX.exec(text.slice(caret.start))?.[0].length ?? 0);
   if (references.some((reference) => reference.start < end && reference.end > start)) return;
   return { kind: indicator === "@" ? "user" : "channel", start, end, query };
@@ -69,7 +73,8 @@ function optionGroups(choices: MessageReferenceChoices | undefined, token: Token
 }
 
 export function ReferenceTextarea({ label, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
-  onChange, onSubmit, onSessionExpired, allowAgentMentions = false, personalAgent, focusAtEnd = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
+  onChange, onSubmit, onSessionExpired, allowAgentMentions = false, personalAgent, focusAtEnd = false,
+  enableFormatting = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
   label: string;
   placeholder?: string;
   text: string;
@@ -82,19 +87,23 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   allowAgentMentions?: boolean;
   personalAgent?: { name: string; onSelect: () => void };
   focusAtEnd?: boolean | object;
+  enableFormatting?: boolean;
   rows?: number;
   maxLength?: number;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const preview = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const restoreCaret = useRef<number | undefined>(undefined);
+  const restoreCaret = useRef<Caret | undefined>(undefined);
+  const pendingFormat = useRef<FormattedText | undefined>(undefined);
+  const formatHistory = useRef<FormattingEdit[]>([]);
   const id = useId();
   const [caret, setCaret] = useState<Caret>();
   const [composing, setComposing] = useState(false);
   const [dismissed, setDismissed] = useState<string>();
   const [highlight, setHighlight] = useState<{ key: string; index: number }>();
   const [choices, setChoices] = useState<{ channelId: string; values?: MessageReferenceChoices }>();
+  const [linkSelection, setLinkSelection] = useState<{ selection: Caret; text: string }>();
   const hasReferenceRoom = references.length < messageReferenceLimit;
   const token = (channelId && hasReferenceRoom || personalAgent) && !readOnly && !composing
     ? tokenAt(text, caret, references) : undefined;
@@ -165,12 +174,13 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   }, [opened, channelId, hasReferenceRoom, onSessionExpired]);
 
   useLayoutEffect(() => {
-    const offset = restoreCaret.current;
+    const selection = restoreCaret.current;
     const element = field.current;
-    if (offset === undefined || !element) return;
+    if (!selection || !element) return;
     restoreCaret.current = undefined;
     element.focus();
-    element.setSelectionRange(offset, offset);
+    element.setSelectionRange(selection.start, selection.end);
+    updateCaret(element);
   }, [text, references]);
 
   useEffect(() => {
@@ -194,19 +204,64 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
     }
     const referenceText = choice.kind === "channel" ? `#${choice.name}` : `@${choice.kind === "role" ? choice.handle : choice.name}`;
     const suffix = text.slice(token.end);
-    const space = /^[\s.,!?;:)\]}]/u.test(suffix) ? "" : " ";
+    const space = /^[\s.,!?;:)\]}*]/u.test(suffix) ? "" : " ";
     const next = text.slice(0, token.start) + referenceText + space + suffix;
     if (next.length > maxLength) return;
     const reference = { kind: choice.kind, id: choice.id, start: token.start, end: token.start + referenceText.length };
     const kept = carryMessageReferences(text, next, references);
-    restoreCaret.current = reference.end + space.length;
-    setCaret({ start: restoreCaret.current, end: restoreCaret.current });
+    const offset = reference.end + space.length;
+    restoreCaret.current = { start: offset, end: offset };
     setDismissed(tokenKey);
     onChange(next, [...kept, reference].sort((left, right) => left.start - right.start));
   }
 
+  function applyFormat(result: FormattedText) {
+    const element = field.current;
+    restoreCaret.current = result.selection;
+    setDismissed(tokenKey);
+    if (references.length || result.references.length) {
+      formatHistory.current = [{ before: { text, references }, after: result }, ...formatHistory.current.slice(0, 15)];
+    }
+    // Native insertion participates in undo on browsers that support it.
+    if (element && document.queryCommandSupported("insertText")) {
+      element.focus();
+      if (document.activeElement === element) {
+        pendingFormat.current = result;
+        element.setSelectionRange(result.edit.start, result.edit.end);
+        document.execCommand("insertText", false, result.edit.insertion);
+        if (!pendingFormat.current) return;
+        pendingFormat.current = undefined;
+      }
+    }
+    onChange(result.text, result.references);
+  }
+
+  function formatSelection(format: MessageFormat) {
+    const element = field.current;
+    if (!element || readOnly || composing) return;
+    const selection = { start: element.selectionStart, end: element.selectionEnd };
+    if (format === "link") {
+      setLinkSelection({ selection, text });
+      setDismissed(tokenKey);
+      return;
+    }
+    const result = formatText(text, selection, references, format);
+    if (result && result.text.length <= maxLength) applyFormat(result);
+    else element.focus();
+  }
+
   function handleKeys(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing || composing) return;
+    if (enableFormatting && !readOnly && (event.metaKey || event.ctrlKey) && !event.altKey) {
+      const key = event.key.toLowerCase();
+      const format = event.shiftKey ? key === "k" && "link" : key === "b" ? "bold" : key === "i" && "italic";
+      if (format) {
+        event.preventDefault();
+        event.stopPropagation();
+        formatSelection(format);
+        return;
+      }
+    }
     if (opened && event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -226,7 +281,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
     }
   }
 
-  return <div className="reference-field" onBlur={(event) => {
+  const textarea = <div className="reference-field" onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) setCaret(undefined);
   }}>
     {showPreview && <div className="reference-preview" ref={preview} aria-hidden="true">{previewText(text, references)}</div>}
@@ -237,9 +292,20 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       onFocus={(event) => updateCaret(event.currentTarget)} onSelect={(event) => updateCaret(event.currentTarget)}
       onChange={(event) => {
         const next = event.currentTarget.value;
+        const formatted = pendingFormat.current;
+        if (formatted?.text === next) {
+          pendingFormat.current = undefined;
+          onChange(next, formatted.references);
+          return;
+        }
         updateCaret(event.currentTarget);
         setDismissed(undefined);
-        onChange(next, carryMessageReferences(text, next, references));
+        const inputType = (event.nativeEvent as InputEvent).inputType;
+        const restored = inputType === "historyUndo" ? formatHistory.current.find(({ before, after }) =>
+          after.text === text && before.text === next)?.before.references
+          : inputType === "historyRedo" ? formatHistory.current.find(({ before, after }) =>
+            before.text === text && after.text === next)?.after.references : undefined;
+        onChange(next, restored ?? carryMessageReferences(text, next, references));
       }}
       onCompositionStart={() => setComposing(true)} onCompositionEnd={(event) => {
         setComposing(false);
@@ -268,4 +334,21 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       </div>)}
     </div>}
   </div>;
+
+  return enableFormatting ? <div className="formatted-reference">
+    {textarea}
+    <ComposerFormatMenu disabled={readOnly || composing} onFormat={formatSelection} />
+    {linkSelection && <ComposerLinkDialog selected={linkSelection.text.slice(linkSelection.selection.start, linkSelection.selection.end)}
+      onInsert={(label, href, closeDialog) => {
+        if (readOnly || text !== linkSelection.text) return "The draft changed. Reopen this dialog to add the link.";
+        const result = formatText(text, linkSelection.selection, references, "link", { label, href });
+        if (!result || result.text.length > maxLength) return "This link doesn’t fit in the message.";
+        closeDialog();
+        setLinkSelection(undefined);
+        applyFormat(result);
+      }} onClose={() => {
+        setLinkSelection(undefined);
+        requestAnimationFrame(() => field.current?.focus());
+      }} />}
+  </div> : textarea;
 }

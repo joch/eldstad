@@ -2,6 +2,7 @@ import { attachmentMaxBytes, attachmentMaxPerMessage } from "@eldstad/protocol";
 import type { ChatAttachment, MessageReference, SendMessageInput } from "@eldstad/protocol";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, messageForError } from "./api";
+import { useComposerDraftSync } from "./composer-draft-sync";
 import { draftStoragePrefix, parseDraftScope, parseSavedDraft, readSavedDrafts, serializeSavedDraft } from "./composer-draft-storage";
 
 type UploadState =
@@ -67,6 +68,11 @@ export function useComposerDrafts(onSessionExpired: () => void, userId: string) 
   const current = useRef(collection);
   const uploads = useRef(new Map<string, AbortController>());
   const previewUrls = useRef(new Set<string>());
+  const { onDraftChange, resolveDraft, syncState } = useComposerDraftSync(storagePrefix, collection.drafts, getDraft, (scope, content) => {
+    updateDraft(scope, (previous) => !content && !previous.attachments.length ? EMPTY_DRAFT : {
+      ...previous, text: content?.text ?? "", references: content?.references, error: undefined,
+    }, false);
+  }, onSessionExpired);
 
   useEffect(() => {
     const controllers = uploads.current;
@@ -120,7 +126,7 @@ export function useComposerDrafts(onSessionExpired: () => void, userId: string) 
     setCollection(current.current);
   }
 
-  function updateDraft(scope: string, update: (draft: Draft) => Draft) {
+  function updateDraft(scope: string, update: (draft: Draft) => Draft, sync = true) {
     const previous = getDraft(scope);
     const next = update(previous);
     if (previous === next) return;
@@ -147,6 +153,7 @@ export function useComposerDrafts(onSessionExpired: () => void, userId: string) 
       }
     }
     replaceDraft(scope, next, raw);
+    if (sync) onDraftChange(scope, previous, next);
   }
 
   function isDraftSaved(scope: string): boolean {
@@ -254,5 +261,6 @@ export function useComposerDrafts(onSessionExpired: () => void, userId: string) 
     void api.discardAttachment(channelId, id).catch(() => {});
   }
 
-  return { drafts: collection.drafts, getDraft, updateDraft, clearDraft, addAttachments, retryAttachment, removeAttachment, isDraftSaved };
+  return { drafts: collection.drafts, getDraft, updateDraft, clearDraft, addAttachments, retryAttachment, removeAttachment, isDraftSaved,
+    resolveDraft, syncState };
 }

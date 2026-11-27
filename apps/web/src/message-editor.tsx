@@ -46,7 +46,7 @@ export function MessageEditor({ body, references = [], channelId, version, allow
     if (!saving) onCancel();
   }}>
     <ReferenceTextarea label="Edit message" rows={Math.min(7, Math.max(3, initial.body.split("\n").length))}
-      maxLength={8000} text={draft.body} references={draft.references} channelId={channelId} readOnly={saving} focusAtEnd
+      maxLength={8000} text={draft.body} references={draft.references} channelId={channelId} readOnly={saving} focusAtEnd enableFormatting
       onSessionExpired={onSessionExpired} onChange={(body, references) => setDraft({ body, references })} />
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="message-editor-actions">

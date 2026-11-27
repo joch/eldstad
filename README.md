@@ -145,6 +145,10 @@ Choose a custom role from the **Roles** section of the same picker to mention it
 
 Type `#` and choose a suggested channel to link it. The picker includes workspace channels and the current channel, so links are available to local members of the conversation.
 
+Use **Format** in the composer or message editor for bold, italic, links, and code. On desktop, use **Cmd/Ctrl+B** for bold, **Cmd/Ctrl+I** for italic, and **Cmd/Ctrl+Shift+K** for links.
+
+Draft text and mentions sync between devices signed in to the same account. If two devices make different edits, the composer lets you choose which version to keep. Draft attachments stay on the device where you added them.
+
 ## Install Eldstad
 
 On iPhone, open your workspace in Safari, use **Share → Add to Home Screen**, and turn on **Open as Web App**. Open Eldstad from its icon and sign in. On browsers that offer an install action, use the browser's install menu.
