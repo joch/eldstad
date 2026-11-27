@@ -37,6 +37,13 @@ const pinSchema = {
     properties: { pinned: { type: "boolean" } },
   },
 };
+const savedSchema = {
+  params: messageParams,
+  body: {
+    type: "object", additionalProperties: false, required: ["saved"],
+    properties: { saved: { type: "boolean" } },
+  },
+};
 const unreadSchema = {
   params: { type: "object", required: ["channelId"], properties: { channelId: uuid } },
   body: {
@@ -49,6 +56,17 @@ export function registerMessageActions(
   store: ChatStore,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
 ) {
+  app.get("/api/chat/saved-messages", async (request) => {
+    const { id: userId } = await requireUser(request);
+    return { messages: await store.listSavedMessages(userId) };
+  });
+  app.put<{ Params: MessageParams; Body: { saved: boolean } }>(
+    "/api/chat/channels/:channelId/messages/:messageId/saved", { schema: savedSchema }, async (request) => {
+      const { id: userId } = await requireUser(request);
+      const { channelId, messageId } = request.params;
+      return { message: await store.setMessageSaved(userId, channelId.toLowerCase(), messageId.toLowerCase(), request.body.saved) };
+    },
+  );
   app.patch<{ Params: MessageParams; Body: EditMessageInput }>(
     "/api/chat/channels/:channelId/messages/:messageId", { schema: editSchema }, async (request) => {
       const user = await requireUser(request);

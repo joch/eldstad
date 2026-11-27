@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffec
 import type { ClipboardEvent, FormEvent, ReactNode } from "react";
 import type {
   ChatAuthor, ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, MessageReactionEmoji,
-  MessageReference, PersonalAgentOrigin, SendMessageInput, SyncedComposerDraft,
+  MessageReference, PersonalAgentOrigin, SavedMessage, SendMessageInput, SyncedComposerDraft,
 } from "@eldstad/protocol";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
 import { api, ApiError, attachmentUrl, messageForError } from "./api";
@@ -17,7 +17,7 @@ import { Avatar } from "./avatar";
 import { ChannelDetails } from "./channel-details";
 import { channelGroupKey, groupedChannelKeys } from "./channel-groups";
 import { JoinSharedChannel } from "./channel-sharing";
-import { useActivity, useChannelDirectory, useChatData } from "./chat-data";
+import { useActivity, useChannelDirectory, useChatData, useSavedMessages } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
@@ -36,6 +36,7 @@ import { defaultPersonalAgentName, sameAgentOrigin, usePersonalAgent } from "./p
 import { useRecentConversations } from "./recent-conversations";
 import { ReferenceTextarea } from "./reference-textarea";
 import { ResizableColumn } from "./resizable-column";
+import { SavedMessages } from "./saved-messages";
 import { Search } from "./search";
 import type { SearchDraft, SearchView } from "./search";
 import type { SearchDestination } from "./search-destinations";
@@ -51,6 +52,7 @@ const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: 
 const EDITED_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 type SaveMessageEdit = (messageId: string, edit: EditMessageInput) => Promise<ChatMessage>;
 type ChatLink = { kind: "activity" }
+  | { kind: "saved" }
   | { kind: "personal-agent"; runId?: string }
   | { kind: "channels" | ConversationLinkKind; id: string }
   | { kind: "shared"; id: string; threadId?: string; messageId?: string };
@@ -58,12 +60,14 @@ type ChatRoute = {
   link: ChatLink | null;
   knownChannelId?: string;
   fromActivity?: boolean;
+  fromSaved?: boolean;
   activityReturn?: ActivityReturn;
   resumeDraft?: string;
   fromSearch?: string;
 };
 type ChatHistoryState = {
   eldstadFromActivity?: true;
+  eldstadFromSaved?: true;
   eldstadActivityReturn?: ActivityReturn;
   eldstadFromSearch?: string;
   eldstadSearchReturn?: string;
@@ -75,6 +79,7 @@ type OpenMemberProfile = (person: ChatAuthor, opener: HTMLElement) => void;
 
 function currentLink(): ChatLink | null {
   if (/^\/activity\/?$/.test(window.location.pathname)) return { kind: "activity" };
+  if (/^\/saved\/?$/.test(window.location.pathname)) return { kind: "saved" };
   if (/^\/personal-agent\/?$/.test(window.location.pathname)) {
     const runId = new URLSearchParams(window.location.search).get("run")?.toLowerCase();
     return { kind: "personal-agent", runId: runId && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(runId) ? runId : undefined };
@@ -98,6 +103,7 @@ function currentRoute(): ChatRoute {
   return {
     link,
     fromActivity: link?.kind !== "activity" && state?.eldstadFromActivity === true,
+    fromSaved: link?.kind === "messages" && state?.eldstadFromSaved === true,
     activityReturn: activityReturn || undefined,
     fromSearch: link?.kind === "messages" ? state?.eldstadFromSearch : undefined,
   };
@@ -105,7 +111,7 @@ function currentRoute(): ChatRoute {
 
 function chatPath(link: ChatLink | null) {
   if (!link) return "/";
-  if (link.kind === "activity") return "/activity";
+  if (link.kind === "activity" || link.kind === "saved") return `/${link.kind}`;
   if (link.kind === "personal-agent") return link.runId ? `/personal-agent?run=${encodeURIComponent(link.runId)}` : "/personal-agent";
   const base = "/" + link.kind + "/" + encodeURIComponent(link.id);
   if (link.kind !== "shared") return base;
@@ -578,6 +584,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const { link, knownChannelId } = route;
   const resolution = linkResolution?.route === route ? linkResolution : undefined;
   const activityOpen = link?.kind === "activity";
+  const savedOpen = link?.kind === "saved";
   const personalAgentLink = link?.kind === "personal-agent" ? link : null;
   const personalAgent = usePersonalAgent(Boolean(personalAgentLink), onSignOut, personalAgentLink?.runId);
   const personalAgentName = personalAgent.data?.agent?.name ?? defaultPersonalAgentName;
@@ -586,12 +593,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [usedAgentRuns, setUsedAgentRuns] = useState<ReadonlySet<string>>(() => new Set());
   const [personalDraftFeedback, setPersonalDraftFeedback] = useState<{ scope: string; message?: string; error?: string }>();
   const sharedLink = link?.kind === "shared" ? link : null;
-  const selectedLocalId = sharedLink || activityOpen || personalAgentLink ? undefined : link?.kind === "channels" ? link.id
+  const selectedLocalId = sharedLink || activityOpen || savedOpen || personalAgentLink ? undefined : link?.kind === "channels" ? link.id
     : link ? knownChannelId ?? resolution?.channelId : directory?.defaultChannelId;
   const selectedChannelId = sharedLink?.id ?? selectedLocalId;
   const local = useChatData(activityOpen ? directory?.defaultChannelId : selectedLocalId, onSignOut, refreshDirectory);
   const shared = useSharedChatData(sharedLink?.id, onSignOut, refreshSharedDirectory);
   const { data: activityData, failed: activityFailed, refresh: refreshActivity } = useActivity(onSignOut);
+  const { data: savedData, failed: savedFailed, refresh: refreshSaved } = useSavedMessages(onSignOut);
+  const savedMessageIds = new Set(savedData?.messages.map(({ messageId }) => messageId));
   const directMessages = directory?.directMessages ?? [];
   const archivedChannels = directory?.archivedChannels ?? [];
   const visibleChannelIds = new Set([...(directory?.channels ?? []), ...archivedChannels, ...directMessages].map(({ id }) => id));
@@ -686,6 +695,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const conversationHeading = useRef<HTMLHeadingElement>(null);
   const focusConversation = useRef<ConversationTarget>(undefined);
   const activityHeading = useRef<HTMLHeadingElement>(null);
+  const savedHeading = useRef<HTMLHeadingElement>(null);
   const agentHeading = useRef<HTMLHeadingElement>(null);
   const accountButton = useRef<HTMLElement>(null);
   const settingsOpener = useRef<HTMLElement>(null);
@@ -695,7 +705,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const focusAfterDelete = useRef<{ target: DeleteTarget; route: ChatRoute }>(undefined);
   const profileVersion = useRef<string>(undefined);
   const profileEdits = useRef(0);
-  const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity"
+  const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity" && link.kind !== "saved"
     && link.kind !== "personal-agent" ? link : null;
   const linkedMessage = messageLink && messages?.find((message) => messageLink.kind === "handoffs"
     ? message.handoff?.id === messageLink.id : message.id === messageLink.id);
@@ -716,7 +726,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const agentRunAnchor = focusedRun && `personal-agent-run-${focusedRun.id}`;
   const activityAnchor = route.fromActivity && (focusId || agentRunAnchor);
   const fromSearch = route.fromSearch !== undefined && searchVisits.current.has(route.fromSearch);
-  const searchAnchor = fromSearch && focusId;
+  const centeredAnchor = (fromSearch || route.fromSaved) && focusId;
   const acknowledgedId = mentionToAcknowledge ?? handoffToAcknowledge ?? scheduledToAcknowledge;
   const acknowledgeTarget = scheduledToAcknowledge ? agentRunAnchor : focusId;
   const acknowledgeActivity = mentionToAcknowledge ? api.markMentionRead
@@ -752,7 +762,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     setSearchRestore(undefined);
     requestAnimationFrame(() => {
       const fallback = window.matchMedia(phoneLayoutQuery).matches
-        ? threadHeading.current ?? conversationHeading.current ?? activityHeading.current ?? agentHeading.current
+        ? threadHeading.current ?? conversationHeading.current ?? activityHeading.current ?? savedHeading.current ?? agentHeading.current
         : railSearch.current;
       (opener?.isConnected && opener.getClientRects().length ? opener : fallback)?.focus({ preventScroll: true });
     });
@@ -797,6 +807,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, [activityOpen, Boolean(directory), route.activityReturn]);
 
   useEffect(() => {
+    if (!savedOpen || !directoryReady) return;
+    savedHeading.current?.focus({ preventScroll: true });
+    void refreshSaved();
+  }, [savedOpen, directoryReady, refreshSaved]);
+
+  useEffect(() => {
     if (personalAgentLink && directory && !personalAgentLink.runId) agentHeading.current?.focus({ preventScroll: true });
   }, [personalAgentLink, Boolean(directory)]);
 
@@ -831,7 +847,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   useEffect(() => {
     const target = route.link;
-    if (!target || target.kind === "activity" || target.kind === "personal-agent" || target.kind === "channels"
+    if (!target || target.kind === "activity" || target.kind === "saved" || target.kind === "personal-agent" || target.kind === "channels"
       || target.kind === "shared" || route.knownChannelId) return;
     const controller = new AbortController();
     api.resolveLink(target.kind, target.id, controller.signal).then(({ channelId }) => {
@@ -874,22 +890,22 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (focusId) {
       const target = document.getElementById(focusId);
       target?.focus({ preventScroll: true });
-      target?.scrollIntoView({ block: route.fromActivity ? "start" : searchAnchor ? "center" : "nearest" });
+      target?.scrollIntoView({ block: route.fromActivity ? "start" : centeredAnchor ? "center" : "nearest" });
       return;
     }
     if (!threadId) return;
     if (window.matchMedia(phoneLayoutQuery).matches) backButton.current?.focus({ preventScroll: true });
     else threadHeading.current?.focus({ preventScroll: true });
-  }, [focusId, threadId, route, selectedChannelId, sharedLink, unavailableLink, searchAnchor, searchRestore]);
+  }, [focusId, threadId, route, selectedChannelId, sharedLink, unavailableLink, centeredAnchor, searchRestore]);
 
   useLayoutEffect(() => {
-    const anchor = searchAnchor || activityAnchor;
+    const anchor = centeredAnchor || activityAnchor;
     if (!anchor) return;
-    const attribute = searchAnchor ? "data-search-target" : "data-activity-target";
+    const attribute = centeredAnchor ? "data-search-target" : "data-activity-target";
     const target = document.getElementById(anchor);
     target?.setAttribute(attribute, "");
     return () => target?.removeAttribute(attribute);
-  }, [activityAnchor, searchAnchor, route]);
+  }, [activityAnchor, centeredAnchor, route]);
 
   useEffect(() => {
     if (!acknowledgedId || !acknowledgeTarget || activityCovered) return;
@@ -971,18 +987,19 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, []);
 
   function openLink(next: ChatLink | null, channelId?: string,
-    { fromActivity, resumeDraft, fromSearch }: Pick<ChatRoute, "fromActivity" | "resumeDraft" | "fromSearch"> = {}) {
+    { fromActivity, fromSaved, resumeDraft, fromSearch }: Pick<ChatRoute, "fromActivity" | "fromSaved" | "resumeDraft" | "fromSearch"> = {}) {
     const path = chatPath(next);
     const samePath = window.location.pathname + window.location.search === path;
     if (samePath && !resumeDraft && !fromSearch) return;
     const preserveVisit = samePath && !fromSearch;
     if (!preserveVisit) {
       const state: ChatHistoryState | null = fromSearch ? { eldstadFromSearch: fromSearch }
-        : fromActivity ? { eldstadFromActivity: true } : null;
+        : fromActivity ? { eldstadFromActivity: true } : fromSaved ? { eldstadFromSaved: true } : null;
       window.history.pushState(state, "", path);
     }
     searchDestination.current = preserveVisit ? route.fromSearch : fromSearch;
     setRoute({ link: next, knownChannelId: channelId, fromActivity: preserveVisit ? route.fromActivity : fromActivity,
+      fromSaved: preserveVisit ? route.fromSaved : fromSaved,
       resumeDraft, fromSearch: searchDestination.current });
     setSearchOpen(false);
     setSearchRestore(undefined);
@@ -1029,6 +1046,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   function openActivityItem(destination: ActivityDestination, key: string, scrollTop: number) {
     window.history.replaceState({ eldstadActivityReturn: { key, scrollTop } }, "");
     openLink(destination, "channelId" in destination ? destination.channelId : undefined, { fromActivity: true });
+    setMobileNav(false);
+  }
+
+  function selectSaved() {
+    openLink({ kind: "saved" });
+    setMobileNav(false);
+  }
+
+  function openSavedMessage({ messageId, channelId }: SavedMessage) {
+    openLink({ kind: "messages", id: messageId }, channelId, { fromSaved: true });
     setMobileNav(false);
   }
 
@@ -1200,7 +1227,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }
 
   async function runChatAction(key: string, action: () => Promise<unknown>,
-    options: { error: string; notice?: string; activity?: boolean; quiet?: boolean }) {
+    options: { error: string; notice?: string; activity?: boolean; quiet?: boolean; refreshChannel?: boolean }) {
     if (actionRequests.current.has(key)) return;
     actionRequests.current.add(key);
     setActionsInFlight((previous) => [...previous, key]);
@@ -1210,7 +1237,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
     try {
       await action();
-      refresh();
+      if (options.refreshChannel !== false) refresh();
       if (options.activity) {
         refreshActivity();
         refreshDirectory();
@@ -1229,6 +1256,17 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       actionRequests.current.delete(key);
       setActionsInFlight((previous) => previous.filter((entry) => entry !== key));
     }
+  }
+
+  function setMessageSaved(channelId: string, messageId: string, saved: boolean) {
+    return runChatAction("save:" + messageId, async () => {
+      await api.setMessageSaved(channelId, messageId, saved);
+      await refreshSaved();
+    }, {
+      error: saved ? "Could not save this message. Try again." : "Could not remove this message from Saved. Try again.",
+      notice: saved ? "Message saved." : "Message removed from Saved.",
+      refreshChannel: false,
+    });
   }
 
   function renderChannelListButton() {
@@ -1264,11 +1302,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   function renderDestinationBack(showSearch = true) {
     if (fromSearch && showSearch) return renderSearchBack();
-    return route.fromActivity
-      ? <button type="button" className="text-button mobile-only activity-back" aria-label="Back to Activity" onClick={backToPreviousPage}>
-        <ChatIcon name="chevronLeft" /> Activity
-      </button>
-      : renderChannelListButton();
+    return renderScreenBack(showSearch) ?? renderChannelListButton();
+  }
+
+  function renderScreenBack(focusable = true) {
+    const label = route.fromSaved ? "Saved" : route.fromActivity ? "Activity" : undefined;
+    if (!label) return null;
+    return <button type="button" className="text-button mobile-only activity-back" aria-label={`Back to ${label}`}
+      ref={focusable ? backButton : undefined} onClick={backToPreviousPage}>
+      <ChatIcon name="chevronLeft" /> {label}
+    </button>;
   }
 
   function renderRail(unreadChannel?: boolean) {
@@ -1335,6 +1378,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             onClick={selectActivity}>
             <ChatIcon name="inbox" /><span>Activity</span>
             {unreadActivityCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadActivityCount}</span>}
+          </button>
+          <button type="button" className="channel-entry" aria-current={savedOpen ? "page" : undefined}
+            ref={savedOpen ? activeChannel : undefined} onClick={selectSaved}>
+            <ChatIcon name="bookmark" /><span>Saved</span>
           </button>
           <button type="button" className="channel-entry" aria-current={personalAgentLink ? "page" : undefined}
             ref={personalAgentLink ? activeChannel : undefined} onClick={() => selectPersonalAgent()}>
@@ -1506,7 +1553,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     );
   }
 
-  if (activityOpen || personalAgentLink) {
+  if (activityOpen || savedOpen || personalAgentLink) {
     return (
       <div className={`workspace${mobileNav ? " show-channels" : ""}`} onKeyDown={(event) => {
         if (event.key === "Escape" && mobileNav) closeChannels();
@@ -1516,18 +1563,24 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           sidebar={renderDestinationBack()} headingRef={agentHeading} search={renderSearchButton()} sidebarSwipeRef={sidebarSwipeRef}
           originLink={personalAgentOriginLink} onStarted={resumeAgentSetup} onSessionExpired={onSignOut}
           taskChannels={directory?.channels ?? []} onOpenRun={selectPersonalAgent} />
-        : <main className="activity" aria-labelledby="activity-title" ref={sidebarSwipeRef}>
+        : <main className="activity" aria-labelledby={savedOpen ? "saved-title" : "activity-title"} ref={sidebarSwipeRef}>
           <header className="section-header activity-header">
             {renderChannelListButton()}
             <div className="section-title">
-              <h1 id="activity-title" tabIndex={-1} ref={activityHeading}>Activity</h1>
+              {savedOpen ? <h1 id="saved-title" tabIndex={-1} ref={savedHeading}>Saved</h1>
+                : <h1 id="activity-title" tabIndex={-1} ref={activityHeading}>Activity</h1>}
             </div>
             {renderSearchButton()}
           </header>
-          <ActivityInbox threads={activityThreads} mentions={activityMentions} handoffs={activityHandoffs}
+          {savedOpen ? <SavedMessages messages={savedData?.messages ?? []} status={savedFailed ? "error" : savedData ? "ready" : "loading"}
+            removing={new Set(actionsInFlight.filter((id) => id.startsWith("save:")).map((id) => id.slice("save:".length)))}
+            ownId={user.id} removeError={actionError} onRetry={refreshSaved} onOpen={openSavedMessage}
+            onRemove={({ channelId, messageId }) => void setMessageSaved(channelId, messageId, false)} />
+          : <ActivityInbox threads={activityThreads} mentions={activityMentions} handoffs={activityHandoffs}
             scheduledTasks={scheduledActivity} agentName={personalAgentName} restore={route.activityReturn}
             failed={activityFailed} onRetry={refreshActivity} ownId={user.id}
-            onOpen={openActivityItem} />
+            onOpen={openActivityItem} />}
+          {savedOpen && <div className="sr-only" role="status">{actionNotice}</div>}
         </main>}
         {renderJoinChannel()}
         {renderSearch()}
@@ -1770,6 +1823,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     } : undefined;
     const onReply = inThread || archived ? undefined : () => openThread(message.id);
     const pinKey = "pin:" + message.id;
+    const saved = savedMessageIds.has(message.id);
     const onTogglePin = pinsSupported && selectedLocalId && !archived && !message.deleted ? () => {
       const pinned = !message.pinnedAt;
       void runChatAction(pinKey, () => api.setMessagePinned(selectedLocalId, message.id, pinned), {
@@ -1783,6 +1837,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} reactions={message.reactions ?? []}
       disabled={actionsInFlight.includes("react:" + message.id)} unreadDisabled={actionsInFlight.includes(scope)}
       pinned={Boolean(message.pinnedAt)} pinDisabled={actionsInFlight.includes(pinKey)} onTogglePin={onTogglePin}
+      saved={saved} saveDisabled={actionsInFlight.includes("save:" + message.id)}
+      onToggleSave={selectedLocalId && !message.deleted ? () => void setMessageSaved(selectedLocalId, message.id, !saved) : undefined}
       onReaction={selectedLocalId && !archived ? (emoji, reacted) => reactTo(message, emoji, reacted) : undefined}
       onViewReactions={selectedLocalId && message.reactions?.length ? (opener) => {
         setReactionTarget({ channelId: selectedLocalId, messageId: message.id, opener, visit: route });
@@ -1898,10 +1954,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <ResizableColumn pane="thread">
           <section className="thread" id="thread-view" aria-labelledby="thread-title" ref={sidebarSwipeRef}>
             <header className="section-header thread-header">
-              {fromSearch ? renderSearchBack() : <button type="button" className={`text-button mobile-only${route.fromActivity ? " activity-back" : ""}`} ref={backButton}
-                aria-label={route.fromActivity ? "Back to Activity" : undefined}
-                onClick={route.fromActivity ? backToPreviousPage : closeThread}>
-                {route.fromActivity ? <><ChatIcon name="chevronLeft" /> Activity</> : <>← Back to {groupParticipants ? "conversation" : conversationName}</>}
+              {fromSearch ? renderSearchBack() : renderScreenBack() ?? <button type="button" className="text-button mobile-only" ref={backButton}
+                onClick={closeThread}>
+                ← Back to {groupParticipants ? "conversation" : conversationName}
               </button>}
               <div className="section-title">
                 <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>

@@ -6,7 +6,7 @@ import type {
 } from "@eldstad/protocol";
 import type { AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask,
-  PersonalAgentTaskActivity, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, SyncedComposerDraft } from "@eldstad/protocol";
+  PersonalAgentTaskActivity, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -455,6 +455,11 @@ export const api = {
     post<{ reactions: MessageReaction[] }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`, { emoji, reacted }),
   reactionPeople: (channelId: string, messageId: string, signal?: AbortSignal) =>
     request<{ reactions: MessageReactionPeople[] }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`, { signal }),
+  savedMessages: (signal: AbortSignal) => request<{ messages: SavedMessage[] }>("/api/chat/saved-messages", { signal }),
+  setMessageSaved: (channelId: string, messageId: string, saved: boolean) =>
+    request<{ message: SavedMessage | null }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/saved`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ saved }),
+    }),
   composerDrafts: (signal: AbortSignal) => request<{ drafts: SyncedComposerDraft[] }>("/api/chat/drafts", { signal }),
   saveComposerDraft: (scope: string, expectedRevision: number, content: ComposerDraftContent | null, signal: AbortSignal) =>
     request<{ draft: SyncedComposerDraft; conflict?: true }>("/api/chat/drafts", {

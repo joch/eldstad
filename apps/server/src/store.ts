@@ -7,7 +7,7 @@ import type {
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, ComposerDraftContent, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
-  EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
+  EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SavedMessage, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
   CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
 } from "@eldstad/protocol";
@@ -307,6 +307,7 @@ interface Tables {
     attempts: Generated<number>;
   };
   message_reactions: { channel_id: string; message_id: string; user_id: string; emoji: MessageReactionEmoji };
+  saved_messages: { user_id: string; channel_id: string; message_id: string; saved_at: Generated<Date> };
   composer_drafts: {
     user_id: string;
     scope: string;
@@ -881,6 +882,15 @@ function personalAgentMessageOf(row: AttributedMessage): PersonalAgentContextMes
 export function activityPreview(body: string, limit: number): string {
   const characters = Array.from(body.replace(/\s+/gu, " ").trim());
   return characters.length > limit ? `${characters.slice(0, limit - 1).join("").trimEnd()}…` : characters.join("");
+}
+
+function savedMessageOf(row: AttributedMessage & { channel_name: string; is_direct: boolean; saved_at: Date }): SavedMessage {
+  const author = savedAuthor(row);
+  return {
+    messageId: row.id, channelId: row.channel_id, channelName: row.channel_name, direct: row.is_direct, threadId: row.thread_id,
+    author: row.is_guest ? { ...author, guest: true } : author,
+    preview: activityPreview(row.body, 240), savedAt: row.saved_at.toISOString(),
+  };
 }
 
 function searchPreview(headline: string, marker: string) {
@@ -3939,6 +3949,7 @@ export class ChatStore {
       await this.updateBuiltInAgentSteering(transaction, channelId, messageId);
       await transaction.deleteFrom("message_mention_recipients").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
       await transaction.deleteFrom("message_reactions").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+      await transaction.deleteFrom("saved_messages").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
       await transaction.deleteFrom("mention_push_jobs").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
       // Unpublish immediately and let attachment cleanup retry physical removal as needed.
       await transaction.updateTable("message_attachments").set({
@@ -4932,6 +4943,45 @@ export class ChatStore {
       await transaction.insertInto("channel_events").values({
         channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
       }).execute();
+    });
+  }
+
+  private selectSavedMessages(database: Database, userId: string) {
+    const visible = this.visibleChannelLabels(database, userId);
+    return selectMessages(database)
+      .innerJoin("saved_messages as saved", (join) => join.onRef("saved.channel_id", "=", "messages.channel_id")
+        .onRef("saved.message_id", "=", "messages.id").on("saved.user_id", "=", userId))
+      .innerJoin(visible.as("saved_channel"), "saved_channel.id", "messages.channel_id")
+      .select(["saved.saved_at", "saved_channel.name as channel_name", "saved_channel.is_direct"])
+      .where("messages.deleted_at", "is", null);
+  }
+
+  async listSavedMessages(userId: string): Promise<SavedMessage[]> {
+    const rows = await this.selectSavedMessages(this.db, userId)
+      .orderBy("saved.saved_at", "desc").orderBy("messages.id", "desc").execute();
+    return rows.map(savedMessageOf);
+  }
+
+  async setMessageSaved(userId: string, channelId: string, messageId: string, saved: boolean): Promise<SavedMessage | null> {
+    if (!saved) {
+      await this.db.deleteFrom("saved_messages").where("user_id", "=", userId)
+        .where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+      return null;
+    }
+    return this.db.transaction().execute(async (transaction) => {
+      await this.lockMemberChannel(transaction, userId, channelId, { allowArchived: true });
+      const message = await transaction.selectFrom("messages").select("id")
+        .where("channel_id", "=", channelId).where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
+      if (!message) throw unavailable();
+
+      // Preserve the original save time and hold the row until its preview has been read.
+      await transaction.insertInto("saved_messages").values({ user_id: userId, channel_id: channelId, message_id: messageId })
+        .onConflict((conflict) => conflict.columns(["user_id", "channel_id", "message_id"])
+          .doUpdateSet((update) => ({ saved_at: update.ref("saved_messages.saved_at") }))).execute();
+      const row = await this.selectSavedMessages(transaction, userId)
+        .where("messages.channel_id", "=", channelId).where("messages.id", "=", messageId).executeTakeFirst();
+      if (!row) throw unavailable();
+      return savedMessageOf(row);
     });
   }
 

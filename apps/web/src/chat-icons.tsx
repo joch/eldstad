@@ -23,6 +23,7 @@ const shapes = {
   link: <><path d="m10 13 4-4M8 16l-1 1a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0" transform="translate(2 2)" /><path d="m14 6 1-1a3.5 3.5 0 0 1 5 5l-4 4a3.5 3.5 0 0 1-5 0" /></>,
   lock: <><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2" /></>,
   unread: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
+  bookmark: <path d="M6 20V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v15l-6-4-6 4Z" />,
   pin: <path d="m16 3 5 5-2.5 1-3.5 3.5v3L13.5 17 7 10.5 8.5 9h3L15 5.5 16 3ZM10.25 13.75 4 20" />,
   reply: <path d="M9 14 3 8l6-6M3 8h12a6 6 0 0 1 6 6v5" />,
   edit: <path d="m16 4 4 4M5 19l4-1L20 7a2.8 2.8 0 0 0-4-4L5 14l-1 5z" />,

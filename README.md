@@ -135,6 +135,8 @@ Group DMs support up to eight people, including you. To include a new teammate, 
 
 **Activity** shows unread replies in followed threads and keeps read threads under **Earlier**. You follow threads you start or reply to by default. Use **Follow** or **Following** in a thread to change that. In a message’s menu, use **Copy link** to jump back to it or **Mark unread** to return to a received message later. Reactions, follows, and read positions are available when you open a channel on its home workspace.
 
+Choose **Save for later** in a post or reply’s menu to keep it in **Saved**. The list is private to your account and syncs across devices. Select a saved entry to open the original message. You can remove it from **Saved** or from the message menu.
+
 Use **Edit message** in the menu of a post or reply you sent from this workspace. Readers see **Edited** next to the original time after you save.
 
 Use **Delete message** in the same menu to remove your post or reply. Deleted text and attachments disappear from chat and search. A post with replies leaves a **Message deleted** placeholder so people can still open and reply to the thread.

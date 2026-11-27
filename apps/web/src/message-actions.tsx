@@ -132,10 +132,11 @@ export function ReactionList({ reactions, disabled, onReaction, loadPeople }: {
   </div>;
 }
 
-export function MessageControls({ url, reactions, disabled, unreadDisabled, pinned, pinDisabled,
-  onReaction, onMarkUnread, onTogglePin, onReply, replyTrigger, onEdit, onDelete, onViewReactions }: {
+export function MessageControls({ url, reactions, disabled, unreadDisabled, pinned, pinDisabled, saved, saveDisabled,
+  onReaction, onMarkUnread, onTogglePin, onToggleSave, onReply, replyTrigger, onEdit, onDelete, onViewReactions }: {
   url: string; reactions: MessageReaction[]; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
   pinned?: boolean; pinDisabled?: boolean; onTogglePin?: () => void;
+  saved?: boolean; saveDisabled?: boolean; onToggleSave?: () => void;
   onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void; onDelete?: () => void;
   onViewReactions?: (opener: HTMLElement) => void;
   replyTrigger?: { id: string; expanded: boolean };
@@ -157,6 +158,9 @@ export function MessageControls({ url, reactions, disabled, unreadDisabled, pinn
       {onEdit && <button type="button" onClick={() => { close(); onEdit(); }}><ChatIcon name="edit" /> Edit message</button>}
       {onReply && !replyTrigger && <button type="button" onClick={() => { close(); onReply(); }}><ChatIcon name="reply" /> Reply in thread</button>}
       <CopyLinkAction url={url} target="message" />
+      {onToggleSave && <button type="button" disabled={saveDisabled} onClick={() => { close(); onToggleSave(); }}>
+        <ChatIcon name="bookmark" /> {saved ? "Remove from Saved" : "Save for later"}
+      </button>}
       {onViewReactions && Boolean(reactions.length) && <button type="button" aria-haspopup="dialog" onClick={() => {
         close();
         if (menuTrigger.current) onViewReactions(menuTrigger.current);

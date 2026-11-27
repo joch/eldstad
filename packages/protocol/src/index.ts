@@ -508,6 +508,17 @@ export interface ChatSearchResponse {
   hasMore: boolean;
 }
 
+export interface SavedMessage {
+  messageId: string;
+  channelId: string;
+  channelName: string;
+  direct: boolean;
+  threadId: string | null;
+  author: ChatAuthor;
+  preview: string;
+  savedAt: string;
+}
+
 export const personalAgentQuestionLimit = 4_000;
 
 export interface PersonalAgentOrigin {

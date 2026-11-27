@@ -11,7 +11,11 @@ export function useActivity(onSessionExpired: () => void) {
   return useVisibleQuery(api.activity, onSessionExpired);
 }
 
-function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>, onSessionExpired: () => void) {
+export function useSavedMessages(onSessionExpired: () => void) {
+  return useVisibleQuery(api.savedMessages, onSessionExpired, 15_000);
+}
+
+function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>, onSessionExpired: () => void, refreshInterval = 5_000) {
   const [data, setData] = useState<Result>();
   const [failed, setFailed] = useState(false);
   const refreshRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
@@ -60,7 +64,7 @@ function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>,
 
     const refreshWhileVisible = () => { if (document.visibilityState === "visible") void reload(); };
     refreshRef.current = reload;
-    const timer = window.setInterval(refreshWhileVisible, 5_000);
+    const timer = window.setInterval(refreshWhileVisible, refreshInterval);
     document.addEventListener("visibilitychange", refreshWhileVisible);
     window.addEventListener("focus", reload);
     window.addEventListener("online", reload);
@@ -72,7 +76,7 @@ function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>,
       window.removeEventListener("focus", reload);
       window.removeEventListener("online", reload);
     };
-  }, [load, onSessionExpired]);
+  }, [load, onSessionExpired, refreshInterval]);
 
   return { data, failed, refresh };
 }
