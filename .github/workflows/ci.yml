@@ -4,10 +4,11 @@ on:
   pull_request:
   push:
     branches: [main]
-  workflow_dispatch:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'container-release' || format('ci-{0}', github.run_id) }}
+  group: ${{ github.ref_type == 'tag' && 'container-release' || format('ci-{0}', github.run_id) }}
+  queue: max
 
 permissions:
   contents: read
@@ -57,9 +58,35 @@ jobs:
         if: always()
         run: docker compose down --volumes
 
+  release-ref:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      revision: ${{ steps.tag.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the version tag
+        id: tag
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || (( ${#GITHUB_REF_NAME} > 128 )); then
+            echo "Use a version tag such as v0.1.0." >&2
+            exit 1
+          fi
+          revision=$(git rev-parse HEAD)
+          if ! git merge-base --is-ancestor "$revision" refs/remotes/origin/main; then
+            echo "The tagged commit must already be on main." >&2
+            exit 1
+          fi
+          printf 'version=%s\nrevision=%s\n' "$GITHUB_REF_NAME" "$revision" >> "$GITHUB_OUTPUT"
+
   release-image:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    needs: checks
+    needs: [checks, release-ref]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
@@ -77,30 +104,34 @@ jobs:
       arm64: ${{ steps.publish.outputs.arm64 }}
     env:
       ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.release-ref.outputs.version }}
+      REVISION: ${{ needs.release-ref.outputs.revision }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.release-ref.outputs.revision }}
           persist-credentials: false
       - name: Build and smoke-test the runtime image
         shell: bash
         run: |
-          local_image="eldstad-release:$GITHUB_SHA"
+          local_image="eldstad-release:$REVISION"
           docker buildx build --platform "linux/$ARCH" --load \
-            --build-arg "ELDSTAD_REVISION=$GITHUB_SHA" \
+            --build-arg "ELDSTAD_REVISION=$REVISION" \
             --build-arg "ELDSTAD_SOURCE=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$VERSION" \
             --tag "$local_image" .
-          bash scripts/smoke-image.sh "$local_image" "$GITHUB_SHA"
+          bash scripts/smoke-image.sh "$local_image" "$REVISION"
       - name: Publish the tested platform image
         id: publish
         shell: bash
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: |
-          local_image="eldstad-release:$GITHUB_SHA"
+          local_image="eldstad-release:$REVISION"
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          platform_tag="$image:sha-$GITHUB_SHA-$ARCH-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          platform_tag="$image:sha-$REVISION-$ARCH-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
-          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$local_image")" = "$GITHUB_SHA"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$local_image")" = "$REVISION"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker tag "$local_image" "$platform_tag"
           docker push --platform "linux/$ARCH" "$platform_tag"
@@ -111,43 +142,71 @@ jobs:
           test "$published_config" = "$(docker image inspect --format '{{.Id}}' "$local_image")"
           printf '%s=%s\n' "$ARCH" "$digest" >> "$GITHUB_OUTPUT"
 
-  publish-stable:
-    needs: release-image
+  publish-image:
+    needs: [release-ref, release-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
       packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+      digest: ${{ steps.publish.outputs.digest }}
+      latest: ${{ steps.publish.outputs.latest }}
     steps:
-      - name: Verify and promote the release manifest
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-ref.outputs.revision }}
+          persist-credentials: false
+      - name: Publish the versioned image
+        id: publish
         shell: bash
         env:
+          VERSION: ${{ needs.release-ref.outputs.version }}
+          REVISION: ${{ needs.release-ref.outputs.revision }}
           AMD64_DIGEST: ${{ needs.release-image.outputs.amd64 }}
           ARM64_DIGEST: ${{ needs.release-image.outputs.arm64 }}
           GH_TOKEN: ${{ github.token }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          release_tag="$image:sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          [[ "$AMD64_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ "$ARM64_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker buildx imagetools create --tag "$release_tag" "$image@$AMD64_DIGEST" "$image@$ARM64_DIGEST"
-          digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$release_tag" | jq -er '.digest')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          docker buildx imagetools inspect --raw "$image@$digest" |
-            jq --exit-status --arg amd64 "$AMD64_DIGEST" --arg arm64 "$ARM64_DIGEST" '
-              (.manifests | length) == 2 and
-              any(.manifests[]; .digest == $amd64 and .platform.os == "linux" and .platform.architecture == "amd64") and
-              any(.manifests[]; .digest == $arm64 and .platform.os == "linux" and .platform.architecture == "arm64")'
-
-          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
-          if [[ "$GITHUB_SHA" != "$main_sha" ]]; then
-            echo "main advanced during the release. Run the workflow again for its current revision." >&2
+          tagged_revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$VERSION" --jq .sha)
+          if [[ "$tagged_revision" != "$REVISION" ]]; then
+            echo "The remote version tag changed during the build." >&2
             exit 1
           fi
 
-          docker buildx imagetools create --tag "$image:stable" "$image@$digest"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          digest=$(bash scripts/publish-release-image.sh "$image" "$VERSION" "$REVISION" "$AMD64_DIGEST" "$ARM64_DIGEST")
           stable_digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$image:stable" | jq -er '.digest')
-          test "$stable_digest" = "$digest"
-          printf 'Published `%s` and `%s:stable` at `%s@%s`.\n' "$release_tag" "$image" "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          latest=false
+          if [[ "$stable_digest" == "$digest" ]]; then latest=true; fi
+          printf 'image=%s\ndigest=%s\nlatest=%s\n' "$image" "$digest" "$latest" >> "$GITHUB_OUTPUT"
+          printf 'Published `%s:%s` at `%s@%s`.\n' "$image" "$VERSION" "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"
+
+  publish-notes:
+    needs: [release-ref, publish-image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish GitHub release notes
+        shell: bash
+        env:
+          VERSION: ${{ needs.release-ref.outputs.version }}
+          REVISION: ${{ needs.release-ref.outputs.revision }}
+          IMAGE: ${{ needs.publish-image.outputs.image }}
+          DIGEST: ${{ needs.publish-image.outputs.digest }}
+          LATEST: ${{ needs.publish-image.outputs.latest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tagged_revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$VERSION" --jq .sha)
+          if [[ "$tagged_revision" != "$REVISION" ]]; then
+            echo "The remote version tag changed during the release." >&2
+            exit 1
+          fi
+          existing=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft) || existing=
+          if [[ "$existing" == false ]]; then exit 0; fi
+          printf -v notes 'Container image: `%s:%s`\n\nVerified digest: `%s@%s`\n' "$IMAGE" "$VERSION" "$IMAGE" "$DIGEST"
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" \
+            --generate-notes --notes "$notes" --latest="$LATEST"

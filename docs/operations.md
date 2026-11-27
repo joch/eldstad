@@ -58,13 +58,15 @@ Confirm that `/healthz` returns HTTP 200 from the public origin and that you can
 
 ## Release and deploy an image
 
-Run the CI workflow manually from `main` when a revision is ready to release. After CI passes, the workflow builds and smoke-tests the Linux amd64 and arm64 images. It publishes the release index to GHCR under a unique commit and run tag, then advances `stable` to the verified digest.
+Push a version tag in the form `vMAJOR.MINOR.PATCH` to release a commit from `main`. After CI passes on the tagged commit, the workflow builds and smoke-tests the Linux amd64 and arm64 images, then publishes the verified index to GHCR under the version tag. The highest published version also advances `stable`. GitHub release notes appear after the image is available and include its tag and digest.
 
 ```sh
-gh workflow run ci.yml --ref main
+git fetch origin main
+git tag -a v0.1.0 origin/main -m "Eldstad v0.1.0"
+git push origin refs/tags/v0.1.0
 ```
 
-Check the GHCR package visibility after its first publish. Keep it private while the source repository is private.
+Use a new version for each release. If publishing fails, rerun the workflow for the existing tag. Check the GHCR package visibility after its first publish. Keep it private while the source repository is private.
 
 Deploy the verified digest as `ELDSTAD_IMAGE=ghcr.io/joch/eldstad@sha256:…`. Keep database credentials, the authentication secret, and provider keys in the deployment environment. Maintain one app container per workspace. On a managed host such as Dokploy, preserve the app and database volumes and route HTTPS to port 3000 through a private ingress network attached to the app. Keep PostgreSQL on the internal Compose network.
 
