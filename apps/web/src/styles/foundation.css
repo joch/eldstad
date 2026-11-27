@@ -1,0 +1,152 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fff, #161617);
+  --rail: light-dark(#f2eeeb, #25211f);
+  --panel: light-dark(#f3f4f6, #26272a);
+  --ink: light-dark(#17181a, #f5f4f2);
+  --quiet: light-dark(#52555c, #bcbfc4);
+  --hair: light-dark(#d4d7dc, #42434a);
+  --accent: light-dark(#9b3b28, #ffad92);
+  --heat: light-dark(#983d28, #ffb699);
+  --heat-wash: light-dark(#fcf2ed, #2b211d);
+  --avatar-own: light-dark(#eed6c7, #52382d);
+  --avatar-own-text: light-dark(#823c26, #fac2ab);
+  --avatar-peer: light-dark(#dce6d8, #334139);
+  --avatar-peer-text: light-dark(#3b634c, #c1dbc5);
+  --button-text: light-dark(#fff, #291610);
+  --safe-area-top: env(safe-area-inset-top, 0px);
+  --safe-area-right: env(safe-area-inset-right, 0px);
+  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-area-left: env(safe-area-inset-left, 0px);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+:root[data-appearance="light"] { color-scheme: light; }
+:root[data-appearance="dark"] { color-scheme: dark; }
+
+.standalone-status-bar { display: none; }
+@supports (-webkit-touch-callout: none) and (background-clip: text) {
+  @media (display-mode: standalone) {
+    .standalone-status-bar {
+      /* Give iOS an opaque top edge to sample. Clipping to empty text keeps the surface unpainted. */
+      display: block;
+      position: fixed;
+      z-index: 1;
+      inset: 0 0 auto;
+      height: 11px;
+      pointer-events: none;
+      background-color: var(--paper);
+      background-clip: text;
+    }
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, p, form { margin: 0; }
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .6; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 29px/1 Georgia, serif;
+  letter-spacing: -.045em;
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 31px;
+  height: 31px;
+  border-radius: 10px;
+  background: var(--heat);
+}
+
+.brand-mark::before {
+  content: "";
+  width: 12px;
+  height: 15px;
+  border: 1.8px solid var(--button-text);
+  border-radius: 12px 4px 12px 12px;
+  transform: rotate(17deg);
+}
+
+.gate {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 24px;
+  padding: max(24px, var(--safe-area-top)) max(24px, var(--safe-area-right))
+    max(24px, var(--safe-area-bottom)) max(24px, var(--safe-area-left));
+  background: radial-gradient(ellipse at top, var(--panel), var(--paper) 70%);
+}
+
+.sign-in {
+  width: min(100%, 380px);
+  display: grid;
+  gap: 20px;
+  padding: 28px;
+  border: 1px solid var(--hair);
+  border-radius: 18px;
+  background: var(--paper);
+  box-shadow: 0 8px 35px color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+.sign-in h1 { font-size: 21px; line-height: 1.2; }
+.sign-in form { display: grid; min-width: 0; gap: 7px; }
+.sign-in label { font-size: 13px; font-weight: 650; }
+.sign-in input {
+  width: 100%;
+  min-width: 0;
+  min-height: 43px;
+  margin-bottom: 7px;
+  padding: 9px 11px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.workspace-onboarding { width: min(100%, 420px); }
+.gate-heading { display: grid; gap: 5px; }
+.gate-heading p, .input-hint { color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
+.sign-in-password-hint { margin-top: -8px; margin-bottom: 3px; }
+.gate-link { justify-self: start; color: var(--accent); }
+.sign-in-emergency { padding: 0; border: 0; background: none; }
+.sign-in-fallback:not([hidden]) { display: grid; gap: 20px; }
+.company-sso-provider { text-align: center; }
+:is(.google-action, .sign-in-methods) { display: grid; gap: 8px; }
+.sign-in-method-links { display: grid; justify-items: start; gap: 8px; }
+.google-action-divider { display: flex; align-items: center; gap: 10px; color: var(--quiet); font-size: 12px; }
+.google-action-divider::before, .google-action-divider::after { content: ""; flex: 1; border-top: 1px solid var(--hair); }
+
+.primary, .secondary {
+  min-height: 43px;
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-weight: 650;
+}
+
+.primary { background: var(--heat); color: var(--button-text); }
+.secondary { background: var(--panel); border-color: var(--hair); }
+.form-error, .composer-error { color: var(--accent); font-size: 13px; }
+.demo-sign-in { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.demo-sign-in p { grid-column: 1 / -1; color: var(--quiet); font-size: 13px; }
+.demo-sign-in button { padding-inline: 7px; font-size: 13px; }

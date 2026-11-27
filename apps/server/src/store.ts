@@ -1,100 +1,60 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import { carryMessageReferences, maxDirectMessageRecipients, maxWorkspaceInviteDays, maxWorkspaceInviteJoins } from "@eldstad/protocol";
+import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
   AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
-  BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
-  ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, ComposerDraftContent, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
+  BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentRun, BuiltInAgentSettings,
+  ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, ComposerDraftContent, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SavedMessage, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
   CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
 } from "@eldstad/protocol";
-import { hashPassword } from "better-auth/crypto";
-import { type ColumnType, type Expression, type ExpressionBuilder, type Generated, Kysely, PostgresDialect, sql } from "kysely";
+import { type Expression, type ExpressionBuilder, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
 import { channelAgentHistoryLimit, includeSelectedAgentMessage, recentAgentMessages } from "./agent-conversation.js";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
+import type {
+  AttachmentRow, BuiltInAgentConnectorRecord, BuiltInAgentOAuthFlow, BuiltInAgentRecord, BuiltInAgentRunRecord,
+  CompanyOidcRecord, Database, MessageReferenceRow, PasswordResetSource, Tables,
+} from "./database-schema.js";
 import type { McpApprovalAction } from "./mcp-agent-approval.js";
 import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, invalidApprovalDraft, missingApprovalDraft, uncertainAction,
-  type ApprovalCheckpoint, type ApprovalDecision, type ApprovalRecord } from "./mcp-agent-approval-store.js";
-import { signInMethodFlags, signInMethods, type SignInCapabilities, type SignInMethod, type SignInMethods } from "./sign-in-methods.js";
-import { admitsSignupEmail } from "./signup-domains.js";
+  type ApprovalCheckpoint, type ApprovalDecision } from "./mcp-agent-approval-store.js";
+import { RequestError, unavailable } from "./request-error.js";
+import type { SignInCapabilities, SignInMethod, SignInMethods } from "./sign-in-methods.js";
+import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store-access.js";
+import { conversationName, isDirectChannel, isRoomChannel, unreadConversation, unreadRoom } from "./store-channel-queries.js";
+import {
+  activityPreview, agentAuthor, attachmentOf, builtInAgentMessageOf, chatPerson, cursorOf, federatedAuthor, followedThreads,
+  handoffOf, handoffState, messageOf, pendingHandoff, personalAgentContextLimit, personalAgentMessageOf, projectMessages,
+  referenceOf, savedAuthor, savedMessageOf, searchPreview, selectHandoffs, selectMessages, selectReactions, steeredAgent,
+  visibleMessage, withMessageDetails, type AttributedMessage, type MessageRecord, type PersonalAgentChannelContext,
+  type PersonalAgentContextMessage,
+} from "./store-messages.js";
+import * as pushStore from "./store-push.js";
+import type { PushJob, PushKind, PushOutcome, TargetedPush } from "./store-push.js";
+import * as signInStore from "./store-sign-in.js";
+import { digestSecret, signInState, type CompanyOidcInput } from "./store-sign-in.js";
+import * as signupStore from "./store-signup.js";
+import {
+  activeGuestInvitation, activeGuestInvites, createWorkspaceAccount, ensureSignupMethod, guestInvitePattern, guestVerificationPattern,
+  invitationUnavailable, workspaceInviteOf, workspaceInvitePattern, type ExternalWorkspaceAccount, type WorkspaceAccount,
+  type WorkspaceIdentity,
+} from "./store-signup.js";
 
-type Sequence = ColumnType<string, string | number | bigint, string | number | bigint>;
-type PasswordResetSource = "operator" | "email";
+export type { CompanyOidcRecord } from "./database-schema.js";
+export { migrate } from "./migrations.js";
+export { RequestError } from "./request-error.js";
+export { activityPreview, personalAgentContextLimit, personalAgentMessageLimit } from "./store-messages.js";
+export type { PersonalAgentChannelContext, PersonalAgentContextMessage } from "./store-messages.js";
+export type { PushJob, PushOutcome } from "./store-push.js";
+export { guestInvitePattern, guestVerificationPattern, SignupDomainError } from "./store-signup.js";
+
 type ComposerDraftScope = { kind: "local" | "shared"; channelId: string; threadId: string | null };
-type MessageRow = {
-  id: Generated<string>;
-  channel_id: string;
-  author_id: string | null;
-  agent_id: string | null;
-  is_handoff: Generated<boolean>;
-  is_guest: Generated<boolean>;
-  body: string;
-  created_at: Generated<Date>;
-  edited_at: Generated<Date | null>;
-  deleted_at: Generated<Date | null>;
-  pinned_at: Generated<Date | null>;
-  edit_version: Generated<number>;
-  original_body_digest: Generated<string | null>;
-  original_reference_digest: Generated<string | null>;
-  sequence: Sequence;
-  thread_id: string | null;
-  idempotency_key: string;
-  webhook_id: string | null;
-  slack_content: SlackMessageContent | null;
-  webhook_delivery_key: string | null;
-  channel_share_id: string | null;
-  federated_author_id: string | null;
-  federated_author_name: string | null;
-};
-
-type AttachmentRow = {
-  channel_id: string;
-  id: string;
-  object_key: Generated<string>;
-  uploader_id: string;
-  file_name: string;
-  size: number;
-  content_type: string;
-  digest: string;
-  uploaded_at: Date | null;
-  expires_at: Generated<Date | null>;
-  cleanup_after: Generated<Date | null>;
-  message_id: string | null;
-  position: number | null;
-};
-
-type MessageReferenceRow = {
-  channel_id: string;
-  message_id: string;
-  start_offset: number;
-  end_offset: number;
-  user_id: string | null;
-  target_channel_id: string | null;
-  role_id: string | null;
-  role_recipient_ids: string[] | null;
-  agent_id: string | null;
-};
-
 type ResolvedReference = MessageReference & { roleRecipients?: string[] };
 type RoleAudience = { id: string; name: string; handle: string; recipients: string[] };
 type StoredBuiltInAgentSettings = Omit<BuiltInAgentSettings, "providers">;
-type BuiltInAgentRecord = {
-  workspace_id: string; channel_id: string; agent_id: string; revision: string; enabled: boolean; instructions: string;
-  provider_kind: BuiltInAgentProviderInput["kind"]; provider_model: string;
-  web: boolean;
-};
-type BuiltInAgentConnectorRecord = {
-  agent_id: string; url: string; position: number; tools: string[]; token: string | null;
-  oauth_state: string | null; oauth_needs_reconnect: boolean;
-};
-type BuiltInAgentOAuthFlow = {
-  id: string; state_digest: string; user_id: string; channel_id: string; agent_id: string | null; url: string;
-  status: "pending" | "exchanging" | "connected" | "failed"; secret: string | null; expires_at: Date;
-};
 export type BuiltInAgentOAuthDraft = { flowId: string; userId: string; channelId: string; agentId?: string; url: string };
 export type BuiltInAgentOAuthBinding = BuiltInAgentOAuthDraft | { agentId: string; url: string };
 type OAuthChange<T> = { value: T; secret?: string; reconnect?: true };
@@ -112,249 +72,9 @@ function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAg
     })),
   };
 }
-type BuiltInAgentRunRecord = {
-  id: string; agent_id: string; channel_id: string; thread_id: string; trigger_message_id: string; requester_id: string;
-  revision: string; status: BuiltInAgentRun["status"]; error: string | null; reply_message_id: string | null;
-  claim_id: string | null; claim_until: Date | null; retryable: boolean; steering_version: number;
-};
 export type BuiltInAgentJob = Pick<BuiltInAgentRunRecord, "id" | "channel_id" | "thread_id" | "requester_id"> & { claim_id: string };
 
-interface Tables {
-  installation: { id: Generated<string> };
-  user: { id: string; name: string; email: string; emailVerified: Generated<boolean>; twoFactorEnabled: Generated<boolean>; updatedAt: Generated<Date> };
-  user_avatars: { user_id: string; id: string; content_type: string; bytes: Buffer };
-  account: { id: string; userId: string; accountId: string; providerId: string; password: string | null; updatedAt: Generated<Date> };
-  session: { id: string; userId: string; token: string; userAgent: string | null; createdAt: Date; expiresAt: Date; oidcProviderId: Generated<string | null> };
-  passkey: { id: string; userId: string; credentialID: string };
-  verification: { id: string; identifier: string; value: string; expiresAt: Date; passwordProof: Generated<string | null> };
-  workspace_company_oidc: CompanyOidcRecord;
-  channel_guest_invites: {
-    id: Generated<string>; channel_id: string; email: string; secret_digest: string | null; created_by: string;
-    expires_at: Generated<Date>; verification_digest: Generated<string | null>; verification_issued_at: Generated<Date | null>;
-    verification_expires_at: Generated<Date | null>; accepted_by: Generated<string | null>; revoked_at: Generated<Date | null>;
-  };
-  guest_channel_access: { user_id: string; channel_id: string; joined_at: Generated<Date>; joined_sequence: Sequence;
-    read_through: Sequence; revoked_at: Generated<Date | null> };
-  password_resets: { user_id: string; source: PasswordResetSource; secret_digest: string; issued_at: Date; expires_at: Date };
-  workspaces: {
-    id: Generated<string>;
-    installation_id: string;
-    slug: string;
-    name: string;
-    demo: Generated<boolean>;
-    default_channel_id: string | null;
-    channel_creation_policy: Generated<ChannelCreationPolicy>;
-    signup_mode: Generated<WorkspaceSignupMode>;
-    signup_domains: Generated<string[]>;
-    sign_in_methods: Generated<SignInMethod[]>;
-    profile_version: Generated<string>;
-  };
-  workspace_members: {
-    workspace_id: string;
-    user_id: string;
-    role: WorkspaceMember["role"];
-    joined_at: Generated<Date>;
-    revoked_at: Date | null;
-    followed_thread_push: Generated<boolean>;
-    profile_title: Generated<string>;
-    profile_team: Generated<string>;
-    profile_email: Generated<string>;
-    profile_phone: Generated<string>;
-    profile_about: Generated<string>;
-  };
-  workspace_custom_roles: {
-    id: Generated<string>;
-    workspace_id: string;
-    name: string;
-    handle: string;
-    retired_at: Generated<Date | null>;
-  };
-  workspace_custom_role_members: { workspace_id: string; role_id: string; user_id: string };
-  workspace_invites: {
-    id: Generated<string>;
-    workspace_id: string;
-    email: string;
-    secret_digest: string | null;
-    created_by: string;
-    created_at: Generated<Date>;
-    expires_at: Generated<Date>;
-    accepted_at: Date | null;
-    accepted_by: string | null;
-    cancelled_at: Date | null;
-  };
-  workspace_invite_links: {
-    id: Generated<string>;
-    workspace_id: string;
-    secret_digest: string | null;
-    created_by: string;
-    created_at: Generated<Date>;
-    expires_at: Date;
-    max_joins: number;
-    join_count: Generated<number>;
-    revoked_at: Date | null;
-  };
-  workspace_signup_verifications: {
-    workspace_id: string;
-    email: string;
-    invite_link_id: string | null;
-    secret_digest: string | null;
-    issued_at: Date;
-    expires_at: Date;
-  };
-  channel_groups: { id: Generated<string>; workspace_id: string; creator_id: string; name: string };
-  joined_channels: { id: string; workspace_id: string; owner_id: string; revoked_at: Date | null; group_id: string | null };
-  channels: {
-    group_id: Generated<string | null>;
-    id: Generated<string>;
-    workspace_id: string;
-    name: string;
-    description: Generated<string>;
-    visibility: Generated<ChannelVisibility>;
-    event_sequence: Generated<string>;
-    archived_at: Generated<Date | null>;
-    direct_user_low: Generated<string | null>;
-    direct_user_high: Generated<string | null>;
-    direct_group_ids: Generated<string[] | null>;
-  };
-  channel_members: {
-    channel_id: string; user_id: string; role: Generated<"owner" | "member">;
-    dm_closed_through: Generated<string | null>; push_mode: Generated<ChannelPushMode>;
-  };
-  channel_shares: {
-    id: Generated<string>;
-    channel_id: string;
-    invite_digest: string | null;
-    access_digest: string | null;
-    expires_at: Generated<Date>;
-    peer_id: string | null;
-    peer_name: string | null;
-    start_sequence: Sequence | null;
-    revoked_at: Date | null;
-  };
-  channel_webhooks: {
-    id: Generated<string>;
-    channel_id: string;
-    name: string;
-    secret_digest: string | null;
-    created_at: Generated<Date>;
-    rotated_at: Date | null;
-    deleted_at: Date | null;
-  };
-  agents: {
-    id: Generated<string>;
-    owner_id: string;
-    name: string;
-    secret_digest: string | null;
-    scopes: Generated<AgentScope[]>;
-    created_at: Generated<Date>;
-    revoked_at: Date | null;
-    built_in: Generated<boolean>;
-  };
-  agent_channel_grants: { channel_id: string; agent_id: string; revoked_at: Generated<Date | null> };
-  built_in_agent_settings: BuiltInAgentRecord;
-  built_in_agent_connectors: BuiltInAgentConnectorRecord;
-  built_in_agent_oauth_flows: Omit<BuiltInAgentOAuthFlow, "id"> & { id: Generated<string> };
-  built_in_agent_avatars: { agent_id: string; id: string; content_type: string; bytes: Buffer };
-  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "retryable" | "steering_version"> & {
-    id: Generated<string>; status: Generated<BuiltInAgentRun["status"]>; created_at: Generated<Date>; retryable: Generated<boolean>;
-    steering_version: Generated<number>;
-  };
-  built_in_agent_steering: { channel_id: string; message_id: string; run_id: string };
-  agent_tool_approvals: Omit<ApprovalRecord, "id" | "decision" | "expires_at" | "draft_edits"> & {
-    id: Generated<string>; ordinal: Generated<string>; decision: Generated<ApprovalRecord["decision"]>;
-    draft_edits: Generated<AgentApprovalDraftEdits | null>;
-    expires_at: Generated<Date>; built_in_run_id: string | null; personal_run_id: string | null;
-  };
-  agent_handoffs: {
-    id: Generated<string>;
-    channel_id: string;
-    message_id: string;
-    thread_id: string;
-    source_agent_id: string;
-    recipient_id: string;
-    summary: string;
-    request: string;
-    refs: string[];
-    idempotency_key: string;
-    picked_up_agent_id: string | null;
-    picked_up_at: Date | null;
-    reply_message_id: string | null;
-    activity_read: Generated<boolean>;
-  };
-  messages: MessageRow;
-  message_attachments: AttachmentRow;
-  attachment_removals: { object_key: string; cleanup_after: Generated<Date> };
-  message_references: MessageReferenceRow;
-  message_mention_recipients: {
-    channel_id: string;
-    message_id: string;
-    user_id: string;
-    first_mentioned_at: Generated<Date | null>;
-    active: Generated<boolean>;
-    unread_edit: Generated<boolean>;
-    activity_read: Generated<boolean>;
-    push_queued: Generated<boolean>;
-  };
-  push_subscriptions: {
-    id: Generated<string>;
-    binding_id: Generated<string>;
-    user_id: string;
-    endpoint: string;
-    p256dh: string;
-    auth: string;
-  };
-  mention_push_jobs: {
-    id: Generated<string>;
-    subscription_id: string;
-    binding_id: string;
-    channel_id: string;
-    message_id: string;
-    followed_thread_eligible: Generated<boolean>;
-    channel_message_eligible: Generated<boolean>;
-    run_after: Generated<Date>;
-    expires_at: Generated<Date>;
-    attempts: Generated<number>;
-  };
-  message_reactions: { channel_id: string; message_id: string; user_id: string; emoji: MessageReactionEmoji };
-  saved_messages: { user_id: string; channel_id: string; message_id: string; saved_at: Generated<Date> };
-  composer_drafts: {
-    user_id: string;
-    scope: string;
-    local_channel_id: string | null;
-    shared_channel_id: string | null;
-    thread_id: string | null;
-    revision: number;
-    content: ComposerDraftContent | null;
-    updated_at: Generated<Date>;
-  };
-  read_positions: { channel_id: string; user_id: string; topic_id: string; through_sequence: Sequence };
-  thread_follows: { channel_id: string; user_id: string; thread_id: string; following: boolean };
-  channel_events: {
-    id: Generated<string>;
-    channel_id: string;
-    sequence: Sequence;
-    kind: "message.created" | "message.updated" | "read.updated" | "handoff.updated" | "share.updated" | "follow.updated" | "reaction.updated" | "channel.updated";
-    subject_id: string;
-    viewer_id: string | null;
-  };
-}
-
-type Database = Kysely<Tables>;
 type CustomRoleInput = Pick<CustomWorkspaceRole, "name" | "handle">;
-type MessageRecord = {
-  id: string;
-  body: string;
-  created_at: Date;
-  edited_at: Date | null;
-  deleted_at: Date | null;
-  edit_version: number;
-  sequence: string;
-  thread_id: string | null;
-  slack_content: SlackMessageContent | null;
-  is_guest: boolean;
-  steered_agent?: boolean;
-};
-
 type StoredWebhook = { id: string; name: string; created_at: Date; rotated_at: Date | null };
 type WebhookPost = { body: string; content: SlackMessageContent; deliveryKey: string | null };
 type IssuedAgent = Omit<ManagedAgentCredentials, "mcpUrl">;
@@ -369,27 +89,11 @@ type HandoffInput = {
 type AgentReplyInput = { threadId: string; body: string; idempotencyKey: string; handoffId?: string };
 type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: number | null };
 type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
-type WorkspaceAccount = { name: string; email: string; passwordHash: string };
-type ExternalWorkspaceAccount = { name: string; email: string; providerId: string; subject: string; revision?: string };
-type WorkspaceIdentity = WorkspaceAccount | ExternalWorkspaceAccount;
-export type CompanyOidcRecord = {
-  workspace_id: string; id: string; revision: string; name: string; issuer: string; client_id: string; client_secret: string;
-  tested_by: string | null; required: boolean; emergency_owner_id: string | null;
-};
-type CompanyOidcInput = Pick<CompanyOidcRecord, "issuer" | "name" | "client_id"> & { client_secret?: string };
-type CompanyOidcMember = { id: string; role: WorkspaceRole; linked: boolean; hasPassword: boolean; hasPasskey: boolean; hasGoogle: boolean };
-type SignInState = { sign_in_methods: SignInMethod[]; providerId: string | null; name: string | null; tested: string | null; required: boolean | null };
-type WorkspaceRecord = {
-  id: string; name: string; demo: boolean; role: WorkspaceRole; default_channel_id: string | null;
-  channel_creation_policy: ChannelCreationPolicy; signup_mode: WorkspaceSignupMode; signup_domains: string[];
-};
 type WorkspaceMemberRecord = Pick<WorkspaceMember, "id" | "name" | "email" | "role"> & {
   joined_at: Date; revoked_at: Date | null;
 };
 type AvatarImage = { contentType: string; bytes: Buffer };
 type ProfileChange = { name: string } | { avatar: AvatarImage | null };
-type InviteRecord = { id: string; email: string; created_at: Date; expires_at: Date };
-type InviteLinkRecord = { id: string; created_at: Date; expires_at: Date; max_joins: number; join_count: number; revoked_at: Date | null };
 type ChannelRecord = {
   id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member";
   workspace_role: WorkspaceRole; archived_at?: Date | null;
@@ -410,128 +114,12 @@ export interface AgentPrincipal {
   credentialDigest: string;
 }
 
-export class RequestError extends Error {
-  constructor(readonly statusCode: number, message: string) {
-    super(message);
-  }
-}
-
-export interface PushJob {
-  id: string;
-  subscription_id: string;
-  binding_id: string;
-  message_id: string;
-  attempts: number;
-}
-
-export type PushOutcome = "done" | "gone" | "retry";
-type PushKind = "direct" | "mention" | "thread" | "channel";
-type TargetedPush = { recipients?: string[]; threadRecipients?: string[] };
-
 const REPLAY_LIMIT = 256;
-const PUSH_RETRY_SECONDS = [5, 30, 120, 300];
-const PUSH_SUBSCRIPTION_LIMIT = 16;
 const DEFAULT_ATTACHMENT_QUOTA_BYTES = 1024 ** 3;
 const PENDING_ATTACHMENTS_PER_USER = 25;
 const AGENT_PAGE_SIZE = 50;
 const SEARCH_RESULT_LIMIT = 30;
 const agentTokenPattern = /^eld_agent_[A-Za-z0-9_-]{43}$/;
-const workspaceInvitePattern = /^eld_inv_[A-Za-z0-9_-]{43}$/;
-const workspaceInviteLinkPattern = /^eld_link_[A-Za-z0-9_-]{43}$/;
-const workspaceSignupVerificationPattern = /^eld_verify_[A-Za-z0-9_-]{43}$/;
-export const guestInvitePattern = /^eld_guest_[A-Za-z0-9_-]{43}$/;
-export const guestVerificationPattern = /^eld_guest_verify_[A-Za-z0-9_-]{43}$/;
-const WORKSPACE_SIGNUP_ISSUANCE_LIMIT = 100;
-const isDirectChannel = sql<boolean>`(channel.direct_user_low is not null or channel.direct_group_ids is not null)`;
-const isRoomChannel = sql<boolean>`not ${isDirectChannel}`;
-const conversationName = sql<string>`coalesce(direct_peer.name, direct_group.name, channel.name)`;
-
-function unreadConversation(userId: string) {
-  return sql<boolean>`exists (
-    select 1 from messages as unread
-    left join read_positions as position on position.channel_id = unread.channel_id
-      and position.user_id = ${userId}
-      and position.topic_id = coalesce(unread.thread_id, unread.channel_id)
-    where unread.channel_id = channel.id and unread.author_id is distinct from ${userId}
-      and unread.deleted_at is null
-      and unread.sequence > coalesce(position.through_sequence, 0)
-  )`;
-}
-
-function unreadRoom(userId: string) {
-  return sql<boolean>`channel.archived_at is null and exists (
-    select 1 from messages as unread
-    where unread.channel_id = channel.id and unread.thread_id is null
-      and unread.sequence > coalesce((
-        select position.through_sequence from read_positions as position
-        where position.channel_id = channel.id and position.user_id = ${userId} and position.topic_id = channel.id
-      ), 0)
-      and unread.author_id is distinct from ${userId} and unread.deleted_at is null
-  )`;
-}
-
-function visibleMessage(alias: "messages" | "root", share?: { id: string; start_sequence: string }) {
-  const message = sql.table(alias);
-  const sharedReplies = share
-    ? sql`and reply.sequence > ${share.start_sequence} and (reply.author_id is not null or reply.channel_share_id = ${share.id})`
-    : sql``;
-  return sql<boolean>`(
-    ${message}.deleted_at is null or (
-      ${message}.thread_id is null and exists (
-        select 1 from messages as reply
-        where reply.channel_id = ${message}.channel_id and reply.thread_id = ${message}.id
-          and reply.deleted_at is null ${sharedReplies}
-      )
-    )
-  )`;
-}
-
-function cursorOf(sequence: string): number {
-  const cursor = Number(sequence);
-  if (!Number.isSafeInteger(cursor)) throw new Error("Chat sequence is outside the supported range.");
-  return cursor;
-}
-
-function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: ChatHandoff): ChatMessage {
-  return {
-    id: row.id,
-    author: row.is_guest ? { ...author, guest: true } : author,
-    body: row.body,
-    createdAt: row.created_at.toISOString(),
-    ...(row.edited_at && { editedAt: row.edited_at.toISOString(), editVersion: row.edit_version }),
-    ...(row.deleted_at && { deleted: true as const }),
-    sequence: cursorOf(row.sequence),
-    threadId: row.thread_id,
-    ...(row.steered_agent && !row.deleted_at && { steeredAgent: true as const }),
-    ...(row.slack_content && { slack: row.slack_content }),
-    ...(handoff && { handoff }),
-  };
-}
-
-function attachmentOf(row: Pick<AttachmentRow, "id" | "file_name" | "size" | "content_type">): ChatAttachment {
-  return {
-    id: row.id, name: row.file_name, size: row.size, contentType: row.content_type,
-    preview: row.content_type.startsWith("image/"),
-  };
-}
-
-function withMessageDetails(message: ChatMessage, attachments: ChatAttachment[], references: MessageReference[]): ChatMessage {
-  return {
-    ...message,
-    ...(attachments.length > 0 && { attachments }),
-    ...(references.length > 0 && { references }),
-  };
-}
-
-function referenceOf(row: MessageReferenceRow): MessageReference {
-  const span = { start: row.start_offset, end: row.end_offset };
-  if (row.user_id !== null) return { kind: "user", id: row.user_id, ...span };
-  if (row.target_channel_id !== null) return { kind: "channel", id: row.target_channel_id, ...span };
-  if (row.role_id !== null) return { kind: "role", id: row.role_id, ...span };
-  if (row.agent_id !== null) return { kind: "agent", id: row.agent_id, ...span };
-  throw new Error("A message reference is missing its target.");
-}
-
 function builtInAgentRunOf(row: BuiltInAgentRunRecord & { name: string }, userId: string, approval?: AgentToolApproval): BuiltInAgentRun {
   return { id: row.id, triggerMessageId: row.trigger_message_id, name: row.name, status: row.status,
     error: row.error, replyMessageId: row.reply_message_id, canManage: row.requester_id === userId,
@@ -611,148 +199,12 @@ function shareOf({ id, expires_at, peer_name }: ChannelShareRecord): FederationS
   };
 }
 
-function digestSecret(secret: string): string {
-  return createHash("sha256").update(secret).digest("hex");
-}
-
-async function lockPasswordResetAccount(database: Database, field: "person.id" | "person.email", value: string) {
-  const credentials = database.selectFrom("user as person")
-    .innerJoin("account as credential", (join) => join.onRef("credential.userId", "=", "person.id")
-      .onRef("credential.accountId", "=", "person.id").on("credential.providerId", "=", "credential"))
-    .select(["person.id as user_id", "credential.id as account_id"])
-    .where("credential.password", "is not", null).where(field, "=", value);
-  const member = await credentials.innerJoin("workspace_members as membership", "membership.user_id", "person.id")
-    .innerJoin("workspaces as workspace", "workspace.id", "membership.workspace_id")
-    .where("workspace.demo", "=", false).where("membership.revoked_at", "is", null)
-    .forUpdate(["membership", "credential"]).executeTakeFirst();
-  return member ?? await credentials.innerJoin("guest_channel_access as guest", "guest.user_id", "person.id")
-    .innerJoin("channels as channel", "channel.id", "guest.channel_id")
-    .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
-    .where("workspace.demo", "=", false).where("guest.revoked_at", "is", null).where("channel.visibility", "=", "private")
-    .forUpdate(["guest", "credential"]).executeTakeFirst();
-}
-
 function digestMessageBody(body: string): string {
   return createHash("sha256").update(body).digest("hex");
 }
 
-function workspaceInviteOf(row: InviteRecord): WorkspaceInvite {
-  return { id: row.id, email: row.email, createdAt: row.created_at.toISOString(), expiresAt: row.expires_at.toISOString() };
-}
-
-function invitationUnavailable(): RequestError {
-  return new RequestError(404, "This invitation is unavailable or has expired.");
-}
-
-function canRequireCompanyOidc(member: CompanyOidcMember, members: CompanyOidcMember[], testedBy: string | null, passkeys: boolean): boolean {
-  return member.role === "owner" && member.id !== testedBy && (member.hasPassword || (passkeys && member.hasPasskey))
-    && members.some((person) => person.id === testedBy && person.role === "owner" && person.linked)
-    && members.every((person) => person.id === member.id || person.linked);
-}
-
-function signInPolicy(state: SignInState | undefined, capabilities: SignInCapabilities) {
-  return { allowed: signInMethodFlags(state?.sign_in_methods ?? signInMethods),
-    available: { password: true, ...capabilities, companySso: Boolean(state?.tested) }, required: Boolean(state?.required) };
-}
-
-function memberCanSignIn(member: CompanyOidcMember, methods: SignInMethods): boolean {
-  return (methods.password && member.hasPassword) || (methods.passkey && member.hasPasskey)
-    || (methods.google && member.hasGoogle) || (methods.companySso && member.linked);
-}
-
-async function activeWorkspaceInvite(database: Database, token: string, email?: string) {
-  if (!workspaceInvitePattern.test(token)) return undefined;
-  const query = database.selectFrom("workspace_invites as invite")
-    .innerJoin("workspaces as workspace", "workspace.id", "invite.workspace_id")
-    .select(["invite.id", "invite.workspace_id"])
-    .where("workspace.demo", "=", false)
-    .where("invite.secret_digest", "=", digestSecret(token))
-    .where("invite.expires_at", ">", sql<Date>`clock_timestamp()`);
-  return (email === undefined ? query : query.where("invite.email", "=", email)).executeTakeFirst();
-}
-
-function activeGuestInvites(database: Database) {
-  return database.selectFrom("channel_guest_invites as invite")
-    .where("invite.secret_digest", "is not", null).where("invite.revoked_at", "is", null)
-    .where("invite.expires_at", ">", sql<Date>`clock_timestamp()`);
-}
-
-function activeGuestInvitation(database: Database, token: string, verified = false) {
-  let query = activeGuestInvites(database)
-    .innerJoin("channels as channel", "channel.id", "invite.channel_id")
-    .select(["invite.id", "invite.email", "channel.id as channelId", "channel.name", "channel.workspace_id", "channel.event_sequence"])
-    .where("channel.visibility", "=", "private").where("channel.archived_at", "is", null);
-  if (verified) query = query.where("invite.verification_expires_at", ">", sql<Date>`clock_timestamp()`);
-  return query.where(verified ? "invite.verification_digest" : "invite.secret_digest", "=", digestSecret(token)).executeTakeFirst();
-}
-
-function workspaceInviteLinkOf(row: InviteLinkRecord): WorkspaceInviteLink {
-  return { id: row.id, createdAt: row.created_at.toISOString(), expiresAt: row.expires_at.toISOString(),
-    maxJoins: row.max_joins, joinCount: row.join_count, revokedAt: row.revoked_at?.toISOString() ?? null };
-}
-
-async function activeWorkspaceInviteLink(database: Database, token: string) {
-  if (!workspaceInviteLinkPattern.test(token)) return undefined;
-  return database.selectFrom("workspace_invite_links as link")
-    .innerJoin("workspaces as workspace", "workspace.id", "link.workspace_id")
-    .select(["link.id", "link.workspace_id"]).where("workspace.demo", "=", false)
-    .where("workspace.default_channel_id", "is not", null).where("link.secret_digest", "=", digestSecret(token))
-    .where("link.revoked_at", "is", null).where("link.expires_at", ">", sql<Date>`clock_timestamp()`)
-    .whereRef("link.join_count", "<", "link.max_joins").executeTakeFirst();
-}
-
-async function redeemWorkspaceInviteLink(database: Database, workspaceId: string, linkId: string) {
-  return database.updateTable("workspace_invite_links").set({ join_count: sql<number>`join_count + 1` })
-    .where("workspace_id", "=", workspaceId).where("id", "=", linkId)
-    .where("revoked_at", "is", null).where("expires_at", ">", sql<Date>`clock_timestamp()`)
-    .whereRef("join_count", "<", "max_joins").returning("id").executeTakeFirst();
-}
-
-function signupUnavailable(): RequestError {
-  return new RequestError(404, "This verification link is unavailable or has expired.");
-}
-
-export class SignupDomainError extends RequestError {
-  constructor() {
-    super(403, "Use an email address from an approved domain, or ask for an email invitation.");
-  }
-}
-
-async function selfSignupWorkspace(database: Database, token?: string, lock = false) {
-  const link = token === undefined ? undefined : await activeWorkspaceInviteLink(database, token);
-  if (token !== undefined && !link) return undefined;
-  const eligible = database.selectFrom("workspaces").select(["id", "signup_mode", "signup_domains"])
-    .where("demo", "=", false).where("default_channel_id", "is not", null);
-  const query = link ? eligible.where("id", "=", link.workspace_id) : eligible.where("signup_mode", "!=", "invite");
-  const workspace = await (lock ? query.forUpdate() : query).executeTakeFirst();
-  // Invite links can expire or be exhausted while waiting on the workspace lock.
-  if (!workspace || (lock && token !== undefined && !await activeWorkspaceInviteLink(database, token))) return undefined;
-  return { workspace, link };
-}
-
-async function activeWorkspaceSignupVerification(database: Database, token: string) {
-  if (!workspaceSignupVerificationPattern.test(token)) return undefined;
-  const verification = await database.selectFrom("workspace_signup_verifications as verification")
-    .innerJoin("workspaces as workspace", "workspace.id", "verification.workspace_id")
-    .leftJoin("workspace_invite_links as link", (join) => join
-      .onRef("link.workspace_id", "=", "verification.workspace_id").onRef("link.id", "=", "verification.invite_link_id"))
-    .select(["verification.workspace_id", "verification.email", "verification.invite_link_id", "workspace.signup_mode", "workspace.signup_domains"])
-    .where("verification.secret_digest", "=", digestSecret(token)).where("verification.expires_at", ">", sql<Date>`clock_timestamp()`)
-    .where("workspace.demo", "=", false).where("workspace.default_channel_id", "is not", null)
-    .where((eb) => eb.or([
-      eb.and([eb("verification.invite_link_id", "is", null), eb("workspace.signup_mode", "!=", "invite")]),
-      eb.and([eb("link.revoked_at", "is", null), eb("link.expires_at", ">", sql<Date>`clock_timestamp()`),
-        eb("link.join_count", "<", eb.ref("link.max_joins"))]),
-    ])).executeTakeFirst();
-  return verification && admitsSignupEmail(verification.signup_mode, verification.signup_domains, verification.email) ? verification : undefined;
-}
-
 function newAgentToken(): string {
   return `eld_agent_${randomBytes(32).toString("base64url")}`;
-}
-
-function unavailable(): RequestError {
-  return new RequestError(404, "Resource unavailable.");
 }
 
 function requireAgentScope(agent: { scopes: readonly AgentScope[] }, scope: AgentScope): void {
@@ -768,202 +220,10 @@ function managedAgentOf(row: AgentRecord & { channel_ids: string[] }): ManagedAg
   return { ...agentDetails(row), channelIds: row.channel_ids };
 }
 
-function agentAuthor(id: string, name: string, ownerId: string, ownerName: string): ChatAuthor {
-  return { id, name, kind: "agent", owner: { id: ownerId, name: ownerName } };
-}
-
-const steeredAgent = sql<boolean>`exists (
-  select 1 from built_in_agent_steering as steering
-  where steering.channel_id = messages.channel_id and steering.message_id = messages.id
-)`.as("steered_agent");
-
-function selectMessages(database: Database, includeAvatars: boolean | "agents" = true) {
-  return database.selectFrom("messages")
-    .leftJoin("user", "user.id", "messages.author_id")
-    .leftJoin("channel_webhooks", "channel_webhooks.id", "messages.webhook_id")
-    .leftJoin("agents as agent", "agent.id", "messages.agent_id")
-    .leftJoin("user as agent_owner", "agent_owner.id", "agent.owner_id")
-    .leftJoin("channel_shares as share", "share.id", "messages.channel_share_id")
-    .selectAll("messages").select(steeredAgent).select([
-      "user.name as author_name", "channel_webhooks.name as webhook_name", "agent.name as agent_name",
-      "agent.built_in as agent_built_in",
-      "agent_owner.id as agent_owner_id", "agent_owner.name as agent_owner_name",
-      "share.peer_id", "share.peer_name",
-    ]).$if(includeAvatars === true, (query) => query
-      .leftJoin("user_avatars as author_avatar", (join) => join.onRef("author_avatar.user_id", "=", "messages.author_id")
-        .on((filter) => filter.exists(filter.selectFrom("channels as author_channel")
-          .innerJoin("workspace_members as author_membership", "author_membership.workspace_id", "author_channel.workspace_id")
-          .whereRef("author_channel.id", "=", "messages.channel_id")
-          .whereRef("author_membership.user_id", "=", "author_avatar.user_id")
-          .where("author_membership.revoked_at", "is", null).select("author_membership.user_id"))))
-      .select("author_avatar.id as author_avatar_id"))
-    .$if(includeAvatars !== false, (query) => query
-      .leftJoin("built_in_agent_avatars as agent_avatar", "agent_avatar.agent_id", "messages.agent_id")
-      .select("agent_avatar.id as agent_avatar_id"));
-}
-
-function selectReactions(database: Database, channelId: string, userId: string) {
-  return database.selectFrom("message_reactions").where("channel_id", "=", channelId)
-    .select(["message_id", "emoji", sql<number>`count(*)::int`.as("count"), sql<boolean>`bool_or(user_id = ${userId})`.as("reacted")])
-    .groupBy(["message_id", "emoji"]).orderBy("emoji");
-}
-
-function selectHandoffs(database: Database) {
-  return database.selectFrom("agent_handoffs as handoff")
-    .innerJoin("user as recipient", "recipient.id", "handoff.recipient_id")
-    .leftJoin("agents as claimant", "claimant.id", "handoff.picked_up_agent_id")
-    .leftJoin("user as claimant_owner", "claimant_owner.id", "claimant.owner_id")
-    .selectAll("handoff").select([
-      "recipient.name as recipient_name", "claimant.name as claimant_name",
-      "claimant_owner.id as claimant_owner_id", "claimant_owner.name as claimant_owner_name",
-    ]);
-}
-
-type HandoffRecord = NonNullable<Awaited<ReturnType<ReturnType<typeof selectHandoffs>["executeTakeFirst"]>>>;
-type AttributedMessage = NonNullable<Awaited<ReturnType<ReturnType<typeof selectMessages>["executeTakeFirst"]>>>;
-
-function pendingHandoff(row: HandoffRecord): ChatHandoff {
-  return {
-    id: row.id, messageId: row.message_id, threadId: row.thread_id,
-    recipient: { id: row.recipient_id, name: row.recipient_name },
-    summary: row.summary, request: row.request, references: row.refs, state: "pending",
-  };
-}
-
-function handoffState(row: Pick<HandoffRecord, "reply_message_id" | "picked_up_agent_id">): ChatHandoff["state"] {
-  return row.reply_message_id ? "replied" : row.picked_up_agent_id ? "picked_up" : "pending";
-}
-
-function handoffOf(row: HandoffRecord): ChatHandoff {
-  const pickedUpBy = row.picked_up_agent_id && row.claimant_name !== null && row.claimant_owner_id && row.claimant_owner_name !== null
-    ? agentAuthor(row.picked_up_agent_id, row.claimant_name, row.claimant_owner_id, row.claimant_owner_name)
-    : undefined;
-  return {
-    ...pendingHandoff(row),
-    state: handoffState(row),
-    ...(pickedUpBy && { pickedUpBy }),
-    ...(row.picked_up_at && { pickedUpAt: row.picked_up_at.toISOString() }),
-    ...(row.reply_message_id && { replyMessageId: row.reply_message_id }),
-  };
-}
-
-function chatPerson(id: string, name: string, avatarId?: string | null): ChatPerson {
-  return { id, name, ...(avatarId && { avatarId }) };
-}
-
-function savedAuthor(row: AttributedMessage): ChatAuthor {
-  if (row.webhook_id && row.webhook_name) return { id: row.webhook_id, name: row.webhook_name, kind: "integration" };
-  if (row.author_id && row.author_name !== null) return chatPerson(row.author_id, row.author_name, row.author_avatar_id);
-  if (row.agent_id && row.agent_name !== null && row.agent_owner_id && row.agent_owner_name !== null) {
-    if (row.agent_built_in) return { ...chatPerson(row.agent_id, row.agent_name, row.agent_avatar_id), kind: "agent" };
-    return agentAuthor(row.agent_id, row.agent_name, row.agent_owner_id, row.agent_owner_name);
-  }
-  if (row.peer_id && row.peer_name !== null && row.federated_author_id && row.federated_author_name !== null) {
-    return federatedAuthor(row.peer_id, row.peer_name, { id: row.federated_author_id, name: row.federated_author_name });
-  }
-  throw new Error("A message is missing its author.");
-}
-
-function builtInAgentMessageOf(row: AttributedMessage, limit?: number): BuiltInAgentMessage {
-  const { name, kind } = savedAuthor(row);
-  return {
-    author: { name, kind: kind ?? "person", ...(row.is_guest && { guest: true as const }) },
-    createdAt: row.created_at.toISOString(),
-    ...(row.edited_at && { editedAt: row.edited_at.toISOString() }),
-    body: row.body.slice(0, limit),
-  };
-}
-
-export type PersonalAgentContextMessage = { id: string; author: string; body: string; createdAt: string; href: string };
-export type PersonalAgentChannelContext = { label: string; messages: PersonalAgentContextMessage[] };
-export const personalAgentContextLimit = 16;
-export const personalAgentMessageLimit = 1_200;
-
-function personalAgentMessageOf(row: AttributedMessage): PersonalAgentContextMessage {
-  return {
-    id: row.id,
-    author: savedAuthor(row).name,
-    body: row.body.slice(0, personalAgentMessageLimit),
-    createdAt: row.created_at.toISOString(),
-    href: `/messages/${row.id}`,
-  };
-}
-
-export function activityPreview(body: string, limit: number): string {
-  const characters = Array.from(body.replace(/\s+/gu, " ").trim());
-  return characters.length > limit ? `${characters.slice(0, limit - 1).join("").trimEnd()}…` : characters.join("");
-}
-
-function savedMessageOf(row: AttributedMessage & { channel_name: string; is_direct: boolean; saved_at: Date }): SavedMessage {
-  const author = savedAuthor(row);
-  return {
-    messageId: row.id, channelId: row.channel_id, channelName: row.channel_name, direct: row.is_direct, threadId: row.thread_id,
-    author: row.is_guest ? { ...author, guest: true } : author,
-    preview: activityPreview(row.body, 240), savedAt: row.saved_at.toISOString(),
-  };
-}
-
-function searchPreview(headline: string, marker: string) {
-  let text = "";
-  const ranges: ChatSearchMatch[] = [];
-  for (const [index, part] of headline.split(marker).entries()) {
-    let fragment = part.replace(/\s+/gu, " ");
-    if (!text || text.endsWith(" ")) fragment = fragment.trimStart();
-    if (index % 2 === 1 && fragment.trim()) {
-      ranges.push({ start: text.length + fragment.length - fragment.trimStart().length, end: text.length + fragment.trimEnd().length });
-    }
-    text += fragment;
-  }
-  const snippet = activityPreview(text, 240);
-  const visibleLength = snippet === text.trimEnd() ? snippet.length : snippet.length - 1;
-  const snippetMatches = ranges.filter(({ start }) => start < visibleLength)
-    .map(({ start, end }) => ({ start, end: Math.min(end, visibleLength) }));
-  return { snippet, ...(snippetMatches.length && { snippetMatches }) };
-}
-
-function federatedAuthor(peerId: string, peerName: string, author: { id: string; name: string }): ChatAuthor {
-  return { id: `${peerId}:${author.id}`, name: author.name, kind: "person", workspaceName: peerName };
-}
-
-async function projectMessages(database: Database, channelId: string, rows: AttributedMessage[], includePins = false): Promise<ChatMessage[]> {
-  const handoffMessages = rows.filter((row) => row.is_handoff).map((row) => row.id);
-  const handoffs = handoffMessages.length === 0 ? [] : await selectHandoffs(database)
-    .where("handoff.channel_id", "=", channelId).where("handoff.message_id", "in", handoffMessages).execute();
-  const byMessage = new Map(handoffs.map((row) => [row.message_id, handoffOf(row)]));
-  return rows.map((row) => ({
-    ...messageOf(row, savedAuthor(row), byMessage.get(row.id)),
-    ...(includePins && row.pinned_at && !row.deleted_at && { pinnedAt: row.pinned_at.toISOString() }),
-  }));
-}
-
 export function connect(connectionString: string, attachmentQuota?: number, pushEnabled = false): { pool: Pool; store: ChatStore } {
   const pool = new Pool({ connectionString, connectionTimeoutMillis: 5_000, max: 12 });
   const database = new Kysely<Tables>({ dialect: new PostgresDialect({ pool }) });
   return { pool, store: new ChatStore(database, attachmentQuota, pushEnabled) };
-}
-
-export async function migrate(pool: Pool): Promise<void> {
-  const client = await pool.connect();
-  const directory = new URL("../migrations/", import.meta.url);
-  try {
-    await client.query("begin");
-    await client.query("select pg_advisory_xact_lock(45081, 1)");
-    await client.query("create table if not exists eldstad_migrations (name text primary key, applied_at timestamptz not null default now())");
-    const applied = new Set((await client.query<{ name: string }>("select name from eldstad_migrations")).rows.map((row) => row.name));
-    const files = (await readdir(directory)).filter((name) => /^\d+_[a-z0-9_]+\.sql$/.test(name)).sort();
-    if (files.length === 0) throw new Error("Eldstad migrations are missing.");
-    for (const file of files) {
-      if (applied.has(file)) continue;
-      await client.query(await readFile(new URL(file, directory), "utf8"));
-      await client.query("insert into eldstad_migrations (name) values ($1)", [file]);
-    }
-    await client.query("commit");
-  } catch (error) {
-    await client.query("rollback");
-    throw error;
-  } finally {
-    client.release();
-  }
 }
 
 export class ChatStore {
@@ -1028,260 +288,84 @@ export class ChatStore {
     return Boolean(membership);
   }
 
-  private signInState(database: Database, workspaceId?: string) {
-    let query = database.selectFrom("workspaces as workspace")
-      .leftJoin("workspace_company_oidc as oidc", "oidc.workspace_id", "workspace.id")
-      .select(["workspace.sign_in_methods", "oidc.id as providerId", "oidc.name", "oidc.tested_by as tested", "oidc.required"])
-      .where("workspace.demo", "=", false);
-    if (workspaceId) query = query.where("workspace.id", "=", workspaceId);
-    return query.executeTakeFirst();
-  }
-
   async workspaceSignInPolicy(userId: string, capabilities: SignInCapabilities) {
-    const workspace = await this.workspaceForRole(this.db, userId, "owner");
-    return signInPolicy(await this.signInState(this.db, workspace.id), capabilities);
+    return signInStore.workspaceSignInPolicy(this.db, userId, capabilities);
   }
 
   async updateWorkspaceSignInPolicy(userId: string, allowed: SignInMethods, capabilities: SignInCapabilities) {
-    return this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
-      const state = await this.signInState(transaction, workspace.id);
-      const { available, required } = signInPolicy(state, capabilities);
-      if (required) throw new RequestError(409, "Make company sign-in optional before changing allowed methods.");
-      const effective = { password: allowed.password, passkey: allowed.passkey && available.passkey,
-        google: allowed.google && available.google, companySso: allowed.companySso && available.companySso };
-      if (!signInMethods.some((method) => effective[method])) throw new RequestError(409, "Keep at least one available sign-in method enabled.");
-      const members = await this.companyOidcMembers(transaction, workspace.id, state?.providerId ?? "");
-      const blocked = members.filter((member) => !memberCanSignIn(member, effective)).length;
-      if (blocked) throw new RequestError(409, `${blocked} ${blocked === 1 ? "member needs" : "members need"} an enabled sign-in method before you can save.`);
-      await transaction.updateTable("workspaces").set({ sign_in_methods: signInMethods.filter((method) => allowed[method]) })
-        .where("id", "=", workspace.id).execute();
-      return { allowed, available, required };
-    });
+    return signInStore.updateWorkspaceSignInPolicy(this.db, userId, allowed, capabilities);
   }
 
   async publicSignInMethods(capabilities: SignInCapabilities) {
-    const state = await this.signInState(this.db);
-    const { allowed, available, required } = signInPolicy(state, capabilities);
-    return { passwordSignIn: required || allowed.password, passkeySignIn: available.passkey && (required || allowed.passkey),
-      googleSignIn: available.google && allowed.google && !required, passwordSignup: allowed.password && !required,
-      companySso: state?.name && available.companySso && allowed.companySso ? { name: state.name, required } : undefined };
+    return signInStore.publicSignInMethods(this.db, capabilities);
   }
 
   async allowsSignInMethod(method: SignInMethod): Promise<boolean> {
-    const state = await this.signInState(this.db);
-    if (state?.required) return method !== "google";
-    return (state?.sign_in_methods ?? signInMethods).includes(method);
+    return signInStore.allowsSignInMethod(this.db, method);
   }
 
   async isBrowserSessionAllowed(userId: string, oidcId?: string | null, method?: SignInMethod): Promise<boolean> {
-    const member = await this.db.selectFrom("workspace_members as member")
-      .innerJoin("workspaces as workspace", "workspace.id", "member.workspace_id")
-      .leftJoin("workspace_company_oidc as oidc", "oidc.workspace_id", "member.workspace_id")
-      .select(["member.role", "workspace.sign_in_methods", "oidc.id", "oidc.required", "oidc.emergency_owner_id"])
-      .where("member.user_id", "=", userId).where("member.revoked_at", "is", null).executeTakeFirst();
-    if (!member) {
-      const grant = await this.guestMembership(this.db, userId);
-      if (!grant) return false;
-      const state = await this.signInState(this.db, grant.workspace_id);
-      if (!state || (oidcId && state.providerId !== oidcId) || (state.required && !oidcId)) return false;
-      return !method || state.sign_in_methods.includes(method);
-    }
-    if (oidcId && member.id !== oidcId) return false;
-    if (member.required && !oidcId) return method !== "google" && member.role === "owner" && member.emergency_owner_id === userId;
-    return !method || member.sign_in_methods.includes(method);
-  }
-
-  private guestMembership(database: Database, userId: string) {
-    return database.selectFrom("guest_channel_access as guest")
-      .innerJoin("channels as channel", "channel.id", "guest.channel_id")
-      .select(["channel.id", "channel.name", "channel.description", "channel.workspace_id", "channel.archived_at",
-        "guest.joined_sequence", "guest.read_through"])
-      .where("guest.user_id", "=", userId).where("guest.revoked_at", "is", null)
-      .where("channel.visibility", "=", "private").executeTakeFirst();
+    return signInStore.isBrowserSessionAllowed(this.db, userId, oidcId, method);
   }
 
   private async guestGrant(database: Database, userId: string, lock = false) {
-    const initial = await this.guestMembership(database, userId);
+    const initial = await guestMembership(database, userId);
     if (!initial) throw unavailable();
     if (!lock) return initial;
     await this.lockChannel(database, initial.id);
-    const grant = await this.guestMembership(database, userId);
+    const grant = await guestMembership(database, userId);
     if (!grant || grant.id !== initial.id) throw unavailable();
     return grant;
   }
 
   async guestProfile(userId: string): Promise<ChatUser | null> {
-    if (!await this.guestMembership(this.db, userId)) return null;
+    if (!await guestMembership(this.db, userId)) return null;
     const user = await this.db.selectFrom("user").select(["id", "email", "name"]).where("id", "=", userId).executeTakeFirst();
     return user ? { ...user, guest: true } : null;
   }
 
   companyOidc() {
-    return this.db.selectFrom("workspace_company_oidc").selectAll().executeTakeFirst();
+    return signInStore.companyOidc(this.db);
   }
 
   async ownerCompanyOidc(userId: string) {
-    const workspace = await this.workspaceForRole(this.db, userId, "owner");
-    return this.db.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
-  }
-
-  private companyOidcMembers(database: Database, workspaceId: string, providerId: string) {
-    const principals = database.selectFrom("workspace_members").select(["user_id", "role"])
-      .where("workspace_id", "=", workspaceId).where("revoked_at", "is", null)
-      .unionAll(database.selectFrom("guest_channel_access as guest").innerJoin("channels as channel", "channel.id", "guest.channel_id")
-        .select(["guest.user_id", sql<WorkspaceRole>`'member'`.as("role")])
-        .where("channel.workspace_id", "=", workspaceId).where("guest.revoked_at", "is", null));
-    return database.selectFrom(principals.as("member")).innerJoin("user as person", "person.id", "member.user_id")
-      .select(["person.id", "person.email", "person.name", "member.role"])
-      .select(({ exists, selectFrom }) => {
-        const accounts = selectFrom("account").select("id").whereRef("userId", "=", "person.id");
-        return [exists(accounts.where("providerId", "=", providerId)).$castTo<boolean>().as("linked"),
-          exists(accounts.where("providerId", "=", "credential").whereRef("accountId", "=", "person.id")
-            .where("password", "is not", null)).$castTo<boolean>().as("hasPassword"),
-          exists(accounts.where("providerId", "=", "google")).$castTo<boolean>().as("hasGoogle"),
-          exists(selectFrom("passkey").select("id").whereRef("userId", "=", "person.id")).$castTo<boolean>().as("hasPasskey")];
-      }).orderBy("person.name").execute();
+    return signInStore.ownerCompanyOidc(this.db, userId);
   }
 
   async companyOidcSettings(userId: string, passkeys: boolean) {
-    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "owner");
-      const record = await transaction.selectFrom("workspace_company_oidc").selectAll()
-        .where("workspace_id", "=", workspace.id).executeTakeFirst();
-      const members = await this.companyOidcMembers(transaction, workspace.id, record?.id ?? "");
-      const eligible = (member: CompanyOidcMember) => canRequireCompanyOidc(member, members, record?.tested_by ?? null, passkeys);
-      return {
-        ...(record && { provider: { name: record.name, issuer: record.issuer, clientId: record.client_id,
-          hasClientSecret: Boolean(record.client_secret), tested: Boolean(record.tested_by), required: record.required,
-          ...(record.emergency_owner_id && { emergencyOwnerId: record.emergency_owner_id }) } }),
-        owners: members.filter(({ role }) => role === "owner")
-          .map((member) => ({ id: member.id, email: member.email, name: member.name, eligibleForEmergency: eligible(member) })),
-        unlinkedMembers: members.filter(({ linked }) => !linked).length,
-        canRequire: members.some(eligible),
-      };
-    });
+    return signInStore.companyOidcSettings(this.db, userId, passkeys);
   }
 
   async saveCompanyOidc(userId: string, input: CompanyOidcInput, revision: string | undefined, capabilities: SignInCapabilities): Promise<void> {
-    await this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
-      const previous = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
-      if (previous?.revision !== revision) throw new RequestError(409, "Company sign-in settings changed. Reload and try again.");
-      const sameIdentity = previous?.issuer === input.issuer && previous.client_id === input.client_id;
-      const changed = !sameIdentity || input.client_secret !== undefined;
-      if (previous?.required && changed) throw new RequestError(409, "Make company sign-in optional before changing the connection.");
-      const secret = input.client_secret ?? previous?.client_secret;
-      if (!secret || (!sameIdentity && input.client_secret === undefined)) throw new RequestError(400, "Enter the connection’s client secret.");
-      if (previous && !sameIdentity) await this.ensureCompanyOidcFallbacks(transaction, previous, capabilities);
-      if (sameIdentity && changed) {
-        const allowed = signInMethodFlags((await this.signInState(transaction, workspace.id))?.sign_in_methods ?? signInMethods);
-        const owner = (await this.companyOidcMembers(transaction, workspace.id, previous.id)).find(({ id }) => id === userId);
-        if (!((allowed.password && owner?.hasPassword) || (allowed.passkey && capabilities.passkey && owner?.hasPasskey))) {
-          throw new RequestError(409, "Keep an enabled password or passkey for your account before rotating the company sign-in secret.");
-        }
-      }
-      const providerId = sameIdentity ? previous.id : `oidc-${randomUUID()}`;
-      const next = { ...input, client_secret: secret, id: providerId, revision: changed ? randomUUID() : previous!.revision,
-        tested_by: changed ? null : previous!.tested_by, required: previous?.required ?? false,
-        emergency_owner_id: changed ? null : previous!.emergency_owner_id };
-      await transaction.insertInto("workspace_company_oidc").values({ ...next, workspace_id: workspace.id })
-        .onConflict((conflict) => conflict.column("workspace_id").doUpdateSet(next)).execute();
-      if (previous && !sameIdentity) await transaction.deleteFrom("session").where("oidcProviderId", "=", previous.id).execute();
-    });
-  }
-
-  private async ensureCompanyOidcFallbacks(database: Database, provider: CompanyOidcRecord, capabilities: SignInCapabilities) {
-    const allowed = signInMethodFlags((await this.signInState(database, provider.workspace_id))?.sign_in_methods ?? signInMethods);
-    const fallback = { password: allowed.password, passkey: allowed.passkey && capabilities.passkey,
-      google: allowed.google && capabilities.google, companySso: false };
-    const members = await this.companyOidcMembers(database, provider.workspace_id, provider.id);
-    if (members.some((member) => !memberCanSignIn(member, fallback))) {
-      throw new RequestError(409, "Members who rely on this connection need another way to sign in before you remove it.");
-    }
+    return signInStore.saveCompanyOidc(this.db, userId, input, revision, capabilities);
   }
 
   async removeCompanyOidc(userId: string, capabilities: SignInCapabilities): Promise<void> {
-    await this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
-      const provider = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
-      if (!provider) return;
-      if (provider.required) throw new RequestError(409, "Make company sign-in optional before removing the connection.");
-      await this.ensureCompanyOidcFallbacks(transaction, provider, capabilities);
-      await transaction.deleteFrom("session").where("oidcProviderId", "=", provider.id).execute();
-      await transaction.deleteFrom("workspace_company_oidc").where("workspace_id", "=", workspace.id).execute();
-    });
+    return signInStore.removeCompanyOidc(this.db, userId, capabilities);
   }
 
   async setCompanyOidcRequired(userId: string, required: boolean, passkeys: boolean, emergencyId?: string): Promise<void> {
-    await this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
-      const provider = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
-      if (!provider) throw new RequestError(409, "Configure and test company sign-in first.");
-      if (required) {
-        if (!(await this.signInState(transaction, workspace.id))?.sign_in_methods.includes("companySso")) {
-          throw new RequestError(409, "Allow company sign-in before making it required.");
-        }
-        const members = await this.companyOidcMembers(transaction, workspace.id, provider.id);
-        const emergency = members.find(({ id }) => id === emergencyId);
-        if (!emergency || !canRequireCompanyOidc(emergency, members, provider.tested_by, passkeys)) {
-          throw new RequestError(409, "Test the connection, have members connect their accounts, and select a separate emergency owner with a password or passkey.");
-        }
-        await transaction.deleteFrom("session").where("userId", "in", members.map(({ id }) => id))
-          .where("userId", "!=", emergency.id).where((eb) => eb.or([
-            eb("oidcProviderId", "is", null), eb("oidcProviderId", "!=", provider.id),
-          ])).execute();
-      }
-      await transaction.updateTable("workspace_company_oidc").set({ required, emergency_owner_id: required ? emergencyId! : null })
-        .where("workspace_id", "=", workspace.id).execute();
-    });
+    return signInStore.setCompanyOidcRequired(this.db, userId, required, passkeys, emergencyId);
   }
 
   async hasCompanyOidcAccount(userId: string, providerId: string): Promise<boolean> {
-    return Boolean(await this.db.selectFrom("account").select("id").where("userId", "=", userId)
-      .where("providerId", "=", providerId).executeTakeFirst());
+    return signInStore.hasCompanyOidcAccount(this.db, userId, providerId);
   }
 
   async findCompanyOidcUser(providerId: string, subject: string): Promise<string | undefined> {
-    const account = await this.db.selectFrom("account").select("userId").where("providerId", "=", providerId)
-      .where("accountId", "=", subject).executeTakeFirst();
-    return account?.userId;
+    return signInStore.findCompanyOidcUser(this.db, providerId, subject);
   }
 
   async linkCompanyOidc(userId: string, sessionId: string, provider: CompanyOidcRecord, identity: { email: string; subject: string }, test: boolean) {
-    await this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, test ? "owner" : "member", { lock: true });
-      const latest = await transaction.selectFrom("workspace_company_oidc").selectAll().where("workspace_id", "=", workspace.id).executeTakeFirst();
-      const allowed = (await this.signInState(transaction, workspace.id))?.sign_in_methods.includes("companySso");
-      if (!latest || latest.revision !== provider.revision || (!test && (!latest.tested_by || !allowed))) throw unavailable();
-      const session = await transaction.selectFrom("session").select("id").where("id", "=", sessionId).where("userId", "=", userId)
-        .where("expiresAt", ">", sql<Date>`clock_timestamp()`).forShare().executeTakeFirst();
-      if (!session) throw unavailable();
-      const user = await transaction.selectFrom("user").select("email").where("id", "=", userId).executeTakeFirst();
-      if (user?.email !== identity.email) throw new RequestError(403, "Choose the company account matching your Eldstad email.");
-      const existing = await transaction.selectFrom("account").select(["userId", "accountId"]).where("providerId", "=", latest.id)
-        .where((eb) => eb.or([eb("userId", "=", userId), eb("accountId", "=", identity.subject)])).execute();
-      if (existing.some((account) => account.userId !== userId || account.accountId !== identity.subject)) {
-        throw new RequestError(409, "This company identity is already connected to another account.");
-      }
-      if (!existing.length) await transaction.insertInto("account").values({ id: randomUUID(), providerId: latest.id,
-        accountId: identity.subject, userId, password: null }).execute();
-      if (test && !latest.required) await transaction.updateTable("workspace_company_oidc").set({ tested_by: userId })
-        .where("workspace_id", "=", workspace.id).execute();
-    });
+    return signInStore.linkCompanyOidc(this.db, userId, sessionId, provider, identity, test);
   }
 
   async saveCompanyOidcState(state: string, value: string): Promise<void> {
-    await this.db.deleteFrom("verification").where("identifier", "like", "company-oidc:%")
-      .where("expiresAt", "<=", sql<Date>`clock_timestamp()`).execute();
-    await this.db.insertInto("verification").values({ id: randomUUID(), identifier: `company-oidc:${digestSecret(state)}`,
-      value, expiresAt: sql<Date>`clock_timestamp() + interval '10 minutes'` }).execute();
+    return signInStore.saveCompanyOidcState(this.db, state, value);
   }
 
   async takeCompanyOidcState(state: string): Promise<string | undefined> {
-    const pending = await this.db.deleteFrom("verification").where("identifier", "=", `company-oidc:${digestSecret(state)}`)
-      .where("expiresAt", ">", sql<Date>`clock_timestamp()`).returning("value").executeTakeFirst();
-    return pending?.value;
+    return signInStore.takeCompanyOidcState(this.db, state);
   }
 
   private async activeProfile(database: Database, userId: string): Promise<ChatUser | null> {
@@ -1388,198 +472,71 @@ export class ChatStore {
   }
 
   async issuePasswordReset(email: string, source: PasswordResetSource): Promise<string | undefined> {
-    const token = randomBytes(32).toString("base64url");
-    return this.db.transaction().execute(async (transaction) => {
-      const account = await lockPasswordResetAccount(transaction, "person.email", email);
-      if (!account) return;
-
-      const reset = {
-        secret_digest: digestSecret(token),
-        issued_at: sql<Date>`clock_timestamp()`,
-        expires_at: sql<Date>`clock_timestamp() + interval '30 minutes'`,
-      };
-      const issued = await transaction.insertInto("password_resets").values({ user_id: account.user_id, source, ...reset })
-        .onConflict((conflict) => {
-          const replace = conflict.columns(["user_id", "source"]).doUpdateSet(reset);
-          return source === "email" ? replace.where("password_resets.issued_at", "<=", sql<Date>`clock_timestamp() - interval '2 minutes'`) : replace;
-        }).returning("user_id").executeTakeFirst();
-      return issued ? token : undefined;
-    });
+    return signInStore.issuePasswordReset(this.db, email, source);
   }
 
   async cancelPasswordResetEmail(token: string): Promise<void> {
-    await this.db.deleteFrom("password_resets").where("source", "=", "email").where("secret_digest", "=", digestSecret(token)).execute();
+    return signInStore.cancelPasswordResetEmail(this.db, token);
   }
 
   async consumePasswordReset(token: string, password: string): Promise<boolean> {
-    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return false;
-    const digest = digestSecret(token);
-    const reset = await this.db.selectFrom("password_resets").select("user_id").where("secret_digest", "=", digest)
-      .where("expires_at", ">", sql<Date>`clock_timestamp()`).executeTakeFirst();
-    if (!reset) return false;
-
-    return this.db.transaction().execute(async (transaction) => {
-      // Match the issuer's lock order and recheck after any wait for the lock before hashing.
-      const account = await lockPasswordResetAccount(transaction, "person.id", reset.user_id);
-      if (!account) return false;
-      const consumed = await transaction.deleteFrom("password_resets").where("user_id", "=", reset.user_id)
-        .where("secret_digest", "=", digest).where("expires_at", ">", sql<Date>`clock_timestamp()`)
-        .returning("user_id").executeTakeFirst();
-      if (!consumed) return false;
-
-      const passwordHash = await hashPassword(password);
-      await transaction.deleteFrom("password_resets").where("user_id", "=", reset.user_id).execute();
-      await transaction.updateTable("account").set({ password: passwordHash, updatedAt: sql<Date>`clock_timestamp()` })
-        .where("id", "=", account.account_id).execute();
-      await transaction.deleteFrom("session").where("userId", "=", reset.user_id).execute();
-      return true;
-    });
+    return signInStore.consumePasswordReset(this.db, token, password);
   }
 
   async passwordTwoFactorStatus(userId: string): Promise<{ available: boolean; enabled: boolean }> {
-    const user = await this.db.selectFrom("user as person").select("twoFactorEnabled")
-      .where("person.id", "=", userId)
-      .where(({ exists, selectFrom }) => exists(selectFrom("account").select("id").where("userId", "=", userId)
-        .where("providerId", "=", "credential").where("accountId", "=", userId).where("password", "is not", null)))
-      .executeTakeFirst();
-    return { available: Boolean(user), enabled: user?.twoFactorEnabled ?? false };
+    return signInStore.passwordTwoFactorStatus(this.db, userId);
   }
 
   async readPasswordChallenge(identifier: string): Promise<{ userId: string; passwordProof: string } | undefined> {
-    const challenge = await this.db.selectFrom("verification as challenge")
-      .innerJoin("user as person", "person.id", "challenge.value")
-      .innerJoin("account as credential", "credential.userId", "person.id")
-      .select(["person.id as userId", "challenge.passwordProof", "credential.password"])
-      .where("challenge.identifier", "=", identifier).where("challenge.expiresAt", ">", sql<Date>`clock_timestamp()`)
-      .where("person.twoFactorEnabled", "=", true).where("credential.providerId", "=", "credential")
-      .whereRef("credential.accountId", "=", "person.id")
-      .where(({ exists, selectFrom }) => exists(selectFrom("workspace_members").select("user_id")
-        .whereRef("user_id", "=", "person.id").where("revoked_at", "is", null))).executeTakeFirst();
-    if (challenge?.password && challenge.passwordProof === digestSecret(challenge.password)) {
-      return { userId: challenge.userId, passwordProof: challenge.passwordProof };
-    }
+    return signInStore.readPasswordChallenge(this.db, identifier);
   }
 
   async confirmPasswordSession(userId: string, token: string, proof: string, secondFactor = false): Promise<boolean> {
-    return this.db.transaction().execute(async (transaction) => {
-      // Password resets or 2FA changes can commit while a sign-in is in flight.
-      const account = await transaction.selectFrom("account as credential").innerJoin("user as person", "person.id", "credential.userId")
-        .select(["credential.password", "person.twoFactorEnabled"]).where("person.id", "=", userId)
-        .where("credential.accountId", "=", userId).where("credential.providerId", "=", "credential")
-        .forShare(["credential", "person"]).executeTakeFirst();
-      const currentProof = account?.password && (secondFactor ? digestSecret(account.password) : account.password);
-      if (currentProof !== proof || account?.twoFactorEnabled !== secondFactor) {
-        await transaction.deleteFrom("session").where("userId", "=", userId).where("token", "=", token).execute();
-        return false;
-      }
-      const session = await transaction.selectFrom("session").select("token")
-        .where("userId", "=", userId).where("token", "=", token).executeTakeFirst();
-      return Boolean(session);
-    });
+    return signInStore.confirmPasswordSession(this.db, userId, token, proof, secondFactor);
   }
 
   async listBrowserSessions(userId: string, currentId: string) {
-    const sessions = await this.db.selectFrom("session").select(["id", "userAgent", "createdAt", "expiresAt"])
-      .where("userId", "=", userId).where("expiresAt", ">", sql<Date>`clock_timestamp()`)
-      .orderBy(sql<boolean>`id = ${currentId}`, "desc").orderBy("createdAt", "desc").orderBy("id").execute();
-    return sessions.map((session) => ({ ...session, current: session.id === currentId }));
+    return signInStore.listBrowserSessions(this.db, userId, currentId);
   }
 
   async revokeBrowserSessions(userId: string, currentId: string, targetId?: string): Promise<void> {
-    const deletion = this.db.deleteFrom("session").where("userId", "=", userId).where("id", "!=", currentId)
-      .where(({ exists, selectFrom }) => exists(selectFrom("session as current").select("current.id")
-        .where("current.id", "=", currentId).where("current.userId", "=", userId)
-        .where("current.expiresAt", ">", sql<Date>`clock_timestamp()`)));
-    await (targetId === undefined ? deletion : deletion.where("id", "=", targetId)).execute();
+    return signInStore.revokeBrowserSessions(this.db, userId, currentId, targetId);
   }
 
   async confirmPasskeySession(userId: string, sessionId: string, credentialId: string): Promise<boolean> {
-    return this.db.transaction().execute(async (transaction) => {
-      const passkey = await transaction.selectFrom("passkey").select("id")
-        .where("credentialID", "=", credentialId).where("userId", "=", userId).forShare().executeTakeFirst();
-      if (!passkey) {
-        await transaction.deleteFrom("session").where("id", "=", sessionId).where("userId", "=", userId).execute();
-        return false;
-      }
-      return Boolean(await transaction.selectFrom("session").select("id").where("id", "=", sessionId)
-        .where("userId", "=", userId).executeTakeFirst());
-    });
+    return signInStore.confirmPasskeySession(this.db, userId, sessionId, credentialId);
   }
 
   async removeBrowserPasskey(userId: string, id: string, googleEnabled: boolean): Promise<void> {
-    await this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "member", { lock: true });
-      const oidc = await transaction.selectFrom("workspace_company_oidc").select(["id", "required", "emergency_owner_id", "tested_by"])
-        .where("workspace_id", "=", workspace.id).executeTakeFirst();
-      const emergency = oidc?.required && oidc.emergency_owner_id === userId;
-      const allowed = signInMethodFlags((await this.signInState(transaction, workspace.id))?.sign_in_methods ?? signInMethods);
-      // Serialize removals for this account so parallel requests cannot remove its last sign-in method.
-      await transaction.selectFrom("user").select("id").where("id", "=", userId).forUpdate().executeTakeFirstOrThrow();
-      const keys = transaction.selectFrom("passkey").select("id").where("userId", "=", userId);
-      if (!await keys.where("id", "=", id).executeTakeFirst()) throw new RequestError(404, "Passkey unavailable.");
-      const fallback = await transaction.selectFrom("account").select("id").where("userId", "=", userId)
-        .where(({ eb, or, and }) => or([
-          ...(emergency || (!oidc?.required && allowed.password)
-            ? [and([eb("providerId", "=", "credential"), eb("accountId", "=", userId), eb("password", "is not", null)])] : []),
-          ...(!oidc?.required && allowed.google && googleEnabled ? [eb("providerId", "=", "google")] : []),
-          ...(!emergency && allowed.companySso && oidc?.tested_by ? [eb("providerId", "=", oidc.id)] : []),
-        ])).executeTakeFirst();
-      if (!fallback && !await keys.where("id", "!=", id).executeTakeFirst()) {
-        throw new RequestError(409, "Keep at least one way to sign in.");
-      }
-      await transaction.deleteFrom("passkey").where("id", "=", id).where("userId", "=", userId).execute();
-    });
+    return signInStore.removeBrowserPasskey(this.db, userId, id, googleEnabled);
   }
 
   async setupWorkspace(input: WorkspaceAccount & { workspaceName: string }): Promise<void> {
-    await this.db.transaction().execute(async (transaction) => {
-      const installation = await transaction.selectFrom("installation").select("id").forUpdate().executeTakeFirstOrThrow();
-      if (await transaction.selectFrom("workspaces").select("id").executeTakeFirst()) {
-        throw new RequestError(409, "This installation already has a workspace.");
-      }
-      const ownerId = await this.createWorkspaceAccount(transaction, input);
-      if (!ownerId) throw new RequestError(409, "An account already exists for this email.");
-      const workspace = await transaction.insertInto("workspaces")
-        .values({ installation_id: installation.id, slug: "eldstad", name: input.workspaceName })
-        .returning("id").executeTakeFirstOrThrow();
-      const channel = await transaction.insertInto("channels")
-        .values({ workspace_id: workspace.id, name: "releases", description: "Deploys, checks, and release decisions" })
-        .returning("id").executeTakeFirstOrThrow();
-      await transaction.updateTable("workspaces").set({ default_channel_id: channel.id }).where("id", "=", workspace.id).executeTakeFirst();
-      await transaction.insertInto("workspace_members").values({ workspace_id: workspace.id, user_id: ownerId, role: "owner" }).execute();
-      await transaction.insertInto("channel_members").values({ channel_id: channel.id, user_id: ownerId, role: "owner" }).execute();
-    });
+    return signupStore.setupWorkspace(this.db, input);
   }
 
   async canAcceptWorkspaceInvite(token: string, email: string): Promise<boolean> {
-    return Boolean(await activeWorkspaceInvite(this.db, token, email.toLowerCase()));
+    return signupStore.canAcceptWorkspaceInvite(this.db, token, email);
   }
 
   async hasOpenWorkspaceSignup(): Promise<boolean> {
-    return Boolean(await selfSignupWorkspace(this.db));
+    return signupStore.hasOpenWorkspaceSignup(this.db);
   }
 
   async requireWorkspaceSignupEmail(email: string, token?: string): Promise<void> {
-    const signup = await selfSignupWorkspace(this.db, token);
-    if (!signup) throw token === undefined ? new RequestError(404, "This workspace requires an invitation.") : invitationUnavailable();
-    const { signup_mode, signup_domains } = signup.workspace;
-    if (!admitsSignupEmail(signup_mode, signup_domains, email)) throw new SignupDomainError();
+    return signupStore.requireWorkspaceSignupEmail(this.db, email, token);
   }
 
   async canUseWorkspaceInviteLink(token: string): Promise<boolean> {
-    return Boolean(await activeWorkspaceInviteLink(this.db, token));
+    return signupStore.canUseWorkspaceInviteLink(this.db, token);
   }
 
   async canJoinWithExternalIdentity(token?: string): Promise<boolean> {
-    if (token === undefined) return this.hasOpenWorkspaceSignup();
-    if (guestInvitePattern.test(token)) return Boolean(await activeGuestInvitation(this.db, token));
-    if (workspaceInvitePattern.test(token)) return Boolean(await activeWorkspaceInvite(this.db, token));
-    return this.canUseWorkspaceInviteLink(token);
+    return signupStore.canJoinWithExternalIdentity(this.db, token);
   }
 
   async hasGoogleAccount(userId: string): Promise<boolean> {
-    return Boolean(await this.db.selectFrom("account").select("id").where("userId", "=", userId)
-      .where("providerId", "=", "google").executeTakeFirst());
+    return signupStore.hasGoogleAccount(this.db, userId);
   }
 
   async joinWorkspaceWithExternalIdentity(input: ExternalWorkspaceAccount, token?: string): Promise<string> {
@@ -1589,170 +546,27 @@ export class ChatStore {
     if (token !== undefined && workspaceInvitePattern.test(token)) {
       return this.acceptWorkspaceInvite({ ...input, token });
     }
-    return this.db.transaction().execute(async (transaction) => {
-      const signup = await selfSignupWorkspace(transaction, token, true);
-      if (!signup) throw invitationUnavailable();
-      const { workspace, link } = signup;
-      if (!admitsSignupEmail(workspace.signup_mode, workspace.signup_domains, input.email)) throw new SignupDomainError();
-      await this.ensureSignupMethod(transaction, workspace.id, input);
-
-      const userId = await this.createWorkspaceMemberAccount(transaction, workspace.id, input, true);
-      if (!userId) throw invitationUnavailable();
-      if (link && !await redeemWorkspaceInviteLink(transaction, workspace.id, link.id)) throw invitationUnavailable();
-      return userId;
-    });
-  }
-
-  private async ensureSignupMethod(database: Database, workspaceId: string, external?: ExternalWorkspaceAccount): Promise<void> {
-    const oidc = await database.selectFrom("workspace_company_oidc").select(["required", "revision", "id", "tested_by"])
-      .where("workspace_id", "=", workspaceId).executeTakeFirst();
-    const method = external?.revision ? "companySso" : external ? "google" : "password";
-    const allowed = (await this.signInState(database, workspaceId))?.sign_in_methods.includes(method);
-    if (external?.revision) {
-      if (!allowed || !oidc || oidc.id !== external.providerId || oidc.revision !== external.revision || !oidc.tested_by) throw invitationUnavailable();
-    } else if (oidc?.required) throw new RequestError(403, "This workspace requires company sign-in.");
-    else if (!allowed) throw new RequestError(403, "This sign-in method is disabled for the workspace.");
+    return signupStore.joinWorkspaceWithExternalIdentity(this.db, input, token);
   }
 
   async issueWorkspaceSignupVerification(email: string, inviteToken?: string): Promise<string | undefined> {
-    const address = email.toLowerCase();
-    return this.db.transaction().execute(async (transaction) => {
-      const signup = await selfSignupWorkspace(transaction, inviteToken, true);
-      if (!signup) return undefined;
-      const { workspace, link } = signup;
-      if (!admitsSignupEmail(workspace.signup_mode, workspace.signup_domains, address)) return undefined;
-      const companyOidc = await transaction.selectFrom("workspace_company_oidc").select("required")
-        .where("workspace_id", "=", workspace.id).executeTakeFirst();
-      if (companyOidc?.required || !(await this.signInState(transaction, workspace.id))?.sign_in_methods.includes("password")) return undefined;
-      const existingAccount = await transaction.selectFrom("user").select("id").where("email", "=", address).executeTakeFirst();
-      if (existingAccount) return undefined;
-
-      const cooldown = sql<Date>`clock_timestamp() - interval '5 minutes'`;
-      const recentlyIssued = transaction.selectFrom("workspace_signup_verifications").select("email")
-        .where("workspace_id", "=", workspace.id).where("issued_at", ">", cooldown);
-      if (await recentlyIssued.where("email", "=", address).executeTakeFirst()
-        || await recentlyIssued.offset(WORKSPACE_SIGNUP_ISSUANCE_LIMIT - 1).limit(1).executeTakeFirst()) return undefined;
-
-      await transaction.deleteFrom("workspace_signup_verifications").where("workspace_id", "=", workspace.id)
-        .where("expires_at", "<=", sql<Date>`clock_timestamp()`).execute();
-      const token = `eld_verify_${randomBytes(32).toString("base64url")}`;
-      const challenge = { invite_link_id: link ? link.id : null, secret_digest: digestSecret(token),
-        issued_at: sql<Date>`clock_timestamp()`, expires_at: sql<Date>`clock_timestamp() + interval '30 minutes'` };
-      await transaction.insertInto("workspace_signup_verifications")
-        .values({ workspace_id: workspace.id, email: address, ...challenge })
-        .onConflict((conflict) => conflict.columns(["workspace_id", "email"]).doUpdateSet(challenge)).execute();
-      return token;
-    });
+    return signupStore.issueWorkspaceSignupVerification(this.db, email, inviteToken);
   }
 
   async cancelWorkspaceSignupVerification(token: string): Promise<void> {
-    if (!workspaceSignupVerificationPattern.test(token)) return;
-    // Keep the issuance timestamp so a failed delivery still counts toward the rate limits.
-    await this.db.updateTable("workspace_signup_verifications").set({ secret_digest: null })
-      .where("secret_digest", "=", digestSecret(token)).execute();
+    return signupStore.cancelWorkspaceSignupVerification(this.db, token);
   }
 
   async canFinishWorkspaceSignup(token: string): Promise<boolean> {
-    return Boolean(await activeWorkspaceSignupVerification(this.db, token));
+    return signupStore.canFinishWorkspaceSignup(this.db, token);
   }
 
   async finishWorkspaceSignup(input: { token: string; name: string; passwordHash: string }): Promise<{ email: string }> {
-    return this.db.transaction().execute(async (transaction) => {
-      const matchingVerification = await activeWorkspaceSignupVerification(transaction, input.token);
-      if (!matchingVerification) throw signupUnavailable();
-      // All workspace membership, joining policy, and invite-link mutations acquire this lock first.
-      const workspace = await transaction.selectFrom("workspaces").select("id")
-        .where("id", "=", matchingVerification.workspace_id).where("demo", "=", false).forUpdate().executeTakeFirst();
-      if (!workspace) throw signupUnavailable();
-      await this.ensureSignupMethod(transaction, workspace.id);
-      const verification = await activeWorkspaceSignupVerification(transaction, input.token);
-      if (!verification) throw signupUnavailable();
-
-      const userId = await this.createWorkspaceMemberAccount(transaction, workspace.id, { ...input, email: verification.email }, true);
-      if (!userId) throw signupUnavailable();
-      if (verification.invite_link_id && !await redeemWorkspaceInviteLink(transaction, workspace.id, verification.invite_link_id)) {
-        throw signupUnavailable();
-      }
-      const consumed = await transaction.updateTable("workspace_signup_verifications").set({ secret_digest: null })
-        .where("workspace_id", "=", workspace.id).where("secret_digest", "=", digestSecret(input.token))
-        .where("expires_at", ">", sql<Date>`clock_timestamp()`).returning("email").executeTakeFirst();
-      if (!consumed) throw signupUnavailable();
-      return { email: consumed.email };
-    });
+    return signupStore.finishWorkspaceSignup(this.db, input);
   }
 
   async acceptWorkspaceInvite(input: WorkspaceIdentity & { token: string }): Promise<string> {
-    const email = input.email.toLowerCase();
-    if (!workspaceInvitePattern.test(input.token)) throw invitationUnavailable();
-    return this.db.transaction().execute(async (transaction) => {
-      const matchingInvite = await activeWorkspaceInvite(transaction, input.token, email);
-      if (!matchingInvite) throw invitationUnavailable();
-      const workspace = await transaction.selectFrom("workspaces").select(["id", "default_channel_id"])
-        .where("id", "=", matchingInvite.workspace_id).where("demo", "=", false).forUpdate().executeTakeFirst();
-      if (!workspace?.default_channel_id) throw invitationUnavailable();
-      const external = "providerId" in input ? input : undefined;
-      await this.ensureSignupMethod(transaction, workspace.id, external);
-      const invite = await activeWorkspaceInvite(transaction, input.token, email);
-      if (!invite) throw invitationUnavailable();
-
-      const userId = await this.createWorkspaceMemberAccount(transaction, workspace.id, input, Boolean(external));
-      if (!userId) throw invitationUnavailable();
-      const redeemed = await transaction.updateTable("workspace_invites")
-        .set({ secret_digest: null, accepted_at: sql<Date>`clock_timestamp()`, accepted_by: userId })
-        .where("id", "=", invite.id).where("expires_at", ">", sql<Date>`clock_timestamp()`)
-        .returning("id").executeTakeFirst();
-      if (!redeemed) throw invitationUnavailable();
-      return userId;
-    });
-  }
-
-  private async createWorkspaceMemberAccount(database: Database, workspaceId: string, input: WorkspaceIdentity, emailVerified = false): Promise<string | undefined> {
-    // Callers must acquire the workspace lock before this acquires channel locks.
-    const channels = await database.selectFrom("channels").select("id")
-      .where("workspace_id", "=", workspaceId).where("visibility", "=", "workspace").orderBy("id").forUpdate().execute();
-    const userId = await this.createWorkspaceAccount(database, input, emailVerified);
-    if (!userId) return undefined;
-    await database.insertInto("workspace_members").values({ workspace_id: workspaceId, user_id: userId, role: "member" }).execute();
-    if (channels.length) {
-      await database.insertInto("channel_members").values(channels.map(({ id }) => ({ channel_id: id, user_id: userId }))).execute();
-    }
-    return userId;
-  }
-
-  private async createWorkspaceAccount(database: Database, input: WorkspaceIdentity, emailVerified = false): Promise<string | undefined> {
-    const id = randomUUID();
-    const row = await database.insertInto("user").values({ id, name: input.name, email: input.email.toLowerCase(), emailVerified })
-      .onConflict((conflict) => conflict.column("email").doNothing()).returning("id").executeTakeFirst();
-    if (!row) return undefined;
-    // The provider identity, workspace membership, and invite redemption commit together.
-    const identity = "providerId" in input
-      ? { providerId: input.providerId, accountId: input.subject, password: null }
-      : { providerId: "credential", accountId: id, password: input.passwordHash };
-    const account = await database.insertInto("account").values({ id: randomUUID(), userId: id, ...identity })
-      .onConflict((conflict) => conflict.columns(["providerId", "accountId"]).doNothing()).returning("id").executeTakeFirst();
-    if (!account) throw invitationUnavailable();
-    return id;
-  }
-
-  private async workspaceForRole(database: Database, userId: string, minimumRole: WorkspaceRole,
-    { lock, allowDemo }: { lock?: boolean; allowDemo?: boolean } = {}): Promise<WorkspaceRecord> {
-    let query = database.selectFrom("workspaces as workspace")
-      .innerJoin("workspace_members as membership", "membership.workspace_id", "workspace.id")
-      .select(["workspace.id", "workspace.name", "workspace.demo", "workspace.default_channel_id", "workspace.channel_creation_policy",
-        "workspace.signup_mode", "workspace.signup_domains", "membership.role"])
-      .where("membership.user_id", "=", userId).where("membership.revoked_at", "is", null);
-    if (minimumRole === "owner") query = query.where("membership.role", "=", "owner");
-    if (minimumRole === "admin") query = query.where("membership.role", "in", ["owner", "admin"]);
-    if (!allowDemo) query = query.where("workspace.demo", "=", false);
-    const found = await (lock ? query.forUpdate("workspace") : query).executeTakeFirst();
-    // The membership row may have changed while waiting for the workspace lock.
-    const workspace = lock && found ? await query.where("workspace.id", "=", found.id).executeTakeFirst() : found;
-    if (!workspace) throw new RequestError(403, {
-      owner: "Only workspace owners can manage this workspace.",
-      admin: "Only workspace owners and admins can manage members.",
-      member: "Active workspace membership is required.",
-    }[minimumRole]);
-    return workspace;
+    return signupStore.acceptWorkspaceInvite(this.db, input);
   }
 
   private async settingsForWorkspace(database: Database, workspace: WorkspaceRecord): Promise<WorkspaceSettings> {
@@ -1768,14 +582,14 @@ export class ChatStore {
 
   async getWorkspaceSettings(userId: string): Promise<WorkspaceSettings> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "owner");
+      const workspace = await workspaceForRole(transaction, userId, "owner");
       return this.settingsForWorkspace(transaction, workspace);
     });
   }
 
   async updateWorkspaceSettings(userId: string, input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy }): Promise<WorkspaceSettings> {
     return this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
+      const workspace = await workspaceForRole(transaction, userId, "owner", { lock: true });
       const settings = await this.settingsForWorkspace(transaction, workspace);
       if (!settings.channels.some(({ id }) => id === input.defaultChannelId)) {
         throw new RequestError(400, "Choose a channel visible to everyone in the workspace.");
@@ -1799,7 +613,7 @@ export class ChatStore {
 
   async listWorkspaceMembers(userId: string): Promise<{ members: WorkspaceMember[]; invites: WorkspaceInvite[] }> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin");
+      const { id: workspaceId } = await workspaceForRole(transaction, userId, "admin");
       const members = await this.workspaceMembers(transaction, workspaceId)
         .orderBy("membership.revoked_at", (sort) => sort.asc().nullsFirst())
         .orderBy(sql`case membership.role when 'owner' then 0 when 'admin' then 1 else 2 end`)
@@ -1831,7 +645,7 @@ export class ChatStore {
 
   async listCustomWorkspaceRoles(userId: string): Promise<CustomWorkspaceRole[]> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin");
+      const { id: workspaceId } = await workspaceForRole(transaction, userId, "admin");
       const roles = await this.customWorkspaceRoles(transaction, workspaceId).orderBy("name").orderBy("id").execute();
       const assignments = await this.customRoleMembers(transaction, workspaceId).execute();
       const membersByRole = new Map<string, string[]>();
@@ -1847,7 +661,7 @@ export class ChatStore {
   async saveCustomWorkspaceRole(userId: string, input: CustomRoleInput, roleId?: string): Promise<CustomWorkspaceRole> {
     try {
       return await this.db.transaction().execute(async (transaction) => {
-        const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
+        const { id: workspaceId } = await workspaceForRole(transaction, userId, "admin", { lock: true });
         if (!roleId) {
           const role = await transaction.insertInto("workspace_custom_roles").values({ workspace_id: workspaceId, ...input })
             .returning(["id", "name", "handle"]).executeTakeFirstOrThrow();
@@ -1870,7 +684,7 @@ export class ChatStore {
 
   async retireCustomWorkspaceRole(userId: string, roleId: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
+      const { id: workspaceId } = await workspaceForRole(transaction, userId, "admin", { lock: true });
       const role = await transaction.updateTable("workspace_custom_roles")
         .set({ retired_at: sql<Date>`coalesce(retired_at, clock_timestamp())` })
         .where("workspace_id", "=", workspaceId).where("id", "=", roleId).returning("id").executeTakeFirst();
@@ -1882,7 +696,7 @@ export class ChatStore {
 
   async setCustomWorkspaceRoleMember(userId: string, roleId: string, memberId: string, assigned: boolean): Promise<CustomWorkspaceRole> {
     return this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
+      const { id: workspaceId } = await workspaceForRole(transaction, userId, "admin", { lock: true });
       const role = await this.customWorkspaceRoles(transaction, workspaceId).where("id", "=", roleId).executeTakeFirst();
       const member = await transaction.selectFrom("workspace_members").select("user_id")
         .where("workspace_id", "=", workspaceId).where("user_id", "=", memberId).where("revoked_at", "is", null).executeTakeFirst();
@@ -1901,7 +715,7 @@ export class ChatStore {
 
   async updateWorkspaceMemberRole(userId: string, memberId: string, role: WorkspaceRole): Promise<WorkspaceMember> {
     return this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
+      const { id: workspaceId } = await workspaceForRole(transaction, userId, "owner", { lock: true });
       const member = await this.workspaceMembers(transaction, workspaceId)
         .where("membership.user_id", "=", memberId).where("membership.revoked_at", "is", null).executeTakeFirst();
       if (!member) throw unavailable();
@@ -1925,90 +739,33 @@ export class ChatStore {
   }
 
   async createWorkspaceInvite(userId: string, email: string): Promise<{ invite: WorkspaceInvite; token: string }> {
-    const normalizedEmail = email.toLowerCase();
-    return this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
-      const existingUser = await transaction.selectFrom("user").select("id").where("email", "=", normalizedEmail).executeTakeFirst();
-      if (existingUser) throw new RequestError(409, "An account already exists for this email.");
-      const openInvite = await transaction.selectFrom("workspace_invites").select("id")
-        .where("workspace_id", "=", workspaceId).where("email", "=", normalizedEmail).where("secret_digest", "is not", null)
-        .where("expires_at", ">", sql<Date>`clock_timestamp()`).executeTakeFirst();
-      if (openInvite) throw new RequestError(409, "There is already a pending invitation for this email.");
-      const token = `eld_inv_${randomBytes(32).toString("base64url")}`;
-      const invite = await transaction.insertInto("workspace_invites")
-        .values({ workspace_id: workspaceId, email: normalizedEmail, secret_digest: digestSecret(token), created_by: userId })
-        .returning(["id", "email", "created_at", "expires_at"]).executeTakeFirstOrThrow();
-      return { invite: workspaceInviteOf(invite), token };
-    });
+    return signupStore.createWorkspaceInvite(this.db, userId, email);
   }
 
   async cancelWorkspaceInvite(userId: string, inviteId: string): Promise<void> {
-    await this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
-      const invite = await transaction.updateTable("workspace_invites")
-        .set({ secret_digest: null, cancelled_at: sql<Date>`coalesce(cancelled_at, clock_timestamp())` })
-        .where("workspace_id", "=", workspaceId).where("id", "=", inviteId).where("accepted_at", "is", null)
-        .returning("id").executeTakeFirst();
-      if (!invite) throw invitationUnavailable();
-    });
+    return signupStore.cancelWorkspaceInvite(this.db, userId, inviteId);
   }
 
   async getWorkspaceJoining(userId: string) {
-    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "admin");
-      const links = await transaction.selectFrom("workspace_invite_links")
-        .select(["id", "created_at", "expires_at", "max_joins", "join_count", "revoked_at"])
-        .where("workspace_id", "=", workspace.id).orderBy("created_at", "desc").orderBy("id").execute();
-      return { mode: workspace.signup_mode, canChangeMode: workspace.role === "owner", links: links.map(workspaceInviteLinkOf),
-        ...(workspace.signup_domains.length > 0 && { allowedDomains: workspace.signup_domains }) };
-    });
+    return signupStore.getWorkspaceJoining(this.db, userId);
   }
 
   async updateWorkspaceJoining(userId: string, mode: WorkspaceSignupMode, allowedDomains?: string[]): Promise<void> {
-    await this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "owner", { lock: true });
-      const domains = allowedDomains ?? workspace.signup_domains;
-      if (mode === "domains" && domains.length === 0) throw new RequestError(400, "Enter at least one approved email domain.");
-      if (workspace.signup_mode === mode && isDeepStrictEqual(workspace.signup_domains, domains)) return;
-      await transaction.updateTable("workspaces").set({ signup_mode: mode, signup_domains: domains }).where("id", "=", workspace.id).execute();
-      if (mode === "invite") {
-        // Turning off open sign-up also invalidates any unused open sign-up verification links.
-        await transaction.updateTable("workspace_signup_verifications").set({ secret_digest: null })
-          .where("workspace_id", "=", workspace.id).where("invite_link_id", "is", null).execute();
-      }
-    });
+    return signupStore.updateWorkspaceJoining(this.db, userId, mode, allowedDomains);
   }
 
-  async createWorkspaceInviteLink(userId: string, { expiresInDays, maxJoins }: { expiresInDays: number; maxJoins: number }):
+  async createWorkspaceInviteLink(userId: string, limits: { expiresInDays: number; maxJoins: number }):
     Promise<{ link: WorkspaceInviteLink; token: string }> {
-    if (!Number.isInteger(expiresInDays) || expiresInDays < 1 || expiresInDays > maxWorkspaceInviteDays
-      || !Number.isInteger(maxJoins) || maxJoins < 1 || maxJoins > maxWorkspaceInviteJoins) {
-      throw new RequestError(400, "Enter valid limits for the invite link.");
-    }
-    return this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
-      const token = `eld_link_${randomBytes(32).toString("base64url")}`;
-      const link = await transaction.insertInto("workspace_invite_links").values({
-        workspace_id: workspaceId, secret_digest: digestSecret(token), created_by: userId,
-        expires_at: sql<Date>`clock_timestamp() + ${expiresInDays} * interval '24 hours'`, max_joins: maxJoins,
-      }).returning(["id", "created_at", "expires_at", "max_joins", "join_count", "revoked_at"]).executeTakeFirstOrThrow();
-      return { link: workspaceInviteLinkOf(link), token };
-    });
+    return signupStore.createWorkspaceInviteLink(this.db, userId, limits);
   }
 
   async revokeWorkspaceInviteLink(userId: string, linkId: string): Promise<void> {
-    await this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
-      const link = await transaction.updateTable("workspace_invite_links")
-        .set({ secret_digest: null, revoked_at: sql<Date>`coalesce(revoked_at, clock_timestamp())` })
-        .where("workspace_id", "=", workspaceId).where("id", "=", linkId).returning("id").executeTakeFirst();
-      if (!link) throw invitationUnavailable();
-    });
+    return signupStore.revokeWorkspaceInviteLink(this.db, userId, linkId);
   }
 
   async revokeWorkspaceMember(userId: string, memberId: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId, role } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
+      const { id: workspaceId, role } = await workspaceForRole(transaction, userId, "admin", { lock: true });
       const member = await transaction.selectFrom("workspace_members").select(["role", "revoked_at"])
         .where("workspace_id", "=", workspaceId).where("user_id", "=", memberId).executeTakeFirst();
       if (!member) throw unavailable();
@@ -2213,7 +970,7 @@ export class ChatStore {
 
   async createChannelGroup(userId: string, name: string): Promise<WorkspaceChannelGroup> {
     return this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      const workspace = await workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
       if (!canCreateChannel(workspace.role, workspace.channel_creation_policy)) {
         throw new RequestError(403, "Your workspace role cannot create channel groups.");
       }
@@ -2225,7 +982,7 @@ export class ChatStore {
 
   async renameChannelGroup(userId: string, groupId: string, name: string): Promise<WorkspaceChannelGroup> {
     return this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      const workspace = await workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
       await this.requireGroupManager(transaction, userId, workspace, groupId);
       await transaction.updateTable("channel_groups").set({ name }).where("id", "=", groupId).execute();
       return this.channelGroups(transaction, userId, workspace, groupId).executeTakeFirstOrThrow();
@@ -2234,7 +991,7 @@ export class ChatStore {
 
   async deleteChannelGroup(userId: string, groupId: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      const workspace = await workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
       await this.requireGroupManager(transaction, userId, workspace, groupId);
       await transaction.deleteFrom("channel_groups").where("id", "=", groupId).execute();
     });
@@ -2244,7 +1001,7 @@ export class ChatStore {
     const local = channelKey.startsWith("channel:");
     const id = channelKey.slice(channelKey.indexOf(":") + 1);
     await this.db.transaction().execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      const workspace = await workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
       await this.requireGroupManager(transaction, userId, workspace, groupId);
       const room = local
         ? await this.visibleChannels(transaction, userId).clearSelect().select("channel.group_id")
@@ -2385,7 +1142,7 @@ export class ChatStore {
 
   async createChannel(userId: string, input: { name: string; description: string; visibility: ChannelVisibility }): Promise<ChatChannel> {
     return this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId, role, channel_creation_policy } = await this.workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      const { id: workspaceId, role, channel_creation_policy } = await workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
       if (!canCreateChannel(role, channel_creation_policy)) throw new RequestError(403, "Your workspace role cannot create channels.");
       const channel = await transaction.insertInto("channels").values({ workspace_id: workspaceId, ...input })
         .onConflict((conflict) => conflict.columns(["workspace_id", "name"]).doNothing())
@@ -2608,7 +1365,7 @@ export class ChatStore {
     return this.db.transaction().execute(async (transaction) => {
       const invite = await activeGuestInvitation(transaction, inviteToken);
       if (!invite || invite.email !== email) return undefined;
-      const state = await this.signInState(transaction, invite.workspace_id);
+      const state = await signInState(transaction, invite.workspace_id);
       if (!state || state.required || !state.sign_in_methods.includes("password")) return undefined;
       const verification = await transaction.updateTable("channel_guest_invites").set({ verification_digest: digestSecret(token),
         verification_issued_at: sql<Date>`clock_timestamp()`, verification_expires_at: sql<Date>`clock_timestamp() + interval '30 minutes'` })
@@ -2642,8 +1399,8 @@ export class ChatStore {
       const invite = await activeGuestInvitation(transaction, token, verified);
       if (!invite || invite.email !== identity.email.toLowerCase()) throw invitationUnavailable();
       await this.ensureGuestChannelUnshared(transaction, invite.channelId);
-      await this.ensureSignupMethod(transaction, invite.workspace_id, "providerId" in identity ? identity : undefined);
-      const userId = await this.createWorkspaceAccount(transaction, identity, true);
+      await ensureSignupMethod(transaction, invite.workspace_id, "providerId" in identity ? identity : undefined);
+      const userId = await createWorkspaceAccount(transaction, identity, true);
       if (!userId) throw invitationUnavailable();
       await transaction.insertInto("guest_channel_access").values({ user_id: userId, channel_id: invite.channelId,
         joined_sequence: invite.event_sequence, read_through: invite.event_sequence }).execute();
@@ -3061,29 +1818,9 @@ export class ChatStore {
       .select("channel.id").select([conversationName.as("name"), isDirectChannel.as("is_direct")]);
   }
 
-  private followedThreads(database: Database, userId: string | Expression<string>) {
-    return database.selectFrom("messages as root")
-      .leftJoin("thread_follows as follow", (join) => join.onRef("follow.channel_id", "=", "root.channel_id")
-        .onRef("follow.thread_id", "=", "root.id").on("follow.user_id", "=", userId))
-      .where("root.thread_id", "is", null).where(visibleMessage("root"))
-      .where((filter) => filter.or([
-        filter("follow.following", "=", true),
-        filter.and([
-          filter("follow.following", "is", null),
-          filter.or([
-            filter("root.author_id", "=", userId),
-            filter.exists(filter.selectFrom("messages as participation").select("participation.id")
-              .whereRef("participation.channel_id", "=", "root.channel_id")
-              .whereRef("participation.thread_id", "=", "root.id")
-              .where("participation.author_id", "=", userId).where("participation.deleted_at", "is", null)),
-          ]),
-        ]),
-      ]));
-  }
-
   private async threadActivity(database: Database, userId: string): Promise<ThreadActivityEntry[]> {
     const visible = this.visibleChannelLabels(database, userId);
-    const followed = this.followedThreads(database, userId)
+    const followed = followedThreads(database, userId)
       .innerJoin(visible.as("activity_channel"), "activity_channel.id", "root.channel_id")
       .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "root.channel_id")
         .onRef("position.topic_id", "=", "root.id").on("position.user_id", "=", userId))
@@ -3182,16 +1919,11 @@ export class ChatStore {
   }
 
   async getPushPreferences(userId: string): Promise<ChatPushPreferences> {
-    const membership = await this.db.selectFrom("workspace_members").select("followed_thread_push")
-      .where("user_id", "=", userId).where("revoked_at", "is", null).executeTakeFirst();
-    if (!membership) throw unavailable();
-    return { followedThreads: membership.followed_thread_push };
+    return pushStore.getPushPreferences(this.db, userId);
   }
 
-  async setPushPreferences(userId: string, { followedThreads }: ChatPushPreferences): Promise<void> {
-    const membership = await this.db.updateTable("workspace_members").set({ followed_thread_push: followedThreads })
-      .where("user_id", "=", userId).where("revoked_at", "is", null).returning("user_id").executeTakeFirst();
-    if (!membership) throw unavailable();
+  async setPushPreferences(userId: string, preferences: ChatPushPreferences): Promise<void> {
+    return pushStore.setPushPreferences(this.db, userId, preferences);
   }
 
   async getChannelPushMode(userId: string, channelId: string): Promise<ChannelPushMode> {
@@ -3209,137 +1941,24 @@ export class ChatStore {
     });
   }
 
-  async subscribePush(userId: string, { endpoint, keys }: ChatPushSubscription): Promise<void> {
-    await this.db.transaction().execute(async (transaction) => {
-      await transaction.selectFrom("user").select("id").where("id", "=", userId).forNoKeyUpdate().executeTakeFirstOrThrow();
-      const membership = await transaction.selectFrom("workspace_members").select("workspace_id")
-        .where("user_id", "=", userId).where("revoked_at", "is", null).forShare().executeTakeFirst();
-      if (!membership) throw unavailable();
-      const devices = await transaction.selectFrom("push_subscriptions").select("endpoint").where("user_id", "=", userId).execute();
-      if (devices.length >= PUSH_SUBSCRIPTION_LIMIT && !devices.some((device) => device.endpoint === endpoint)) {
-        throw new RequestError(422, "Disable notifications on another device before adding this one.");
-      }
-      const saved = await transaction.insertInto("push_subscriptions").values({
-        user_id: userId, endpoint, p256dh: keys.p256dh, auth: keys.auth,
-      }).onConflict((conflict) => conflict.column("endpoint").doUpdateSet({
-        user_id: userId, p256dh: keys.p256dh, auth: keys.auth,
-        binding_id: sql<string>`case
-          when push_subscriptions.user_id = ${userId} and push_subscriptions.p256dh = ${keys.p256dh}
-            and push_subscriptions.auth = ${keys.auth} then push_subscriptions.binding_id
-          else gen_random_uuid() end`,
-      }).where((filter) => filter.or([
-        filter("push_subscriptions.user_id", "=", userId),
-        filter.and([
-          filter("push_subscriptions.p256dh", "=", keys.p256dh),
-          filter("push_subscriptions.auth", "=", keys.auth),
-        ]),
-      ]))).returning("id").executeTakeFirst();
-      if (!saved) throw new RequestError(409, "Create a new notification subscription on this device.");
-    });
+  async subscribePush(userId: string, subscription: ChatPushSubscription): Promise<void> {
+    return pushStore.subscribePush(this.db, userId, subscription);
   }
 
   async unsubscribePush(userId: string, endpoint: string): Promise<void> {
-    await this.db.deleteFrom("push_subscriptions").where("user_id", "=", userId).where("endpoint", "=", endpoint).execute();
+    return pushStore.unsubscribePush(this.db, userId, endpoint);
   }
 
   async claimPush(): Promise<PushJob | undefined> {
-    await this.db.deleteFrom("mention_push_jobs").where((filter) => filter.or([
-      filter("expires_at", "<=", sql<Date>`clock_timestamp()`),
-      filter.and([filter("attempts", "=", PUSH_RETRY_SECONDS.length + 1), filter("run_after", "<=", sql<Date>`clock_timestamp()`)]),
-    ])).execute();
-
-    return this.db.transaction().execute(async (transaction) => {
-      const due = await transaction.selectFrom("mention_push_jobs").select("id")
-        .where("run_after", "<=", sql<Date>`clock_timestamp()`).where("expires_at", ">", sql<Date>`clock_timestamp()`)
-        .where("attempts", "<", PUSH_RETRY_SECONDS.length + 1).orderBy("run_after").orderBy("id")
-        .limit(1).forUpdate().skipLocked().executeTakeFirst();
-      if (!due) return undefined;
-      return transaction.updateTable("mention_push_jobs").set({
-        attempts: sql<number>`attempts + 1`,
-        run_after: sql<Date>`clock_timestamp() + interval '30 seconds'`,
-      }).where("id", "=", due.id).returning(["id", "subscription_id", "binding_id", "message_id", "attempts"]).executeTakeFirstOrThrow();
-    });
+    return pushStore.claimPush(this.db);
   }
 
   async authorizedPush(job: PushJob): Promise<{ subscription: ChatPushSubscription; kind: PushKind } | undefined> {
-    const row = await this.db.selectFrom("mention_push_jobs as job")
-      .innerJoin("push_subscriptions as device", (join) => join.onRef("device.id", "=", "job.subscription_id")
-        .onRef("device.binding_id", "=", "job.binding_id"))
-      .innerJoin("messages as message", (join) => join.onRef("message.channel_id", "=", "job.channel_id")
-        .onRef("message.id", "=", "job.message_id"))
-      .innerJoin("channels as channel", "channel.id", "job.channel_id")
-      .innerJoin("channel_members as member", (join) => join.onRef("member.channel_id", "=", "channel.id")
-        .onRef("member.user_id", "=", "device.user_id"))
-      .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.workspace_id", "=", "channel.workspace_id")
-        .onRef("workspace_member.user_id", "=", "device.user_id"))
-      .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "channel.id")
-        .onRef("position.user_id", "=", "device.user_id")
-        .onRef("position.topic_id", "=", sql<string>`coalesce(message.thread_id, message.channel_id)`))
-      .leftJoin("message_mention_recipients as mention", (join) => join
-        .onRef("mention.channel_id", "=", "job.channel_id").onRef("mention.message_id", "=", "job.message_id")
-        .onRef("mention.user_id", "=", "device.user_id").on("mention.active", "=", true))
-      .where("job.id", "=", job.id).where("job.attempts", "=", job.attempts)
-      .where("job.expires_at", ">", sql<Date>`clock_timestamp()`).where("workspace_member.revoked_at", "is", null)
-      .where("message.deleted_at", "is", null)
-      .where("channel.archived_at", "is", null)
-      .where(sql<boolean>`message.author_id is distinct from device.user_id`)
-      .where((filter) => filter.or([
-        sql<boolean>`message.sequence > coalesce(position.through_sequence, 0)`, filter("mention.unread_edit", "=", true),
-      ]))
-      .select(["device.endpoint", "device.p256dh", "device.auth"])
-      .select((filter) => filter.case()
-        .when(filter.or([
-          filter.and([filter("device.user_id", "=", filter.ref("channel.direct_user_low")),
-            filter("message.author_id", "=", filter.ref("channel.direct_user_high"))]),
-          filter.and([filter("device.user_id", "=", filter.ref("channel.direct_user_high")),
-            filter("message.author_id", "=", filter.ref("channel.direct_user_low"))]),
-          sql<boolean>`device.user_id = any(channel.direct_group_ids) and message.author_id = any(channel.direct_group_ids)`,
-        ])).then("direct" as const)
-        .when(filter.and([
-          isRoomChannel,
-          filter("member.push_mode", "!=", "muted"),
-          filter("mention.activity_read", "=", false),
-        ])).then("mention" as const)
-        .when(filter.and([
-          isRoomChannel,
-          filter("member.push_mode", "=", "all"),
-          filter("job.channel_message_eligible", "=", true),
-          filter("mention.activity_read", "is distinct from", true),
-        ])).then("channel" as const)
-        .when(filter.and([
-          isRoomChannel,
-          filter.or([
-            filter("member.push_mode", "=", "default"),
-            filter.and([filter("member.push_mode", "=", "all"), filter("mention.activity_read", "is distinct from", true)]),
-          ]),
-          filter("job.followed_thread_eligible", "=", true),
-          filter("workspace_member.followed_thread_push", "=", true),
-          filter.exists(this.followedThreads(this.db, filter.ref("device.user_id")).select("root.id")
-            .where("root.channel_id", "=", filter.ref("job.channel_id"))
-            .where("root.id", "=", filter.ref("message.thread_id"))),
-        ])).then("thread" as const).end().as("kind")).executeTakeFirst();
-    if (!row?.kind) return;
-    return { kind: row.kind, subscription: { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } } };
+    return pushStore.authorizedPush(this.db, job);
   }
 
   async finishPush(job: PushJob, outcome: PushOutcome): Promise<void> {
-    const retryDelay = PUSH_RETRY_SECONDS[job.attempts - 1];
-    if (outcome === "retry" && retryDelay !== undefined) {
-      await this.db.updateTable("mention_push_jobs")
-        .set({ run_after: sql<Date>`clock_timestamp() + ${retryDelay} * interval '1 second'` })
-        .where("id", "=", job.id).where("attempts", "=", job.attempts).execute();
-      return;
-    }
-    await this.db.transaction().execute(async (transaction) => {
-      if (outcome === "gone") {
-        // A stale delivery must not remove a subscription rebound to another user or already claimed again.
-        await transaction.deleteFrom("push_subscriptions").where("id", "=", job.subscription_id)
-          .where("binding_id", "=", job.binding_id)
-          .where((filter) => filter.exists(filter.selectFrom("mention_push_jobs").select("id")
-            .where("id", "=", job.id).where("attempts", "=", job.attempts))).execute();
-      }
-      await transaction.deleteFrom("mention_push_jobs").where("id", "=", job.id).where("attempts", "=", job.attempts).execute();
-    });
+    return pushStore.finishPush(this.db, job, outcome);
   }
 
   async setThreadFollow(userId: string, threadId: string, following: boolean): Promise<void> {
@@ -3398,7 +2017,7 @@ export class ChatStore {
       }
       const positions = await transaction.selectFrom("read_positions").select(["topic_id", "through_sequence"])
         .where("channel_id", "=", channel.id).where("user_id", "=", user.id).execute();
-      const followed = await this.followedThreads(transaction, user.id).where("root.channel_id", "=", channel.id)
+      const followed = await followedThreads(transaction, user.id).where("root.channel_id", "=", channel.id)
         .select("root.id").orderBy("root.sequence").execute();
       return {
         user,
@@ -3507,7 +2126,7 @@ export class ChatStore {
         body: input.body, idempotency_key: input.idempotencyKey, thread_id: input.threadId, sequence, is_guest: true,
       }).returningAll().executeTakeFirstOrThrow();
       const threadRecipients = this.pushEnabled && input.threadId
-        ? await this.threadPushRecipients(transaction, grant.workspace_id, grant.id, input.threadId, user.id) : [];
+        ? await pushStore.threadPushRecipients(transaction, grant.workspace_id, grant.id, input.threadId, user.id) : [];
       await this.recordPost(transaction, grant.id, sequence, message.id, { authorId: user.id, threadRecipients: threadRecipients.map(({ user_id }) => user_id) });
       return project(message);
     });
@@ -3664,49 +2283,6 @@ export class ChatStore {
         .doUpdateSet({ active: true, unread_edit: edit, activity_read: false, first_mentioned_at: now })).execute();
     }
     return added;
-  }
-
-  private async threadPushRecipients(database: Database, workspaceId: string, channelId: string, threadId: string, authorId: string) {
-    return database.selectFrom("channel_members as member")
-      .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.user_id", "=", "member.user_id")
-        .on("workspace_member.workspace_id", "=", workspaceId))
-      .where("member.channel_id", "=", channelId).where("member.user_id", "!=", authorId)
-      .where("member.push_mode", "in", ["default", "all"])
-      .where("workspace_member.revoked_at", "is", null).where("workspace_member.followed_thread_push", "=", true)
-      .where((filter) => filter.exists(this.followedThreads(database, filter.ref("member.user_id")).select("root.id")
-        .where("root.channel_id", "=", channelId).where("root.id", "=", threadId)))
-      .select("member.user_id").execute();
-  }
-
-  private async queuePush(database: Database, channelId: string, messageId: string,
-    { recipients = [], threadRecipients = [] }: TargetedPush, authorId?: string | null) {
-    const userIds = [...new Set([...recipients, ...threadRecipients])];
-    if (!userIds.length && authorId === undefined) return;
-    // Only new posts can produce an ordinary channel notification. An edit can add mentions.
-    const channelMessage = authorId === undefined ? sql<boolean>`false`
-      : sql<boolean>`(${isRoomChannel} and member.push_mode = 'all' and member.user_id is distinct from ${authorId})`;
-    const devices = await database.selectFrom("push_subscriptions as device")
-      .innerJoin("channel_members as member", (join) => join.onRef("member.user_id", "=", "device.user_id").on("member.channel_id", "=", channelId))
-      .innerJoin("channels as channel", "channel.id", "member.channel_id")
-      .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.user_id", "=", "member.user_id")
-        .onRef("workspace_member.workspace_id", "=", "channel.workspace_id"))
-      .select(["device.id as subscription_id", "device.binding_id", "device.user_id", channelMessage.as("channel_message_eligible")])
-      .where("workspace_member.revoked_at", "is", null)
-      .where((filter) => filter.or([isDirectChannel, filter("member.push_mode", "!=", "muted")]))
-      .where((filter) => userIds.length ? filter.or([channelMessage, filter("device.user_id", "in", userIds)]) : channelMessage)
-      .where(({ not, exists, selectFrom, ref }) => not(exists(selectFrom("message_mention_recipients")
-        .select("user_id").where("channel_id", "=", channelId).where("message_id", "=", messageId)
-        .where("user_id", "=", ref("device.user_id")).where("push_queued", "=", true))))
-      .forKeyShare("device").execute();
-    if (!devices.length) return;
-    const followers = new Set(threadRecipients);
-    await database.insertInto("mention_push_jobs").values(devices.map(({ user_id, ...device }) => ({
-      ...device, channel_id: channelId, message_id: messageId, followed_thread_eligible: followers.has(user_id),
-    }))).onConflict((conflict) => conflict.columns(["subscription_id", "message_id"]).doNothing()).execute();
-    await database.insertInto("message_mention_recipients").values([...new Set(devices.map(({ user_id }) => user_id))].map((user_id) => ({
-      channel_id: channelId, message_id: messageId, user_id, push_queued: true,
-    }))).onConflict((conflict) => conflict.columns(["channel_id", "message_id", "user_id"])
-      .doUpdateSet({ push_queued: true })).execute();
   }
 
   private async uploadChannel(database: Database, userId: string, channelId: string) {
@@ -3912,7 +2488,7 @@ export class ChatStore {
           recipients = active.map(({ id }) => id);
         }
         const threadRecipients = !directPeerId && !directGroupIds && input.threadId
-          ? await this.threadPushRecipients(transaction, workspaceId, channelId, input.threadId, user.id)
+          ? await pushStore.threadPushRecipients(transaction, workspaceId, channelId, input.threadId, user.id)
           : [];
         push = { recipients, threadRecipients: threadRecipients.map(({ user_id }) => user_id) };
       }
@@ -3962,7 +2538,7 @@ export class ChatStore {
           await this.saveReferences(transaction, channelId, messageId, resolved);
           const added = await this.syncMentionRecipients(transaction, channelId, messageId, resolved, true);
           if (this.pushEnabled && added.length) {
-            await this.queuePush(transaction, channelId, messageId, { recipients: added });
+            await pushStore.queuePush(transaction, channelId, messageId, { recipients: added });
           }
         }
         const sequence = await this.nextSequence(transaction, channelId);
@@ -4012,7 +2588,7 @@ export class ChatStore {
 
   private async recordPost(database: Database, channelId: string, sequence: string, messageId: string,
     { authorId = null, ...push }: TargetedPush & { authorId?: string | null } = {}): Promise<void> {
-    if (this.pushEnabled) await this.queuePush(database, channelId, messageId, push, authorId);
+    if (this.pushEnabled) await pushStore.queuePush(database, channelId, messageId, push, authorId);
     await database.insertInto("channel_events").values({
       channel_id: channelId, sequence, kind: "message.created", subject_id: messageId, viewer_id: null,
     }).execute();
@@ -4115,7 +2691,7 @@ export class ChatStore {
 
   async setBuiltInAgentAvatar(userId: string, agentId: string, avatar: AvatarImage | null): Promise<{ avatarId?: string }> {
     return this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
+      const { id: workspaceId } = await workspaceForRole(transaction, userId, "admin", { lock: true });
       await this.managedBuiltInAgent(transaction, workspaceId, userId, agentId);
       const existing = await transaction.selectFrom("built_in_agent_avatars").select(["id", "bytes", "content_type"])
         .where("agent_id", "=", agentId).executeTakeFirst();
@@ -4139,7 +2715,7 @@ export class ChatStore {
 
   async getBuiltInAgentSettings(userId: string): Promise<StoredBuiltInAgentSettings> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const workspace = await this.workspaceForRole(transaction, userId, "admin");
+      const workspace = await workspaceForRole(transaction, userId, "admin");
       const ownedRooms = this.ownedBuiltInAgentRooms(transaction, workspace.id, userId);
       const channels = await ownedRooms.select(["channel.id", "channel.name"]).where("channel.archived_at", "is", null)
         .where(this.unsharedChannel(sql<string>`channel.id`)).orderBy("channel.name").execute();
@@ -4157,11 +2733,11 @@ export class ChatStore {
   }
 
   async requireAiProviderAdmin(userId: string): Promise<void> {
-    await this.workspaceForRole(this.db, userId, "admin");
+    await workspaceForRole(this.db, userId, "admin");
   }
 
   private async authorizeBuiltInAgentConnector(database: Database, userId: string, channelId: string, agentId?: string) {
-    const { id: workspaceId } = await this.workspaceForRole(database, userId, "admin");
+    const { id: workspaceId } = await workspaceForRole(database, userId, "admin");
     const channel = await this.memberChannel(database, userId, channelId);
     if (!ownsRoom(channel) || channel.workspace_id !== workspaceId) {
       throw new RequestError(403, "Choose a channel you manage.");
@@ -4206,7 +2782,7 @@ export class ChatStore {
       if (!flow) throw new RequestError(422, "Connect this MCP server with OAuth before saving it.");
       return flow.channel_id;
     }
-    const { id: workspaceId } = await this.workspaceForRole(this.db, userId, "admin");
+    const { id: workspaceId } = await workspaceForRole(this.db, userId, "admin");
     const eligible = await this.ownedBuiltInAgentRooms(this.db, workspaceId, userId).select("channel.id")
       .where("channel.id", "in", channelIds).where("channel.archived_at", "is", null)
       .where(this.unsharedChannel(sql<string>`channel.id`)).execute();
@@ -4279,7 +2855,7 @@ export class ChatStore {
 
   async setBuiltInAgent(userId: string, input: BuiltInAgentConfigInput & { channelIds: string[] }, updateId?: string): Promise<BuiltInAgentConfig> {
     return this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
+      const { id: workspaceId } = await workspaceForRole(transaction, userId, "admin", { lock: true });
       const previous = updateId ? await this.managedBuiltInAgent(transaction, workspaceId, userId, updateId) : undefined;
       const [primary, ...additional] = input.channelIds;
       const channelIds = [primary, ...additional.sort()];

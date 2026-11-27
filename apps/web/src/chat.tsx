@@ -1,580 +1,54 @@
-import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
-import type { ClipboardEvent, FormEvent, ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
-  ChatAuthor, ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, MessageReactionEmoji,
-  MessageReference, PersonalAgentOrigin, PersonalAgentWritingDraft, SavedMessage, SendMessageInput, SyncedComposerDraft,
+  ChatAuthor, ChatChannel, ChatMessage, ChatUser, EditMessageInput, MessageReactionEmoji,
+  PersonalAgentOrigin, PersonalAgentWritingDraft, SavedMessage, SendMessageInput,
 } from "@eldstad/protocol";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
-import { api, ApiError, attachmentUrl, messageForError } from "./api";
-import type { BrowserSession, CompanySsoResult, ConversationLinkKind } from "./api";
+import { api, ApiError, messageForError } from "./api";
+import type { BrowserSession, CompanySsoResult } from "./api";
 import { AccountSettings } from "./account-settings";
 import type { SettingsEntry } from "./account-settings";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { ActivityInbox } from "./activity-inbox";
-import type { ActivityDestination, ActivityReturn } from "./activity-inbox";
-import { AttachmentPicker, DraftAttachments, MessageAttachments } from "./attachments";
+import type { ActivityDestination } from "./activity-inbox";
 import { Avatar } from "./avatar";
 import { ChannelDetails } from "./channel-details";
-import { channelGroupKey, groupedChannelKeys } from "./channel-groups";
 import { JoinSharedChannel } from "./channel-sharing";
+import { Composer, DraftMarker } from "./chat-composer";
 import { useActivity, useChannelDirectory, useChatData, useSavedMessages } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
+import { Message, canChangeMessage, messageAnchor } from "./chat-message";
+import { chatPath, currentRoute, linkedConversation, useChannelLinkResolution } from "./chat-navigation";
+import type { ChatHistoryState, ChatLink, ChatRoute } from "./chat-navigation";
+import { Timeline, splitConversationMessages } from "./chat-timeline";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
-import type { Draft } from "./composer-attachments";
 import { draftScope, parseDraftScope } from "./composer-draft-storage";
-import { continuesMessageGroup, threadReplyPreview } from "./conversation-timeline";
-import "./conversation-timeline.css";
+import { threadReplyPreview } from "./conversation-timeline";
+import { GroupParticipants } from "./direct-participants";
 import { useDraftDestinations } from "./draft-destinations";
-import { GuestAuthorLabels } from "./guest-chat";
-import { HandoffCard } from "./handoff-card";
 import { MemberProfileCard } from "./member-profile-card";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, MessageReactionsDialog, ReactionList } from "./message-actions";
-import { MessageEditor } from "./message-editor";
-import { MessageText } from "./message-text";
-import { MessageLinkPreview } from "./message-link-preview";
 import { PersonalAgentComposer, PersonalAgentPage, PersonalAgentPreview } from "./personal-agent";
 import { defaultPersonalAgentName, sameAgentOrigin, usePersonalAgent } from "./personal-agent-data";
 import { useRecentConversations } from "./recent-conversations";
-import { ReferenceTextarea } from "./reference-textarea";
 import { ResizableColumn } from "./resizable-column";
 import { SavedMessages } from "./saved-messages";
 import { Search } from "./search";
 import type { SearchDraft, SearchView } from "./search";
 import type { SearchDestination } from "./search-destinations";
 import { useSharedChatData, useSharedDirectory } from "./shared-chat-data";
-import { ChannelGroupRows, DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-organization";
+import { SidebarChannels } from "./sidebar-channels";
+import { DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-organization";
 import { phoneLayoutQuery, useSidebarSwipe } from "./sidebar-swipe";
-import { SlackMessage } from "./slack-message";
 import { ThreadAgentRuns } from "./thread-agent-runs";
 import { useTimeFormatters } from "./time-format";
 
-type SaveMessageEdit = (messageId: string, edit: EditMessageInput) => Promise<ChatMessage>;
-type ChatLink = { kind: "activity" }
-  | { kind: "saved" }
-  | { kind: "personal-agent"; runId?: string }
-  | { kind: "channels" | ConversationLinkKind; id: string }
-  | { kind: "shared"; id: string; threadId?: string; messageId?: string };
-type ChatRoute = {
-  link: ChatLink | null;
-  knownChannelId?: string;
-  fromActivity?: boolean;
-  fromSaved?: boolean;
-  activityReturn?: ActivityReturn;
-  resumeDraft?: string;
-  fromSearch?: string;
-  agentContext?: PersonalAgentOrigin;
-};
-type ChatHistoryState = {
-  eldstadFromActivity?: true;
-  eldstadFromSaved?: true;
-  eldstadActivityReturn?: ActivityReturn;
-  eldstadFromSearch?: string;
-  eldstadSearchReturn?: string;
-  eldstadAgentContext?: PersonalAgentOrigin;
-};
-type LinkResolution = { route: ChatRoute; channelId?: string; error?: "unavailable" | "offline" };
 type ConversationTarget = { kind: "channels" | "shared"; id: string };
 type DeleteTarget = { messageId: string; threadId: string | null; channelId: string; opener?: HTMLElement };
-type OpenMemberProfile = (person: ChatAuthor, opener: HTMLElement) => void;
-
-function currentLink(): ChatLink | null {
-  if (/^\/activity\/?$/.test(window.location.pathname)) return { kind: "activity" };
-  if (/^\/saved\/?$/.test(window.location.pathname)) return { kind: "saved" };
-  if (/^\/personal-agent\/?$/.test(window.location.pathname)) {
-    const runId = new URLSearchParams(window.location.search).get("run")?.toLowerCase();
-    return { kind: "personal-agent", runId: runId && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(runId) ? runId : undefined };
-  }
-  const shared = /^\/shared\/([^/]+)(?:\/threads\/([^/]+))?\/?$/.exec(window.location.pathname);
-  if (shared?.[1]) return {
-    kind: "shared", id: shared[1].toLowerCase(), threadId: shared[2]?.toLowerCase(),
-    messageId: new URLSearchParams(window.location.search).get("message")?.toLowerCase(),
-  };
-  const match = /^\/(channels|threads|messages|handoffs)\/([^/]+)\/?$/.exec(window.location.pathname);
-  if (!match) return null;
-  const [, kind, id] = match;
-  if (!(kind === "channels" || kind === "threads" || kind === "messages" || kind === "handoffs") || !id) return null;
-  return { kind, id: id.toLowerCase() };
-}
-
-function currentRoute(): ChatRoute {
-  const link = currentLink();
-  const state = window.history.state as ChatHistoryState | null;
-  const activityReturn = link?.kind === "activity" && state?.eldstadActivityReturn;
-  return {
-    link,
-    fromActivity: link?.kind !== "activity" && state?.eldstadFromActivity === true,
-    fromSaved: link?.kind === "messages" && state?.eldstadFromSaved === true,
-    activityReturn: activityReturn || undefined,
-    fromSearch: link?.kind === "messages" ? state?.eldstadFromSearch : undefined,
-    agentContext: link?.kind === "personal-agent" ? state?.eldstadAgentContext : undefined,
-  };
-}
-
-function chatPath(link: ChatLink | null) {
-  if (!link) return "/";
-  if (link.kind === "activity" || link.kind === "saved") return `/${link.kind}`;
-  if (link.kind === "personal-agent") return link.runId ? `/personal-agent?run=${encodeURIComponent(link.runId)}` : "/personal-agent";
-  const base = "/" + link.kind + "/" + encodeURIComponent(link.id);
-  if (link.kind !== "shared") return base;
-  const thread = link.threadId ? "/threads/" + encodeURIComponent(link.threadId) : "";
-  const message = link.messageId ? "?message=" + encodeURIComponent(link.messageId) : "";
-  return base + thread + message;
-}
-
-function messageAnchor(scope: "channel" | "thread", id: string) {
-  return `${scope}-message-${id}`;
-}
-
-function DraftMarker() {
-  return <span className="conversation-draft-marker"><ChatIcon name="edit" /> Draft</span>;
-}
 
 export function Brand() {
   return <div className="brand"><span className="brand-mark" aria-hidden="true" />Eldstad</div>;
-}
-
-function GroupParticipants({ participants, ownId, onAddPeople }: {
-  participants: ChatPerson[];
-  ownId: string;
-  onAddPeople: (recipients: string[], opener: HTMLButtonElement | null) => void;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const opener = useRef<HTMLButtonElement>(null);
-  const titleId = useId();
-  return <>
-    <button type="button" className="text-button direct-participants-button" aria-haspopup="dialog" ref={opener}
-      onClick={() => dialog.current?.showModal()}>{participants.length} people</button>
-    <dialog className="members-dialog direct-participants-dialog" ref={dialog} aria-labelledby={titleId}
-      onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}
-      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
-      <div className="members-dialog-content">
-        <header className="members-dialog-header">
-          <h2 id={titleId}>Conversation participants</h2>
-          <button type="button" className="icon-button" autoFocus aria-label="Close participants"
-            onClick={() => dialog.current?.close()}><ChatIcon name="close" /></button>
-        </header>
-        <ul aria-label="Participants">
-          {participants.map(({ id, name, avatarId }) => <li key={id}>
-            <Avatar name={name} avatarId={avatarId} own={id === ownId} /><span>{name}{id === ownId && " (you)"}</span>
-          </li>)}
-        </ul>
-        <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => {
-          dialog.current?.close();
-          onAddPeople(participants.filter(({ id }) => id !== ownId).map(({ id }) => id), opener.current);
-        }}>Add people…</button>
-      </div>
-    </dialog>
-  </>;
-}
-
-function canChangeMessage(message: ChatMessage, userId: string) {
-  const { id, kind, workspaceName } = message.author;
-  return id === userId && (kind === undefined || kind === "person") && !workspaceName
-    && !message.handoff && !message.slack && !message.deleted;
-}
-
-function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, continuation, threadOpen,
-  controls, onSaveEdit, onOpenChannel, onOpenProfile, onSessionExpired, children }: {
-  message: ChatMessage; ownId: string; publicOrigin: string; attachmentChannelId?: string;
-  continuation?: boolean; threadOpen?: boolean;
-  anchor?: string; controls?: (onEdit?: () => void) => ReactNode; onSaveEdit?: SaveMessageEdit; children?: ReactNode;
-  onOpenChannel?: (id: string) => void;
-  onOpenProfile: OpenMemberProfile;
-  onSessionExpired: () => void;
-}) {
-  const article = useRef<HTMLElement>(null);
-  const { time, dateTime } = useTimeFormatters();
-  const [editing, setEditing] = useState(false);
-  const [saved, setSaved] = useState<ChatMessage>();
-  const content = saved && (saved.editVersion ?? 0) > (message.editVersion ?? 0) ? saved : message;
-  const integration = message.author.kind === "integration";
-  const agent = message.author.kind === "agent";
-  const owner = message.author.owner;
-  const own = agent ? owner?.id === ownId : message.author.id === ownId;
-  const canEdit = onSaveEdit && canChangeMessage(message, ownId);
-  const editedLabel = content.editedAt && dateTime.format(new Date(content.editedAt));
-  const sentTime = time.format(new Date(message.createdAt));
-  const compact = continuation && !editing;
-  const avatar = <Avatar name={message.author.name} avatarId={message.author.avatarId} own={own} kind={message.author.kind} />;
-
-  function closeEditor() {
-    setEditing(false);
-    article.current?.querySelector<HTMLElement>(".message-menu > summary")?.focus({ preventScroll: true });
-  }
-
-  if (message.deleted) {
-    return <article className="message deleted-message" id={anchor} tabIndex={anchor ? -1 : undefined} data-thread-open={threadOpen || undefined}>
-      <div className="message-content"><p>Message deleted</p>{children}</div>
-    </article>;
-  }
-
-  return (
-    <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined} ref={article}
-      data-continuation={compact || undefined} data-thread-open={threadOpen || undefined}>
-      {compact ? <time className="message-continuation-time" dateTime={message.createdAt} aria-hidden="true">{sentTime}</time>
-        : integration ? avatar : <button type="button" className="profile-avatar-trigger" aria-haspopup="dialog"
-          aria-label={`View profile for ${message.author.name}`} onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}>
-          {avatar}
-        </button>}
-      <div className="message-content">
-        <div className="message-header">
-          <div className={compact ? "message-byline sr-only" : "message-byline"}>
-            {compact || integration ? <strong>{message.author.name}</strong>
-              : <button type="button" className="profile-name-trigger" aria-haspopup="dialog"
-                onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}><strong>{message.author.name}</strong></button>}
-            {integration && <span className="integration-label">Webhook</span>}
-            {agent && <span className="integration-label agent-label">Agent</span>}
-            <GuestAuthorLabels author={message.author} />
-            {content.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
-            <time dateTime={message.createdAt}>{sentTime}</time>
-            {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
-              Edited<span className="sr-only"> {editedLabel}</span>
-            </time>}
-          </div>
-          {controls?.(canEdit && !editing ? () => setEditing(true) : undefined)}
-        </div>
-        {message.pinnedAt && <p className="message-pin-label"><ChatIcon name="pin" /> Pinned</p>}
-        {agent && owner && <p className="agent-owner">{owner.name}’s agent</p>}
-        {editing && canEdit ? <MessageEditor body={content.body} references={content.references} channelId={attachmentChannelId}
-          version={content.editVersion ?? 0} onSessionExpired={onSessionExpired}
-          allowEmpty={Boolean(message.attachments?.length)} onCancel={closeEditor}
-          onSave={async (edit) => {
-            setSaved(await onSaveEdit(message.id, edit));
-            closeEditor();
-          }} />
-          : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
-          : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
-          : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel}
-            markdown={agent} formatting={!integration} /> : null}
-        {compact && editedLabel && <time className="message-edited continuation-edited" dateTime={content.editedAt}
-          title={`Edited ${editedLabel}`} aria-hidden="true">Edited</time>}
-        {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments}
-          getUrl={(id, preview) => attachmentUrl(attachmentChannelId, id, preview)} />}
-        {attachmentChannelId && !editing && !integration && !agent && !message.slack && !message.handoff
-          && !message.author.workspaceName && !message.author.guest && content.body &&
-          <MessageLinkPreview channelId={attachmentChannelId} messageId={message.id} body={content.body}
-            editVersion={content.editVersion ?? 0} onSessionExpired={onSessionExpired} />}
-        {children}
-      </div>
-    </article>
-  );
-}
-
-function QueuedMessage({ entry, offline, orphanedReply, onRetry }: {
-  entry: FederationPending;
-  offline: boolean;
-  orphanedReply: boolean;
-  onRetry?: (id: string, signal: AbortSignal) => Promise<void>;
-}) {
-  const [retrying, setRetrying] = useState(false);
-  const [retryError, setRetryError] = useState("");
-  const request = useRef<AbortController>(null);
-  const statusId = useId();
-  const rejected = entry.status === "rejected";
-  const delayed = !rejected && (entry.delayed || offline);
-
-  useEffect(() => () => request.current?.abort(), []);
-
-  async function retry() {
-    if (!onRetry || request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setRetrying(true);
-    setRetryError("");
-    try {
-      await onRetry(entry.idempotencyKey, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
-    } catch (error) {
-      if (!controller.signal.aborted) setRetryError(messageForError(error, "Could not retry delivery. Try again."));
-    } finally {
-      request.current = null;
-      if (!controller.signal.aborted) setRetrying(false);
-    }
-  }
-
-  return <article className="message queued-message">
-    <div className="message-content">
-      {orphanedReply && <p className="input-hint">Thread reply</p>}
-      <MessageText body={entry.body} />
-      <div className="queued-message-status">
-        <p className={rejected || delayed ? "form-error" : "input-hint"} id={statusId} role="status">
-          {rejected ? `Not delivered. ${entry.error ?? "The other workspace rejected this message."}`
-            : retrying ? "Retrying delivery…" : delayed ? "Delivery delayed" : "Sending…"}
-        </p>
-        {delayed && onRetry && <button type="button" className="text-button" disabled={retrying}
-          aria-describedby={statusId} onClick={() => void retry()}>Retry delivery</button>}
-      </div>
-      {!rejected && retryError && <p className="form-error" role="alert">{retryError}</p>}
-    </div>
-  </article>;
-}
-
-function Timeline({
-  scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
-  onSaveEdit, onOpenChannel, onOpenProfile, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
-  threadParent, activeThreadId,
-}: {
-  scope: "channel" | "thread";
-  messages: ChatMessage[];
-  ownId: string;
-  publicOrigin: string;
-  attachmentChannelId?: string;
-  firstUnread?: string;
-  onRead: (through: number, automatic?: boolean) => void;
-  markingRead: boolean;
-  autoRead: boolean;
-  readPosition: number;
-  readVisit: ChatRoute;
-  offline: boolean;
-  emptyLabel: string;
-  threadParent?: ReactNode;
-  activeThreadId?: string;
-  renderActions?: (message: ChatMessage) => ReactNode;
-  renderControls?: (message: ChatMessage, onEdit?: () => void) => ReactNode;
-  onSaveEdit?: SaveMessageEdit;
-  onOpenChannel?: (id: string) => void;
-  onOpenProfile: OpenMemberProfile;
-  onSessionExpired: () => void;
-  pending?: FederationPending[];
-  sharedOffline?: boolean;
-  onRetryDelivery?: (id: string, signal: AbortSignal) => Promise<void>;
-}) {
-  const list = useRef<HTMLDivElement>(null);
-  const { date: formatDate } = useTimeFormatters();
-  const jumpButton = useRef<HTMLButtonElement>(null);
-  const [showJump, setShowJump] = useState(false);
-  const lastMessage = pending.at(-1)?.idempotencyKey ?? messages.at(-1)?.id;
-  const positioned = useRef(false);
-  const initialUnread = useRef(firstUnread);
-  const stickToEnd = useRef(true);
-  const lastSequence = messages.at(-1)?.sequence;
-  const readProgress = useRef({ visit: readVisit, position: readPosition, heldUnread: false, attempted: undefined as number | undefined });
-
-  const updateJump = useCallback((element: HTMLDivElement) => {
-    const visible = element.clientHeight > 0 && element.scrollHeight - element.clientHeight - element.scrollTop > 120;
-    if (!visible && element.clientHeight > 0 && document.activeElement === jumpButton.current) {
-      element.focus({ preventScroll: true });
-    }
-    setShowJump(visible);
-  }, []);
-
-  useLayoutEffect(() => {
-    const progress = readProgress.current;
-    if (progress.visit !== readVisit) {
-      readProgress.current = { visit: readVisit, position: readPosition, heldUnread: false, attempted: undefined };
-      return;
-    }
-    // A read position can move backwards when marked unread from another session.
-    if (readPosition < progress.position) progress.heldUnread = true;
-    if (offline) progress.attempted = undefined;
-    progress.position = readPosition;
-  }, [readPosition, readVisit, offline]);
-
-  useLayoutEffect(() => {
-    const element = list.current;
-    if (!element) return;
-    if (!positioned.current && initialUnread.current) {
-      const marker = element.querySelector(".unread-line");
-      if (marker) {
-        element.scrollTop += marker.getBoundingClientRect().top - element.getBoundingClientRect().top - 16;
-      }
-    } else if (stickToEnd.current && (positioned.current || scope === "channel")) {
-      element.scrollTop = element.scrollHeight;
-    }
-    positioned.current = true;
-    stickToEnd.current = element.scrollHeight - element.clientHeight - element.scrollTop < 64;
-  }, [lastMessage, scope]);
-
-  useLayoutEffect(() => {
-    if (list.current) updateJump(list.current);
-  }, [messages, pending, updateJump]);
-
-  useLayoutEffect(() => {
-    const element = list.current;
-    if (!element) return;
-    const observer = new ResizeObserver(() => updateJump(element));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [updateJump]);
-
-  const checkReadPosition = useEffectEvent((element: HTMLDivElement) => {
-    const progress = readProgress.current;
-    if (!element.clientHeight || document.visibilityState !== "visible" || !document.hasFocus() || document.querySelector("dialog:modal")) return;
-    if (element.scrollHeight - element.clientHeight - element.scrollTop > 2) {
-      if (!markingRead) progress.attempted = undefined;
-      return;
-    }
-    if (!autoRead || !firstUnread || markingRead || offline || progress.heldUnread
-      || lastSequence === undefined || lastSequence === progress.attempted) return;
-    progress.attempted = lastSequence;
-    onRead(lastSequence, true);
-  });
-
-  useEffect(() => {
-    const element = list.current;
-    if (!element || !autoRead || !firstUnread || offline) return;
-    let frame = 0;
-    function schedule() {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        if (element) checkReadPosition(element);
-      });
-    }
-    const observer = new ResizeObserver(schedule);
-    observer.observe(element);
-    element.addEventListener("scroll", schedule, { passive: true });
-    document.addEventListener("visibilitychange", schedule);
-    document.addEventListener("close", schedule, true);
-    window.addEventListener("focus", schedule);
-    schedule();
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      element.removeEventListener("scroll", schedule);
-      document.removeEventListener("visibilitychange", schedule);
-      document.removeEventListener("close", schedule, true);
-      window.removeEventListener("focus", schedule);
-    };
-  }, [autoRead, firstUnread, lastSequence, markingRead, offline, readPosition, readVisit]);
-
-  function jumpToLatest() {
-    const element = list.current;
-    if (!element) return;
-    stickToEnd.current = true;
-    element.scrollTop = element.scrollHeight;
-    if (document.activeElement === jumpButton.current) {
-      const latest = !pending.length && lastMessage ? document.getElementById(messageAnchor(scope, lastMessage)) : undefined;
-      (latest ?? element).focus({ preventScroll: true });
-    }
-    updateJump(element);
-  }
-
-  return (
-    <div className="conversation-timeline">
-      {showJump && <button type="button" className="timeline-jump" ref={jumpButton} onClick={jumpToLatest}>
-        <ChatIcon name="chevronDown" /> Jump to latest
-      </button>}
-      <div className="timeline" ref={list} role="log" tabIndex={-1} aria-label={scope === "channel" ? "Channel messages" : "Thread replies"}
-        onLoad={({ currentTarget, target }) => {
-          if (!(target instanceof HTMLImageElement)) return;
-          if (stickToEnd.current) currentTarget.scrollTop = currentTarget.scrollHeight;
-          updateJump(currentTarget);
-        }}
-        onScroll={({ currentTarget }) => {
-          stickToEnd.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 64;
-          updateJump(currentTarget);
-        }}>
-        {threadParent && <>
-          <div className="thread-parent">{threadParent}</div>
-          {messages.length > 0 && <div className="thread-reply-divider">{messages.length} {messages.length === 1 ? "reply" : "replies"}</div>}
-        </>}
-        {messages.length === 0 && pending.length === 0 && <p className="empty">{emptyLabel}</p>}
-        {messages.map((message, index) => {
-          const date = new Date(message.createdAt);
-          const previous = messages[index - 1];
-          const newDay = scope === "channel" && date.toDateString() !== (previous && new Date(previous.createdAt).toDateString());
-          const dayLabel = newDay ? date.toDateString() === new Date().toDateString() ? "Today" : formatDate.format(date) : undefined;
-          const unread = message.id === firstUnread;
-          const threadOpen = message.id === activeThreadId;
-          const continuation = !unread && !threadOpen && previous?.id !== activeThreadId && continuesMessageGroup(previous, message);
-          return (
-            <Fragment key={message.id}>
-              {dayLabel && !unread && <div className="day-divider">{dayLabel}</div>}
-              {unread && (
-                <div className="unread-line">
-                  <span>Unread</span>{dayLabel && <span className="unread-date">{dayLabel}</span>}
-                  <button type="button" className="text-button" aria-label={`Mark ${scope} as read`} disabled={markingRead}
-                    onClick={() => { if (lastSequence !== undefined) onRead(lastSequence); }}>Mark read</button>
-                </div>
-              )}
-              <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
-                controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit} onOpenChannel={onOpenChannel}
-                onOpenProfile={onOpenProfile} onSessionExpired={onSessionExpired} continuation={continuation} threadOpen={threadOpen}>
-                {renderActions?.(message)}
-              </Message>
-            </Fragment>
-          );
-        })}
-        {pending.map((entry) => (
-          <QueuedMessage key={entry.idempotencyKey} entry={entry} offline={sharedOffline}
-            orphanedReply={scope === "channel" && entry.threadId !== null} onRetry={onRetryDelivery} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function Composer({ label, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
-  onSessionExpired, personalAgent, focusAtEnd, draftNotice, conflict, onResolveDraft, reply = false }: {
-  label: string;
-  placeholder: string;
-  draft: Draft;
-  allowAttachments: boolean;
-  channelId?: string;
-  onChange: (text: string, references: MessageReference[]) => void;
-  onSend: () => void;
-  onAdd: (files: File[]) => void;
-  onRemove: (id: string) => void;
-  onRetry: (id: string) => void;
-  onSessionExpired: () => void;
-  personalAgent?: { name: string; onSelect: () => void };
-  focusAtEnd?: boolean | ChatRoute;
-  draftNotice?: string;
-  conflict?: SyncedComposerDraft;
-  onResolveDraft: (useOtherDevice: boolean) => void;
-  reply?: boolean;
-}) {
-  const form = useRef<HTMLFormElement>(null);
-  const sendLabel = reply ? "Send reply" : "Send message";
-  const locked = Boolean(draft.attempt || draft.sending);
-  const ready = canSendDraft(draft, allowAttachments);
-  const error = draft.error ?? draft.selectionError ??
-    (!allowAttachments && draft.attachments.length && !draft.attempt ? "Attachments aren’t available in shared channels." : undefined);
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    if (ready) onSend();
-  }
-
-  function paste(event: ClipboardEvent<HTMLFormElement>) {
-    if (locked || !allowAttachments || !(event.target instanceof HTMLTextAreaElement)) return;
-    const images = Array.from(event.clipboardData.files).filter(({ type }) => type.startsWith("image/"));
-    if (!images.length) return;
-    event.preventDefault();
-    onAdd(images);
-  }
-
-  return (
-    <form className="composer" ref={form} onSubmit={submit} onPaste={paste}>
-      {error && <p className="composer-error" role="alert">{error}</p>}
-      {draftNotice && <p className="personal-agent-draft-status" role="status">{draftNotice}</p>}
-      {conflict && !locked && <div className="composer-sync-conflict">
-        <p role="status">{conflict.content ? "This draft changed on another device." : "This draft was cleared on another device."}</p>
-        {conflict.content && <p className="composer-sync-preview">{conflict.content.text}</p>}
-        <div className="composer-sync-actions">
-          <button className="secondary" type="button" onClick={() => onResolveDraft(true)}>
-            {conflict.content ? "Use synced draft" : "Discard this draft"}
-          </button>
-          <button className="secondary" type="button" onClick={() => onResolveDraft(false)}>Keep this draft</button>
-        </div>
-      </div>}
-      <div className="composer-box">
-        <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
-          onRemove={onRemove} onRetry={onRetry} />
-        <div className="composer-row">
-          {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
-          <ReferenceTextarea label={label} placeholder={placeholder} text={draft.text} references={draft.references}
-            channelId={channelId} readOnly={locked} onChange={onChange} onSessionExpired={onSessionExpired} allowAgentMentions
-            personalAgent={personalAgent} focusAtEnd={focusAtEnd} enableFormatting onSubmit={() => form.current?.requestSubmit()} />
-          <button type="submit" className="send" disabled={!ready}
-            aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
-            {draft.sending ? "…" : draft.attempt ? "Retry" : <span aria-hidden="true">↑</span>}
-          </button>
-        </div>
-      </div>
-    </form>
-  );
 }
 
 export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, googleLinkError, demo, companySsoResult,
@@ -588,10 +62,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
   const [route, setRoute] = useState(currentRoute);
-  const [linkResolution, setLinkResolution] = useState<LinkResolution>();
-  const [linkAttempt, setLinkAttempt] = useState(0);
+  const { resolution, retry: retryLinkResolution } = useChannelLinkResolution(route, onSignOut);
   const { link, knownChannelId } = route;
-  const resolution = linkResolution?.route === route ? linkResolution : undefined;
   const activityOpen = link?.kind === "activity";
   const savedOpen = link?.kind === "saved";
   const personalAgentLink = link?.kind === "personal-agent" ? link : null;
@@ -627,7 +99,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     + (activityThreads?.filter(({ unreadCount }) => unreadCount > 0).length ?? 0);
   const activityBadgeLabel = `${unreadActivityCount} unread ${unreadActivityCount === 1 ? "item" : "items"}`;
   const workspace = directory?.workspace;
-  const groups = directory?.channelGroups ?? [];
   const { collapsedGroups, toggleGroup } = useCollapsedChannelGroups(user.id, workspace?.id);
   const [ownershipChange, setOwnershipChange] = useState<{
     route: ChatRoute; previous: ChatChannel; channel: ChatChannel; newOwnerName?: string;
@@ -717,17 +188,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const focusAfterDelete = useRef<{ target: DeleteTarget; route: ChatRoute }>(undefined);
   const profileVersion = useRef<string>(undefined);
   const profileEdits = useRef(0);
-  const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity" && link.kind !== "saved"
-    && link.kind !== "personal-agent" ? link : null;
-  const linkedMessage = messageLink && messages?.find((message) => messageLink.kind === "handoffs"
-    ? message.handoff?.id === messageLink.id : message.id === messageLink.id);
-  const missingSharedThread = Boolean(sharedLink?.threadId && !messages?.some(({ id, threadId }) => id === sharedLink.threadId && threadId === null));
-  const linkedSharedMessage = sharedLink?.messageId && messages?.find((message) => message.id === sharedLink.messageId
-    && message.threadId === (sharedLink.threadId ?? null));
-  const unavailableLink = missingSharedThread || Boolean(sharedLink?.messageId && !linkedSharedMessage)
-    || (messageLink && (!linkedMessage || (messageLink.kind === "threads" && linkedMessage.threadId !== null)));
-  const threadId = unavailableLink ? null : sharedLink ? sharedLink.threadId ?? null
-    : messageLink?.kind === "threads" ? linkedMessage?.id ?? null : linkedMessage?.threadId ?? null;
+  const { messageLink, linkedMessage, linkedSharedMessage, unavailableLink, threadId } = linkedConversation(link, messages);
   const focusId = linkedSharedMessage ? messageAnchor(threadId ? "thread" : "channel", linkedSharedMessage.id)
     : linkedMessage && (messageLink?.kind === "handoffs" ? `handoff-${messageLink.id}`
       : messageLink?.kind === "messages" ? messageAnchor(threadId ? "thread" : "channel", linkedMessage.id) : null);
@@ -856,21 +317,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     window.history.replaceState(null, "", chatPath(destination));
     setRoute({ link: destination });
   }, [directory?.defaultChannelId, link]);
-
-  useEffect(() => {
-    const target = route.link;
-    if (!target || target.kind === "activity" || target.kind === "saved" || target.kind === "personal-agent" || target.kind === "channels"
-      || target.kind === "shared" || route.knownChannelId) return;
-    const controller = new AbortController();
-    api.resolveLink(target.kind, target.id, controller.signal).then(({ channelId }) => {
-      if (!controller.signal.aborted) setLinkResolution({ route, channelId });
-    }).catch((error) => {
-      if (controller.signal.aborted) return;
-      if (error instanceof ApiError && error.status === 401) onSignOut();
-      else setLinkResolution({ route, error: error instanceof ApiError && [400, 403, 404].includes(error.status) ? "unavailable" : "offline" });
-    });
-    return () => controller.abort();
-  }, [route, linkAttempt, onSignOut]);
 
   useLayoutEffect(() => {
     const updateLink = () => {
@@ -1371,50 +817,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }
 
   function renderRail(unreadChannel?: boolean) {
-    const grouped = groupedChannelKeys(groups);
-    const selectedGroupKey = sharedLink ? channelGroupKey("shared", sharedLink.id)
-      : selectedLocalId ? channelGroupKey("channel", selectedLocalId) : undefined;
-    const hasUnread = (channel: ChatChannel) => (channel.id === selectedLocalId ? unreadChannel : undefined) ?? channel.unread ?? false;
-
-    function localRow(channel: ChatChannel) {
-      const selected = channel.id === selectedLocalId;
-      const unread = hasUnread(channel);
-      return <button type="button" className="channel-entry" key={channel.id} aria-current={selected ? "page" : undefined}
-        data-unread={unread || undefined}
-        ref={selected ? activeChannel : undefined} onClick={() => selectChannel(channel.id)}>
-        <span className="channel-entry-mark" title={channel.sharedWith ? `Shared with ${channel.sharedWith}` : undefined}>
-          {channel.sharedWith ? <ChatIcon name="link" />
-            : channel.visibility === "private" ? <span aria-hidden="true" className="private-lock" /> : <span aria-hidden="true" className="hash">#</span>}
-        </span>
-        <span className="channel-label" title={channel.name}>{channel.name}</span>
-        {draftConversations.has(draftScope("local", channel.id)) && <DraftMarker />}
-        {unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
-      </button>;
-    }
-
-    function sharedRow(entry: FederationChannel) {
-      const selected = entry.id === sharedLink?.id;
-      return <button type="button" className="channel-entry" key={entry.id} aria-current={selected ? "page" : undefined}
-        ref={selected ? activeChannel : undefined} onClick={() => {
-          openLink({ kind: "shared", id: entry.id });
-          if (mobileNav) closeChannels();
-        }}>
-        <span className="channel-entry-mark" title={`Shared from ${entry.workspaceName}`}><ChatIcon name="link" /></span>
-        <span className="shared-channel-name">
-          <span className="channel-label" title={entry.name}>{entry.name}</span>
-          <small className="channel-label" title={entry.workspaceName}>{entry.workspaceName}</small>
-        </span>
-        {draftConversations.has(draftScope("shared", entry.id)) && <DraftMarker />}
-      </button>;
-    }
-
-    const groupRows = new Map<string, { content: ReactNode; unread?: boolean }>([
-      ...channels.filter(({ id }) => grouped.has(channelGroupKey("channel", id)))
-        .map((entry) => [channelGroupKey("channel", entry.id), { content: localRow(entry), unread: hasUnread(entry) }] as const),
-      ...sharedChannels.filter(({ id }) => grouped.has(channelGroupKey("shared", id)))
-        .map((entry) => [channelGroupKey("shared", entry.id), { content: sharedRow(entry) }] as const),
-    ]);
-    const ungroupedShared = sharedChannels.filter(({ id }) => !grouped.has(channelGroupKey("shared", id)));
     const workspaceName = workspace?.name ?? "Eldstad";
     return (
       <aside className="rail" id="channel-list" aria-label="Channel list">
@@ -1444,33 +846,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             <ChatIcon name="sparkles" /><span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
           </button>
         </div>
-        <nav aria-label="Channels" className="channel-nav">
-          <div className="channel-nav-heading">
-            <h2>Channels</h2>
-            <div className="channel-nav-actions">
-              {directory
-                && <button type="button" className="text-button add-channel" aria-label="Organize channels" title="Organize channels"
-                aria-haspopup="dialog" onClick={(event) => openSettings({ section: "channels" }, event.currentTarget)}><ChatIcon name="settings" /></button>}
-              {directory?.canCreateChannel && <button type="button" className="text-button add-channel" aria-label="Create channel"
-                aria-haspopup="dialog" onClick={(event) => openSettings({ section: "channels", channelView: { kind: "create" } }, event.currentTarget)}>+</button>}
-            </div>
-          </div>
-          <ChannelGroupRows groups={groups} rows={groupRows} collapsedGroups={collapsedGroups} selectedKey={selectedGroupKey}
-            currentRef={activeChannel} onToggle={toggleGroup} />
-          {channels.filter(({ id }) => !grouped.has(channelGroupKey("channel", id))).map(localRow)}
-          {archivedChannels.length > 0 && <details className="archived-channel-list" open={archivedChannels.some(({ id }) => id === selectedLocalId)}>
-            <summary>Archived channels</summary>
-            {archivedChannels.map(localRow)}
-          </details>}
-        </nav>
-        {(sharedDirectory?.canJoin || ungroupedShared.length > 0) && <nav aria-label="Shared channels" className="channel-nav">
-          <div className="channel-nav-heading">
-            <h2>Shared channels</h2>
-            {sharedDirectory?.canJoin && <button type="button" className="text-button add-channel" aria-label="Join a shared channel"
-              title="Join a shared channel" aria-haspopup="dialog" ref={joinButton} onClick={() => setJoinOpen(true)}>+</button>}
-          </div>
-          {ungroupedShared.map(sharedRow)}
-        </nav>}
+        <SidebarChannels directory={directory} channels={channels} sharedChannels={sharedChannels}
+          canJoinShared={sharedDirectory?.canJoin} selectedLocalId={selectedLocalId} selectedSharedId={sharedLink?.id}
+          unreadChannel={unreadChannel} draftConversations={draftConversations} collapsedGroups={collapsedGroups}
+          activeChannel={activeChannel} joinButton={joinButton} toggleGroup={toggleGroup} selectChannel={selectChannel}
+          selectSharedChannel={(id) => {
+            openLink({ kind: "shared", id });
+            if (mobileNav) closeChannels();
+          }} openSettings={openSettings} openJoin={() => setJoinOpen(true)} />
         {directory?.directMessages && <nav aria-label="Direct messages" className="channel-nav">
           <div className="channel-nav-heading">
             <h2>Direct messages</h2>
@@ -1672,10 +1055,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             <button type="button" className="text-button" onClick={() => selectChannel(directory.defaultChannelId)}>Back to channel</button></div>
             : offline ? <div className="connection"><p role="alert">Could not load the channel.</p>
               <button type="button" className="text-button" onClick={() => {
-                if (resolution?.error === "offline") {
-                  setLinkResolution(undefined);
-                  setLinkAttempt((attempt) => attempt + 1);
-                } else refresh();
+                if (resolution?.error === "offline") retryLinkResolution();
+                else refresh();
               }}>Try again</button></div>
               : <p className="timeline empty" role="status">Opening your channel…</p>}
         </main>
@@ -1689,27 +1070,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   const publicOrigin = local.snapshot?.publicOrigin ?? window.location.origin;
   const readPositions = local.snapshot?.readPositions ?? {};
-  const pendingMessages = shared.snapshot?.pending ?? [];
-  const roots = messages.filter((message) => message.threadId === null);
-  const rootIds = new Set(roots.map(({ id }) => id));
-  const pendingRoots: FederationPending[] = [];
-  const pendingReplies = new Map<string, FederationPending[]>();
-  for (const entry of pendingMessages) {
-    if (!entry.threadId || !rootIds.has(entry.threadId)) {
-      pendingRoots.push(entry);
-      continue;
-    }
-    const thread = pendingReplies.get(entry.threadId);
-    if (thread) thread.push(entry);
-    else pendingReplies.set(entry.threadId, [entry]);
-  }
-  const replies = new Map<string, ChatMessage[]>();
-  for (const message of messages) {
-    if (!message.threadId) continue;
-    const thread = replies.get(message.threadId);
-    if (thread) thread.push(message);
-    else replies.set(message.threadId, [message]);
-  }
+  const { roots, replies, pendingRoots, pendingReplies } = splitConversationMessages(messages, shared.snapshot?.pending ?? []);
   const parentMessage = roots.find((message) => message.id === threadId);
   const activeReplies = parentMessage ? replies.get(parentMessage.id) ?? [] : [];
   const followed = parentMessage ? local.snapshot?.followedThreadIds?.includes(parentMessage.id) ?? false : false;
