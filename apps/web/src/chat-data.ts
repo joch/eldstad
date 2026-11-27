@@ -94,6 +94,7 @@ export function useChatData(channelId: string | undefined, onSessionExpired: () 
     const selected = channelId;
     const controller = new AbortController();
     let connection: EventSource | undefined;
+    let reconnectTimer: number | undefined;
     let refreshing = false;
     let queued = false;
     let unavailable = false;
@@ -128,10 +129,12 @@ export function useChatData(channelId: string | undefined, onSessionExpired: () 
           } catch (error) {
             if (controller.signal.aborted) return;
             if (error instanceof ApiError && error.status === 401) {
+              cancelReconnect();
               onSessionExpired();
               return;
             }
             if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+              cancelReconnect();
               connection?.close();
               connection = undefined;
               setState({ channelId: selected, status: "unavailable" });
@@ -148,20 +151,33 @@ export function useChatData(channelId: string | undefined, onSessionExpired: () 
     }
 
     function connect(cursor: number) {
-      connection = new EventSource(channelEventsUrl(selected, cursor));
-      connection.addEventListener("change", refresh);
-      connection.addEventListener("reset", refresh);
-      connection.onopen = () => {
+      const source = new EventSource(channelEventsUrl(selected, cursor));
+      connection = source;
+      source.addEventListener("change", refresh);
+      source.addEventListener("reset", refresh);
+      source.onopen = () => {
+        if (controller.signal.aborted || connection !== source) return;
         setStatus("online");
         void refresh();
       };
-      connection.onerror = () => {
+      source.onerror = () => {
+        if (controller.signal.aborted || connection !== source) return;
         setStatus("offline");
+        // A rejected HTTP request closes the EventSource without its usual automatic retry.
+        if (source.readyState === EventSource.CLOSED && reconnectTimer === undefined) {
+          reconnectTimer = window.setTimeout(retry, 5_000);
+        }
         void refresh();
       };
     }
 
+    function cancelReconnect() {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+    }
+
     function retry() {
+      cancelReconnect();
       if (connection?.readyState === EventSource.CLOSED) {
         connection.close();
         connection = undefined;
@@ -177,6 +193,7 @@ export function useChatData(channelId: string | undefined, onSessionExpired: () 
     void refresh();
     return () => {
       controller.abort();
+      cancelReconnect();
       connection?.close();
       window.removeEventListener("online", retry);
       window.removeEventListener("focus", retry);

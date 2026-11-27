@@ -19,6 +19,7 @@ import { registerBrowserSecurity } from "./browser-security.js";
 import { registerBuiltInAgentRoutes, runBuiltInAgentWorker } from "./built-in-agents.js";
 import { mcpOAuthCallbackPath, personalMcpOAuthCallbackPath } from "./built-in-agent-oauth.js";
 import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
+import { createChannelEventStreams } from "./channel-event-streams.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerComposerDrafts } from "./composer-drafts.js";
 import { registerFederationHome } from "./federation-home.js";
@@ -195,7 +196,7 @@ async function serve(config: Config): Promise<void> {
     () => app.log.warn("Could not send workspace verification email."));
   const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send guest verification email."));
-  const streams = new Set<AbortController>();
+  const streams = createChannelEventStreams();
   const pushShutdown = new AbortController();
   const agentShutdown = new AbortController();
   const personalAgents = new PersonalAgentStore(pool);
@@ -206,7 +207,7 @@ async function serve(config: Config): Promise<void> {
   pool.on("error", (error) => app.log.error(error, "Idle PostgreSQL connection failed"));
 
   app.addHook("preClose", async () => {
-    for (const stream of streams) stream.abort();
+    streams.close();
     pushShutdown.abort();
     agentShutdown.abort();
     await Promise.all([pushWorker, agentWorker, personalAgentWorker, passwordResetMailer?.close(), signupMailer?.close(), guestMailer?.close()]);
@@ -427,11 +428,15 @@ async function serve(config: Config): Promise<void> {
     const user = await requireUser(request);
     const channelId = selectedChannel(request);
     let after = parseCursor(request.headers["last-event-id"] ?? request.query.after);
-    let result = await store.eventCursor(user.id, after, channelId);
-    const controller = new AbortController();
-    streams.add(controller);
-    reply.raw.once("close", () => controller.abort());
+    if (reply.raw.destroyed) return;
+    const { controller, release } = streams.reserve(user.id);
+    const onClose = () => controller.abort();
+    reply.raw.once("close", onClose);
     try {
+      let result = await store.eventCursor(user.id, after, channelId);
+      if (reply.raw.destroyed) return;
+      if (controller.signal.aborted) throw new RequestError(503, "Live chat is shutting down.");
+
       reply.hijack();
       reply.raw.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
@@ -456,10 +461,12 @@ async function serve(config: Config): Promise<void> {
         result = await store.eventCursor(user.id, after, channelId);
       }
     } catch (error) {
+      if (!reply.sent) throw error;
       if (!controller.signal.aborted && !(error instanceof RequestError)) request.log.error(error, "Event stream closed unexpectedly");
     } finally {
-      streams.delete(controller);
-      if (!reply.raw.destroyed) reply.raw.end();
+      reply.raw.off("close", onClose);
+      release();
+      if (reply.sent && !reply.raw.destroyed) reply.raw.end();
     }
   });
 

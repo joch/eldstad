@@ -1382,12 +1382,17 @@ export class ChatStore {
       .where("verification_digest", "=", digestSecret(token)).execute();
   }
 
-  async finishGuestSignup(token: string, name: string, passwordHash: string) {
+  async requireGuestSignupVerification(token: string) {
     if (!guestVerificationPattern.test(token)) throw invitationUnavailable();
     const invite = await activeGuestInvitation(this.db, token, true);
     if (!invite) throw invitationUnavailable();
-    await this.acceptGuestInvitation(token, { name, email: invite.email, passwordHash }, true);
-    return { email: invite.email };
+    await ensureSignupMethod(this.db, invite.workspace_id);
+    return { id: invite.id, email: invite.email };
+  }
+
+  async finishGuestSignup(token: string, input: WorkspaceAccount) {
+    await this.acceptGuestInvitation(token, input, true);
+    return { email: input.email };
   }
 
   private async acceptGuestInvitation(token: string, identity: WorkspaceIdentity, verified: boolean) {

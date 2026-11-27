@@ -144,29 +144,64 @@ const metadataNames = new Set([
   "og:image:secure_url", "og:image", "twitter:image", "twitter:image:src",
 ]);
 
+function tagEnd(html: string, start: number): number {
+  let quote: string | undefined;
+  for (let offset = start; offset < html.length; offset++) {
+    const character = html[offset];
+    if (quote) {
+      if (character === quote) quote = undefined;
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    } else if (character === "<" || character === ">") {
+      return offset;
+    }
+  }
+  return html.length;
+}
+
 function extractMetadata(url: URL, html: string): LinkMetadata | null {
   const metadata = new Map<string, string>();
   let titleTag = "";
-  const tags = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][\w:-]*)\b((?:[^<>"']|"[^"]*"|'[^']*')*)>/gi;
-  for (let tag = tags.exec(html); tag; tag = tags.exec(html)) {
-    if (!tag[2]) continue;
+  const tagStart = /<(\/?)([a-z][\w:-]*)/iy;
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = html.indexOf("<", cursor);
+    if (start === -1) break;
+    cursor = start + 1;
+    if (html.startsWith("<!--", start)) {
+      const end = html.indexOf("-->", start + 4);
+      if (end === -1) break;
+      cursor = end + 3;
+      continue;
+    }
+
+    // Read the name and attributes separately so a malformed tag cannot cause a rescan.
+    tagStart.lastIndex = start;
+    const tag = tagStart.exec(html);
+    if (!tag) continue;
+    const attributesStart = tagStart.lastIndex;
+    const end = tagEnd(html, attributesStart);
+    cursor = end;
+    if (html[end] !== ">") continue;
+    cursor++;
+
     const name = tag[2].toLowerCase();
     if ((name === "head" && tag[1]) || (name === "body" && !tag[1])) break;
     if (tag[1]) continue;
 
     if (name === "title" || name === "script" || name === "style" || name === "template" || name === "noscript") {
       const closingTag = new RegExp("</" + name + "\\s*>", "gi");
-      closingTag.lastIndex = tags.lastIndex;
+      closingTag.lastIndex = cursor;
       const closing = closingTag.exec(html);
       if (!closing) break;
-      if (name === "title" && !titleTag) titleTag = html.slice(tags.lastIndex, closing.index);
-      tags.lastIndex = closingTag.lastIndex;
+      if (name === "title" && !titleTag) titleTag = html.slice(cursor, closing.index);
+      cursor = closingTag.lastIndex;
       continue;
     }
     if (name !== "meta") continue;
 
     const attributes = new Map<string, string>();
-    for (const attribute of tag[3].matchAll(/([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g)) {
+    for (const attribute of html.slice(attributesStart, end).matchAll(/([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g)) {
       const key = attribute[1].toLowerCase();
       if (!attributes.has(key)) attributes.set(key, attribute[2] ?? attribute[3] ?? attribute[4] ?? "");
     }

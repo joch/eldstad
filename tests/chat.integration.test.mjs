@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { json, request, signInDemo } from "./demo-api.mjs";
 
 async function nextEvent(response) {
@@ -78,4 +79,38 @@ test("two demo accounts can catch up, retry a send, and read channel and thread 
   const allRead = await json(api, { cookie: nora });
   assert.equal(allRead.readPositions[root.id], reply.sequence);
   assert.equal(allRead.readPositions[initial.channel.id], root.sequence);
+});
+
+test("live chat stream limits isolate members and release capacity on disconnect", async (t) => {
+  const [johnny, nora] = await signInDemo();
+  const open = (cookie) => request("/api/chat/events", { cookie });
+  const active = [];
+  t.after(() => Promise.allSettled(active.map((stream) => stream.cancel())));
+
+  for (let count = 0; count < 8; count++) {
+    const response = await open(johnny);
+    active.push(response.body);
+    assert.equal(response.status, 200);
+  }
+  const overLimit = await open(johnny);
+  active.push(overLimit.body);
+  assert.equal(overLimit.status, 429);
+
+  const otherMember = await open(nora);
+  active.push(otherMember.body);
+  assert.equal(otherMember.status, 200);
+  await active[0].cancel();
+
+  // The socket close event may reach the server just after client-side cancellation.
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const response = await open(johnny);
+    if (response.ok) {
+      active.push(response.body);
+      return;
+    }
+    await response.body.cancel();
+    assert.equal(response.status, 429);
+    await wait(25);
+  }
+  assert.fail("The account's live-stream slot was not released on disconnect");
 });

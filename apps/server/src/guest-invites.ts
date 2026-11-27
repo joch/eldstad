@@ -9,10 +9,16 @@ const userId = { type: "string", minLength: 1, maxLength: 128 };
 const inviteToken = { type: "string", pattern: guestInvitePattern.source };
 const email = { type: "string", format: "email", maxLength: 254 };
 const object = (properties: object) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
+const maxConcurrentGuestSignups = 2;
 
-export function registerGuestInviteRoutes(app: FastifyInstance, store: ChatStore, origin: string,
+type GuestInviteStore = Pick<ChatStore, "publicSignInMethods" | "listChannelGuestAccess" | "createChannelGuestInvitation"
+  | "revokeChannelGuestInvitation" | "revokeChannelGuest" | "guestInvitationInfo" | "requireGuestSignupVerification" | "finishGuestSignup">;
+
+export function registerGuestInviteRoutes(app: FastifyInstance, store: GuestInviteStore, origin: string,
   requireMember: (request: FastifyRequest) => Promise<ChatUser>, capabilities: SignInCapabilities,
-  queueVerification?: (email: string, token: string) => void) {
+  queueVerification?: (email: string, token: string) => void, hashGuestPassword = hashPassword) {
+  const inFlightSignups = new Set<string>();
+
   async function methods() {
     const { googleSignIn, companySso, passwordSignup } = await store.publicSignInMethods(capabilities);
     return { verificationByEmail: Boolean(queueVerification) && passwordSignup, googleSignIn, companySso };
@@ -58,7 +64,19 @@ export function registerGuestInviteRoutes(app: FastifyInstance, store: ChatStore
     const { token, password } = request.body;
     const name = request.body.name.trim();
     if (!name || /[\p{Cc}\p{Cs}]/u.test(name)) throw new RequestError(400, "Enter a valid name.");
-    const result = await store.finishGuestSignup(token, name, await hashPassword(password));
-    return reply.code(201).send(result);
+    const invite = await store.requireGuestSignupVerification(token);
+    if (inFlightSignups.size >= maxConcurrentGuestSignups || inFlightSignups.has(invite.id)) {
+      reply.header("Retry-After", "1");
+      throw new RequestError(429, "Guest sign-up is busy. Try again shortly.");
+    }
+
+    inFlightSignups.add(invite.id);
+    try {
+      const passwordHash = await hashGuestPassword(password);
+      const result = await store.finishGuestSignup(token, { name, email: invite.email, passwordHash });
+      return reply.code(201).send(result);
+    } finally {
+      inFlightSignups.delete(invite.id);
+    }
   });
 }

@@ -65,6 +65,28 @@ test("falls back to the HTML title without retaining excess text", async () => {
   assert.equal(metadata?.description?.length, 330);
 });
 
+test("preserves quoted metadata and stops at the end of the head", async () => {
+  const metadata = await fetchLinkMetadata(article, signal, async () => new Response(
+    "<head><template><meta property=og:title content=Ignored></template>" +
+    "<meta content='Tea > coffee < sometimes' PROPERTY=og:title />" +
+    "<meta property=og:title content=Duplicate></head>" +
+    "<meta name=description content=Ignored>",
+    { headers: htmlHeaders },
+  ));
+  assert.equal(metadata?.title, "Tea > coffee < sometimes");
+  assert.equal(metadata?.description, undefined);
+});
+
+test("finds the next complete tag and ignores truncated quoted markup", async () => {
+  const metadata = await fetchLinkMetadata(article, signal, async () => new Response(
+    '<head><meta name=description <title>Tea</title><meta name=description content="missing ' +
+    "<meta name=description content=Ignored>",
+    { headers: htmlHeaders },
+  ));
+  assert.equal(metadata?.title, "Tea");
+  assert.equal(metadata?.description, undefined);
+});
+
 test("skips redirects outside the URL policy and stops redirect loops", async () => {
   const requests: string[] = [];
   const blocked = await fetchLinkMetadata(article, signal, async (target) => {
