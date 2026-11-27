@@ -82,6 +82,12 @@ export function messageLinkPreviewImageUrl(channelId: string, messageId: string,
   return `${messageLinkPreviewPath(channelId, messageId, editVersion)}/image`;
 }
 
+const workspaceLogoPath = "/api/workspace/logo";
+
+export function workspaceLogoUrl(id: string) {
+  return `${workspaceLogoPath}/${encodeURIComponent(id)}`;
+}
+
 const agentsPath = "/api/agents";
 
 function agentPath(id: string) {
@@ -317,6 +323,10 @@ export const api = {
     await requestResponse(`/api/workspace/invite-links/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
+  uploadWorkspaceLogo: (logo: Blob, signal: AbortSignal) => request<{ logoId: string | null }>(workspaceLogoPath, {
+    method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: logo, signal,
+  }),
+  removeWorkspaceLogo: (signal: AbortSignal) => request<{ logoId: string | null }>(workspaceLogoPath, { method: "DELETE", signal }),
   aiProviders: (signal: AbortSignal) => request<{ providers: AiProvider[] }>(aiProvidersPath, { signal }),
   aiProviderModels: (kind: AiProviderKind, signal: AbortSignal) =>
     request<{ models: string[] }>(`${aiProvidersPath}/${encodeURIComponent(kind)}/models`, { signal }),

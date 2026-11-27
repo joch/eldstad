@@ -3,6 +3,7 @@ import { maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDoma
 import type { ChannelCreationPolicy, ChatUser, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { maxRasterImageBytes, rasterImageContentType, rawImageContentType, sendRasterImage } from "./raster-image.js";
 import { RequestError, type ChatStore } from "./store.js";
 import { registerWorkspaceRoleRoutes } from "./workspace-roles.js";
 import { signInMethods, type SignInCapabilities, type SignInMethods } from "./sign-in-methods.js";
@@ -22,6 +23,8 @@ type InviteLinkInput = { expiresInDays: number; maxJoins: number };
 const name = { type: "string", minLength: 1, maxLength: 80 };
 const email = { type: "string", maxLength: 254, format: "email" };
 const uuid = { type: "string", format: "uuid" };
+const workspaceLogoPath = "/api/workspace/logo";
+const maxConcurrentLogoUploads = 8;
 const memberId = { type: "string", minLength: 1, maxLength: 128 };
 const account = {
   token: { type: "string", minLength: 1, maxLength: 256 },
@@ -185,6 +188,39 @@ export function registerWorkspaceRoutes(
       defaultChannelId: request.body.defaultChannelId.toLowerCase(),
       channelCreationPolicy: request.body.channelCreationPolicy,
     });
+  });
+
+  app.register(async (uploads) => {
+    const authors = new WeakMap<FastifyRequest, string>();
+    let inFlight = 0;
+    uploads.addContentTypeParser(rawImageContentType, { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+    uploads.put<{ Body: Buffer }>(workspaceLogoPath, {
+      bodyLimit: maxRasterImageBytes,
+      onRequest: async (request, reply) => {
+        const { id } = await requirePrivateUser(request);
+        await store.checkWorkspaceLogoUpload(id);
+        if (request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== rawImageContentType) {
+          throw new RequestError(415, "Use application/octet-stream for logo upload.");
+        }
+        if (inFlight >= maxConcurrentLogoUploads) throw new RequestError(503, "Logo uploads are busy. Try again shortly.");
+        if (reply.raw.destroyed) return;
+        inFlight++;
+        reply.raw.once("close", () => { inFlight--; });
+        authors.set(request, id);
+      },
+    }, async (request) => {
+      const id = authors.get(request);
+      if (!id) throw new RequestError(401, "Sign in to continue.");
+      const bytes = request.body;
+      if (!Buffer.isBuffer(bytes) || !bytes.length) throw new RequestError(400, "Choose an image to upload.");
+      return store.setWorkspaceLogo(id, { bytes, contentType: rasterImageContentType(bytes) });
+    });
+  });
+
+  app.delete(workspaceLogoPath, async (request) => store.setWorkspaceLogo((await requirePrivateUser(request)).id, null));
+  app.get<{ Params: { id: string } }>(`${workspaceLogoPath}/:id`, { schema: { params: object({ id: uuid }) } }, async (request, reply) => {
+    const { id } = await requireUser(request);
+    return sendRasterImage(reply, await store.workspaceLogo(id, request.params.id.toLowerCase()));
   });
 
   app.get("/api/workspace/members", async (request) => store.listWorkspaceMembers((await requirePrivateUser(request)).id));

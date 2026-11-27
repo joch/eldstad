@@ -29,6 +29,7 @@ export interface CustomWorkspaceRole {
 export interface WorkspaceSummary {
   id: string;
   name: string;
+  logoId?: string;
   role: WorkspaceRole;
   canManageMembers: boolean;
   canManageSettings: boolean;

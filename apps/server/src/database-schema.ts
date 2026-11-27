@@ -118,6 +118,7 @@ export interface Tables {
     sign_in_methods: Generated<SignInMethod[]>;
     profile_version: Generated<string>;
   };
+  workspace_logos: { workspace_id: string; id: string; content_type: string; bytes: Buffer };
   workspace_members: {
     workspace_id: string;
     user_id: string;

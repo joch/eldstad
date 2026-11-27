@@ -347,11 +347,24 @@
 .settings-layout :is(.primary, .secondary) { min-height: 34px; padding: 5px 10px; border-radius: 6px; font-size: 13px; }
 .settings-layout .secondary { background: var(--paper); }
 .settings-layout .secondary:hover:not(:disabled) { background: var(--panel); }
-.profile-avatar-section { display: flex; align-items: flex-start; gap: 14px; }
+:is(.profile-avatar-section, .workspace-logo-section) { display: flex; align-items: flex-start; gap: 14px; }
 .profile-avatar-section > .avatar { width: 62px; height: 62px; border-radius: 14px; font-size: 23px; }
-.profile-avatar-controls { display: grid; gap: 4px; min-width: 0; }
-.profile-avatar-controls h3 { margin: 0; font-size: 14px; }
-.profile-avatar-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-block-start: 3px; }
+:is(.profile-avatar-controls, .workspace-logo-controls) { display: grid; gap: 4px; min-width: 0; }
+.profile-avatar-controls h3, .workspace-logo-controls h4 { margin: 0; font-size: 14px; }
+:is(.profile-avatar-buttons, .workspace-logo-buttons) { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-block-start: 3px; }
+.workspace-logo-section { padding-block-end: 16px; border-block-end: 1px solid var(--hair); }
+.workspace-logo-preview {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 62px;
+  height: 62px;
+  padding: 5px;
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.workspace-logo-preview .workspace-logo-image { width: 100%; height: 100%; border-radius: 9px; }
 .profile-name-form { padding-block-start: 15px; border-block-start: 1px solid var(--hair); }
 .profile-appearance { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .profile-appearance legend { padding: 0; margin-block-end: 7px; font-size: 13px; font-weight: 650; }

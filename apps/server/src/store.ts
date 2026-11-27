@@ -21,6 +21,7 @@ import type {
 import type { McpApprovalAction } from "./mcp-agent-approval.js";
 import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, invalidApprovalDraft, missingApprovalDraft, uncertainAction,
   type ApprovalCheckpoint, type ApprovalDecision } from "./mcp-agent-approval-store.js";
+import type { RasterImage } from "./raster-image.js";
 import { RequestError, unavailable } from "./request-error.js";
 import type { SignInCapabilities, SignInMethod, SignInMethods } from "./sign-in-methods.js";
 import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store-access.js";
@@ -92,8 +93,7 @@ type ThreadParticipants = { participants: { id: string; name: string }[]; nextCu
 type WorkspaceMemberRecord = Pick<WorkspaceMember, "id" | "name" | "email" | "role"> & {
   joined_at: Date; revoked_at: Date | null;
 };
-type AvatarImage = { contentType: string; bytes: Buffer };
-type ProfileChange = { name: string } | { avatar: AvatarImage | null };
+type ProfileChange = { name: string } | { avatar: RasterImage | null };
 type ChannelRecord = {
   id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member";
   workspace_role: WorkspaceRole; archived_at?: Date | null;
@@ -169,8 +169,9 @@ function channelOf({ id, name, description, visibility, role, workspace_role, ar
   };
 }
 
-function workspaceSummary({ id, name, demo, role }: Pick<WorkspaceRecord, "id" | "name" | "demo" | "role">): WorkspaceSummary {
-  return { id, name, role, canManageMembers: !demo && (role === "owner" || role === "admin"), canManageSettings: !demo && role === "owner" };
+function workspaceSummary({ id, name, demo, role }: Pick<WorkspaceRecord, "id" | "name" | "demo" | "role">, logoId?: string | null): WorkspaceSummary {
+  return { id, name, role, ...(logoId && { logoId }),
+    canManageMembers: !demo && (role === "owner" || role === "admin"), canManageSettings: !demo && role === "owner" };
 }
 
 function handleGroupNameConflict(error: unknown): never {
@@ -184,8 +185,10 @@ function canCreateChannel(role: WorkspaceRole, policy: ChannelCreationPolicy): b
   return role === "owner" || policy === "everyone" || (role === "admin" && policy === "admins");
 }
 
-function workspaceOfChannel(channel: { workspace_id: string; workspace_name: string; demo: boolean; workspace_role: WorkspaceRole }): WorkspaceSummary {
-  return workspaceSummary({ id: channel.workspace_id, name: channel.workspace_name, demo: channel.demo, role: channel.workspace_role });
+function workspaceOfChannel(channel: { workspace_id: string; workspace_name: string; workspace_logo_id: string | null;
+  demo: boolean; workspace_role: WorkspaceRole }): WorkspaceSummary {
+  return workspaceSummary({ id: channel.workspace_id, name: channel.workspace_name, demo: channel.demo, role: channel.workspace_role },
+    channel.workspace_logo_id);
 }
 
 function workspaceMemberOf({ id, name, email, role, joined_at, revoked_at }: WorkspaceMemberRecord): WorkspaceMember {
@@ -459,7 +462,7 @@ export class ChatStore {
     });
   }
 
-  async profileAvatar(viewerId: string, avatarId: string): Promise<AvatarImage> {
+  async profileAvatar(viewerId: string, avatarId: string): Promise<RasterImage> {
     const avatar = await this.db.selectFrom("user_avatars as avatar")
       .select(["avatar.content_type", "avatar.bytes"]).where("avatar.id", "=", avatarId)
       .where((filter) => filter.exists(filter.selectFrom("workspace_members as viewer")
@@ -576,7 +579,8 @@ export class ChatStore {
       .where(isRoomChannel).orderBy("channel.name").orderBy("channel.id").execute();
     const defaultChannel = channels.find(({ id }) => id === workspace.default_channel_id) ?? channels[0];
     if (!defaultChannel) throw new RequestError(409, "Create a workspace channel first.");
-    return { workspace: workspaceSummary(workspace), defaultChannelId: defaultChannel.id,
+    const logo = await database.selectFrom("workspace_logos").select("id").where("workspace_id", "=", workspace.id).executeTakeFirst();
+    return { workspace: workspaceSummary(workspace, logo?.id), defaultChannelId: defaultChannel.id,
       channelCreationPolicy: workspace.channel_creation_policy, channels };
   }
 
@@ -602,6 +606,35 @@ export class ChatStore {
       }
       return { ...settings, workspace: { ...settings.workspace, name: input.name }, defaultChannelId: input.defaultChannelId, channelCreationPolicy };
     });
+  }
+
+  async checkWorkspaceLogoUpload(userId: string): Promise<void> {
+    await workspaceForRole(this.db, userId, "owner");
+  }
+
+  async setWorkspaceLogo(userId: string, logo: RasterImage | null): Promise<{ logoId: string | null }> {
+    return this.db.transaction().execute(async (transaction) => {
+      const { id: workspaceId } = await workspaceForRole(transaction, userId, "owner", { lock: true });
+      if (!logo) {
+        await transaction.deleteFrom("workspace_logos").where("workspace_id", "=", workspaceId).execute();
+        return { logoId: null };
+      }
+
+      const logoId = randomUUID();
+      const image = { id: logoId, content_type: logo.contentType, bytes: logo.bytes };
+      await transaction.insertInto("workspace_logos").values({ workspace_id: workspaceId, ...image })
+        .onConflict((conflict) => conflict.column("workspace_id").doUpdateSet(image)).execute();
+      return { logoId };
+    });
+  }
+
+  async workspaceLogo(userId: string, logoId: string): Promise<RasterImage> {
+    const logo = await this.db.selectFrom("workspace_logos as logo")
+      .innerJoin("workspace_members as membership", "membership.workspace_id", "logo.workspace_id")
+      .select(["logo.content_type", "logo.bytes"]).where("logo.id", "=", logoId)
+      .where("membership.user_id", "=", userId).where("membership.revoked_at", "is", null).executeTakeFirst();
+    if (!logo) throw unavailable();
+    return { contentType: logo.content_type, bytes: logo.bytes };
   }
 
   private workspaceMembers(database: Database, workspaceId: string) {
@@ -797,6 +830,7 @@ export class ChatStore {
       .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
       .innerJoin("workspace_members as workspace_membership", (join) => join
         .onRef("workspace_membership.workspace_id", "=", "workspace.id").onRef("workspace_membership.user_id", "=", "membership.user_id"))
+      .leftJoin("workspace_logos as workspace_logo", "workspace_logo.workspace_id", "workspace.id")
       .leftJoin("user as direct_peer", (join) => join.on(sql<boolean>`
         direct_peer.id = case when channel.direct_user_low = ${userId} then channel.direct_user_high else channel.direct_user_low end
       `))
@@ -824,6 +858,7 @@ export class ChatStore {
       .select(["channel.id", "channel.description", "channel.visibility", "channel.event_sequence", "channel.archived_at", "direct_peer.id as direct_peer_id",
         "channel.direct_group_ids", "direct_peer_avatar.id as direct_peer_avatar_id", "direct_group.participants as direct_group_participants",
         "workspace.id as workspace_id", "workspace.name as workspace_name", "workspace.demo", "workspace.default_channel_id",
+        "workspace_logo.id as workspace_logo_id",
         "workspace.profile_version", "workspace.channel_creation_policy", "workspace_membership.role as workspace_role", "membership.role", "share.peer_name as shared_with"])
       .select([conversationName.as("name"), isDirectChannel.as("is_direct")])
       .where("membership.user_id", "=", userId).where("workspace_membership.revoked_at", "is", null)
@@ -2665,7 +2700,7 @@ export class ChatStore {
     return database.selectFrom("built_in_agent_connectors").selectAll().orderBy("position");
   }
 
-  async builtInAgentAvatar(viewerId: string, avatarId: string, guest: boolean): Promise<AvatarImage> {
+  async builtInAgentAvatar(viewerId: string, avatarId: string, guest: boolean): Promise<RasterImage> {
     const base = this.db.selectFrom("built_in_agent_avatars as avatar").select(["avatar.content_type", "avatar.bytes"])
       .where("avatar.id", "=", avatarId);
     let avatar;
@@ -2694,7 +2729,7 @@ export class ChatStore {
     return { contentType: avatar.content_type, bytes: avatar.bytes };
   }
 
-  async setBuiltInAgentAvatar(userId: string, agentId: string, avatar: AvatarImage | null): Promise<{ avatarId?: string }> {
+  async setBuiltInAgentAvatar(userId: string, agentId: string, avatar: RasterImage | null): Promise<{ avatarId?: string }> {
     return this.db.transaction().execute(async (transaction) => {
       const { id: workspaceId } = await workspaceForRole(transaction, userId, "admin", { lock: true });
       await this.managedBuiltInAgent(transaction, workspaceId, userId, agentId);

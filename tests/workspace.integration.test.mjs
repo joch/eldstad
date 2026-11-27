@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
 const configuredUrl = process.env.ELDSTAD_WORKSPACE_TEST_URL;
@@ -7,6 +8,7 @@ const setupToken = process.env.ELDSTAD_WORKSPACE_TEST_SETUP_TOKEN;
 const accountsPath = "/api/workspace/members";
 const invitesPath = "/api/workspace/invites";
 const settingsPath = "/api/workspace/settings";
+const logoPath = "/api/workspace/logo";
 const rolesPath = "/api/workspace/roles";
 const channelsPath = "/api/chat/channels";
 const channelGroupsPath = "/api/chat/channel-groups";
@@ -20,7 +22,7 @@ function workspaceClient(config) {
     "use a loopback origin without a path or credentials");
 
   function request(path, {
-    method = "GET", body, cookie, bearer, timeout = 10_000,
+    method = "GET", body, cookie, bearer, type = "application/json", timeout = 10_000,
   } = {}) {
     const url = new URL(path, base);
     assert.equal(url.origin, base.origin, "test requests must stay on the test instance");
@@ -30,11 +32,11 @@ function workspaceClient(config) {
       signal: AbortSignal.timeout(timeout),
       headers: {
         Origin: base.origin,
-        ...(body !== undefined && { "Content-Type": "application/json" }),
+        ...(body !== undefined && { "Content-Type": type }),
         ...(cookie && { Cookie: cookie }),
         ...(bearer && { Authorization: `Bearer ${bearer}` }),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body),
     });
   }
 
@@ -227,6 +229,45 @@ test("workspace setup, administration, and access revocation", {
     }
   });
 
+  await t.test("workspace owners can upload, replace, and remove the logo for members", async () => {
+    const [firstImage, secondImage] = await Promise.all([
+      readFile(new URL("../apps/web/public/icons/icon-192.png", import.meta.url)),
+      readFile(new URL("../apps/web/public/icons/icon-512.png", import.meta.url)),
+    ]);
+    const upload = (cookie, body) => ({ method: "PUT", cookie, body, type: "application/octet-stream" });
+    const remove = (cookie) => ({ method: "DELETE", cookie });
+    const currentLogo = async (cookie) => (await json(channelsPath, { cookie })).workspace.logoId;
+    assert.equal(await currentLogo(memberCookie), undefined);
+    await expectStatus(logoPath, upload(undefined, firstImage), 401);
+    await expectStatus(logoPath, upload(memberCookie, firstImage), 403);
+    await expectStatus(logoPath, upload(ownerCookie, Buffer.from("<svg/>")), 415);
+    await expectStatus(logoPath, upload(ownerCookie, Buffer.alloc(256 * 1024 + 1)), 413);
+
+    const { logoId: first } = await json(logoPath, upload(ownerCookie, firstImage));
+    assert.match(first, /^[a-f0-9-]{36}$/);
+    assert.equal(await currentLogo(memberCookie), first);
+    assert.equal((await json(settingsPath, { cookie: ownerCookie })).workspace.logoId, first);
+    assert.equal((await json("/api/chat", { cookie: memberCookie })).workspace.logoId, first);
+    const asset = `${logoPath}/${first}`;
+    await expectStatus(asset, undefined, 401);
+    const response = await expectStatus(asset, { cookie: memberCookie });
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.match(response.headers.get("cache-control") ?? "", /private.*no-store/);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), firstImage);
+
+    await expectStatus(logoPath, remove(memberCookie), 403);
+    const { logoId: second } = await json(logoPath, upload(ownerCookie, secondImage));
+    assert.match(second, /^[a-f0-9-]{36}$/);
+    assert.notEqual(second, first);
+    await expectStatus(asset, { cookie: memberCookie }, 404);
+    assert.equal(await currentLogo(memberCookie), second);
+
+    assert.deepEqual(await json(logoPath, remove(ownerCookie)), { logoId: null });
+    assert.equal(await currentLogo(memberCookie), undefined);
+    await expectStatus(`${logoPath}/${second}`, { cookie: memberCookie }, 404);
+  });
+
   await t.test("admins manage regular members while owners control roles and settings", async () => {
     await updateRole(memberCookie, foundMember.id, "admin", 403);
     await updateRole(memberCookie, foundMember.id, "owner", 403);
@@ -242,6 +283,7 @@ test("workspace setup, administration, and access revocation", {
     assert.equal((await json(accountsPath, { cookie: memberCookie })).members.find(({ id }) => id === foundMember.id).role, "admin");
     await expectStatus(settingsPath, { cookie: memberCookie }, 403);
     await expectStatus(settingsPath, updateSettings(memberCookie, "Denied rename", shared.id), 403);
+    await expectStatus(logoPath, { method: "DELETE", cookie: memberCookie }, 403);
     await expectStatus(`/api/chat?channelId=${privateChannel.id}`, { cookie: memberCookie }, 404);
     await expectStatus("/api/chat/webhooks", { cookie: memberCookie }, 403);
     await expectStatus(`${channelsPath}/${shared.id}/share`, { cookie: memberCookie }, 403);

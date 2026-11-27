@@ -4,11 +4,13 @@ import type { ChatChannel, CustomWorkspaceRole, WorkspaceSettings as SettingsDat
 import { api, ApiError, messageForError } from "./api";
 import type { BrowserSession, CompanySsoResult } from "./api";
 import { WorkspacePeople } from "./manage-members";
+import { avatarTypes, AvatarPreparationError, prepareAvatar } from "./prepare-avatar";
 import { OptionPicker } from "./search-channel-picker";
 import type { SettingsSection } from "./settings-dialog";
 import { WorkspaceAiProviders } from "./workspace-ai-providers";
 import { WorkspaceBuiltInAgent } from "./workspace-built-in-agent";
 import { WorkspaceCompanySso } from "./workspace-company-sso";
+import { WorkspaceLogo } from "./workspace-logo";
 import { WorkspaceRoles } from "./workspace-roles";
 import type { WorkspaceRoleCatalog } from "./workspace-roles";
 
@@ -19,6 +21,7 @@ type SettingsCallbacks = {
 };
 export type WorkspaceSection = "general" | "people" | "roles" | "signin" | "ai-providers" | "built-in-agent";
 type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & { name: string };
+type GeneralChange = "settings" | "upload-logo" | "remove-logo";
 const channelCreationOptions = [
   { id: "everyone", label: "Everyone" },
   { id: "admins", label: "Owners and admins" },
@@ -28,12 +31,15 @@ const channelCreationOptions = [
 function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: SettingsCallbacks) {
   const id = useId();
   const request = useRef<AbortController>(null);
+  const logoInput = useRef<HTMLInputElement>(null);
+  const logoButton = useRef<HTMLButtonElement>(null);
   const [settings, setSettings] = useState<SettingsData>();
   const [draft, setDraft] = useState<Partial<GeneralFields>>({});
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<GeneralChange>();
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [logoFeedback, setLogoFeedback] = useState<{ error: boolean; message: string }>();
 
   const name = draft.name ?? settings?.workspace.name ?? "";
   const selectedId = draft.defaultChannelId ?? settings?.defaultChannelId;
@@ -68,35 +74,60 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
     setSaved(false);
   }
 
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!canSave || request.current) return;
+  async function applyChange(change: GeneralChange, update: (signal: AbortSignal) => Promise<void>) {
+    if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
-    setPending(true);
+    setPending(change);
     onPendingChange(true);
-    setError("");
-    setSaved(false);
+    if (change === "settings") {
+      setError("");
+      setSaved(false);
+    } else setLogoFeedback(undefined);
     try {
+      await update(controller.signal);
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
+      else if (change === "settings") setError(messageForError(cause, "Could not save workspace settings. Try again."));
+      else setLogoFeedback({ error: true, message: cause instanceof AvatarPreparationError ? cause.message
+        : messageForError(cause, change === "upload-logo" ? "Could not upload the workspace logo. Try again."
+          : "Could not remove the workspace logo. Try again.") });
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) {
+        setPending(undefined);
+        onPendingChange(false);
+        if (change !== "settings") requestAnimationFrame(() => logoButton.current?.focus({ preventScroll: true }));
+      }
+    }
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canSave) return;
+    void applyChange("settings", async (signal) => {
       const updated = await api.updateWorkspaceSettings({ name: name.trim(), defaultChannelId,
         channelCreationPolicy: channelCreationPolicy === savedChannelCreationPolicy ? undefined : channelCreationPolicy,
-      }, controller.signal);
-      if (controller.signal.aborted) return;
+      }, signal);
+      if (signal.aborted) return;
       setSettings(updated);
       setDraft({});
       setSaved(true);
       onChanged();
-    } catch (cause) {
-      if (controller.signal.aborted) return;
-      if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
-      else setError(messageForError(cause, "Could not save workspace settings. Try again."));
-    } finally {
-      request.current = null;
-      if (!controller.signal.aborted) {
-        setPending(false);
-        onPendingChange(false);
-      }
-    }
+    });
+  }
+
+  function changeLogo(file?: File) {
+    void applyChange(file ? "upload-logo" : "remove-logo", async (signal) => {
+      const image = file && await prepareAvatar(file, signal, "contain");
+      signal.throwIfAborted();
+      const { logoId } = await (image ? api.uploadWorkspaceLogo(image, signal) : api.removeWorkspaceLogo(signal));
+      if (signal.aborted) return;
+      setSettings((current) => current && { ...current, workspace: { ...current.workspace, logoId: logoId ?? undefined } });
+      setLogoFeedback({ error: false, message: logoId ? "Workspace logo updated." : "Workspace logo removed." });
+      onChanged();
+    });
   }
 
   if (!settings) return error ? <div className="members-list-error">
@@ -107,20 +138,50 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
     }}>Try again</button>
   </div> : <p role="status">Loading workspace settings…</p>;
 
-  return <form className="channel-form" onSubmit={save}>
-    <label htmlFor={`${id}-name`}>Workspace name</label>
-    <input id={`${id}-name`} type="text" maxLength={80} required value={name} readOnly={pending}
-      onChange={(event) => edit({ name: event.currentTarget.value })} />
-    <OptionPicker label="Default channel" descriptionId={`${id}-channel-hint`} disabled={pending} value={defaultChannelId} stacked
-      options={settings.channels.map(({ id, name }) => ({ id, label: `#${name}` }))}
-      onChange={(defaultChannelId) => edit({ defaultChannelId })} />
-    <p id={`${id}-channel-hint`} className="input-hint">Members land here when they open the workspace without a conversation link.</p>
-    <OptionPicker label="Who can create channels?" disabled={pending} value={channelCreationPolicy} stacked
-      options={channelCreationOptions} onChange={(channelCreationPolicy) => edit({ channelCreationPolicy })} />
-    {error && <p className="form-error" role="alert">{error}</p>}
-    {saved && <p className="members-notice" role="status">Workspace settings saved.</p>}
-    <button type="submit" className="primary" disabled={pending || !canSave}>{pending ? "Saving…" : "Save changes"}</button>
-  </form>;
+  const { logoId } = settings.workspace;
+  const changing = Boolean(pending);
+  return <div className="settings-panel-stack">
+    <section className="workspace-logo-section" aria-labelledby={`${id}-logo`}>
+      <div className="workspace-logo-preview"><WorkspaceLogo logoId={logoId} /></div>
+      <div className="workspace-logo-controls">
+        <h4 id={`${id}-logo`}>Workspace logo</h4>
+        <p className="input-hint">PNG, JPEG, or WebP.</p>
+        <input type="file" hidden ref={logoInput} accept={avatarTypes.join(",")} aria-label="Workspace logo file"
+          disabled={changing} onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) changeLogo(file);
+          }} />
+        <div className="workspace-logo-buttons">
+          <button type="button" className="secondary" ref={logoButton} disabled={changing}
+            onClick={() => logoInput.current?.click()}>
+            {pending === "upload-logo" ? "Uploading…" : logoId ? "Replace logo" : "Upload logo"}
+          </button>
+          {logoId && <button type="button" className="text-button" disabled={changing} onClick={() => changeLogo()}>
+            {pending === "remove-logo" ? "Removing…" : "Remove logo"}
+          </button>}
+        </div>
+        {logoFeedback && <p className={logoFeedback.error ? "form-error" : "members-notice"}
+          role={logoFeedback.error ? "alert" : "status"}>{logoFeedback.message}</p>}
+      </div>
+    </section>
+    <form className="channel-form" onSubmit={save}>
+      <label htmlFor={`${id}-name`}>Workspace name</label>
+      <input id={`${id}-name`} type="text" maxLength={80} required value={name} readOnly={changing}
+        onChange={(event) => edit({ name: event.currentTarget.value })} />
+      <OptionPicker label="Default channel" descriptionId={`${id}-channel-hint`} disabled={changing} value={defaultChannelId} stacked
+        options={settings.channels.map(({ id, name }) => ({ id, label: `#${name}` }))}
+        onChange={(defaultChannelId) => edit({ defaultChannelId })} />
+      <p id={`${id}-channel-hint`} className="input-hint">Members land here when they open the workspace without a conversation link.</p>
+      <OptionPicker label="Who can create channels?" disabled={changing} value={channelCreationPolicy} stacked
+        options={channelCreationOptions} onChange={(channelCreationPolicy) => edit({ channelCreationPolicy })} />
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {saved && <p className="members-notice" role="status">Workspace settings saved.</p>}
+      <button type="submit" className="primary" disabled={changing || !canSave}>
+        {pending === "settings" ? "Saving…" : "Save changes"}
+      </button>
+    </form>
+  </div>;
 }
 
 export function useWorkspaceSettings({ workspace, channels, active, companySsoResult, onSignInOptionsChanged, onChanged, onSessionExpired }: {

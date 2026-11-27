@@ -72,7 +72,7 @@
   gap: 9px;
   padding-inline: 5px;
 }
-.rail-header .brand-mark { flex: none; width: 25px; height: 25px; border-radius: 8px; }
+.rail-header :is(.brand-mark, .workspace-logo-image) { flex: none; width: 25px; height: 25px; border-radius: 8px; }
 .rail-header .brand-mark::before { width: 10px; height: 12px; border-width: 1.5px; }
 .rail-workspace-name {
   flex: 1;

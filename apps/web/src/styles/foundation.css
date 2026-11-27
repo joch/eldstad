@@ -88,6 +88,8 @@ button:disabled { cursor: default; opacity: .6; }
   transform: rotate(17deg);
 }
 
+.workspace-logo-image { display: block; object-fit: contain; }
+
 .gate {
   display: grid;
   place-items: center;

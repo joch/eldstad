@@ -91,7 +91,7 @@
   :is(.rail, .timeline, .activity-inbox) { overflow-x: hidden; overscroll-behavior: none; }
   .sign-in input { font-size: 16px; }
   .account-name { min-height: 44px; }
-  :is(.settings-tabs, .profile-avatar-buttons, .profile-name-form) button, .settings-channel-back { min-height: 44px; }
+  :is(.settings-tabs, .profile-avatar-buttons, .workspace-logo-buttons, .profile-name-form) button, .settings-channel-back { min-height: 44px; }
   .settings-layout :is(.primary, .secondary) { min-height: 44px; }
   .appearance-options span { min-height: 44px; }
   .agent-channel-option { min-height: 44px; }

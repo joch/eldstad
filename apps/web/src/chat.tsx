@@ -43,6 +43,7 @@ import { DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-o
 import { phoneLayoutQuery, useSidebarSwipe } from "./sidebar-swipe";
 import { ThreadAgentRuns } from "./thread-agent-runs";
 import { useTimeFormatters } from "./time-format";
+import { WorkspaceLogo } from "./workspace-logo";
 
 type ConversationTarget = { kind: "channels" | "shared"; id: string };
 type DeleteTarget = { messageId: string; threadId: string | null; channelId: string; opener?: HTMLElement };
@@ -821,7 +822,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return (
       <aside className="rail" id="channel-list" aria-label="Channel list">
         <div className="rail-header">
-          <span className="brand-mark" aria-hidden="true" />
+          <WorkspaceLogo logoId={workspace?.logoId} />
           <h2 className="rail-workspace-name" title={workspaceName}>{workspaceName}</h2>
           <button type="button" className="icon-button mobile-only" aria-label="Close channel list" onClick={closeChannels}>×</button>
         </div>
