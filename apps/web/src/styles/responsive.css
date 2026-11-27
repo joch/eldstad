@@ -1,6 +1,6 @@
 @media (max-width: 900px) {
-  .workspace { grid-template-columns: var(--sidebar-width, 150px) minmax(0, 1fr); }
-  .workspace.has-thread { grid-template-columns: var(--sidebar-width, 142px) minmax(0, 1fr) var(--thread-width, minmax(238px, 33vw)); }
+  .workspace { grid-template-columns: var(--sidebar-width, clamp(160px, 21vw, 182px)) minmax(0, 1fr); }
+  .workspace.has-thread { grid-template-columns: var(--sidebar-width, clamp(150px, 20vw, 174px)) minmax(0, 1fr) var(--thread-width, minmax(238px, 33vw)); }
   .rail { padding-inline: 9px; }
 }
 
