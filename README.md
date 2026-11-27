@@ -72,7 +72,7 @@ Use the same Compose project for later operations so it keeps using the workspac
 
 The app binds to loopback and PostgreSQL stays on the Compose network. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and forward `text/event-stream` responses without buffering. Avoid recording secret webhook URLs in reverse proxy access logs.
 
-Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. Open the account menu and choose **Settings → Workspace → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
+Open the configured origin and create the owner account using the setup token. Eldstad creates `#general` as the default channel. Open the account menu and choose **Settings → Workspace → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
 
 Back up PostgreSQL, uploads, and the private environment file before upgrading. Keep the authentication secret with the backup because Eldstad also uses it to encrypt credentials stored in PostgreSQL. See [Backups and upgrades](docs/operations.md).
 

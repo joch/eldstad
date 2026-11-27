@@ -124,7 +124,7 @@ test("workspace setup, administration, and access revocation", {
   const ownerChat = await json("/api/chat", { cookie: ownerCookie });
   assert.equal(ownerChat.workspace.name, workspaceName);
   assert.equal(ownerChat.workspace.canManageMembers, true);
-  assert.equal(ownerChat.channel.name, "releases");
+  assert.equal(ownerChat.channel.name, "general");
   assert.equal(ownerChat.channel.canManageWebhooks, true);
   const foundOwner = (await json(accountsPath, { cookie: ownerCookie })).members.find(({ email }) => email === owner.email);
   assert.equal(foundOwner.role, "owner");
@@ -202,7 +202,7 @@ test("workspace setup, administration, and access revocation", {
     assert.equal(initial.defaultChannelId, originalChannelId);
     assert.equal(initial.channelCreationPolicy, "everyone");
     assert.deepEqual(new Set(initial.channels.map(({ id, name }) => `${id}:${name}`)),
-      new Set([`${originalChannelId}:releases`, `${shared.id}:engineering`]));
+      new Set([`${originalChannelId}:general`, `${shared.id}:engineering`]));
     await expectStatus(settingsPath, { cookie: memberCookie }, 403);
     await expectStatus(settingsPath, updateSettings(memberCookie, "Denied rename", shared.id), 403);
     await expectStatus(settingsPath, updateSettings(ownerCookie, "   ", shared.id), 400);
@@ -481,7 +481,7 @@ test("workspace setup, administration, and access revocation", {
     const ownerView = await groupList(ownerCookie);
     assert.deepEqual(new Set(ownerView.find(({ id }) => id === ownerGroup.id).channels), new Set([defaultKey, sharedKey, privateKey]));
     assert.deepEqual((await json(channelsPath, { cookie: ownerCookie })).channelGroups.find(({ id }) => id === ownerGroup.id).channels,
-      [sharedKey, privateKey, defaultKey], "channels appear in alphabetical order within the group");
+      [sharedKey, defaultKey, privateKey], "channels appear in alphabetical order within the group");
     assert.deepEqual(ownerView.find(({ id }) => id === memberGroup.id),
       { id: memberGroup.id, name: "Project planning", canManage: true, channels: [] });
     const memberView = await groupList(memberCookie);

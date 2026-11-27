@@ -131,7 +131,7 @@ export async function setupWorkspace(database: Database, input: WorkspaceAccount
       .values({ installation_id: installation.id, slug: "eldstad", name: input.workspaceName })
       .returning("id").executeTakeFirstOrThrow();
     const channel = await transaction.insertInto("channels")
-      .values({ workspace_id: workspace.id, name: "releases", description: "Deploys, checks, and release decisions" })
+      .values({ workspace_id: workspace.id, name: "general" })
       .returning("id").executeTakeFirstOrThrow();
     await transaction.updateTable("workspaces").set({ default_channel_id: channel.id }).where("id", "=", workspace.id).executeTakeFirst();
     await transaction.insertInto("workspace_members").values({ workspace_id: workspace.id, user_id: ownerId, role: "owner" }).execute();
