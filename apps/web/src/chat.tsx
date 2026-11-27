@@ -28,6 +28,7 @@ import { useDraftDestinations } from "./draft-destinations";
 import { GuestAuthorLabels } from "./guest-chat";
 import { HandoffCard } from "./handoff-card";
 import { MemberProfileCard } from "./member-profile-card";
+import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, MessageReactionsDialog, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
@@ -698,6 +699,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const savedHeading = useRef<HTMLHeadingElement>(null);
   const agentHeading = useRef<HTMLHeadingElement>(null);
   const accountButton = useRef<HTMLElement>(null);
+  const signOutRequest = useRef(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
   const settingsOpener = useRef<HTMLElement>(null);
   const channelMenuButton = useRef<HTMLElement>(null);
   const channelDetailsButton = useRef<HTMLButtonElement>(null);
@@ -1140,6 +1144,24 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     requestAnimationFrame(() => (opener?.isConnected ? opener : accountButton.current)?.focus({ preventScroll: true }));
   }
 
+  async function signOut() {
+    if (signOutRequest.current) return;
+    signOutRequest.current = true;
+    setSigningOut(true);
+    setSignOutError("");
+    try {
+      await clearMentionPushOnSignOut(user.id);
+      await api.signOut();
+      onSignOut();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onSignOut();
+      else setSignOutError(messageForError(error, "Could not sign out. Try again."));
+    } finally {
+      signOutRequest.current = false;
+      setSigningOut(false);
+    }
+  }
+
   async function closeDirectMessage(id: string) {
     if (closingDirect) return;
     const path = window.location.pathname + window.location.search;
@@ -1444,14 +1466,19 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             <Avatar name={user.name} avatarId={user.avatarId} own /><strong title={user.name}>{user.name}</strong>
             <ChatIcon name="chevronDown" />
           </>}>{(close) => <>
-            <button type="button" aria-haspopup="dialog" onClick={() => {
+            <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
               close();
               if (accountButton.current) openMemberProfile({ id: user.id, name: user.name, avatarId: user.avatarId }, accountButton.current);
             }}><ChatIcon name="people" /> View profile</button>
-            <button type="button" aria-haspopup="dialog" onClick={() => {
+            <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
               close();
               openSettings({ section: "profile" }, accountButton.current);
             }}><ChatIcon name="settings" /> Settings</button>
+            <button type="button" aria-disabled={signingOut} onClick={() => void signOut()}>
+              <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
+            </button>
+            {signingOut && <span className="sr-only" role="status">Signing out…</span>}
+            {signOutError && <p className="account-menu-error form-error" role="alert">{signOutError}</p>}
           </>}</ActionMenu>
         </div>
       </aside>
@@ -1462,7 +1489,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (!accountPanel) return null;
     return <AccountSettings entry={accountPanel} user={user} directory={directory} sharedChannels={sharedChannels}
       googleSignIn={googleSignIn} passkeySignIn={passkeySignIn} googleLinkError={securityError}
-      demo={demo} companySsoResult={ssoResult} onSignInOptionsChanged={onSignInOptionsChanged}
+      demo={demo} signingOut={signingOut} companySsoResult={ssoResult} onSignInOptionsChanged={onSignInOptionsChanged}
       refreshFailed={directoryFailed} onRefresh={refreshDirectory} onSignedOut={onSignOut} onClose={closeAccountPanel}
       onProfileUpdated={(profile) => {
         profileEdits.current += 1;

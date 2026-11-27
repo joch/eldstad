@@ -982,6 +982,7 @@ a.message-reference:hover { background: var(--panel); }
 .channel-menu-items { width: min(200px, calc(100vw - 24px)); }
 .account-menu-items { width: min(218px, calc(100vw - 24px)); }
 .account-menu-items .chat-icon { flex: none; color: var(--quiet); }
+.account-menu-error { margin: 4px 8px; overflow-wrap: anywhere; }
 .message-menu-items button {
   display: flex;
   align-items: center;
@@ -1660,11 +1661,11 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 }
 .settings-layout {
   display: grid;
-  grid-template: "header" auto "panel" minmax(0, 1fr) "footer" auto / minmax(0, 1fr);
+  grid-template: "header" auto "panel" minmax(0, 1fr) / minmax(0, 1fr);
   height: 100%;
 }
 .settings-layout[data-tabs] {
-  grid-template: "header header" auto "directory panel" minmax(0, 1fr) "footer footer" auto / 218px minmax(0, 1fr);
+  grid-template: "header header" auto "directory panel" minmax(0, 1fr) / 218px minmax(0, 1fr);
 }
 .settings-header {
   grid-area: header;
@@ -1773,17 +1774,6 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .settings-layout :is(.primary, .secondary) { min-height: 34px; padding: 5px 10px; border-radius: 6px; font-size: 13px; }
 .settings-layout .secondary { background: var(--paper); }
 .settings-layout .secondary:hover:not(:disabled) { background: var(--panel); }
-.settings-footer {
-  grid-area: footer;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  min-width: 0;
-  padding: 10px 22px;
-  border-block-start: 1px solid var(--hair);
-}
-.settings-footer button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
 .profile-avatar-section { display: flex; align-items: flex-start; gap: 14px; }
 .profile-avatar-section > .avatar { width: 62px; height: 62px; border-radius: 14px; font-size: 23px; }
 .profile-avatar-controls { display: grid; gap: 4px; min-width: 0; }
@@ -1930,20 +1920,19 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
     padding: var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left);
   }
   .settings-layout[data-tabs] {
-    grid-template: "header" auto "back" auto "panel" minmax(0, 1fr) "footer" auto / minmax(0, 1fr);
+    grid-template: "header" auto "back" auto "panel" minmax(0, 1fr) / minmax(0, 1fr);
   }
   .settings-layout[data-detail] {
-    grid-template: "header" auto "panel" minmax(0, 1fr) "footer" auto / minmax(0, 1fr);
+    grid-template: "header" auto "panel" minmax(0, 1fr) / minmax(0, 1fr);
   }
   .settings-layout[data-directory] {
-    grid-template: "header" auto "directory" minmax(0, 1fr) "footer" auto / minmax(0, 1fr);
+    grid-template: "header" auto "directory" minmax(0, 1fr) / minmax(0, 1fr);
   }
   .settings-header { padding: 6px 16px; }
   .settings-brand { display: none; }
   .settings-dialog-heading { padding-inline-start: 0; border-inline-start: 0; }
   .settings-header h2 { font-size: 17px; }
   .settings-layout > .settings-panel { padding: 14px 16px 20px; }
-  .settings-footer { padding-inline: 16px; }
   .settings-directory { display: none; border-inline-end: 0; }
   .settings-layout[data-directory] .settings-directory { display: block; }
   .settings-layout[data-directory] > :is(.settings-back, .settings-panel) { display: none; }
@@ -1970,7 +1959,7 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   :is(.rail, .timeline, .activity-inbox) { overflow-x: hidden; overscroll-behavior: none; }
   .sign-in input { font-size: 16px; }
   .account-name { min-height: 44px; }
-  :is(.settings-tabs, .settings-footer, .profile-avatar-buttons, .profile-name-form) button, .settings-channel-back { min-height: 44px; }
+  :is(.settings-tabs, .profile-avatar-buttons, .profile-name-form) button, .settings-channel-back { min-height: 44px; }
   .settings-layout :is(.primary, .secondary) { min-height: 44px; }
   .appearance-options span { min-height: 44px; }
   .agent-channel-option { min-height: 44px; }

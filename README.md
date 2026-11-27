@@ -165,7 +165,7 @@ Add an optional job title, team, email, phone, or About under **Profile details*
 
 Under **Appearance**, choose a color theme and a **System**, **12-hour**, or **24-hour** time format. These preferences are saved in the current browser. Times use the device’s time zone. Scheduled tasks use the time zone you set on the task.
 
-Use **Sign out** at the bottom of the personal settings to end your session.
+Use **Sign out** in the account menu at the bottom of the sidebar to end your session.
 
 ### Message notifications
 

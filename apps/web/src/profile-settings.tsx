@@ -7,11 +7,10 @@ import type { CompanySsoResult } from "./api";
 import { setAppearance, useAppearance } from "./appearance";
 import { Avatar } from "./avatar";
 import { avatarTypes, AvatarPreparationError, prepareAvatar } from "./prepare-avatar";
-import { ChatIcon } from "./chat-icons";
 import { CompanySsoSecurity } from "./company-sso";
 import { GoogleSecurity } from "./google-auth";
 import { AgentsPreference } from "./manage-agents";
-import { clearMentionPushOnSignOut, MentionNotifications } from "./mention-notifications";
+import { MentionNotifications } from "./mention-notifications";
 import { PasskeySettings } from "./passkey-settings";
 import { TwoFactorSettings } from "./two-factor-settings";
 import { SessionSettings } from "./session-settings";
@@ -128,7 +127,7 @@ function ProfileDetailsForm({ userId, disabled, saving, onPendingChange, onSessi
 }
 
 export function useProfileSettings({ user, channels, archivedChannels, active, googleSignIn, passkeySignIn, googleLinkError,
-  demo, companySsoResult, onUpdated, onSignedOut }: {
+  demo, signingOut, companySsoResult, onUpdated, onSignedOut }: {
   user: ChatUser;
   channels: ChatChannel[];
   archivedChannels: ChatChannel[];
@@ -137,6 +136,7 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
   passkeySignIn: boolean;
   googleLinkError?: string;
   demo: boolean;
+  signingOut: boolean;
   companySsoResult?: CompanySsoResult;
   onUpdated: (user: ChatUser) => void;
   onSignedOut: () => void;
@@ -146,7 +146,6 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
   const avatarInput = useRef<HTMLInputElement>(null);
   const avatarButton = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
-  const signOutButton = useRef<HTMLButtonElement>(null);
   const avatarTitleId = useId();
   const nameId = useId();
   const appearanceName = useId();
@@ -161,12 +160,10 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
   const [securityPending, setSecurityPending] = useState(false);
   const [detailsPending, setDetailsPending] = useState(false);
   const [nameDraft, setNameDraft] = useState<string>();
-  const [pending, setPending] = useState<Change | "sign-out">();
+  const [pending, setPending] = useState<Change>();
   const [feedback, setFeedback] = useState<{ change: Change; error: boolean; text: string }>();
-  const [signOutError, setSignOutError] = useState("");
   const name = nameDraft ?? user.name;
-  const disabled = Boolean(pending) || agentPending || securityPending || detailsPending;
-  const signingOut = pending === "sign-out";
+  const disabled = Boolean(pending) || agentPending || securityPending || detailsPending || signingOut;
 
   useEffect(() => {
     if (active && !visited.has(active)) setVisited(new Set([...visited, active]));
@@ -208,27 +205,6 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
     event.preventDefault();
     if (!name.trim() || name.trim() === user.name) return;
     void changeProfile("name", (signal) => api.updateProfileName(name.trim(), signal));
-  }
-
-  async function signOut() {
-    if (changing.current) return;
-    changing.current = true;
-    setPending("sign-out");
-    setSignOutError("");
-    try {
-      await clearMentionPushOnSignOut(user.id);
-      await api.signOut();
-      onSignedOut();
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onSignedOut();
-      else {
-        setSignOutError(messageForError(error, "Could not sign out. Try again."));
-        requestAnimationFrame(() => signOutButton.current?.focus());
-      }
-    } finally {
-      changing.current = false;
-      setPending(undefined);
-    }
   }
 
   function renderFeedback(change: "name" | "avatar") {
@@ -331,11 +307,5 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
     { id: "agents", label: "Agents", icon: "link", panel: (visited.has("agents") || active === "agents") && <AgentsPreference channels={channels}
       archivedChannels={archivedChannels} onPendingChange={setAgentPending} onSessionExpired={onSignedOut} /> },
   ];
-  return { sections, pending: disabled, canClose: () => !changing.current && !securityPending && !detailsPending, footer: <>
-      <button type="button" className="secondary" ref={signOutButton} disabled={disabled} onClick={() => void signOut()}>
-        <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
-      </button>
-      {signingOut && <span className="sr-only" role="status">Signing out…</span>}
-      {signOutError && <p className="form-error" role="alert">{signOutError}</p>}
-    </> };
+  return { sections, pending: disabled, canClose: () => !changing.current && !securityPending && !detailsPending };
 }

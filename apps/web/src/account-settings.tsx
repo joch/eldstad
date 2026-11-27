@@ -17,7 +17,7 @@ export type SettingsEntry = { section: AccountSection; channelView?: ChannelView
 type LifecycleAction = "archived" | "restored" | "deleted";
 
 export function AccountSettings({ entry, user, directory, sharedChannels, googleSignIn, passkeySignIn, googleLinkError,
-  demo, companySsoResult, onSignInOptionsChanged, refreshFailed, onRefresh, onClose,
+  demo, signingOut, companySsoResult, onSignInOptionsChanged, refreshFailed, onRefresh, onClose,
   onSignedOut, onProfileUpdated, onWorkspaceChanged, onChannelCreated, onChannelSaved, onChannelLifecycle, onOwnershipTransferred,
 }: {
   entry: SettingsEntry;
@@ -28,6 +28,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   passkeySignIn: boolean;
   googleLinkError?: string;
   demo: boolean;
+  signingOut: boolean;
   companySsoResult?: CompanySsoResult;
   onSignInOptionsChanged: (session: BrowserSession) => void;
   refreshFailed: boolean;
@@ -57,7 +58,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
       && !workspace?.canManageMembers ? "channels" : section;
   const personalActive = active === "profile" || active === "security" || active === "appearance" || active === "notifications" || active === "agents";
   const profile = useProfileSettings({ user, channels: directory?.channels ?? [], archivedChannels: directory?.archivedChannels ?? [],
-    active: personalActive ? active : undefined, googleSignIn, passkeySignIn, googleLinkError, demo,
+    active: personalActive ? active : undefined, googleSignIn, passkeySignIn, googleLinkError, demo, signingOut,
     companySsoResult: entry.section === "security" ? companySsoResult : undefined, onUpdated: onProfileUpdated, onSignedOut });
   const workspaceSettings = useWorkspaceSettings({ workspace, channels: directory?.channels ?? [], onSignInOptionsChanged,
     active: active === "channels" || active === "about" || personalActive ? undefined : active,
@@ -115,7 +116,6 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
     sections={sections} active={active} pending={profile.pending || workspaceSettings.pending || groupsPending || detailPending}
     onClose={() => { if (profile.canClose()) onClose(); }}
     onSelect={(next) => { setSection(next); showChannels(false); }}
-    footer={personalActive ? profile.footer : undefined}
     detail={showingCreate ? <CreateChannel onBack={showChannels} onCreated={onChannelCreated}
       onPendingChange={setDetailPending} onSessionExpired={onSignedOut} />
       : showingChannel ? <ChannelSettings key={channel.id} channel={channel} isDefault={directory?.defaultChannelId === channel.id}

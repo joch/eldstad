@@ -113,13 +113,12 @@ export function SettingsSectionView<Id extends string>(
 }
 
 export function SettingsDialog<Id extends string>({
-  title, subtitle, closeLabel, onClose, footer, detail, ...selection
+  title, subtitle, closeLabel, onClose, detail, ...selection
 }: SectionSelection<Id> & {
   title: string;
   subtitle?: string;
   closeLabel: string;
   onClose: () => void;
-  footer?: ReactNode;
   detail?: ReactNode;
 }) {
   const id = useId();
@@ -170,7 +169,6 @@ export function SettingsDialog<Id extends string>({
       {showTabs && detail == null && <button type="button" className="text-button settings-back" ref={back}
         disabled={pending} onClick={openDirectory}><ChatIcon name="chevronDown" />Settings menu</button>}
       <SettingsPanels id={id} sections={sections} active={active} detail={detail} />
-      {footer && <footer className="settings-footer">{footer}</footer>}
     </div>
   </dialog>;
 }
