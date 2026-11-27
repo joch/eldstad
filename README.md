@@ -155,6 +155,8 @@ Eldstad connects to the workspace when you open it. A saved message or thread li
 
 Open **Settings → Personal → Profile** from the account menu to change your display name or profile photo. Eldstad crops PNG, JPEG, and WebP photos to a square and shows initials when a photo is unavailable.
 
+Add an optional job title, team, email, phone, or About under **Profile details**. Local workspace teammates can see the fields you fill in. The profile email is entered separately from the address you use to sign in. Open a profile from a message or the channel roster to see who posted or to start a direct message with a teammate.
+
 Under **Appearance**, choose **Light**, **Dark**, or **System** to follow your device’s setting. The choice is saved in the current browser.
 
 Use **Sign out** at the bottom of the personal settings to end your session.

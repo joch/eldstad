@@ -1,0 +1,19 @@
+.profile-details-section {
+  display: grid;
+  justify-items: start;
+  gap: 7px;
+  min-width: 0;
+  padding-block-start: 15px;
+  border-block-start: 1px solid var(--hair);
+}
+
+.profile-details-section h3 { margin: 0; font-size: 14px; }
+.profile-details-section .channel-form { width: 100%; }
+.profile-detail-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.profile-detail-fields label { display: grid; gap: 4px; min-width: 0; }
+.profile-detail-about { grid-column: 1 / -1; }
+
+@media (max-width: 680px) {
+  .profile-detail-fields { grid-template-columns: minmax(0, 1fr); }
+  .settings-layout .profile-details-section :is(.primary, .secondary) { min-height: 44px; }
+}

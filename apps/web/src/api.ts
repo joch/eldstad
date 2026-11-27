@@ -5,7 +5,8 @@ import type {
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
-import type { PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentTaskActivity, PersonalAgentTaskInput } from "@eldstad/protocol";
+import type { MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentTaskActivity,
+  PersonalAgentTaskInput, ProfileDetails } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -212,6 +213,10 @@ export const api = {
     });
   },
   signOut: () => post("/api/auth/sign-out", {}),
+  memberProfile: (id: string, signal: AbortSignal) => request<{ profile: MemberProfile }>(`/api/profile/members/${encodeURIComponent(id)}`, { signal }),
+  updateProfileDetails: (details: ProfileDetails, signal: AbortSignal) => request<{ profile: MemberProfile }>("/api/profile/details", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(details), signal,
+  }),
   updateProfileName: (name: string, signal: AbortSignal) => request<{ user: ChatUser }>("/api/profile", {
     method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }), signal,
   }),

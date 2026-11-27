@@ -1,5 +1,6 @@
-import type { ChatUser } from "@eldstad/protocol";
+import { profileFieldLimits, type ChatUser, type ProfileDetails } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { z } from "zod";
 import { RequestError, type ChatStore } from "./store.js";
 
 const maxAvatarBytes = 256 * 1024;
@@ -11,6 +12,29 @@ const agentAvatarParams = { type: "object", required: ["agentId"], properties: {
 const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
 const jpegFrameMarkers = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
 const webpKeyframe = Buffer.from("9d012a", "hex");
+const profileFields = Object.keys(profileFieldLimits) as Array<keyof ProfileDetails>;
+const profileDetailsSchema = {
+  type: "object", additionalProperties: false, required: profileFields,
+  properties: Object.fromEntries(profileFields.map((field) => [field, { type: "string", maxLength: profileFieldLimits[field] }])),
+};
+const profileEmail = z.email();
+const profilePhone = /^\+?[0-9(). /-]*[0-9][0-9(). /-]*(?: *(?:x|ext\.?) *[0-9]+)?$/i;
+const invalidProfileText = /[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u;
+
+function normalizeProfileDetails(input: ProfileDetails): ProfileDetails {
+  const details = { ...input };
+  for (const field of profileFields) {
+    const about = field === "about";
+    const value = (about ? input[field].replace(/\r\n?/g, "\n") : input[field]).trim();
+    if (invalidProfileText.test(about ? value.replace(/[\n\t]/g, "") : value)) {
+      throw new RequestError(400, "Enter valid profile text.");
+    }
+    details[field] = value;
+  }
+  if (details.email && !profileEmail.safeParse(details.email).success) throw new RequestError(400, "Enter a valid email address.");
+  if (details.phone && !profilePhone.test(details.phone)) throw new RequestError(400, "Enter a valid phone number.");
+  return details;
+}
 
 function fitsAvatar(width: number, height: number): boolean {
   return width > 0 && height > 0 && width <= maxAvatarSide && height <= maxAvatarSide;
@@ -101,6 +125,15 @@ export function registerProfileRoutes(
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
   currentUser: (request: FastifyRequest) => Promise<ChatUser | null>,
 ) {
+  app.get<{ Params: { id: string } }>("/api/profile/members/:id", {
+    schema: { params: { type: "object", required: ["id"], properties: { id: { type: "string", minLength: 1, maxLength: 128 } } } },
+  }, async (request) => ({ profile: await store.getMemberProfile((await requireUser(request)).id, request.params.id) }));
+
+  app.put<{ Body: ProfileDetails }>("/api/profile/details", { schema: { body: profileDetailsSchema } }, async (request) => {
+    const { id } = await requireUser(request);
+    return { profile: await store.setMemberProfileDetails(id, normalizeProfileDetails(request.body)) };
+  });
+
   app.patch<{ Body: { name: string } }>("/api/profile", {
     schema: { body: {
       type: "object", required: ["name"], additionalProperties: false,

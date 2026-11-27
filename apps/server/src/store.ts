@@ -7,7 +7,7 @@ import type {
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
-  CustomWorkspaceRole, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
+  CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
 } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
@@ -150,6 +150,11 @@ interface Tables {
     joined_at: Generated<Date>;
     revoked_at: Date | null;
     followed_thread_push: Generated<boolean>;
+    profile_title: Generated<string>;
+    profile_team: Generated<string>;
+    profile_email: Generated<string>;
+    profile_phone: Generated<string>;
+    profile_about: Generated<string>;
   };
   workspace_custom_roles: {
     id: Generated<string>;
@@ -1262,6 +1267,36 @@ export class ChatStore {
 
   profile(userId: string): Promise<ChatUser | null> {
     return this.activeProfile(this.db, userId);
+  }
+
+  private memberProfileQuery(database: Database, viewerId: string, memberId: string) {
+    return database.selectFrom("workspace_members as member")
+      .innerJoin("workspace_members as viewer", (join) => join.onRef("viewer.workspace_id", "=", "member.workspace_id")
+        .on("viewer.user_id", "=", viewerId).on("viewer.revoked_at", "is", null))
+      .innerJoin("user as person", "person.id", "member.user_id")
+      .leftJoin("user_avatars as avatar", "avatar.user_id", "person.id")
+      .where("member.user_id", "=", memberId).where("member.revoked_at", "is", null)
+      .select(["member.workspace_id", "person.id", "person.name", "avatar.id as avatar_id", "member.profile_title as title",
+        "member.profile_team as team", "member.profile_email as email", "member.profile_phone as phone", "member.profile_about as about"])
+      .orderBy("member.workspace_id").limit(1);
+  }
+
+  async getMemberProfile(viewerId: string, memberId: string): Promise<MemberProfile> {
+    const member = await this.memberProfileQuery(this.db, viewerId, memberId).executeTakeFirst();
+    if (!member) throw unavailable();
+    const { id, name, avatar_id, title, team, email, phone, about } = member;
+    return { ...chatPerson(id, name, avatar_id), details: { title, team, email, phone, about } };
+  }
+
+  async setMemberProfileDetails(userId: string, details: ProfileDetails): Promise<MemberProfile> {
+    return this.db.transaction().execute(async (transaction) => {
+      const member = await this.memberProfileQuery(transaction, userId, userId).forUpdate("member").executeTakeFirst();
+      if (!member) throw new RequestError(401, "Sign in to continue.");
+      await transaction.updateTable("workspace_members").set({ profile_title: details.title, profile_team: details.team,
+        profile_email: details.email, profile_phone: details.phone, profile_about: details.about })
+        .where("workspace_id", "=", member.workspace_id).where("user_id", "=", userId).execute();
+      return { ...chatPerson(member.id, member.name, member.avatar_id), details };
+    });
   }
 
   async updateProfile(userId: string, change: ProfileChange): Promise<ChatUser> {

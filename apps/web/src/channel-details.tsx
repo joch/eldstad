@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { ChannelPerson, ChannelPushMode, ChatChannel, ChatMessage } from "@eldstad/protocol";
+import type { ChannelPerson, ChannelPushMode, ChatAuthor, ChatChannel, ChatMessage } from "@eldstad/protocol";
 import { CopyLinkAction } from "./action-menu";
 import { api, ApiError } from "./api";
 import { Avatar } from "./avatar";
@@ -19,13 +19,14 @@ function pinnedMessagePreview({ body, handoff, attachments }: ChatMessage) {
   return characters.length > 180 ? characters.slice(0, 179).join("").trimEnd() + "…" : characters.join("");
 }
 
-export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenPin, onClose, onSessionExpired }: {
+export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenPin, onOpenProfile, onClose, onSessionExpired }: {
   channel: DetailsChannel;
   workspace: string;
   sharing?: Sharing;
   url: string;
   pins?: readonly ChatMessage[];
   onOpenPin?: (messageId: string) => void;
+  onOpenProfile: (person: ChatAuthor, opener: HTMLElement) => void;
   onClose: () => void;
   onSessionExpired: () => void;
 }) {
@@ -101,7 +102,8 @@ export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenP
         aria-labelledby={id + "-people-tab"} hidden={tab !== "people"}>
         {tab === "people" && <>
           {sharing ? <h3>{workspace}</h3> : !isPrivate && <p>{workspaceAccess}</p>}
-          <ChannelPeopleList channelId={channel.id} shared={sharing?.direction === "incoming"} onSessionExpired={onSessionExpired} />
+          <ChannelPeopleList channelId={channel.id} shared={sharing?.direction === "incoming"}
+            onOpenProfile={onOpenProfile} onSessionExpired={onSessionExpired} />
           {sharing && <div className="channel-details-peer">
             <span className="channel-details-mark"><ChatIcon name="link" /></span>
             <div><h3>{sharing.workspace}</h3><p>Channel access in {sharing.workspace} is managed there.</p></div>
@@ -212,9 +214,10 @@ function ChannelNotifications({ channelId, onSessionExpired }: { channelId: stri
   </div>;
 }
 
-function ChannelPeopleList({ channelId, shared, onSessionExpired }: {
+function ChannelPeopleList({ channelId, shared, onOpenProfile, onSessionExpired }: {
   channelId: string;
   shared: boolean;
+  onOpenProfile: (person: ChatAuthor, opener: HTMLElement) => void;
   onSessionExpired: () => void;
 }) {
   const [attempt, setAttempt] = useState(0);
@@ -242,8 +245,10 @@ function ChannelPeopleList({ channelId, shared, onSessionExpired }: {
   if (!result.people.length) return <p>No people listed.</p>;
   return <ul className="channel-details-roster" aria-label="People with access here">
     {result.people.map(({ id, name, avatarId, role }) => <li key={id}>
-      <Avatar name={name} avatarId={avatarId} />
-      <span>{name}</span>
+      <button type="button" className="profile-name-trigger channel-details-person" aria-haspopup="dialog"
+        onClick={({ currentTarget }) => onOpenProfile({ id, name, avatarId, guest: role === "guest" }, currentTarget)}>
+        <Avatar name={name} avatarId={avatarId} /><span>{name}</span>
+      </button>
       {role !== "member" && <small className={role === "guest" ? "channel-details-guest" : undefined}>
         {role === "owner" ? "Channel owner" : "Guest"}
       </small>}

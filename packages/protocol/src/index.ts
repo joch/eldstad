@@ -4,6 +4,13 @@ export interface ChatPerson {
   avatarId?: string;
 }
 
+export const profileFieldLimits = { title: 80, team: 80, email: 120, phone: 40, about: 500 } as const;
+export type ProfileDetails = Record<keyof typeof profileFieldLimits, string>;
+
+export interface MemberProfile extends ChatPerson {
+  details: ProfileDetails;
+}
+
 export interface ChatUser extends ChatPerson {
   email: string;
   guest?: boolean;

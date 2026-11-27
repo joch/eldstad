@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ClipboardEvent, FormEvent, ReactNode } from "react";
 import type {
-  ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, MessageReactionEmoji,
+  ChatAuthor, ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, MessageReactionEmoji,
   MessageReference, PersonalAgentOrigin, SendMessageInput,
 } from "@eldstad/protocol";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
@@ -27,6 +27,7 @@ import "./conversation-timeline.css";
 import { useDraftDestinations } from "./draft-destinations";
 import { GuestAuthorLabels } from "./guest-chat";
 import { HandoffCard } from "./handoff-card";
+import { MemberProfileCard } from "./member-profile-card";
 import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
@@ -70,6 +71,7 @@ type ChatHistoryState = {
 type LinkResolution = { route: ChatRoute; channelId?: string; error?: "unavailable" | "offline" };
 type ConversationTarget = { kind: "channels" | "shared"; id: string };
 type DeleteTarget = { messageId: string; threadId: string | null; channelId: string; opener?: HTMLElement };
+type OpenMemberProfile = (person: ChatAuthor, opener: HTMLElement) => void;
 
 function currentLink(): ChatLink | null {
   if (/^\/activity\/?$/.test(window.location.pathname)) return { kind: "activity" };
@@ -165,11 +167,12 @@ function canChangeMessage(message: ChatMessage, userId: string) {
 }
 
 function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, continuation, threadOpen,
-  controls, onSaveEdit, onOpenChannel, onSessionExpired, children }: {
+  controls, onSaveEdit, onOpenChannel, onOpenProfile, onSessionExpired, children }: {
   message: ChatMessage; ownId: string; publicOrigin: string; attachmentChannelId?: string;
   continuation?: boolean; threadOpen?: boolean;
   anchor?: string; controls?: (onEdit?: () => void) => ReactNode; onSaveEdit?: SaveMessageEdit; children?: ReactNode;
   onOpenChannel?: (id: string) => void;
+  onOpenProfile: OpenMemberProfile;
   onSessionExpired: () => void;
 }) {
   const article = useRef<HTMLElement>(null);
@@ -184,6 +187,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
   const editedLabel = content.editedAt && EDITED_FORMAT.format(new Date(content.editedAt));
   const sentAt = new Date(message.createdAt);
   const compact = continuation && !editing;
+  const avatar = <Avatar name={message.author.name} avatarId={message.author.avatarId} own={own} kind={message.author.kind} />;
 
   function closeEditor() {
     setEditing(false);
@@ -200,11 +204,16 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
     <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined} ref={article}
       data-continuation={compact || undefined} data-thread-open={threadOpen || undefined}>
       {compact ? <time className="message-continuation-time" dateTime={message.createdAt} aria-hidden="true">{COMPACT_TIME_FORMAT.format(sentAt)}</time>
-        : <Avatar name={message.author.name} avatarId={message.author.avatarId} own={own} kind={message.author.kind} />}
+        : integration ? avatar : <button type="button" className="profile-avatar-trigger" aria-haspopup="dialog"
+          aria-label={`View profile for ${message.author.name}`} onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}>
+          {avatar}
+        </button>}
       <div className="message-content">
         <div className="message-header">
           <div className={compact ? "message-byline sr-only" : "message-byline"}>
-            <strong>{message.author.name}</strong>
+            {compact || integration ? <strong>{message.author.name}</strong>
+              : <button type="button" className="profile-name-trigger" aria-haspopup="dialog"
+                onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}><strong>{message.author.name}</strong></button>}
             {integration && <span className="integration-label">Webhook</span>}
             {agent && <span className="integration-label agent-label">Agent</span>}
             <GuestAuthorLabels author={message.author} />
@@ -289,7 +298,7 @@ function QueuedMessage({ entry, offline, orphanedReply, onRetry }: {
 
 function Timeline({
   scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
-  onSaveEdit, onOpenChannel, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
+  onSaveEdit, onOpenChannel, onOpenProfile, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
   threadParent, activeThreadId,
 }: {
   scope: "channel" | "thread";
@@ -311,6 +320,7 @@ function Timeline({
   renderControls?: (message: ChatMessage, onEdit?: () => void) => ReactNode;
   onSaveEdit?: SaveMessageEdit;
   onOpenChannel?: (id: string) => void;
+  onOpenProfile: OpenMemberProfile;
   onSessionExpired: () => void;
   pending?: FederationPending[];
   sharedOffline?: boolean;
@@ -466,7 +476,7 @@ function Timeline({
               )}
               <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
                 controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit} onOpenChannel={onOpenChannel}
-                onSessionExpired={onSessionExpired} continuation={continuation} threadOpen={threadOpen}>
+                onOpenProfile={onOpenProfile} onSessionExpired={onSessionExpired} continuation={continuation} threadOpen={threadOpen}>
                 {renderActions?.(message)}
               </Message>
             </Fragment>
@@ -636,7 +646,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [detailsRoute, setDetailsRoute] = useState<ChatRoute>();
   const detailsOpen = detailsRoute === route;
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
-  const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen, setMobileNav);
+  const [profileTarget, setProfileTarget] = useState<{ person: ChatAuthor; opener: HTMLElement; visit: ChatRoute }>();
+  const activeProfile = profileTarget?.visit === route ? profileTarget : undefined;
+  const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen && !activeProfile, setMobileNav);
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment, isDraftSaved } = useComposerDrafts(onSignOut, user.id);
   const draftDestinations = useDraftDestinations(drafts, directory, sharedChannels, searchOpen && searchRecipients === undefined, onSignOut);
   const draftConversations = new Set([...draftDestinations.values()].map(({ kind, channelId }) => draftScope(kind, channelId)));
@@ -693,7 +705,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const acknowledgeTarget = scheduledToAcknowledge ? agentRunAnchor : focusId;
   const acknowledgeActivity = mentionToAcknowledge ? api.markMentionRead
     : handoffToAcknowledge ? api.markHandoffRead : api.markPersonalAgentTaskRead;
-  const activityCovered = mobileNav || searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || detailsOpen
+  const activityCovered = mobileNav || searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || detailsOpen || Boolean(activeProfile)
     || explicitUnread?.visit === route;
 
   const openSearch = useCallback((opener = document.activeElement, recipients?: readonly string[], channelId?: string) => {
@@ -1034,6 +1046,34 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     setAccountPanel(entry);
   }
 
+  function openMemberProfile(person: ChatAuthor, opener: HTMLElement) {
+    setProfileTarget({ person, opener, visit: route });
+  }
+
+  function renderMemberProfile() {
+    if (!activeProfile) return null;
+    const { person, opener } = activeProfile;
+    const localMember = !person.guest && !person.workspaceName && (!person.kind || person.kind === "person");
+    const ownProfile = localMember && person.id === user.id;
+    function leaveProfile() {
+      setProfileTarget(undefined);
+      setDetailsRoute(undefined);
+    }
+    return <MemberProfileCard key={person.id} person={person} opener={opener} allowDetails={localMember} onSessionExpired={onSignOut}
+      onClose={() => setProfileTarget(undefined)} onEdit={ownProfile ? () => {
+        leaveProfile();
+        openSettings({ section: "profile" }, opener);
+      } : undefined} onMessage={localMember && !ownProfile ? async (signal) => {
+        const { channel } = await api.openDirectMessage(person.id, signal);
+        if (signal.aborted) return;
+        leaveProfile();
+        focusConversation.current = { kind: "channels", id: channel.id };
+        setMobileNav(false);
+        openLink({ kind: "channels", id: channel.id });
+        if (directMessages.find((entry) => entry.id === channel.id)?.direct?.sidebarClosed) reopenDirectMessage(channel.id);
+      } : undefined} onOpenOwner={person.owner && !person.workspaceName ? (owner) => openMemberProfile(owner, opener) : undefined} />;
+  }
+
   function closeAccountPanel() {
     const opener = settingsOpener.current;
     setAccountPanel(undefined);
@@ -1325,12 +1365,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           <ActionMenu kind="account" openerRef={accountButton} trigger={<>
             <Avatar name={user.name} avatarId={user.avatarId} own /><strong title={user.name}>{user.name}</strong>
             <ChatIcon name="chevronDown" />
-          </>}>{(close) =>
+          </>}>{(close) => <>
+            <button type="button" aria-haspopup="dialog" onClick={() => {
+              close();
+              if (accountButton.current) openMemberProfile({ id: user.id, name: user.name, avatarId: user.avatarId }, accountButton.current);
+            }}><ChatIcon name="people" /> View profile</button>
             <button type="button" aria-haspopup="dialog" onClick={() => {
               close();
               openSettings({ section: "profile" }, accountButton.current);
             }}><ChatIcon name="settings" /> Settings</button>
-          }</ActionMenu>
+          </>}</ActionMenu>
         </div>
       </aside>
     );
@@ -1457,6 +1501,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         {renderJoinChannel()}
         {renderSearch()}
         {renderAccountPanel()}
+        {renderMemberProfile()}
       </div>
     );
   }
@@ -1491,6 +1536,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         {renderJoinChannel()}
         {renderSearch()}
         {renderAccountPanel()}
+        {renderMemberProfile()}
       </div>
     );
   }
@@ -1526,7 +1572,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const unreadChannel = firstUnread(roots, channel.id);
   const autoReadScope = parentMessage?.id ?? channel.id;
   const autoRead = !sharedLink && !mobileNav && !unavailableLink && !searchOpen
-    && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen
+    && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen && !activeProfile
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
   const sharedWith = local.snapshot?.channel.sharedWith;
   const archived = Boolean(!sharedLink && local.snapshot?.channel.archivedAt);
@@ -1768,7 +1814,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
         <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
           activeThreadId={parentMessage?.id}
-          onSessionExpired={onSignOut}
+          onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
           autoRead={autoRead && !parentMessage} readPosition={readPositions[channel.id] ?? 0} readVisit={route} offline={status === "offline"}
           emptyLabel={shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
           pending={pendingRoots} sharedOffline={shared.snapshot?.offline}
@@ -1840,9 +1886,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
               threadParent={<Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
                 anchor={messageAnchor("thread", parentMessage.id)} controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)}
-                onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel} onSessionExpired={onSignOut}>
+                onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
+                onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}>
                 {renderReactions(parentMessage)}</Message>}
-              onSessionExpired={onSignOut}
+              onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
               autoRead={autoRead} readPosition={readPositions[parentMessage.id] ?? 0} readVisit={route} offline={status === "offline"}
               pending={pendingReplies.get(parentMessage.id)} sharedOffline={shared.snapshot?.offline}
               onRetryDelivery={sharedLink ? retrySharedDelivery : undefined}
@@ -1861,7 +1908,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       {renderSearch()}
       {renderAccountPanel()}
       {detailsOpen && !direct && <ChannelDetails channel={channel} workspace={directory.workspace.name} sharing={channelSharing}
-        url={channelUrl} onSessionExpired={onSignOut} pins={pins} onOpenPin={(id) => {
+        url={channelUrl} onOpenProfile={openMemberProfile} onSessionExpired={onSignOut} pins={pins} onOpenPin={(id) => {
           setDetailsRoute(undefined);
           const destination = { kind: "messages" as const, id };
           if (window.location.pathname + window.location.search === chatPath(destination)) setRoute({ ...route });
@@ -1870,6 +1917,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           setDetailsRoute(undefined);
           requestAnimationFrame(() => channelDetailsButton.current?.focus({ preventScroll: true }));
         }} />}
+      {renderMemberProfile()}
       {deleteTarget && <DeleteMessageDialog
         hasReplies={Boolean(replies.get(deleteTarget.messageId)?.length)} onConfirm={() => deleteMessage(deleteTarget)}
         onCancel={() => {

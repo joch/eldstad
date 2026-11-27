@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { ChatChannel, ChatUser } from "@eldstad/protocol";
+import { profileFieldLimits } from "@eldstad/protocol";
+import type { ChatChannel, ChatUser, ProfileDetails } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { CompanySsoResult } from "./api";
 import { setAppearance, useAppearance } from "./appearance";
@@ -15,6 +16,7 @@ import { PasskeySettings } from "./passkey-settings";
 import { TwoFactorSettings } from "./two-factor-settings";
 import { SessionSettings } from "./session-settings";
 import type { SettingsSection } from "./settings-dialog";
+import "./profile-settings.css";
 
 const appearanceOptions = { system: "System", light: "Light", dark: "Dark" } as const;
 
@@ -26,6 +28,102 @@ const statusText: Record<Change, { saving: string; saved: string; error: string 
   upload: { saving: "Uploading…", saved: "Profile photo updated.", error: "Could not upload your profile photo. Try again." },
   remove: { saving: "Removing…", saved: "Profile photo removed.", error: "Could not remove your profile photo. Try again." },
 };
+
+const profileFields = [
+  { field: "title", label: "Job title", type: "text" },
+  { field: "team", label: "Team", type: "text" },
+  { field: "email", label: "Email", type: "email" },
+  { field: "phone", label: "Phone", type: "tel" },
+  { field: "about", label: "About", type: "multiline" },
+] as const;
+
+type DetailsEditor = { saved: ProfileDetails; draft: ProfileDetails };
+
+function ProfileDetailsForm({ userId, disabled, saving, onPendingChange, onSessionExpired }: {
+  userId: string;
+  disabled: boolean;
+  saving: boolean;
+  onPendingChange: (pending: boolean) => void;
+  onSessionExpired: () => void;
+}) {
+  const headingId = useId();
+  const hintId = useId();
+  const saveRequest = useRef<AbortController>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [editor, setEditor] = useState<DetailsEditor>();
+  const [loadError, setLoadError] = useState("");
+  const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
+  const expireSession = useEffectEvent(() => onSessionExpired());
+
+  useEffect(() => {
+    const request = new AbortController();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
+    void api.memberProfile(userId, signal).then(({ profile: { details } }) => {
+      if (!request.signal.aborted) setEditor({ saved: details, draft: details });
+    }).catch((error: unknown) => {
+      if (request.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) expireSession();
+      else setLoadError(messageForError(error, "Could not load profile details."));
+    });
+    return () => request.abort();
+  }, [loadAttempt, userId]);
+
+  useEffect(() => () => saveRequest.current?.abort(), []);
+
+  const changed = editor && profileFields.some(({ field }) => editor.draft[field].trim() !== editor.saved[field]);
+
+  function updateField(field: keyof ProfileDetails, value: string) {
+    setEditor((current) => current && { ...current, draft: { ...current.draft, [field]: value } });
+    setFeedback(undefined);
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editor || !changed || disabled || saveRequest.current) return;
+    const request = new AbortController();
+    saveRequest.current = request;
+    setFeedback(undefined);
+    onPendingChange(true);
+    try {
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
+      const { profile: { details } } = await api.updateProfileDetails(editor.draft, signal);
+      if (request.signal.aborted) return;
+      setEditor({ saved: details, draft: details });
+      setFeedback({ error: false, text: "Profile details saved." });
+    } catch (error) {
+      if (request.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) onSessionExpired();
+      else setFeedback({ error: true, text: messageForError(error, "Could not save profile details. Try again.") });
+    } finally {
+      saveRequest.current = null;
+      if (!request.signal.aborted) onPendingChange(false);
+    }
+  }
+
+  return <section className="profile-details-section" aria-labelledby={headingId}>
+    <h3 id={headingId}>Profile details</h3>
+    <p className="input-hint" id={hintId}>Optional fields are visible to teammates in this workspace.</p>
+    {editor ? <form className="channel-form" onSubmit={(event) => void save(event)} aria-describedby={hintId} aria-busy={saving}>
+      <div className="profile-detail-fields">
+        {profileFields.map(({ field, label, type }) => <label key={field} className={field === "about" ? "profile-detail-about" : undefined}>
+          <span>{label}</span>
+          {type === "multiline" ? <textarea name={field} value={editor.draft[field]} maxLength={profileFieldLimits[field]}
+            rows={3} readOnly={disabled} onChange={(event) => updateField(field, event.currentTarget.value)} />
+            : <input name={field} type={type} value={editor.draft[field]} maxLength={profileFieldLimits[field]}
+              autoComplete="off" readOnly={disabled} onChange={(event) => updateField(field, event.currentTarget.value)} />}
+        </label>)}
+      </div>
+      {feedback && <p className={feedback.error ? "form-error" : "members-notice"} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
+      <button type="submit" className="primary" disabled={disabled || !changed}>{saving ? "Saving…" : "Save profile details"}</button>
+    </form> : loadError ? <>
+      <p className="form-error" role="alert">{loadError}</p>
+      <button type="button" className="secondary" disabled={disabled} onClick={() => {
+        setLoadError("");
+        setLoadAttempt((attempt) => attempt + 1);
+      }}>Try again</button>
+    </> : <p className="input-hint" role="status">Loading profile details…</p>}
+  </section>;
+}
 
 export function useProfileSettings({ user, channels, archivedChannels, active, googleSignIn, passkeySignIn, googleLinkError,
   demo, companySsoResult, onUpdated, onSignedOut }: {
@@ -55,12 +153,13 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
   const [visited, setVisited] = useState<ReadonlySet<ProfileSection>>(() => new Set());
   const [agentPending, setAgentPending] = useState(false);
   const [securityPending, setSecurityPending] = useState(false);
+  const [detailsPending, setDetailsPending] = useState(false);
   const [nameDraft, setNameDraft] = useState<string>();
   const [pending, setPending] = useState<Change | "sign-out">();
   const [feedback, setFeedback] = useState<{ change: Change; error: boolean; text: string }>();
   const [signOutError, setSignOutError] = useState("");
   const name = nameDraft ?? user.name;
-  const disabled = Boolean(pending) || agentPending || securityPending;
+  const disabled = Boolean(pending) || agentPending || securityPending || detailsPending;
   const signingOut = pending === "sign-out";
 
   useEffect(() => {
@@ -173,6 +272,9 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
         {pending === "name" ? statusText.name.saving : "Save display name"}
       </button>
     </form>
+    {!user.guest && (visited.has("profile") || active === "profile") &&
+      <ProfileDetailsForm key={user.id} userId={user.id} disabled={disabled} saving={detailsPending}
+        onPendingChange={setDetailsPending} onSessionExpired={onSignedOut} />}
   </>;
 
   const appearancePanel = <fieldset className="profile-appearance" aria-describedby={appearanceHint}>
@@ -208,7 +310,7 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
     { id: "agents", label: "Agents", icon: "link", panel: (visited.has("agents") || active === "agents") && <AgentsPreference channels={channels}
       archivedChannels={archivedChannels} onPendingChange={setAgentPending} onSessionExpired={onSignedOut} /> },
   ];
-  return { sections, pending: disabled, canClose: () => !changing.current && !securityPending, footer: <>
+  return { sections, pending: disabled, canClose: () => !changing.current && !securityPending && !detailsPending, footer: <>
       <button type="button" className="secondary" ref={signOutButton} disabled={disabled} onClick={() => void signOut()}>
         <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
       </button>
