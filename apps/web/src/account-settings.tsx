@@ -153,5 +153,14 @@ function AboutEldstad() {
     {update && <SafeLink href="https://github.com/users/joch/packages/container/package/eldstad" text="View container releases" />}
     <p className="settings-about-license">Licensed under AGPL-3.0-only.</p>
     <SafeLink href="https://github.com/joch/eldstad" text="GitHub" />
+    <a className="jc-project" href="https://johnny.chadda.se/" target="_blank" rel="noopener noreferrer" aria-label="A Johnny Chadda project">
+      <span>A</span>
+      <svg viewBox="0 0 336 336" fill="currentColor" aria-hidden="true" focusable="false" width="22" height="22">
+        <path d="M116 42 187 20 177 64 110 87Z" />
+        <path d="M74 118 178 80 173 224 80 323 26 285 27 228 79 198 75 250 125 213 125 145 64 177Z" />
+        <path d="M186 126 258 93 314 140 247 190 254 150 204 176 201 218 242 237 309 204 305 264 220 303 150 261 183 225Z" />
+      </svg>
+      <span>project</span>
+    </a>
   </div>;
 }

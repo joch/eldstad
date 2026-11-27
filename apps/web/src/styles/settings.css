@@ -224,7 +224,22 @@
 .settings-about-release p { margin: 0; }
 .settings-about-release strong { color: var(--ink); }
 .settings-about-license { color: var(--quiet); font-size: 13px; }
-.settings-about a { color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
+.settings-about a:not(.jc-project) { color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
+.jc-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 2px;
+  color: var(--quiet);
+  font-size: 12px;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.jc-project svg { flex: none; color: light-dark(#a43e30, #e28b7c); }
+.jc-project:hover span { text-decoration: underline; text-underline-offset: 3px; }
+@media (pointer: coarse) { .jc-project { min-height: 44px; } }
 .channel-lifecycle { padding-block-start: 18px; border-block-start: 1px solid var(--hair); }
 :is(.channel-ownership-confirmation, .channel-ownership-notice) { overflow-wrap: anywhere; }
 .members-dialog.settings-dialog {
