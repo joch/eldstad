@@ -128,7 +128,7 @@
 .channel-entry .conversation-draft-marker + .unread-dot { margin-inline-start: 1px; }
 
 .hash { color: var(--quiet); font-weight: 500; }
-.unread-dot { width: 7px; height: 7px; flex: none; margin-left: auto; border-radius: 50%; background: var(--accent); }
+.unread-dot { width: 7px; height: 7px; flex: none; margin-inline-start: auto; border-radius: 50%; background: var(--accent); }
 
 .rail-tools { display: grid; gap: 3px; }
 .rail-tools .rail-search {
