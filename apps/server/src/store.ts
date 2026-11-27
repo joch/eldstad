@@ -2113,7 +2113,7 @@ export class ChatStore {
       ])).orderBy("draft.updated_at").orderBy("draft.scope").execute();
   }
 
-  async writeComposerDraft(userId: string, { kind, channelId, threadId }: ComposerDraftScope, expectedRevision: number,
+  async writeComposerDraft(userId: string, { kind, channelId, threadId }: ComposerDraftScope, expectedRevision: number | "empty",
     input: ComposerDraftContent | null): Promise<{ draft: SyncedComposerDraft; conflict?: true }> {
     const scope = `${kind}:${channelId}:${threadId ?? ""}`;
     const references = input ? checkedReferenceRanges(input.text, input.references ?? []) : [];
@@ -2121,26 +2121,33 @@ export class ChatStore {
     const fields = ["scope", "revision", "content"] as const;
     return this.db.transaction().execute(async (transaction) => {
       if (kind === "local") {
-        const channel = await this.memberChannel(transaction, userId, channelId);
-        if (channel.archived_at) throw unavailable();
+        if (expectedRevision === "empty") await this.lockMemberChannel(transaction, userId, channelId);
+        else if ((await this.memberChannel(transaction, userId, channelId)).archived_at) throw unavailable();
         await this.checkThread(transaction, channelId, threadId);
       } else if (!await this.visibleSharedDraftChannels(transaction, userId).where("joined.id", "=", channelId).executeTakeFirst()) {
         throw unavailable();
       }
 
       const match = { user_id: userId, scope };
+      const readSaved = () => transaction.selectFrom("composer_drafts").select(fields).where(({ and }) => and(match)).executeTakeFirst();
+      let revision = typeof expectedRevision === "number" ? expectedRevision : 0;
+      if (expectedRevision === "empty") {
+        const saved = await readSaved();
+        if (saved?.content) return isDeepStrictEqual(saved.content, content) ? { draft: saved } : { draft: saved, conflict: true };
+        revision = saved?.revision ?? 0;
+      }
       // A cleared row keeps its revision so a stale device cannot recreate it by writing against version zero.
-      const updated = expectedRevision === 0
+      const updated = revision === 0
         ? await transaction.insertInto("composer_drafts").values({
           ...match, content, revision: 1, thread_id: threadId,
           local_channel_id: kind === "local" ? channelId : null, shared_channel_id: kind === "shared" ? channelId : null,
         }).onConflict((conflict) => conflict.columns(["user_id", "scope"]).doNothing()).returning(fields).executeTakeFirst()
         : await transaction.updateTable("composer_drafts")
-          .set({ content, revision: expectedRevision + 1, updated_at: sql<Date>`clock_timestamp()` })
-          .where(({ and }) => and(match)).where("revision", "=", expectedRevision).returning(fields).executeTakeFirst();
+          .set({ content, revision: revision + 1, updated_at: sql<Date>`clock_timestamp()` })
+          .where(({ and }) => and(match)).where("revision", "=", revision).returning(fields).executeTakeFirst();
       if (updated) return { draft: updated };
 
-      const saved = await transaction.selectFrom("composer_drafts").select(fields).where(({ and }) => and(match)).executeTakeFirst();
+      const saved = await readSaved();
       return { draft: saved ?? { scope, revision: 0, content: null }, conflict: true };
     });
   }
@@ -2976,17 +2983,20 @@ export class ChatStore {
       .where("messages.deleted_at", "is", null)
       .where("messages.is_handoff", "=", false).where("messages.body", "!=", "")
       .orderBy("messages.created_at", "desc").orderBy("messages.id", "desc").limit(8).execute();
-    return rows.map((row) => ({ ...personalAgentMessageOf(row), label: row.is_direct ? row.channel_name : `#${row.channel_name}` }));
+    return rows.map((row) => ({ ...personalAgentMessageOf(row), label: row.is_direct ? row.channel_name : `#${row.channel_name}`,
+      thread: { channelId: row.channel_id, threadId: row.thread_id ?? row.id } }));
   }
 
-  async readPersonalAgentSource(userId: string, messageId: string): Promise<(PersonalAgentContextMessage & { label: string }) | undefined> {
+  async readPersonalAgentSource(userId: string, messageId: string): Promise<
+    (PersonalAgentContextMessage & { label: string; thread: { channelId: string; threadId: string } }) | undefined> {
     const visible = this.visibleChannelLabels(this.db, userId);
     const row = await selectMessages(this.db, false)
       .innerJoin(visible.as("source_channel"), "source_channel.id", "messages.channel_id")
       .select(["source_channel.name as channel_name", "source_channel.is_direct"])
       .where("messages.id", "=", messageId).where("messages.deleted_at", "is", null)
       .where("messages.is_handoff", "=", false).where("messages.body", "!=", "").executeTakeFirst();
-    return row && { ...personalAgentMessageOf(row), label: row.is_direct ? row.channel_name : `#${row.channel_name}` };
+    return row && { ...personalAgentMessageOf(row), label: row.is_direct ? row.channel_name : `#${row.channel_name}`,
+      thread: { channelId: row.channel_id, threadId: row.thread_id ?? row.id } };
   }
 
   async personalAgentChannelContext(userId: string, channelId: string, threadId?: string,

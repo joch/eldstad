@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
+import type { PersonalAgentWritingDraftContent } from "@eldstad/protocol";
 import { RunContext } from "@openai/agents";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import {
@@ -71,6 +72,36 @@ for (const provider of profiles) {
     assert.equal(requests, 2);
   });
 }
+
+test("the personal agent stages editable text and still replies in chat", async () => {
+  const thread = { channelId: "d3b1e43d-6bb0-40d4-94f0-98c40a8488ac", threadId: "16428ada-9e9f-4fdc-94b7-a0adce3be0b9" };
+  const candidate = { title: "Pilot reply", text: "Quick update.\n\nMy manual edit stays here.", thread };
+  const input = { question: "Shorten the opening", writingDraft: { ...candidate, text: "Long opening.\n\nMy manual edit stays here." } };
+  const captured: PersonalAgentWritingDraftContent[] = [];
+  let requests = 0;
+  const transport: typeof fetch = async (input, options) => {
+    const payload = await new Request(input, options).json();
+    assert.deepEqual(payload.tools.map(({ name }: { name: string }) => name), ["write_draft"]);
+    requests++;
+    if (requests === 1) {
+      assert.match(JSON.stringify(payload.input), /My manual edit stays here/);
+      return streamResponse(modelTool("write_draft", { ...candidate, newDraft: false }));
+    }
+    assert.deepEqual(captured, [candidate]);
+    assert.ok(payload.input.some(({ type, output }: { type: string; output: string }) =>
+      type === "function_call_output" && /accepted for the private editor/.test(output)));
+    return streamResponse(modelText("I shortened the opening."));
+  };
+  const answer = await runPersonalAgentModel({
+    provider: profiles[0]!, input: JSON.stringify(input), authorize: async () => {},
+    signal: new AbortController().signal, writeDraft: async (draft, startsNew) => {
+      assert.equal(startsNew, false);
+      captured.push(draft);
+    },
+  }, transport);
+  assert.equal(answer, "I shortened the opening.");
+  assert.equal(requests, 2);
+});
 
 function mcpFixture(
   label: string,

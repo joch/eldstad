@@ -548,6 +548,18 @@ export interface SavedMessage {
 }
 
 export const personalAgentQuestionLimit = 4_000;
+export const personalAgentWritingDraftLimit = 8_000;
+export const personalAgentWritingDraftTitleLimit = 80;
+
+export interface PersonalAgentWritingDraft {
+  id: string;
+  title: string;
+  text: string;
+  revision: number;
+  thread?: { channelId: string; threadId: string };
+}
+
+export type PersonalAgentWritingDraftContent = Pick<PersonalAgentWritingDraft, "title" | "text" | "thread">;
 
 export interface PersonalAgentOrigin {
   kind: "local" | "shared";
@@ -567,6 +579,7 @@ export interface PersonalAgentRun {
   scheduled?: { taskId: string; name: string; scheduledFor: string };
   sources?: { href: string; label: string }[];
   approval?: AgentToolApproval;
+  writingDraft?: PersonalAgentWritingDraft;
 }
 
 export interface PersonalAgentTaskInput {

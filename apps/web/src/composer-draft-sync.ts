@@ -55,9 +55,8 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
   const states = useRef(initial);
   const [, setVersion] = useState(0);
   const wake = useRef<(immediate?: boolean) => void>(null);
-  const change = useEffectEvent((scope: string, state: DraftSyncState) => store(scope, state));
   const readDraft = useEffectEvent((scope: string) => getDraft(scope));
-  const receive = useEffectEvent((scope: string, content: ComposerDraftContent | null) => applyText(scope, content));
+  const accept = useEffectEvent((remote: SyncedComposerDraft, sent?: DraftSyncState) => receiveDraft(remote, sent));
   const expireSession = useEffectEvent(onSessionExpired);
 
   function store(scope: string, state: DraftSyncState) {
@@ -75,29 +74,32 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
     setVersion((current) => current + 1);
   }
 
+  function receiveDraft(remote: SyncedComposerDraft, sent?: DraftSyncState, openedFromAgent = false) {
+    const { scope, content } = remote;
+    const draft = getDraft(scope);
+    const current = states.current.get(scope) ?? EMPTY_DRAFT_SYNC;
+    const locked = draft.attempt || draft.sending;
+    if (locked && !sent) return false;
+    // An explicit save to this composer supersedes an earlier local clear.
+    const state = openedFromAgent && current.pending === null && !draftText(draft) && remote.revision > current.revision
+      ? { revision: current.revision } : current;
+    const next = sent ? acknowledgeDraft(state, sent, remote) : reconcileDraft(state, remote);
+    if (next === state) return false;
+    if (next.pending === undefined && !sameDraftText(draftText(draft), content)) {
+      // Keep file captions with their local attachments until the files are removed or sent.
+      if (locked || draft.attachments.length) return false;
+      applyText(scope, content);
+    }
+    store(scope, next);
+    return next.pending === null && next.revision > current.revision;
+  }
+
   useEffect(() => {
     const request = new AbortController();
     let timer: number | undefined;
     let needsPull = true;
     let busy = false;
     let wakeAgain = false;
-
-    function accept(remote: SyncedComposerDraft, sent?: DraftSyncState) {
-      const { scope, content } = remote;
-      const draft = readDraft(scope);
-      const current = states.current.get(scope) ?? EMPTY_DRAFT_SYNC;
-      const locked = draft.attempt || draft.sending;
-      if (locked && !sent) return;
-      const next = sent ? acknowledgeDraft(current, sent, remote) : reconcileDraft(current, remote);
-      if (next === current) return;
-      if (next.pending === undefined && !sameDraftText(draftText(draft), content)) {
-        // Keep file captions with their local attachments until the files are removed or sent.
-        if (locked || draft.attachments.length) return;
-        receive(scope, content);
-      }
-      change(scope, next);
-      if (next.pending === null && next.revision > current.revision) wakeAgain = true;
-    }
 
     async function sync() {
       if (request.signal.aborted || !navigator.onLine || document.hidden) return;
@@ -111,7 +113,7 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
           needsPull = false;
           const { drafts } = await api.composerDrafts(AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]));
           if (request.signal.aborted) return;
-          for (const draft of drafts) accept(draft);
+          for (const draft of drafts) if (accept(draft)) wakeAgain = true;
         }
         for (const [scope, state] of [...states.current]) {
           if (request.signal.aborted) return;
@@ -121,7 +123,7 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
           try {
             const result = await api.saveComposerDraft(scope, state.revision, state.pending,
               AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]));
-            if (!request.signal.aborted) accept(result.draft, result.conflict ? undefined : state);
+            if (!request.signal.aborted && accept(result.draft, result.conflict ? undefined : state)) wakeAgain = true;
           } catch (error) {
             if (error instanceof ApiError && (error.status === 400 || error.status === 404)) continue;
             throw error;
@@ -219,5 +221,9 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
     return states.current.get(scope);
   }
 
-  return { onDraftChange, resolveDraft, syncState };
+  function acceptAgentThreadDraft(draft: SyncedComposerDraft) {
+    receiveDraft(draft, undefined, true);
+  }
+
+  return { onDraftChange, resolveDraft, syncState, acceptAgentThreadDraft };
 }

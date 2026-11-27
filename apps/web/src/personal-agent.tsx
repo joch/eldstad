@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent, ReactNode, RefObject } from "react";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
-import type { ChatUser, PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask } from "@eldstad/protocol";
+import type { ChatUser, PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft } from "@eldstad/protocol";
 import { ActionMenu } from "./action-menu";
 import { ReviewAgentAction } from "./agent-tool-approval";
 import { messageForError } from "./api";
@@ -15,6 +15,7 @@ import { proposePersonalAgentTask } from "./personal-agent-task-draft";
 import type { PersonalAgentTaskChannel } from "./personal-agent-task-draft";
 import { defaultTaskTimeZone, PersonalAgentTasks } from "./personal-agent-tasks";
 import type { TaskPaneEntry } from "./personal-agent-tasks";
+import { PersonalAgentWritingDraftEditor } from "./personal-agent-writing-draft";
 import { ReferenceTextarea } from "./reference-textarea";
 import { SafeLink } from "./safe-link";
 import { useTimeFormatters } from "./time-format";
@@ -118,14 +119,16 @@ export function PersonalAgentPreview({ run, name, allowDraft, draftError, onUseD
   onUseDraft: (answer: string) => void;
   onOpen: () => void;
 } & RunApprovalActions) {
+  const text = run.writingDraft?.text ?? run.answer;
   return <aside className="personal-agent-preview" aria-label="Private agent answer">
     <p className="personal-agent-private"><ChatIcon name="lock" />Only visible to you</p>
     <strong>{name}</strong>
     <PersonalAgentReply run={run} onDecision={onDecision} onRevise={onRevise} />
+    {run.status === "succeeded" && run.writingDraft && <MessageText body={run.writingDraft.text} />}
     {draftError && <p className="form-error" role="alert">{draftError}</p>}
     <div className="personal-agent-buttons">
-      {run.status === "succeeded" && run.answer && <button type="button" className="primary"
-        disabled={!allowDraft} onClick={() => onUseDraft(run.answer!)}>Use as draft</button>}
+      {run.status === "succeeded" && text && <button type="button" className="primary"
+        disabled={!allowDraft} onClick={() => onUseDraft(text)}>Use as draft</button>}
       <button type="button" className="secondary" onClick={onOpen}>Open private chat</button>
     </div>
   </aside>;
@@ -183,13 +186,14 @@ function date(value: string) {
   return dateFormat.format(new Date(value));
 }
 
-function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, onRevise, time }: {
+function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, onRevise, time, renderDraft }: {
   run: PersonalAgentRun;
   user: ChatUser;
   name: string;
   originLink: (origin: PersonalAgentOrigin) => { href: string; label: string; open: () => void };
   onOpenTask: (taskId: string) => void;
   time: Intl.DateTimeFormat;
+  renderDraft: (draft: PersonalAgentWritingDraft) => ReactNode;
 } & RunApprovalActions) {
   const origin = run.origin && originLink(run.origin);
   const task = run.scheduled;
@@ -220,13 +224,14 @@ function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, on
           aria-label={`Scheduled task · ${task.name}`}
           onClick={() => onOpenTask(task.taskId)}><ChatIcon name="clock" />{task.name}</button>}
         <PersonalAgentReply run={run} onDecision={onDecision} onRevise={onRevise} />
+        {run.writingDraft && renderDraft(run.writingDraft)}
       </div>
     </article>
   </div>;
 }
 
 export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, search, sidebarSwipeRef, originLink,
-  taskChannels, onOpenRun, onStarted, onSessionExpired }: {
+  taskChannels, onOpenRun, onStarted, onSessionExpired, onSaveThreadDraft }: {
   agent: AgentData;
   user: ChatUser;
   focusRun?: string;
@@ -239,6 +244,7 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
   onOpenRun: (runId: string) => void;
   onStarted: () => void;
   onSessionExpired: () => void;
+  onSaveThreadDraft: (draft: PersonalAgentWritingDraft) => Promise<void>;
 }) {
   const { time } = useTimeFormatters();
   const { data, failed } = agent;
@@ -249,6 +255,7 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
   const [taskPane, setTaskPane] = useState<TaskPaneEntry>();
   const [saved, setSaved] = useState("");
   const [composerRevision, setComposerRevision] = useState(0);
+  const [draftSelection, setDraftSelection] = useState<{ id: string; latestId?: string }>();
   const options = useRef<HTMLElement>(null);
   const taskToggle = useRef<HTMLButtonElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
@@ -256,6 +263,9 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
   const focused = useRef<string>(undefined);
   const targetExists = Boolean(focusRun && runs.some(({ id }) => id === focusRun));
   const latest = runs.at(-1);
+  const latestDraft = [...runs].reverse().find(({ writingDraft }) => writingDraft)?.writingDraft;
+  const activeDraft = draftSelection?.latestId === latestDraft?.id
+    ? runs.find(({ id }) => id === draftSelection?.id)?.writingDraft ?? latestDraft : latestDraft;
   const canAsk = Boolean(data?.available && data.agent);
 
   useLayoutEffect(() => {
@@ -364,12 +374,19 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
           {runs.map((run, index) => <Fragment key={run.id}>
             {(index === 0 || date(runs[index - 1].createdAt) !== date(run.createdAt)) && <div className="day-divider">{date(run.createdAt)}</div>}
             <AgentExchange run={run} user={user} name={name} originLink={originLink} onOpenTask={openTasks}
-              onDecision={agent.decide} onRevise={agent.revise} time={time} />
+              onDecision={agent.decide} onRevise={agent.revise} time={time} renderDraft={(draft) =>
+                <PersonalAgentWritingDraftEditor draft={draft} drafts={agent.writingDrafts}
+                  onActivate={() => setDraftSelection({ id: draft.id, latestId: latestDraft?.id })}
+                  onSaveThread={onSaveThreadDraft} />} />
           </Fragment>)}
         </div>
         {saved && <p className="personal-task-saved" role="status">{saved}</p>}
         {canAsk && <PersonalAgentComposer key={composerRevision} label="Message to your agent" placeholder={`Message ${name}`}
-          onAsk={(question, key) => { setSaved(""); return agent.ask(question, key); }}
+          onAsk={async (question, key) => {
+            setSaved("");
+            if (activeDraft) await agent.writingDrafts.flush(activeDraft);
+            return agent.ask(question, key, undefined, activeDraft?.id);
+          }}
           onSchedule={suggestTask} onSessionExpired={onSessionExpired} />}
       </div>
     </>}

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentApprovalDraftEdits, AgentToolApproval, BuiltInAgentConfig, BuiltInAgentConnectorInput, PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask,
-  PersonalAgentTaskActivity, PersonalAgentTaskInput } from "@eldstad/protocol";
+  PersonalAgentTaskActivity, PersonalAgentTaskInput, PersonalAgentWritingDraft, PersonalAgentWritingDraftContent } from "@eldstad/protocol";
 import type { Pool, PoolClient } from "pg";
 import type { McpApprovalAction } from "./mcp-agent-approval.js";
 import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, invalidApprovalDraft, missingApprovalDraft, uncertainAction,
@@ -9,9 +9,10 @@ import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCh
 import { activityPreview, RequestError } from "./store.js";
 
 type Profile = { name: string };
-type RunInput = { idempotencyKey: string; question: string; origin?: PersonalAgentOrigin };
+type RunInput = { idempotencyKey: string; question: string; origin?: PersonalAgentOrigin; draftId?: string };
 type RunOutput = {
   answer: string; sources?: PersonalAgentRun["sources"]; connectorGrants?: readonly PersonalConnectorGrant[];
+  writingDraft?: PersonalAgentWritingDraftContent; writingDraftStartsNew?: boolean;
 } | { error: string };
 type RunRow = {
   id: string;
@@ -25,6 +26,8 @@ type RunRow = {
   task_id: string | null;
   task_name: string | null;
   scheduled_for: Date | null;
+  writing_draft: PersonalAgentWritingDraft | null;
+  writing_draft_input: PersonalAgentWritingDraft | null;
 };
 
 type TaskRow = {
@@ -51,6 +54,7 @@ export type PersonalAgentJob = {
   scheduled?: PersonalAgentRun["scheduled"];
   scheduledSince?: string;
   scheduledUntil?: string;
+  writingDraft?: PersonalAgentWritingDraft;
 };
 
 export type PersonalConnectorRecord = {
@@ -79,7 +83,7 @@ const activePersonalAgentRun = `
   and run.status = 'running' and run.claim_until > clock_timestamp()
   and member.revoked_at is null and member.role in ('owner', 'admin', 'member')`;
 
-const runFields = "id, question, origin, status, answer, error, sources, created_at, task_id, task_name, scheduled_for";
+const runFields = "id, question, origin, status, answer, error, sources, created_at, task_id, task_name, scheduled_for, writing_draft";
 const tasksWithLastRun = `select task.id, task.settings, task.paused, task.next_run_at, task.last_run_id,
     run.status as last_status, run.created_at as last_created_at
   from personal_agent_tasks task
@@ -104,6 +108,7 @@ function runOf(row: RunRow, approval?: AgentToolApproval): PersonalAgentRun {
     ...(row.error !== null && { error: row.error }),
     ...(row.sources.length > 0 && { sources: row.sources }),
     ...(scheduled && { scheduled }),
+    ...(row.writing_draft && { writingDraft: row.writing_draft }),
     ...(row.status === "waiting_approval" && approval && { approval }),
   };
 }
@@ -124,9 +129,9 @@ function taskFingerprint({ name, instructions, recurrence, time, timeZone, date,
   return createHash("sha256").update(JSON.stringify([name, instructions, recurrence, time, timeZone, date, weekday, channelId, notify])).digest("hex");
 }
 
-function isSameRequest(row: RunRow, { question, origin }: RunInput) {
+function isSameRequest(row: RunRow, { question, origin, draftId }: RunInput) {
   return row.question === question && row.origin?.kind === origin?.kind && row.origin?.channelId === origin?.channelId
-    && row.origin?.threadId === origin?.threadId;
+    && row.origin?.threadId === origin?.threadId && row.writing_draft_input?.id === draftId;
 }
 
 function connectorConfigs(rows: PersonalConnectorRecord[]): BuiltInAgentConfig["connectors"] {
@@ -139,6 +144,8 @@ function connectorConfigs(rows: PersonalConnectorRecord[]): BuiltInAgentConfig["
 const connectorChangedMessage = "Your MCP connections changed. Try again.";
 const connectorChanged = () => new RequestError(409, connectorChangedMessage);
 const flowNotFound = () => new RequestError(404, "MCP authorization not found.");
+const draftNotFound = () => new RequestError(404, "Draft not found.");
+const draftChanged = "The draft changed. Your latest edits are still there.";
 
 export class PersonalAgentStore {
   constructor(private readonly pool: Pool) {}
@@ -218,6 +225,48 @@ export class PersonalAgentStore {
       const approval = run.status === "waiting_approval"
         ? (await this.listPersonalApprovals(client, workspaceId, userId, [run.id])).get(run.id) : undefined;
       return runOf(run, approval);
+    });
+  }
+
+  private async readWritingDraft(client: PoolClient, workspaceId: string, userId: string, draftId: string) {
+    const { rows: [row] } = await client.query<Pick<RunRow, "writing_draft">>(
+      `select writing_draft from personal_agent_runs
+       where workspace_id = $1 and user_id = $2 and id = $3 and status = 'succeeded' and writing_draft is not null`,
+      [workspaceId, userId, draftId],
+    );
+    return row?.writing_draft ?? undefined;
+  }
+
+  private async replaceWritingDraft(client: PoolClient, workspaceId: string, userId: string, draft: PersonalAgentWritingDraft) {
+    const { rowCount } = await client.query(
+      `update personal_agent_runs set writing_draft = $4
+       where workspace_id = $1 and user_id = $2 and id = $3 and status = 'succeeded'
+         and writing_draft->>'revision' = $5`,
+      [workspaceId, userId, draft.id, draft, String(draft.revision - 1)],
+    );
+    if (rowCount !== 1) throw new RequestError(409, draftChanged);
+  }
+
+  async getWritingDraft(userId: string, draftId: string): Promise<PersonalAgentWritingDraft> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.memberWorkspace(client, userId);
+      const draft = await this.readWritingDraft(client, workspaceId, userId, draftId);
+      if (!draft) throw draftNotFound();
+      return draft;
+    });
+  }
+
+  async editWritingDraft(userId: string, draftId: string, expectedRevision: number, text: string): Promise<PersonalAgentWritingDraft> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.memberWorkspace(client, userId);
+      if (!await this.lockAgent(client, workspaceId, userId)) throw draftNotFound();
+      const current = await this.readWritingDraft(client, workspaceId, userId, draftId);
+      if (!current) throw draftNotFound();
+      if (current.text === text) return current;
+      if (current.revision !== expectedRevision) throw new RequestError(409, draftChanged);
+      const updated = { ...current, text, revision: current.revision + 1 };
+      await this.replaceWritingDraft(client, workspaceId, userId, updated);
+      return updated;
     });
   }
 
@@ -447,7 +496,8 @@ export class PersonalAgentStore {
       // Lock the personal agent so concurrent submissions share the same pending limit.
       if (!await this.lockAgent(client, workspaceId, userId)) throw new RequestError(409, "Set up your personal agent first.");
       const { rows: [existing] } = await client.query<RunRow>(
-        `select ${runFields} from personal_agent_runs where workspace_id = $1 and user_id = $2 and idempotency_key = $3`,
+        `select ${runFields}, writing_draft_input from personal_agent_runs
+         where workspace_id = $1 and user_id = $2 and idempotency_key = $3`,
         [...owner, input.idempotencyKey],
       );
       if (existing) {
@@ -459,10 +509,12 @@ export class PersonalAgentStore {
       if (await this.pendingRuns(client, workspaceId, userId) >= pendingLimit) {
         throw new RequestError(429, "Wait for one of your pending agent questions to finish.");
       }
+      const draft = input.draftId ? await this.readWritingDraft(client, workspaceId, userId, input.draftId) : undefined;
+      if (input.draftId && !draft) throw draftNotFound();
       const { rows: [run] } = await client.query<RunRow>(
-        `insert into personal_agent_runs (workspace_id, user_id, idempotency_key, question, origin)
-         values ($1, $2, $3, $4, $5) returning ${runFields}`,
-        [...owner, input.idempotencyKey, input.question, input.origin ?? null],
+        `insert into personal_agent_runs (workspace_id, user_id, idempotency_key, question, origin, writing_draft_input)
+         values ($1, $2, $3, $4, $5, $6) returning ${runFields}`,
+        [...owner, input.idempotencyKey, input.question, input.origin ?? null, draft ?? null],
       );
       return runOf(run);
     });
@@ -653,8 +705,8 @@ export class PersonalAgentStore {
        from expired where approval.personal_run_id = expired.id and approval.decision in ('pending', 'approved', 'declined')`,
       [expiredApproval],
     );
-    type ClaimRow = Omit<PersonalAgentJob, "origin" | "taskChannelId" | "scheduled" | "scheduledSince" | "scheduledUntil">
-      & Pick<RunRow, "origin" | "task_id" | "task_name" | "scheduled_for" | "created_at">
+    type ClaimRow = Omit<PersonalAgentJob, "origin" | "taskChannelId" | "scheduled" | "scheduledSince" | "scheduledUntil" | "writingDraft">
+      & Pick<RunRow, "origin" | "task_id" | "task_name" | "scheduled_for" | "created_at" | "writing_draft_input">
       & { task_channel_id: string | null; scheduled_since: Date | null };
     const { rows: [job] } = await this.pool.query<ClaimRow>(
       `with candidate as (
@@ -675,13 +727,15 @@ export class PersonalAgentStore {
        from candidate where run.id = candidate.id
          and (run.status = 'queued' or run.status = 'running' and run.claim_until <= clock_timestamp())
        returning run.id, run.workspace_id as "workspaceId", run.user_id as "userId", run.claim_id as lease,
-         run.question, run.origin, run.task_id, run.task_name, run.task_channel_id, run.scheduled_for, run.scheduled_since, run.created_at`,
+         run.question, run.origin, run.task_id, run.task_name, run.task_channel_id, run.scheduled_for, run.scheduled_since,
+         run.created_at, run.writing_draft_input`,
     );
     if (!job) return;
     const scheduled = scheduleOf(job);
     return {
       id: job.id, workspaceId: job.workspaceId, userId: job.userId, lease: job.lease, question: job.question,
       ...(job.origin && { origin: job.origin }),
+      ...(job.writing_draft_input && { writingDraft: job.writing_draft_input }),
       ...(scheduled && { scheduled, taskChannelId: job.task_channel_id ?? undefined,
         scheduledSince: job.scheduled_since?.toISOString(), scheduledUntil: job.created_at.toISOString() }),
     };
@@ -896,26 +950,44 @@ export class PersonalAgentStore {
         );
         if (rowCount) result = { error: uncertainAction };
       }
-      const saved = await this.persistRun(client, job, result);
-      if (saved) await this.closePersonalApprovals(client, [job.id]);
+      let revised: PersonalAgentWritingDraft | undefined;
+      let created: PersonalAgentWritingDraft | undefined;
+      const base = job.writingDraft;
+      if ("answer" in result && result.writingDraft) {
+        if (base && !result.writingDraftStartsNew) {
+          const current = await this.readWritingDraft(client, job.workspaceId, job.userId, base.id);
+          if (current?.revision === base.revision) {
+            revised = { ...result.writingDraft, id: base.id, revision: base.revision + 1 };
+          } else {
+            result = { answer: "The draft changed while I was working. Your latest edits are still there. Ask me to revise that version." };
+          }
+        } else {
+          created = { ...result.writingDraft, id: job.id, revision: 1 };
+        }
+      }
+      const saved = await this.persistRun(client, job, result, created);
+      if (!saved) return false;
+      if (revised) await this.replaceWritingDraft(client, job.workspaceId, job.userId, revised);
+      await this.closePersonalApprovals(client, [job.id]);
       return saved;
     });
   }
 
-  private async persistRun(database: PoolClient, job: PersonalAgentJob, output: RunOutput): Promise<boolean> {
+  private async persistRun(database: PoolClient, job: PersonalAgentJob, output: RunOutput,
+    writingDraft?: PersonalAgentWritingDraft): Promise<boolean> {
     const success = "answer" in output;
     const { rowCount } = await database.query(
       `with active_member as materialized (
          select workspace_id, user_id from workspace_members
          where workspace_id = $2 and user_id = $3 and revoked_at is null and role in ('owner', 'admin', 'member') for share
        )
-       update personal_agent_runs run set status = $5, answer = $6, sources = $7, error = $8,
+       update personal_agent_runs run set status = $5, answer = $6, sources = $7, error = $8, writing_draft = $9,
          claim_id = null, claim_until = null, task_finished_at = case when run.task_id is not null then clock_timestamp() end
        from active_member member
        where run.id = $1 and run.workspace_id = member.workspace_id and run.user_id = member.user_id
          and run.claim_id = $4 and run.status = 'running' and run.claim_until > clock_timestamp()`,
       [job.id, job.workspaceId, job.userId, job.lease, success ? "succeeded" : "failed",
-        success ? output.answer : null, JSON.stringify(success ? output.sources ?? [] : []), success ? null : output.error],
+        success ? output.answer : null, JSON.stringify(success ? output.sources ?? [] : []), success ? null : output.error, writingDraft ?? null],
     );
     return rowCount === 1;
   }

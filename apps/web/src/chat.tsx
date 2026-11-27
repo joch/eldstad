@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffec
 import type { ClipboardEvent, FormEvent, ReactNode } from "react";
 import type {
   ChatAuthor, ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, MessageReactionEmoji,
-  MessageReference, PersonalAgentOrigin, SavedMessage, SendMessageInput, SyncedComposerDraft,
+  MessageReference, PersonalAgentOrigin, PersonalAgentWritingDraft, SavedMessage, SendMessageInput, SyncedComposerDraft,
 } from "@eldstad/protocol";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
 import { api, ApiError, attachmentUrl, messageForError } from "./api";
@@ -680,7 +680,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen
     && !activeReactionTarget && !activeProfile, setMobileNav);
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment,
-    resolveDraft, syncState } = useComposerDrafts(onSignOut, user.id);
+    resolveDraft, syncState, acceptAgentThreadDraft } = useComposerDrafts(onSignOut, user.id);
   const draftDestinations = useDraftDestinations(drafts, directory, sharedChannels, searchOpen && searchRecipients === undefined, onSignOut);
   const draftConversations = new Set([...draftDestinations.values()].map(({ kind, channelId }) => draftScope(kind, channelId)));
   const [actionError, setActionError] = useState("");
@@ -1086,6 +1086,21 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       : [...(directory?.channels ?? []), ...archivedChannels, ...directMessages].find(({ id }) => id === channelId);
     const label = room ? `${"direct" in room && room.direct ? "" : "#"}${room.name}` : origin.label ?? "conversation";
     return { href: chatPath(destination), label, open: () => { setMobileNav(false); openLink(destination, channelId); } };
+  }
+
+  async function saveAgentThreadDraft(draft: PersonalAgentWritingDraft) {
+    if (!draft.thread) throw new ApiError(409, "This draft no longer has a reply destination.");
+    const { channelId, threadId } = draft.thread;
+    const scope = draftScope("local", channelId, threadId);
+    const localDraft = getDraft(scope);
+    if (localDraft.attempt || localDraft.sending || localDraft.attachments.length || localDraft.references?.length
+      || (localDraft.text.trim() && localDraft.text !== draft.text)) {
+      throw new ApiError(409, "You already have a draft in this thread. Open the thread to finish it first.");
+    }
+    const result = await personalAgent.saveWritingThreadDraft(draft.id, draft.revision);
+    acceptAgentThreadDraft(result.draft);
+    setMobileNav(false);
+    openLink({ kind: "threads", id: result.thread.threadId }, result.thread.channelId, { resumeDraft: result.draft.scope });
   }
 
   function resumeAgentSetup() {
@@ -1594,7 +1609,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         {personalAgentLink ? <PersonalAgentPage agent={personalAgent} user={user} focusRun={personalAgentLink.runId}
           sidebar={renderDestinationBack()} headingRef={agentHeading} search={renderSearchButton()} sidebarSwipeRef={sidebarSwipeRef}
           originLink={personalAgentOriginLink} onStarted={resumeAgentSetup} onSessionExpired={onSignOut}
-          taskChannels={directory?.channels ?? []} onOpenRun={selectPersonalAgent} />
+          taskChannels={directory?.channels ?? []} onOpenRun={selectPersonalAgent} onSaveThreadDraft={saveAgentThreadDraft} />
         : <main className="activity" aria-labelledby={savedOpen ? "saved-title" : "activity-title"} ref={sidebarSwipeRef}>
           <header className="section-header activity-header">
             {renderChannelListButton()}

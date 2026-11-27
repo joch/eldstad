@@ -82,8 +82,28 @@
 .personal-agent-composer .personal-agent-ask { flex: none; }
 .personal-agent-draft-status { margin: 0 4px 6px; color: var(--quiet); font-size: 13px; }
 
+.personal-writing-draft { display: grid; gap: 6px; max-width: 720px; margin: 8px 0 0; }
+.personal-writing-draft label { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.personal-writing-draft textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  resize: vertical;
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.5;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.personal-writing-draft-feedback { display: grid; gap: 4px; justify-items: start; }
+.personal-writing-draft .secondary { display: inline-flex; gap: 6px; align-items: center; min-height: 34px; }
+.personal-writing-draft .chat-icon { width: 14px; height: 14px; }
+
 @media (pointer: coarse) {
   .personal-agent-setup input { font-size: 16px; }
+  .personal-writing-draft textarea { font-size: 16px; }
+  .personal-writing-draft .secondary { min-height: 44px; }
   .personal-agent-origin a { display: inline-flex; align-items: center; min-height: 44px; }
   .personal-agent-preview :is(.primary, .secondary), .personal-agent-composer .personal-agent-ask { min-height: 44px; }
 }

@@ -5,7 +5,7 @@ import type {
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
-import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask,
+import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft,
   PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
@@ -114,6 +114,10 @@ function personalAgentTaskPath(id: string) {
   return `${personalAgentTasksPath}/${encodeURIComponent(id)}`;
 }
 
+function personalAgentWritingDraftPath(id: string) {
+  return `${personalAgentPath}/writing-drafts/${encodeURIComponent(id)}`;
+}
+
 function agentRunsPath(channelId: string, threadId: string) {
   return `${channelPath(channelId)}/threads/${encodeURIComponent(threadId)}/agent-runs`;
 }
@@ -187,6 +191,13 @@ export const api = {
       { approvalId, decision, edits: decision === "approve" ? edits : undefined }, signal),
   revisePersonalAgentApproval: (id: string, approvalId: string, instructions: string, edits: AgentApprovalDraftEdits, signal: AbortSignal) =>
     post<{ edits: AgentApprovalDraftEdits }>(`${personalAgentPath}/runs/${encodeURIComponent(id)}/approval/draft`, { approvalId, instructions, edits }, signal),
+  editPersonalAgentWritingDraft: (id: string, revision: number, text: string, signal: AbortSignal) =>
+    request<{ draft: PersonalAgentWritingDraft }>(personalAgentWritingDraftPath(id), {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision, text }), signal,
+    }),
+  savePersonalAgentThreadDraft: (id: string, revision: number, signal: AbortSignal) =>
+    post<{ thread: NonNullable<PersonalAgentWritingDraft["thread"]>; draft: SyncedComposerDraft }>(
+      `${personalAgentWritingDraftPath(id)}/thread-draft`, { revision }, signal),
   personalAgentTasks: (signal: AbortSignal) => request<{ tasks: PersonalAgentTask[] }>(personalAgentTasksPath, { signal }),
   previewPersonalAgentTask: (input: Pick<PersonalAgentTaskInput, "recurrence" | "time" | "timeZone" | "date" | "weekday">, signal: AbortSignal) =>
     post<{ nextRunAt: string | null }>(`${personalAgentTasksPath}/preview`, input, signal),
@@ -203,7 +214,7 @@ export const api = {
   savePersonalAgent: (name: string, signal: AbortSignal) => request<{ agent: { name: string } }>(personalAgentPath, {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }), signal,
   }),
-  askPersonalAgent: (input: { idempotencyKey: string; question: string; origin?: Omit<PersonalAgentOrigin, "label"> }, signal: AbortSignal) =>
+  askPersonalAgent: (input: { idempotencyKey: string; question: string; origin?: Omit<PersonalAgentOrigin, "label">; draftId?: string }, signal: AbortSignal) =>
     post<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs`, input, signal),
   session: (signal?: AbortSignal) => request<BrowserSession>("/api/session", { signal }),
   signIn: (email: string, password: string) => post<{ twoFactorRedirect?: boolean }>("/api/auth/sign-in/email", { email, password }),

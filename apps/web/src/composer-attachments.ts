@@ -68,7 +68,7 @@ export function useComposerDrafts(onSessionExpired: () => void, userId: string) 
   const current = useRef(collection);
   const uploads = useRef(new Map<string, AbortController>());
   const previewUrls = useRef(new Set<string>());
-  const { onDraftChange, resolveDraft, syncState } = useComposerDraftSync(storagePrefix, collection.drafts, getDraft, (scope, content) => {
+  const { onDraftChange, resolveDraft, syncState, acceptAgentThreadDraft } = useComposerDraftSync(storagePrefix, collection.drafts, getDraft, (scope, content) => {
     updateDraft(scope, (previous) => !content && !previous.attachments.length ? EMPTY_DRAFT : {
       ...previous, text: content?.text ?? "", references: content?.references, error: undefined,
     }, false);
@@ -255,5 +255,6 @@ export function useComposerDrafts(onSessionExpired: () => void, userId: string) 
     void api.discardAttachment(channelId, id).catch(() => {});
   }
 
-  return { drafts: collection.drafts, getDraft, updateDraft, clearDraft, addAttachments, retryAttachment, removeAttachment, resolveDraft, syncState };
+  return { drafts: collection.drafts, getDraft, updateDraft, clearDraft, addAttachments, retryAttachment, removeAttachment, resolveDraft,
+    syncState, acceptAgentThreadDraft };
 }

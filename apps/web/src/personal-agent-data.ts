@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentApprovalDraftEdits, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun } from "@eldstad/protocol";
+import type { AgentApprovalDraftEdits, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentWritingDraft } from "@eldstad/protocol";
 import { api, ApiError, type AgentApprovalDecision } from "./api";
+import { usePersonalAgentWritingDrafts } from "./personal-agent-writing-draft";
 
 export const defaultPersonalAgentName = "Agent";
 
@@ -14,6 +15,14 @@ export function sameAgentOrigin(left: PersonalAgentOrigin | undefined, right: Pe
 
 function sortRuns(runs: PersonalAgentRun[]) {
   return [...runs].sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
+}
+
+function keepNewerDrafts(runs: PersonalAgentRun[], previous: PersonalAgentRun[] | undefined) {
+  const drafts = new Map(previous?.flatMap(({ writingDraft }) => writingDraft ? [[writingDraft.id, writingDraft] as const] : []));
+  return sortRuns(runs.map((run) => {
+    const draft = drafts.get(run.id);
+    return draft && draft.revision > (run.writingDraft?.revision ?? -1) ? { ...run, writingDraft: draft } : run;
+  }));
 }
 
 export function usePersonalAgent(open: boolean, onSessionExpired: () => void, focusRun?: string) {
@@ -45,7 +54,7 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
           }
         }
         if (controller.signal.aborted) return;
-        setData({ ...result, runs: sortRuns(result.runs) });
+        setData((current) => ({ ...result, runs: keepNewerDrafts(result.runs, current?.runs) }));
         setFailed(false);
         if (result.runs.some(agentRunPending)) delay = 1_500;
         else if (result.runs.some(({ status }) => status === "waiting_approval")) delay = 12_000;
@@ -104,10 +113,11 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
 
   const saveName = (name: string) => mutate((signal) => api.savePersonalAgent(name, signal),
     (current, { agent }) => ({ ...current, agent }));
-  const ask = (question: string, idempotencyKey: string, origin?: PersonalAgentOrigin) => mutate(
+  const ask = (question: string, idempotencyKey: string, origin?: PersonalAgentOrigin, draftId?: string) => mutate(
     (signal) => api.askPersonalAgent({
       question,
       idempotencyKey,
+      draftId,
       ...(origin && { origin: { kind: origin.kind, channelId: origin.channelId, threadId: origin.threadId } }),
     }, signal),
     (current, { run }) => ({ ...current, runs: sortRuns([...current.runs.filter(({ id }) => id !== run.id), run]) }),
@@ -125,5 +135,23 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
     }
   }
 
-  return { data, failed, refresh, saveName, ask, decide, revise };
+  const editWritingDraft = (id: string, revision: number, text: string) => mutate(async (signal) => {
+    try {
+      return await api.editPersonalAgentWritingDraft(id, revision, text, signal);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 409)) throw error;
+      const { run } = await api.personalAgentRun(id, signal);
+      if (!run.writingDraft) throw error;
+      return { draft: run.writingDraft, conflict: true as const };
+    }
+  }, (current, { draft }: { draft: PersonalAgentWritingDraft }) => ({
+    ...current,
+    runs: current.runs.map((run) => run.id === draft.id && (run.writingDraft?.revision ?? -1) <= draft.revision
+      ? { ...run, writingDraft: draft } : run),
+  }));
+  const saveWritingThreadDraft = (id: string, revision: number) =>
+    mutate((signal) => api.savePersonalAgentThreadDraft(id, revision, signal), (current) => current);
+  const writingDrafts = usePersonalAgentWritingDrafts(editWritingDraft);
+
+  return { data, failed, refresh, saveName, ask, decide, revise, writingDrafts, saveWritingThreadDraft };
 }

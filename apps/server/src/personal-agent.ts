@@ -1,6 +1,8 @@
 import { setTimeout as wait } from "node:timers/promises";
-import { personalAgentQuestionLimit, type ChatUser, type PersonalAgentOrigin, type PersonalAgentResponse,
-  type PersonalAgentRun } from "@eldstad/protocol";
+import { toUSVString } from "node:util";
+import { composerDraftTextLimit, personalAgentQuestionLimit, personalAgentWritingDraftLimit, type ChatUser,
+  type PersonalAgentOrigin, type PersonalAgentResponse, type PersonalAgentRun, type PersonalAgentWritingDraft,
+  type PersonalAgentWritingDraftContent } from "@eldstad/protocol";
 import { symmetricDecrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -21,7 +23,11 @@ const askInput = z.strictObject({
   idempotencyKey: uuid,
   question: z.string().trim().min(1).max(personalAgentQuestionLimit).refine((text) => !text.includes("\u0000")),
   origin: z.strictObject({ kind: z.enum(["local", "shared"]), channelId: uuid, threadId: uuid.optional() }).optional(),
-});
+  draftId: uuid.optional(),
+}).refine(({ draftId, origin }) => !draftId || !origin);
+const draftRevision = z.number().int().min(1).max(2_147_483_646);
+const writingDraftText = z.string().max(personalAgentWritingDraftLimit)
+  .refine((text) => !text.includes("\u0000") && toUSVString(text) === text);
 const route = "/api/personal-agent";
 const tasksRoute = `${route}/tasks`;
 const createTaskInput = z.strictObject({ idempotencyKey: uuid, task: taskScheduleInput });
@@ -52,7 +58,10 @@ type PersonalApprovalContext = {
   conversation?: ChannelContext;
   sources: SourceMessage[];
   grants: PersonalConnectorGrant[];
+  writingDraft?: PersonalAgentWritingDraftContent;
+  writingDraftStartsNew?: boolean;
 };
+type DraftThread = NonNullable<PersonalAgentWritingDraft["thread"]>;
 
 export function registerPersonalAgentRoutes(app: FastifyInstance, store: PersonalAgentStore,
   provider: BuiltInAgentProvider | undefined, readContext: ReadContext, requireUser: (request: FastifyRequest) => Promise<ChatUser>, chat: ChatStore) {
@@ -87,14 +96,37 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
     if (!input.success) throw new RequestError(400, "Enter an agent name of up to 32 characters.");
     return { agent: await store.save(user.id, input.data.name || "Agent") };
   });
+  const writingDraftRoute = `${route}/writing-drafts/:draftId`;
+  app.put<{ Params: { draftId: string } }>(writingDraftRoute, async (request) => {
+    const user = await requireUser(request);
+    const input = z.strictObject({ revision: draftRevision, text: writingDraftText }).safeParse(request.body);
+    const id = uuid.safeParse(request.params.draftId);
+    if (!id.success || !input.success) throw new RequestError(400, "Check the draft text and try again.");
+    return { draft: await store.editWritingDraft(user.id, id.data, input.data.revision, input.data.text) };
+  });
+  app.post<{ Params: { draftId: string } }>(`${writingDraftRoute}/thread-draft`, async (request) => {
+    const user = await requireUser(request);
+    const input = z.strictObject({ revision: draftRevision }).safeParse(request.body);
+    const id = uuid.safeParse(request.params.draftId);
+    if (!id.success || !input.success) throw new RequestError(400, "Check the draft and try again.");
+    const draft = await store.getWritingDraft(user.id, id.data);
+    if (draft.revision !== input.data.revision) throw new RequestError(409, "The draft changed. Review the latest version and try again.");
+    if (!draft.thread) throw new RequestError(409, "This draft does not have a thread destination.");
+    if (!draft.text.trim() || draft.text.length > composerDraftTextLimit) {
+      throw new RequestError(422, `Enter a reply of up to ${composerDraftTextLimit.toLocaleString("en")} characters.`);
+    }
+    const saved = await chat.writeComposerDraft(user.id, { kind: "local", ...draft.thread }, "empty", { text: draft.text });
+    if (saved.conflict) throw new RequestError(409, "This thread already has a reply draft. Open the thread to keep editing it.");
+    return { thread: draft.thread, draft: saved.draft };
+  });
   app.post(`${route}/runs`, async (request, reply) => {
     const user = await requireUser(request);
     if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
     const input = askInput.safeParse(request.body);
     if (!input.success) throw new RequestError(400, "Enter a valid question and conversation.");
-    const { idempotencyKey, question, origin } = input.data;
+    const { idempotencyKey, question, origin, draftId } = input.data;
     const destination = origin && { ...origin, label: (await readContext(user.id, origin)).label };
-    const run = await store.enqueue(user.id, { idempotencyKey, question, origin: destination });
+    const run = await store.enqueue(user.id, { idempotencyKey, question, origin: destination, draftId });
     return reply.code(202).send({ run });
   });
 
@@ -149,6 +181,32 @@ function sameMessage(first: ChannelContext["messages"][number], second: ChannelC
   return first.href === second.href && first.author === second.author && first.body === second.body && first.createdAt === second.createdAt;
 }
 
+function sameThread(left: DraftThread, right: DraftThread | undefined) {
+  return left.channelId === right?.channelId && left.threadId === right.threadId;
+}
+
+async function draftReplyThread(job: PersonalAgentJob, chat: ChatStore, origin: string): Promise<DraftThread | undefined> {
+  const links = new Map<string, DraftThread>();
+  for (const match of job.question.matchAll(/(?:https?:\/\/[^\s<>()\]]+|(?<![\w./])\/(?:threads|messages)\/[\da-f-]+)/gi)) {
+    const url = URL.parse(match[0], origin);
+    if (!url || url.origin !== origin) continue;
+    const path = /^\/(threads|messages)\/([^/]+)\/?$/.exec(url.pathname.replace(/[.,!?;]+$/, ""));
+    const id = uuid.safeParse(path?.[2]);
+    if (!path || !id.success) continue;
+    const thread = path[1] === "messages" ? (await chat.readPersonalAgentSource(job.userId, id.data))?.thread
+      : await chat.findChannelForLink(job.userId, "threads", id.data)
+        .then((channelId) => ({ channelId, threadId: id.data })).catch((error: unknown) => unavailableDraftThread(error));
+    if (thread) links.set(thread.threadId, thread);
+  }
+  if (links.size === 1) return links.values().next().value;
+  if (links.size === 0) return job.writingDraft?.thread;
+}
+
+function unavailableDraftThread(error: unknown): undefined {
+  if (!(error instanceof RequestError) || (error.statusCode !== 404 && error.statusCode !== 409)) throw error;
+  return undefined;
+}
+
 async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgentStore, chat: ChatStore,
   secret: string, origin: string, provider: BuiltInAgentProvider, readContext: ReadContext, signal: AbortSignal) {
   const pending = await store.approvalForJob(job);
@@ -156,18 +214,24 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
   const originals = new Map<string, SourceMessage>(previous?.context.sources.map((source) => [source.id, source]));
   const destination = job.origin;
   const scheduled = job.scheduled;
+  const canWriteDraft = !destination && !scheduled;
+  const replyThread = canWriteDraft ? await draftReplyThread(job, chat, origin) : undefined;
+  const contextOrigin = destination ?? (replyThread && { kind: "local" as const, ...replyThread });
   const until = job.scheduledUntil && new Date(job.scheduledUntil);
   const messageWindow = until ? { until, since: new Date(Math.max(until.getTime() - 7 * 86_400_000,
     job.scheduledSince ? Date.parse(job.scheduledSince) : until.getTime() - 86_400_000)) } : undefined;
-  const channelContext = destination && (previous ? previous.context.conversation : await readContext(job.userId, destination));
+  const channelContext = contextOrigin && (previous ? previous.context.conversation : await readContext(job.userId, contextOrigin).catch((error: unknown) => {
+    if (destination) throw error;
+    return unavailableDraftThread(error);
+  }));
   if (destination && !channelContext) throw new BuiltInAgentRuntimeError(sourceUnavailable, false);
   const channelSourceIds = channelContext?.messages.map(({ id }) => id);
   const authorize = async () => {
     signal.throwIfAborted();
     if (!await store.mayRun(job)) throw new BuiltInAgentRuntimeError("Your agent no longer has access to this request.", false);
     if (job.taskChannelId) await chat.checkPersonalTaskChannel(job.userId, job.taskChannelId);
-    if (destination && channelContext) {
-      const current = await readContext(job.userId, destination, channelSourceIds);
+    if (contextOrigin && channelContext) {
+      const current = await readContext(job.userId, contextOrigin, channelSourceIds);
       if (current.label !== channelContext.label
         || !channelContext.messages.every((message) => current.messages.some((entry) => sameMessage(message, entry)))) {
         throw new BuiltInAgentRuntimeError(sourceUnavailable, true);
@@ -180,8 +244,8 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
     if (sourcesStillReadable.some((allowed) => !allowed)) throw new BuiltInAgentRuntimeError(sourceUnavailable, true);
   };
   function sourceContext(entry: SourceMessage) {
-    const { id, author, body, createdAt, label } = entry;
-    return { source: [...originals.keys()].indexOf(id) + 1, author, body, createdAt, label };
+    const { id, author, body, createdAt, label, thread } = entry;
+    return { source: [...originals.keys()].indexOf(id) + 1, author, body, createdAt, label, ...(canWriteDraft && thread && { thread }) };
   }
   const search = destination ? undefined : async (query: string) => {
     const { results } = await chat.searchMessages(job.userId, query, job.taskChannelId, messageWindow);
@@ -223,10 +287,22 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
     // A changed grant must also stop delivery of an answer using results already retrieved.
     await Promise.all(grants.map((grant) => store.authorizePersonalConnector(job, grant)));
   };
+  let writingDraft = previous?.context.writingDraft;
+  let writingDraftStartsNew = previous?.context.writingDraftStartsNew;
+  const threadMessages = channelContext?.messages.map(({ author, body, createdAt }) => ({ author, body, createdAt }));
   let response: string;
   try {
     response = await runPersonalAgentModel({
       provider, authorize: authorizeModel, signal, search, scheduled: Boolean(scheduled), connectors,
+      ...(canWriteDraft && { writeDraft: async ({ thread, ...draft }: PersonalAgentWritingDraftContent, startsNew?: boolean) => {
+        // Buttons can target a thread supplied by the requester or one grounded in an authorized search result.
+        const targets = [...originals.values()].map((source) => source.thread);
+        if (channelContext && replyThread) targets.push(replyThread);
+        const validThread = thread && targets.some((target) => sameThread(thread, target))
+          ? await readContext(job.userId, { kind: "local", ...thread }, []).then(() => thread).catch(unavailableDraftThread) : undefined;
+        writingDraft = { ...draft, ...(validThread && { thread: validThread }) };
+        writingDraftStartsNew = startsNew;
+      } }),
       approval: {
         ...(previous && pending && { resume: { state: previous.state, action: pending.action, decision: pending.decision } }),
         consume: async (action) => {
@@ -237,11 +313,12 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
         },
       },
       input: JSON.stringify({ question: job.question, currentTime: new Date().toISOString(),
-        ...(channelContext ? { conversation: channelContext.label,
-          messages: channelContext.messages.map(({ author, body, createdAt }) => ({ author, body, createdAt })) }
+        ...(destination && channelContext ? { conversation: channelContext.label, messages: threadMessages }
           : messageWindow ? { scheduledTask: scheduled?.name, lookBackSince: messageWindow.since.toISOString(),
             lookBackUntil: messageWindow.until.toISOString(), recentMessages: recent.map(sourceContext) }
             : { earlierQuestions: await store.previousQuestions(job) }),
+        ...(job.writingDraft && { writingDraft: { title: job.writingDraft.title, text: job.writingDraft.text } }),
+        ...(replyThread && channelContext && { replyThread, threadMessages }),
       }),
     });
   } catch (error) {
@@ -250,7 +327,7 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
       const grant = grantRevisions.find(({ url }) => url === error.action.serverUrl);
       if (grant) {
         const checkpoint = await sealAgentCheckpoint<PersonalApprovalContext>(secret, job.id, error.state,
-          { conversation: channelContext, sources: [...originals.values()], grants: grantRevisions });
+          { conversation: channelContext, sources: [...originals.values()], grants: grantRevisions, writingDraft, writingDraftStartsNew });
         if (await store.pauseForApproval(job, { action: error.action, checkpoint, grant })) return;
       }
     }
@@ -270,6 +347,7 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
     answer: destination ? answer.slice(0, personalAgentQuestionLimit) : answer,
     ...(sources.length && { sources }),
     ...(grants.length && { connectorGrants: grantRevisions }),
+    ...(writingDraft && { writingDraft, writingDraftStartsNew }),
   };
 }
 

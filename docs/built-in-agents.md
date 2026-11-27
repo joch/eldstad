@@ -71,6 +71,8 @@ Set `ELDSTAD_PERSONAL_AGENT_PROVIDER` to `openai` or `opper` and `ELDSTAD_PERSON
 
 Open **Agent** below **Activity** to start your private chat. Keep the default name or give it a name. You can rename it from the conversation menu. Ask about local discussions you can read, including private channels, threads, and direct messages. The agent cites retrieved messages with links. Your recent personal requests and answers stay in your Agent chat.
 
+Ask the personal agent to write a draft and edit it directly in the chat. To revise it with the agent, send a follow-up in the regular composer. If the draft is a reply to a specific local thread, the agent can offer **Save as thread draft**. That opens the thread with the current text in its reply composer, where you can edit it again and send it yourself.
+
 In a channel or thread, select your agent from the `@` picker to open a private composer. The agent uses the requested conversation and checks what its audience can see. The question and reply are visible only to you. **Use as draft** adds the proposed reply to the regular composer for you to edit and send. The Agent chat links back to the originating conversation. Shared-channel requests use history within the active share.
 
 ### MCP connections

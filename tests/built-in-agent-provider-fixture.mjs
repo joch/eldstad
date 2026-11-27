@@ -19,6 +19,10 @@ export const personalAgentModel = "fixture-personal";
 export const privateBeacon = "beacon confidential source is Cedar";
 export const publicBeacon = "beacon shared source is Pine";
 export const personalDraft = "I’ll check Pine and post the result here.";
+export const writingDraftQuestion = "Create the fixture thread reply draft for";
+export const writingDraftRevise = "Revise the fixture writing draft";
+export const writingDraftConflict = "Hold the fixture writing draft revision";
+export const writingDraftIndependent = "Create a separate fixture writing draft";
 export const personalConnectorQuestion = "Look up Contoso's renewal with my MCP server";
 export const personalOAuthQuestion = "Look up Contoso's seats with my OAuth MCP server";
 export const personalDisconnectQuestion = "Check my MCP connection while answering about Contoso";
@@ -143,7 +147,7 @@ function personalResponse(request, context) {
     const beacon = context.recentMessages.find(({ body }) => body.includes(privateBeacon));
     text = `Cedar is the private beacon. [${beacon.source}]`;
   } else {
-    assert.deepEqual(tools, ["search_eldstad_messages"]);
+    assert.deepEqual(tools, ["search_eldstad_messages", "write_draft"]);
     const toolResult = request.input.find(({ type }) => type === "function_call_output");
     if (!toolResult) return streamResponse(request, [{ type: "function_call", id: "fc_personal_fixture",
       call_id: "call_personal_fixture", status: "completed", name: "search_eldstad_messages", arguments: '{"query":"beacon"}' }]);
@@ -313,11 +317,32 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         role: "assistant", status: "completed", content: [{ type: "output_text", text: answer, annotations: [] }] }]);
     }
     if (body.model === personalAgentModel) {
+      if (context?.question?.startsWith(writingDraftQuestion)
+        || [writingDraftRevise, writingDraftConflict, writingDraftIndependent].includes(context?.question)) {
+        const edited = context.writingDraft;
+        const independent = context.question === writingDraftIndependent;
+        assert.ok(body.tools.some(({ name }) => name === "write_draft"));
+        const result = body.input.find(({ type }) => type === "function_call_output");
+        if (!result) {
+          if (context.question === writingDraftConflict) await holdSteeringRequest("writing-draft-conflict", request);
+          const candidate = {
+            title: independent ? "Separate note" : "Pilot update",
+            text: independent ? "A separate note." : edited ? `Revised: ${edited.text}` : "Here is the pilot update.",
+            thread: independent ? null : context.replyThread ?? null,
+            newDraft: independent,
+          };
+          return streamResponse(body, [{ type: "function_call", id: "fc_writing_draft", call_id: "call_writing_draft",
+            status: "completed", name: "write_draft", arguments: JSON.stringify(candidate) }]);
+        }
+        assert.match(JSON.stringify(result.output), /Draft text accepted/);
+        return streamResponse(body, [{ type: "message", id: "msg_writing_draft", role: "assistant", status: "completed",
+          content: [{ type: "output_text", text: edited && !independent ? "I revised the draft." : "I wrote the draft.", annotations: [] }] }]);
+      }
       if (context?.question === "Suggest a reply privately") await holdSteeringRequest("personal-draft", request);
       if (context?.question === "Check beacon access during this run"
         && body.input.some(({ type }) => type === "function_call_output")) await holdSteeringRequest("personal-revoke", request);
       if ([personalConnectorQuestion, personalOAuthQuestion, personalDisconnectQuestion].includes(context?.question)) {
-        assert.deepEqual(body.tools.map(({ name }) => name), ["search_eldstad_messages", "connector_1"]);
+        assert.deepEqual(body.tools.map(({ name }) => name), ["search_eldstad_messages", "write_draft", "connector_1"]);
         const oauthLookup = context.question === personalOAuthQuestion;
         const result = body.input.find(({ type }) => type === "function_call_output");
         if (!result) {
