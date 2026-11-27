@@ -63,6 +63,7 @@ type ChatRoute = {
   activityReturn?: ActivityReturn;
   resumeDraft?: string;
   fromSearch?: string;
+  agentContext?: PersonalAgentOrigin;
 };
 type ChatHistoryState = {
   eldstadFromActivity?: true;
@@ -70,6 +71,7 @@ type ChatHistoryState = {
   eldstadActivityReturn?: ActivityReturn;
   eldstadFromSearch?: string;
   eldstadSearchReturn?: string;
+  eldstadAgentContext?: PersonalAgentOrigin;
 };
 type LinkResolution = { route: ChatRoute; channelId?: string; error?: "unavailable" | "offline" };
 type ConversationTarget = { kind: "channels" | "shared"; id: string };
@@ -105,6 +107,7 @@ function currentRoute(): ChatRoute {
     fromSaved: link?.kind === "messages" && state?.eldstadFromSaved === true,
     activityReturn: activityReturn || undefined,
     fromSearch: link?.kind === "messages" ? state?.eldstadFromSearch : undefined,
+    agentContext: link?.kind === "personal-agent" ? state?.eldstadAgentContext : undefined,
   };
 }
 
@@ -822,8 +825,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, [savedOpen, directoryReady, refreshSaved]);
 
   useEffect(() => {
-    if (personalAgentLink && directory && !personalAgentLink.runId) agentHeading.current?.focus({ preventScroll: true });
-  }, [personalAgentLink, Boolean(directory)]);
+    if (personalAgentLink && directory && !personalAgentLink.runId && !route.agentContext) agentHeading.current?.focus({ preventScroll: true });
+  }, [personalAgentLink, Boolean(directory), route.agentContext]);
 
   useEffect(() => {
     if (loadedChannelId && directory && !listedChannel && !emptyDirectMessage) local.refresh();
@@ -996,20 +999,22 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, []);
 
   function openLink(next: ChatLink | null, channelId?: string,
-    { fromActivity, fromSaved, resumeDraft, fromSearch }: Pick<ChatRoute, "fromActivity" | "fromSaved" | "resumeDraft" | "fromSearch"> = {}) {
+    { fromActivity, fromSaved, resumeDraft, fromSearch, agentContext }:
+    Pick<ChatRoute, "fromActivity" | "fromSaved" | "resumeDraft" | "fromSearch" | "agentContext"> = {}) {
     const path = chatPath(next);
     const samePath = window.location.pathname + window.location.search === path;
-    if (samePath && !resumeDraft && !fromSearch) return;
-    const preserveVisit = samePath && !fromSearch;
+    if (samePath && !resumeDraft && !fromSearch && !agentContext) return;
+    const preserveVisit = samePath && !fromSearch && !agentContext;
     if (!preserveVisit) {
       const state: ChatHistoryState | null = fromSearch ? { eldstadFromSearch: fromSearch }
-        : fromActivity ? { eldstadFromActivity: true } : fromSaved ? { eldstadFromSaved: true } : null;
+        : fromActivity ? { eldstadFromActivity: true } : fromSaved ? { eldstadFromSaved: true }
+          : agentContext ? { eldstadAgentContext: agentContext } : null;
       window.history.pushState(state, "", path);
     }
     searchDestination.current = preserveVisit ? route.fromSearch : fromSearch;
     setRoute({ link: next, knownChannelId: channelId, fromActivity: preserveVisit ? route.fromActivity : fromActivity,
       fromSaved: preserveVisit ? route.fromSaved : fromSaved,
-      resumeDraft, fromSearch: searchDestination.current });
+      resumeDraft, fromSearch: searchDestination.current, agentContext });
     setSearchOpen(false);
     setSearchRestore(undefined);
     setAccountPanel(undefined);
@@ -1078,10 +1083,19 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     openLink({ kind: "personal-agent", runId });
   }
 
+  function clearAgentContext() {
+    const state: ChatHistoryState = { ...window.history.state };
+    delete state.eldstadAgentContext;
+    window.history.replaceState(state, "");
+    setRoute((current) => ({ ...current, agentContext: undefined }));
+  }
+
   function personalAgentOriginLink(origin: PersonalAgentOrigin) {
-    const { kind, channelId, threadId } = origin;
-    const destination: ChatLink = kind === "shared" ? { kind: "shared", id: channelId, threadId }
-      : threadId ? { kind: "threads", id: threadId } : { kind: "channels", id: channelId };
+    const { kind, channelId, threadId, messageId } = origin;
+    const destination: ChatLink = kind === "shared"
+      ? { kind: "shared", id: channelId, threadId: messageId === threadId ? undefined : threadId, messageId }
+      : messageId ? { kind: "messages", id: messageId }
+        : threadId ? { kind: "threads", id: threadId } : { kind: "channels", id: channelId };
     const room = kind === "shared" ? sharedDirectory?.channels.find(({ id }) => id === channelId)
       : [...(directory?.channels ?? []), ...archivedChannels, ...directMessages].find(({ id }) => id === channelId);
     const label = room ? `${"direct" in room && room.direct ? "" : "#"}${room.name}` : origin.label ?? "conversation";
@@ -1609,7 +1623,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         {personalAgentLink ? <PersonalAgentPage agent={personalAgent} user={user} focusRun={personalAgentLink.runId}
           sidebar={renderDestinationBack()} headingRef={agentHeading} search={renderSearchButton()} sidebarSwipeRef={sidebarSwipeRef}
           originLink={personalAgentOriginLink} onStarted={resumeAgentSetup} onSessionExpired={onSignOut}
-          taskChannels={directory?.channels ?? []} onOpenRun={selectPersonalAgent} onSaveThreadDraft={saveAgentThreadDraft} />
+          taskChannels={directory?.channels ?? []} onOpenRun={selectPersonalAgent} onSaveThreadDraft={saveAgentThreadDraft}
+          agentContext={route.agentContext} onClearAgentContext={clearAgentContext} />
         : <main className="activity" aria-labelledby={savedOpen ? "saved-title" : "activity-title"} ref={sidebarSwipeRef}>
           <header className="section-header activity-header">
             {renderChannelListButton()}
@@ -1707,6 +1722,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
   const sharedWith = local.snapshot?.channel.sharedWith;
   const archived = Boolean(!sharedLink && local.snapshot?.channel.archivedAt);
+  const canAskAgent = Boolean(personalAgent.data?.available && !archived);
   const pinsSupported = Boolean(selectedLocalId && !direct && !sharedWith);
   const pins = pinsSupported && detailsOpen ? messages.filter((message) => message.pinnedAt && !message.deleted)
     .sort((first, second) => second.pinnedAt!.localeCompare(first.pinnedAt!) || second.sequence - first.sequence) : undefined;
@@ -1852,6 +1868,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     refreshDirectory();
   }
 
+  function askAgent(threadId: string, messageId?: string) {
+    if (!channel) return;
+    const origin: PersonalAgentOrigin = { kind: sharedLink ? "shared" : "local", channelId: channel.id, threadId, messageId, surface: "chat" };
+    setAgentSetupOrigin(undefined);
+    setMobileNav(false);
+    openLink({ kind: "personal-agent" }, undefined, { agentContext: origin });
+  }
+
   function renderMessageControls(message: ChatMessage, onEdit?: () => void, inThread = false) {
     const permalink = sharedLink
       ? chatPath({ kind: "shared", id: sharedLink.id, threadId: message.threadId ?? undefined, messageId: message.id })
@@ -1870,6 +1894,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       setDeleteTarget({ messageId: message.id, threadId: message.threadId, channelId: selectedLocalId, opener });
     } : undefined;
     const onReply = inThread || archived ? undefined : () => openThread(message.id);
+    const onAskAgent = canAskAgent && !message.deleted && !message.handoff ? () => askAgent(message.threadId ?? message.id, message.id) : undefined;
     const pinKey = "pin:" + message.id;
     const saved = savedMessageIds.has(message.id);
     const onTogglePin = pinsSupported && selectedLocalId && !archived && !message.deleted ? () => {
@@ -1891,7 +1916,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       onViewReactions={selectedLocalId && message.reactions?.length ? (opener) => {
         setReactionTarget({ channelId: selectedLocalId, messageId: message.id, opener, visit: route });
       } : undefined}
-      onMarkUnread={markUnread} onReply={onReply} replyTrigger={replyTrigger} onEdit={onEdit} onDelete={onDelete} />;
+      onMarkUnread={markUnread} onReply={onReply} replyTrigger={replyTrigger} onEdit={onEdit} onDelete={onDelete} onAskAgent={onAskAgent} />;
   }
 
   function renderReactions(message: ChatMessage) {
@@ -2017,6 +2042,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                     () => api.followThread(parentMessage.id, !followed), { error: "Could not update this thread. Try again.", activity: true })}>
                   <ChatIcon name="bell" /> {followed ? "Following" : "Follow"}
                 </button>}
+                {canAskAgent && <ActionMenu key={parentMessage.id} kind="thread">{(close) =>
+                  <button type="button" onClick={() => { close(); askAgent(parentMessage.id); }}>
+                    <ChatIcon name="sparkles" /> Ask Agent
+                  </button>}</ActionMenu>}
                 <button type="button" className="icon-button desktop-only" aria-label="Close thread" onClick={closeThread}><ChatIcon name="close" /></button>
               </div>
             </header>

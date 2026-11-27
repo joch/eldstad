@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import type { ChannelPeople, ChatMessage, ChatUser, FederationChannel, FederationPending, SendMessageInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
+import { includeSelectedAgentMessage } from "./agent-conversation.js";
 import { personalAgentContextLimit, personalAgentMessageLimit, RequestError, type PersonalAgentChannelContext } from "./store.js";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -257,16 +258,21 @@ class FederationPeer {
     return { channel: channelOf(current), messages, pending: await this.pending(id, userId) };
   }
 
-  async personalAgentContext(userId: string, id: string, threadId?: string, sourceIds?: string[]): Promise<PersonalAgentChannelContext> {
+  async personalAgentContext(userId: string, id: string, threadId?: string, sourceIds?: string[], selectedMessageId?: string): Promise<PersonalAgentChannelContext> {
     const snapshot = await this.snapshot(userId, id);
     if (snapshot.offline) throw new RequestError(503, "The shared channel’s home is unavailable.");
     const label = `#${snapshot.channel.name}`;
     // The home's snapshot enforces the active sharing boundary, including the visibility of reply roots.
     const root = threadId && snapshot.messages.find((message) => message.id === threadId && message.threadId === null);
     if (threadId && !root) throw unavailable();
-    const eligible = (message: ChatMessage) => !message.deleted && message.body && (!sourceIds || sourceIds.includes(message.id));
-    const rows = snapshot.messages.filter((message) => message.threadId === (threadId ?? null) && eligible(message))
-      .slice(-(threadId ? personalAgentContextLimit - 1 : personalAgentContextLimit));
+    const selected = selectedMessageId && threadId ? snapshot.messages.find((message) => message.id === selectedMessageId
+      && (message.id === threadId || message.threadId === threadId) && !message.deleted && !message.handoff) : undefined;
+    if (selectedMessageId && !selected) throw unavailable();
+    const eligible = (message: ChatMessage) => !message.deleted && !message.handoff
+      && (sourceIds ? sourceIds.includes(message.id) : message.body || message.id === selectedMessageId);
+    const limit = sourceIds?.length ?? (threadId ? personalAgentContextLimit - 1 : personalAgentContextLimit);
+    const replies = snapshot.messages.filter((message) => message.threadId === (threadId ?? null) && eligible(message)).slice(-limit);
+    const rows = includeSelectedAgentMessage(replies, selected?.threadId && eligible(selected) ? selected : undefined, limit);
     if (root && eligible(root)) rows.unshift(root);
     const path = `/shared/${encodeURIComponent(id)}`;
     return {
@@ -444,6 +450,6 @@ export function registerFederationPeer(
     if (result.pending) wake();
     return reply.code(result.pending ? 202 : 200).send(result);
   });
-  return { personalAgentContext: (userId: string, id: string, threadId?: string, sourceIds?: string[]) =>
-    peer.personalAgentContext(userId, id, threadId, sourceIds) };
+  return { personalAgentContext: (userId: string, id: string, threadId?: string, sourceIds?: string[], selectedMessageId?: string) =>
+    peer.personalAgentContext(userId, id, threadId, sourceIds, selectedMessageId) };
 }

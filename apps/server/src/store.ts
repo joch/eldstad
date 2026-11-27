@@ -14,7 +14,7 @@ import type {
 import { hashPassword } from "better-auth/crypto";
 import { type ColumnType, type Expression, type ExpressionBuilder, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
-import { channelAgentHistoryLimit, recentAgentMessages } from "./agent-conversation.js";
+import { channelAgentHistoryLimit, includeSelectedAgentMessage, recentAgentMessages } from "./agent-conversation.js";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
 import type { McpApprovalAction } from "./mcp-agent-approval.js";
 import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, invalidApprovalDraft, missingApprovalDraft, uncertainAction,
@@ -3007,7 +3007,7 @@ export class ChatStore {
   }
 
   async personalAgentChannelContext(userId: string, channelId: string, threadId?: string,
-    sourceIds?: string[]): Promise<PersonalAgentChannelContext> {
+    sourceIds?: string[], selectedMessageId?: string, requireVisibleThread = false): Promise<PersonalAgentChannelContext> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, userId, channelId);
       requireWritableChannel(channel);
@@ -3026,20 +3026,30 @@ export class ChatStore {
         audience = audience.where("messages.sequence", ">", share.start_sequence)
           .where((filter) => filter.or([filter("messages.author_id", "is not", null), filter("messages.channel_share_id", "=", share.id)]));
       }
-      if (sourceIds?.length === 0) return { label, messages: [] };
-      let usable = audience.where("messages.deleted_at", "is", null).where("messages.is_handoff", "=", false).where("messages.body", "!=", "");
-      if (sourceIds) usable = usable.where("messages.id", "in", sourceIds);
+      const visible = audience.where("messages.deleted_at", "is", null).where("messages.is_handoff", "=", false);
+      const usable = sourceIds ? visible.where("messages.id", "in", sourceIds) : visible.where("messages.body", "!=", "");
       if (threadId === undefined) {
+        if (sourceIds?.length === 0) return { label, messages: [] };
         const rows = await usable.where("messages.thread_id", "is", null).orderBy("messages.sequence", "desc")
-          .limit(personalAgentContextLimit).execute();
+          .limit(sourceIds?.length ?? personalAgentContextLimit).execute();
         return { label, messages: rows.reverse().map(personalAgentMessageOf) };
       }
       const root = await audience.where("messages.id", "=", threadId).where("messages.thread_id", "is", null).executeTakeFirst();
-      if (!root) return { label, messages: [] };
-      const replies = await usable.where("messages.thread_id", "=", threadId).orderBy("messages.sequence", "desc")
-        .limit(personalAgentContextLimit - 1).execute();
-      const messages = replies.reverse().map(personalAgentMessageOf);
-      if (root.deleted_at === null && !root.is_handoff && root.body && (!sourceIds || sourceIds.includes(root.id))) {
+      if (!root) {
+        if (selectedMessageId || requireVisibleThread) throw unavailable();
+        return { label, messages: [] };
+      }
+      const selected = selectedMessageId === root.id ? root : selectedMessageId
+        ? await audience.where("messages.id", "=", selectedMessageId).where("messages.thread_id", "=", threadId).executeTakeFirst()
+        : undefined;
+      if (selectedMessageId && (!selected || selected.deleted_at !== null || selected.is_handoff)) throw unavailable();
+      if (sourceIds?.length === 0) return { label, messages: [] };
+      const limit = sourceIds?.length ?? personalAgentContextLimit - 1;
+      const replies = await usable.where("messages.thread_id", "=", threadId).orderBy("messages.sequence", "desc").limit(limit).execute();
+      const selectedReply = selected?.thread_id != null && (!sourceIds || sourceIds.includes(selected.id)) ? selected : undefined;
+      const messages = includeSelectedAgentMessage(replies.reverse(), selectedReply, limit).map(personalAgentMessageOf);
+      if (root.deleted_at === null && !root.is_handoff
+          && (sourceIds ? sourceIds.includes(root.id) : root.body || selectedMessageId === root.id)) {
         messages.unshift(personalAgentMessageOf(root));
       }
       return { label, messages };

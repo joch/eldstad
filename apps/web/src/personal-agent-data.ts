@@ -10,8 +10,9 @@ export function agentRunPending(run: PersonalAgentRun) {
   return run.status === "queued" || run.status === "running";
 }
 
-export function sameAgentOrigin(left: PersonalAgentOrigin | undefined, right: PersonalAgentOrigin) {
-  return left?.kind === right.kind && left.channelId === right.channelId && left.threadId === right.threadId;
+export function sameAgentOrigin(left: PersonalAgentOrigin | undefined, right: PersonalAgentOrigin | undefined) {
+  return left !== undefined && right !== undefined && left.kind === right.kind && left.channelId === right.channelId
+    && left.threadId === right.threadId && left.surface === right.surface;
 }
 
 function sortRuns(runs: PersonalAgentRun[]) {
@@ -126,7 +127,8 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
       question,
       idempotencyKey,
       draftId,
-      ...(origin && { origin: { kind: origin.kind, channelId: origin.channelId, threadId: origin.threadId } }),
+      ...(origin && { origin: { kind: origin.kind, channelId: origin.channelId, threadId: origin.threadId,
+        surface: origin.surface, messageId: origin.messageId } }),
     }, signal),
     updateRun,
   );

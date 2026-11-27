@@ -14,6 +14,11 @@ export function recentAgentMessages(messages: readonly AgentConversationMessage[
   return messages.slice(-limit).map((message) => ({ ...message, body: message.body.slice(0, agentHistoryMessageLimit) }));
 }
 
+export function includeSelectedAgentMessage<T extends { id: string }>(recent: T[], selection: T | undefined, limit: number): T[] {
+  if (!selection || recent.some(({ id }) => id === selection.id)) return recent;
+  return [selection, ...recent.slice(Math.max(0, recent.length - limit + 1))];
+}
+
 export async function monitorAgentRun(isCurrent: () => Promise<boolean>, signal: AbortSignal, abort: AbortController) {
   try {
     while (!signal.aborted) {

@@ -19,6 +19,7 @@ import {
   draftConnectorUrl, editDraftQuestion, fixtureDraftSent, fixtureMessage,
   writingDraftQuestion, writingDraftRevise, writingDraftConflict, writingDraftIndependent,
   personalHistoryQuestion, personalHistoryRevoked, personalStopQuestion, personalRetryQuestion,
+  askAgentContextQuestion, askAgentDraftQuestion, askAgentReviseQuestion, askAgentSelectedText, askAgentAnswer,
 } from "./built-in-agent-provider-fixture.mjs";
 import {
   oauthAnswer, oauthAuthorizationPath, oauthCallbackPath, oauthIssuer, oauthRefreshedAnswer, oauthScope, oauthServer, personalOAuthCallbackPath,
@@ -413,6 +414,55 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.deepEqual(await json(threadPath, post({ revision: finalEdit.revision }, owner)), saved);
     const { messages } = await json(`/api/chat?channelId=${defaultChannelId}`, { cookie: owner });
     assert.ok(!messages.some(({ threadId }) => threadId === root.id), "saving a draft does not post the reply");
+  });
+
+  await t.test("Ask Agent keeps an explicitly selected reply and lets the user follow up and draft in the same chat", async () => {
+    const path = "/api/personal-agent/runs";
+    const { channel: attachedChannel } = await json(channelsPath, post({ name: "agent-attached", visibility: "private" }, owner), 201);
+    const attachedMessages = `/api/chat/messages?channelId=${attachedChannel.id}`;
+    const sendPlain = async (body, threadId = null) => (await json(attachedMessages, post({ idempotencyKey: randomUUID(), threadId, body }, owner))).message;
+    const root = await sendPlain("Attached thread root");
+    const selected = await sendPlain(askAgentSelectedText, root.id);
+    for (let index = 0; index < 17; index += 1) await sendPlain(`Recent attached reply ${index}`, root.id);
+    const anotherRoot = await sendPlain("Another thread root");
+    const thread = { channelId: attachedChannel.id, threadId: root.id };
+    const origin = { kind: "local", ...thread, surface: "chat", messageId: selected.id };
+    const question = { question: askAgentContextQuestion, idempotencyKey: randomUUID(), origin };
+    await write(path, post(question, outsider.cookie), 404);
+    await write(path, post({ ...question, origin: { ...origin, messageId: anotherRoot.id } }, owner), 404);
+    const read = async (id) => (await json(`${path}/${id}`, { cookie: owner })).run;
+    async function finish(id) {
+      for (let check = 0; check < 100; check += 1) {
+        const run = await read(id);
+        if (run.status === "succeeded") return run;
+        assert.notEqual(run.status, "failed", `${JSON.stringify(run)}\n${logs()}`);
+        await wait(80);
+      }
+      assert.fail(`Attached Agent run did not finish.\n${logs()}`);
+    }
+    const { run: queued } = await json(path, post(question, owner), 202);
+    assert.equal((await json(path, post(question, owner), 202)).run.id, queued.id);
+    await write(path, post({ ...question, origin: { ...origin, messageId: root.id } }, owner), 409);
+    const answered = await finish(queued.id);
+    assert.equal(answered.answer, askAgentAnswer);
+    assert.equal(answered.origin.messageId, selected.id);
+
+    const headerOrigin = { kind: "local", ...thread, surface: "chat" };
+    const { run: drafting } = await json(path, post({ idempotencyKey: randomUUID(), question: askAgentDraftQuestion, origin: headerOrigin }, owner), 202);
+    const { writingDraft } = await finish(drafting.id);
+    assert.deepEqual(writingDraft.thread, thread);
+    assert.equal(writingDraft.text, "Thanks for confirming Alder.");
+    const revise = { idempotencyKey: randomUUID(), question: askAgentReviseQuestion, origin, draftId: writingDraft.id };
+    await write(path, post({ ...revise, origin: { ...headerOrigin, threadId: anotherRoot.id } }, owner), [404, 409]);
+    const { run: revising } = await json(path, post(revise, owner), 202);
+    await finish(revising.id);
+    const revised = (await read(drafting.id)).writingDraft;
+    assert.equal(revised.text, `Revised: ${writingDraft.text}`);
+    const saved = await json(`/api/personal-agent/writing-drafts/${drafting.id}/thread-draft`, post({ revision: revised.revision }, owner));
+    assert.deepEqual(saved.thread, thread);
+    assert.equal(saved.draft.content.text, revised.text);
+    const { messages } = await json(`/api/chat?channelId=${attachedChannel.id}`, { cookie: owner });
+    assert.ok(!messages.some(({ body }) => body === revised.text), "the reply is still a draft");
   });
 
   await t.test("personal MCP OAuth binds consent and credentials to the personal agent", async () => {

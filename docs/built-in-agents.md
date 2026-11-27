@@ -75,6 +75,8 @@ Follow-up questions use up to four recent exchanges from the private Agent chat,
 
 Ask the personal agent to write a draft and edit it directly in the chat. To revise it with the agent, send a follow-up in the regular composer. If the draft is a reply to a specific local thread, the agent can offer **Save as thread draft**. That opens the thread with the current text in its reply composer, where you can edit it again and send it yourself.
 
+Choose **Ask Agent** from a message or thread to open your existing private Agent chat with that context attached. Follow-ups use the same thread while the attachment is in place. Remove it from the composer to return to general questions.
+
 In a channel or thread, select your agent from the `@` picker to open a private composer. The agent uses the requested conversation and checks what its audience can see. The question and reply are visible only to you. **Use as draft** adds the proposed reply to the regular composer for you to edit and send. The Agent chat links back to the originating conversation. Shared-channel requests use history within the active share.
 
 ### MCP connections

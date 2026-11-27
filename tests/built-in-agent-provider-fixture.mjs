@@ -23,6 +23,11 @@ export const personalHistoryQuestion = "Turn your previous answer about the beac
 export const personalHistoryRevoked = "Check whether the inaccessible exchange was excluded";
 export const personalStopQuestion = "Wait for the personal run Stop test";
 export const personalRetryQuestion = "Recover from a temporary personal run error";
+export const askAgentContextQuestion = "What does the selected test message say?";
+export const askAgentDraftQuestion = "Turn your answer in this thread into a draft";
+export const askAgentReviseQuestion = "Revise the draft for this attached thread";
+export const askAgentSelectedText = "The selected fixture message says Alder.";
+export const askAgentAnswer = "The selected message says Alder.";
 export const writingDraftQuestion = "Create the fixture thread reply draft for";
 export const writingDraftRevise = "Revise the fixture writing draft";
 export const writingDraftConflict = "Hold the fixture writing draft revision";
@@ -321,6 +326,27 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         role: "assistant", status: "completed", content: [{ type: "output_text", text: answer, annotations: [] }] }]);
     }
     if (body.model === personalAgentModel) {
+      if ([askAgentContextQuestion, askAgentDraftQuestion, askAgentReviseQuestion].includes(context?.question)) {
+        assert.ok(context.conversation && context.messages.length <= 16);
+        assert.ok(!JSON.stringify(context).includes(privateBeacon), "the attached thread never includes unrelated private Agent history");
+        const toolNames = body.tools.map(({ name }) => name);
+        assert.ok(toolNames.includes("write_draft") && !toolNames.includes("search_eldstad_messages"));
+        if (context.question === askAgentContextQuestion) {
+          assert.deepEqual(context.messages.filter(({ selected }) => selected).map(({ body }) => body), [askAgentSelectedText]);
+        } else {
+          assert.ok(context.previousMessages.some(({ author, body }) => author.kind === "agent" && body === askAgentAnswer));
+          const result = body.input.find(({ type }) => type === "function_call_output");
+          if (!result) {
+            const text = context.writingDraft ? `Revised: ${context.writingDraft.text}` : "Thanks for confirming Alder.";
+            return streamResponse(body, [{ type: "function_call", id: "fc_attached_draft", call_id: "call_attached_draft",
+              status: "completed", name: "write_draft", arguments: JSON.stringify({ title: "Alder reply", text,
+                thread: context.replyThread ?? null, newDraft: false }) }]);
+          }
+          assert.match(JSON.stringify(result.output), /Draft text accepted/);
+        }
+        return streamResponse(body, [{ type: "message", id: "msg_attached_thread", role: "assistant", status: "completed",
+          content: [{ type: "output_text", text: askAgentAnswer, annotations: [] }] }]);
+      }
       if (context?.question === personalStopQuestion) await holdSteeringRequest("personal-stop", request);
       if (context?.question === personalRetryQuestion && !failedRetries.has(personalRetryQuestion)) {
         failedRetries.add(personalRetryQuestion);

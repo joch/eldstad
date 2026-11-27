@@ -133,12 +133,13 @@ export function ReactionList({ reactions, disabled, onReaction, loadPeople }: {
 }
 
 export function MessageControls({ url, reactions, disabled, unreadDisabled, pinned, pinDisabled, saved, saveDisabled,
-  onReaction, onMarkUnread, onTogglePin, onToggleSave, onReply, replyTrigger, onEdit, onDelete, onViewReactions }: {
+  onReaction, onMarkUnread, onTogglePin, onToggleSave, onReply, replyTrigger, onEdit, onDelete, onViewReactions, onAskAgent }: {
   url: string; reactions: MessageReaction[]; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
   pinned?: boolean; pinDisabled?: boolean; onTogglePin?: () => void;
   saved?: boolean; saveDisabled?: boolean; onToggleSave?: () => void;
   onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void; onDelete?: () => void;
   onViewReactions?: (opener: HTMLElement) => void;
+  onAskAgent?: () => void;
   replyTrigger?: { id: string; expanded: boolean };
 }) {
   const menuTrigger = useRef<HTMLElement>(null);
@@ -157,6 +158,7 @@ export function MessageControls({ url, reactions, disabled, unreadDisabled, pinn
     <ActionMenu kind="message" openerRef={menuTrigger}>{(close) => <>
       {onEdit && <button type="button" onClick={() => { close(); onEdit(); }}><ChatIcon name="edit" /> Edit message</button>}
       {onReply && !replyTrigger && <button type="button" onClick={() => { close(); onReply(); }}><ChatIcon name="reply" /> Reply in thread</button>}
+      {onAskAgent && <button type="button" onClick={() => { close(); onAskAgent(); }}><ChatIcon name="sparkles" /> Ask Agent</button>}
       <CopyLinkAction url={url} target="message" />
       {onToggleSave && <button type="button" disabled={saveDisabled} onClick={() => { close(); onToggleSave(); }}>
         <ChatIcon name="bookmark" /> {saved ? "Remove from Saved" : "Save for later"}

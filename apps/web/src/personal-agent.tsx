@@ -10,7 +10,7 @@ import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { MessageText } from "./message-text";
 import { PersonalAgentConnectors } from "./personal-agent-connectors";
-import { defaultPersonalAgentName } from "./personal-agent-data";
+import { defaultPersonalAgentName, sameAgentOrigin } from "./personal-agent-data";
 import type { usePersonalAgent } from "./personal-agent-data";
 import { proposePersonalAgentTask } from "./personal-agent-task-draft";
 import type { PersonalAgentTaskChannel } from "./personal-agent-task-draft";
@@ -27,6 +27,7 @@ const noRuns: PersonalAgentRun[] = [];
 
 type AgentData = ReturnType<typeof usePersonalAgent>;
 type RunActions = { onDecision: AgentData["decide"]; onRevise: AgentData["revise"]; onRunChange: AgentData["changeRun"] };
+type AgentOriginLink = { href: string; label: string; open: () => void };
 
 function runStatus(run: PersonalAgentRun) {
   if (run.status === "queued") return "Queued";
@@ -84,10 +85,13 @@ function PersonalAgentReply({ run, onDecision, onRevise, onRunChange }: { run: P
   </>;
 }
 
-export function PersonalAgentComposer({ label, placeholder, context, onAsk, onSchedule, onCancel, onSessionExpired, focus = false }: {
+export function PersonalAgentComposer({ label, placeholder, context, attachment, requestScope, onAsk, onSchedule,
+  onCancel, onSessionExpired, focus = false }: {
   label: string;
   placeholder: string;
   context?: string;
+  attachment?: AgentOriginLink & { remove: () => void };
+  requestScope?: string;
   onAsk: (question: string, idempotencyKey: string) => Promise<unknown>;
   onSchedule?: (question: string) => boolean;
   onCancel?: () => void;
@@ -95,7 +99,7 @@ export function PersonalAgentComposer({ label, placeholder, context, onAsk, onSc
   focus?: boolean;
 }) {
   const form = useRef<HTMLFormElement>(null);
-  const attempt = useRef<{ question: string; id: string }>(undefined);
+  const attempt = useRef<{ question: string; id: string; scope?: string }>(undefined);
   const sending = useRef(false);
   const [text, setText] = useState("");
   const [pending, setPending] = useState(false);
@@ -106,7 +110,9 @@ export function PersonalAgentComposer({ label, placeholder, context, onAsk, onSc
     const question = text.trim();
     if (!question || sending.current) return;
     if (onSchedule?.(question)) return;
-    if (attempt.current?.question !== question) attempt.current = { question, id: crypto.randomUUID() };
+    if (attempt.current?.question !== question || attempt.current.scope !== requestScope) {
+      attempt.current = { question, id: crypto.randomUUID(), scope: requestScope };
+    }
     sending.current = true;
     setPending(true);
     setError("");
@@ -126,6 +132,17 @@ export function PersonalAgentComposer({ label, placeholder, context, onAsk, onSc
     {error && <p className="composer-error" role="alert">{error}</p>}
     <div className="composer-box">
       {context && <p className="personal-agent-private"><ChatIcon name="lock" />{context}</p>}
+      {attachment && <div className="personal-agent-context" role="group" aria-label="Attached conversation">
+        <a href={attachment.href} title={attachment.label} onClick={(event) => {
+          if (event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+          event.preventDefault();
+          attachment.open();
+        }}><ChatIcon name="link" /><span>{attachment.label}</span></a>
+        <button type="button" aria-label="Remove attached conversation" disabled={pending} onClick={() => {
+          attachment.remove();
+          requestAnimationFrame(() => form.current?.querySelector("textarea")?.focus({ preventScroll: true }));
+        }}><ChatIcon name="close" /></button>
+      </div>}
       <div className="composer-row">
         <ReferenceTextarea label={label} placeholder={placeholder} text={text} readOnly={pending}
           onChange={setText} onSessionExpired={onSessionExpired} focusAtEnd={focus}
@@ -221,7 +238,7 @@ function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, on
   run: PersonalAgentRun;
   user: ChatUser;
   name: string;
-  originLink: (origin: PersonalAgentOrigin) => { href: string; label: string; open: () => void };
+  originLink: (origin: PersonalAgentOrigin) => AgentOriginLink;
   onOpenTask: (taskId: string) => void;
   time: Intl.DateTimeFormat;
   renderDraft: (draft: PersonalAgentWritingDraft) => ReactNode;
@@ -262,7 +279,7 @@ function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, on
 }
 
 export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, search, sidebarSwipeRef, originLink,
-  taskChannels, onOpenRun, onStarted, onSessionExpired, onSaveThreadDraft }: {
+  taskChannels, onOpenRun, onStarted, onSessionExpired, onSaveThreadDraft, agentContext, onClearAgentContext }: {
   agent: AgentData;
   user: ChatUser;
   focusRun?: string;
@@ -270,12 +287,14 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
   headingRef: RefObject<HTMLHeadingElement | null>;
   search: ReactNode;
   sidebarSwipeRef: (element: HTMLElement | null) => void | (() => void);
-  originLink: (origin: PersonalAgentOrigin) => { href: string; label: string; open: () => void };
+  originLink: (origin: PersonalAgentOrigin) => AgentOriginLink;
   taskChannels: PersonalAgentTaskChannel[];
   onOpenRun: (runId: string) => void;
   onStarted: () => void;
   onSessionExpired: () => void;
   onSaveThreadDraft: (draft: PersonalAgentWritingDraft) => Promise<void>;
+  agentContext?: PersonalAgentOrigin;
+  onClearAgentContext: () => void;
 }) {
   const { time } = useTimeFormatters();
   const { data, failed } = agent;
@@ -294,9 +313,17 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
   const focused = useRef<string>(undefined);
   const targetExists = Boolean(focusRun && runs.some(({ id }) => id === focusRun));
   const latest = runs.at(-1);
-  const latestDraft = [...runs].reverse().find(({ writingDraft }) => writingDraft)?.writingDraft;
+  const draftsInContext = runs.filter(({ writingDraft, origin }) => writingDraft
+    && (agentContext ? sameAgentOrigin(origin, agentContext) : origin?.surface !== "chat"));
+  const latestDraft = draftsInContext.at(-1)?.writingDraft;
   const activeDraft = draftSelection?.latestId === latestDraft?.id
-    ? runs.find(({ id }) => id === draftSelection?.id)?.writingDraft ?? latestDraft : latestDraft;
+    ? draftsInContext.find(({ id }) => id === draftSelection?.id)?.writingDraft ?? latestDraft : latestDraft;
+  const attachedOrigin = agentContext && originLink(agentContext);
+  const attachment = attachedOrigin && {
+    ...attachedOrigin,
+    label: `${agentContext?.messageId ? "Message" : "Thread"} in ${attachedOrigin.label}`,
+    remove: onClearAgentContext,
+  };
   const canAsk = Boolean(data?.available && data.agent);
 
   useLayoutEffect(() => {
@@ -413,12 +440,13 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
         </div>
         {saved && <p className="personal-task-saved" role="status">{saved}</p>}
         {canAsk && <PersonalAgentComposer key={composerRevision} label="Message to your agent" placeholder={`Message ${name}`}
+          attachment={attachment} focus={Boolean(attachment)} requestScope={`${attachment?.href ?? ""}:${activeDraft?.id ?? ""}`}
           onAsk={async (question, key) => {
             setSaved("");
             if (activeDraft) await agent.writingDrafts.flush(activeDraft);
-            return agent.ask(question, key, undefined, activeDraft?.id);
+            return agent.ask(question, key, agentContext, activeDraft?.id);
           }}
-          onSchedule={suggestTask} onSessionExpired={onSessionExpired} />}
+          onSchedule={agentContext ? undefined : suggestTask} onSessionExpired={onSessionExpired} />}
       </div>
     </>}
   </main>;

@@ -569,6 +569,8 @@ export interface PersonalAgentOrigin {
   kind: "local" | "shared";
   channelId: string;
   threadId?: string;
+  messageId?: string;
+  surface?: "chat";
   label?: string;
 }
 

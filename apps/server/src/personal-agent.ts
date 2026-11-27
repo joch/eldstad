@@ -23,9 +23,12 @@ const nameInput = z.strictObject({ name: z.string().trim().max(32).regex(/^[^\x0
 const askInput = z.strictObject({
   idempotencyKey: uuid,
   question: z.string().trim().min(1).max(personalAgentQuestionLimit).refine((text) => !text.includes("\u0000")),
-  origin: z.strictObject({ kind: z.enum(["local", "shared"]), channelId: uuid, threadId: uuid.optional() }).optional(),
+  origin: z.strictObject({
+    kind: z.enum(["local", "shared"]), channelId: uuid, threadId: uuid.optional(),
+    surface: z.literal("chat").optional(), messageId: uuid.optional(),
+  }).refine(({ surface, threadId, messageId }) => surface === "chat" ? Boolean(threadId) : !messageId).optional(),
   draftId: uuid.optional(),
-}).refine(({ draftId, origin }) => !draftId || !origin);
+}).refine(({ draftId, origin }) => !draftId || !origin || origin.surface === "chat");
 const draftRevision = z.number().int().min(1).max(2_147_483_646);
 const writingDraftText = z.string().max(personalAgentWritingDraftLimit)
   .refine((text) => !text.includes("\u0000") && toUSVString(text) === text);
@@ -39,7 +42,8 @@ const sourceUnavailable = "The conversation or source changed while the agent wa
 
 type ChannelContext = Awaited<ReturnType<ChatStore["personalAgentChannelContext"]>>;
 type SourceMessage = NonNullable<Awaited<ReturnType<ChatStore["readPersonalAgentSource"]>>>;
-type ContextReader = (userId: string, channelId: string, threadId?: string, sourceIds?: string[]) => Promise<ChannelContext>;
+type ContextReader = (userId: string, channelId: string, threadId?: string, sourceIds?: string[], messageId?: string) => Promise<ChannelContext>;
+type HistorySourceReader = (ids: string[]) => Promise<(SourceMessage | undefined)[]>;
 
 export function readPersonalAgentProvider(providers: AiProviderRegistry | undefined, env: NodeJS.ProcessEnv): BuiltInAgentProvider | undefined {
   const kind = env.ELDSTAD_PERSONAL_AGENT_PROVIDER?.trim();
@@ -51,8 +55,8 @@ export function readPersonalAgentProvider(providers: AiProviderRegistry | undefi
 
 export function personalAgentContext(store: ChatStore, peerContext: ContextReader) {
   return (userId: string, origin: PersonalAgentOrigin, sourceIds?: string[]): Promise<ChannelContext> => origin.kind === "local"
-    ? store.personalAgentChannelContext(userId, origin.channelId, origin.threadId, sourceIds)
-    : peerContext(userId, origin.channelId, origin.threadId, sourceIds);
+    ? store.personalAgentChannelContext(userId, origin.channelId, origin.threadId, sourceIds, origin.messageId, origin.surface === "chat")
+    : peerContext(userId, origin.channelId, origin.threadId, sourceIds, origin.messageId);
 }
 
 type ReadContext = ReturnType<typeof personalAgentContext>;
@@ -224,27 +228,31 @@ function unavailableDraftThread(error: unknown): undefined {
   return undefined;
 }
 
-async function personalHistory(job: PersonalAgentJob, store: PersonalAgentStore, chat: ChatStore,
+async function personalHistory(job: PersonalAgentJob, store: PersonalAgentStore, readSources: HistorySourceReader,
   grants: PersonalConnectorGrant[], originals: Map<string, SourceMessage>, historySources: Map<string, SourceMessage>) {
   const currentGrants = new Map(grants.map(({ url, revision }) => [url, revision]));
-  const reads = new Map<string, Promise<SourceMessage | undefined>>();
+  const reads = new Map<string, SourceMessage | undefined>();
   const accepted: { exchange: Awaited<ReturnType<PersonalAgentStore["previousExchanges"]>>[number]; refs: Map<string, string> }[] = [];
   for (const exchange of (await store.previousExchanges(job)).reverse()) {
     if (exchange.exchange_context?.connectorGrants.some(({ url, revision }) => currentGrants.get(url) !== revision)) continue;
     const refs = new Map<string, string>();
     for (const { href, label } of exchange.sources) {
-      const path = URL.parse(href)?.pathname.match(/^\/messages\/([^/]+)$/);
-      const id = uuid.safeParse(path?.[1]);
+      const url = URL.parse(href);
+      const path = url?.pathname.match(/^\/messages\/([^/]+)$/);
+      const messageId = url?.pathname.startsWith("/shared/") ? url.searchParams.get("message") : path?.[1];
+      const id = uuid.safeParse(messageId);
       const number = /^\[(\d{1,2})\]/.exec(label)?.[1];
       if (id.success && number) refs.set(number, id.data);
     }
     if (refs.size !== exchange.sources.length) continue;
     const ids = new Set([...(exchange.exchange_context?.messageIds ?? []), ...refs.values()]);
     if (new Set([...historySources.keys(), ...ids]).size > maxHistorySources) continue;
-    const sources = await Promise.all([...ids].map((id) => {
-      if (!reads.has(id)) reads.set(id, chat.readPersonalAgentSource(job.userId, id));
-      return reads.get(id)!;
-    }));
+    const unread = [...ids].filter((id) => !reads.has(id));
+    if (unread.length) {
+      const found = await readSources(unread);
+      unread.forEach((id, index) => reads.set(id, found[index]));
+    }
+    const sources = [...ids].map((id) => reads.get(id));
     if (sources.some((source) => !source)) continue;
     for (const source of sources) if (source) historySources.set(source.id, source);
     accepted.push({ exchange, refs });
@@ -265,6 +273,17 @@ async function personalHistory(job: PersonalAgentJob, store: PersonalAgentStore,
   return recentAgentMessages(messages, 8);
 }
 
+function contextSources(conversation: ChannelContext, thread: DraftThread): SourceMessage[] {
+  return conversation.messages.map((message) => ({ ...message, label: conversation.label, thread }));
+}
+
+async function attachedHistorySources(userId: string, attached: PersonalAgentOrigin, thread: DraftThread,
+  readContext: ReadContext, ids: string[]): Promise<(SourceMessage | undefined)[]> {
+  const found = await readContext(userId, { ...attached, messageId: undefined }, ids);
+  const sources = new Map(contextSources(found, thread).map((source) => [source.id, source]));
+  return ids.map((id) => sources.get(id));
+}
+
 async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgentStore, chat: ChatStore,
   secret: string, origin: string, provider: BuiltInAgentProvider, readContext: ReadContext, signal: AbortSignal) {
   const pending = await store.approvalForJob(job);
@@ -273,9 +292,13 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
   const historySources = new Map<string, SourceMessage>(previous?.context.historySources?.map((source) => [source.id, source]));
   let historyCitationCount = previous?.context.historyCitationCount ?? 0;
   const destination = job.origin;
+  const attachedThread = destination?.surface === "chat" && destination.threadId
+    ? { channelId: destination.channelId, threadId: destination.threadId } : undefined;
+  const attached = attachedThread ? destination : undefined;
   const scheduled = job.scheduled;
-  const canWriteDraft = !destination && !scheduled;
-  const replyThread = canWriteDraft ? await draftReplyThread(job, chat, origin) : undefined;
+  const canWriteDraft = (!destination || Boolean(attached)) && !scheduled;
+  const replyThread = attached?.kind === "local" ? attachedThread
+    : !destination && canWriteDraft ? await draftReplyThread(job, chat, origin) : undefined;
   const contextOrigin = destination ?? (replyThread && { kind: "local" as const, ...replyThread });
   const until = job.scheduledUntil && new Date(job.scheduledUntil);
   const messageWindow = until ? { until, since: new Date(Math.max(until.getTime() - 7 * 86_400_000,
@@ -286,27 +309,41 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
   }));
   if (destination && !channelContext) throw new BuiltInAgentRuntimeError(sourceUnavailable, false);
   const channelSourceIds = channelContext?.messages.map(({ id }) => id);
+  const readSources: HistorySourceReader = attached && attachedThread
+    ? (ids) => attachedHistorySources(job.userId, attached, attachedThread, readContext, ids)
+    : (ids) => Promise.all(ids.map((id) => chat.readPersonalAgentSource(job.userId, id)));
   const authorize = async () => {
     signal.throwIfAborted();
     if (!await store.mayRun(job)) throw new BuiltInAgentRuntimeError("Your agent no longer has access to this request.", false);
     if (job.taskChannelId) await chat.checkPersonalTaskChannel(job.userId, job.taskChannelId);
+    const contexts = [...new Map([...historySources, ...originals]).values()];
     if (contextOrigin && channelContext) {
-      const current = await readContext(job.userId, contextOrigin, channelSourceIds);
+      const snapshots = attached ? [...channelContext.messages, ...contexts] : channelContext.messages;
+      const ids = attached ? [...new Set(snapshots.map(({ id }) => id))] : channelSourceIds;
+      const current = await readContext(job.userId, contextOrigin, ids);
+      const currentById = new Map(current.messages.map((message) => [message.id, message]));
       if (current.label !== channelContext.label
-        || !channelContext.messages.every((message) => current.messages.some((entry) => sameMessage(message, entry)))) {
+        || snapshots.some((message) => {
+          const entry = currentById.get(message.id);
+          return !entry || !sameMessage(message, entry);
+        })) {
         throw new BuiltInAgentRuntimeError(sourceUnavailable, true);
       }
     }
-    const contexts = new Map([...historySources, ...originals]);
-    const sourcesStillReadable = await Promise.all([...contexts].map(async ([id, previous]) => {
-      const current = await chat.readPersonalAgentSource(job.userId, id);
-      return current && sameMessage(current, previous);
-    }));
-    if (sourcesStillReadable.some((allowed) => !allowed)) throw new BuiltInAgentRuntimeError(sourceUnavailable, true);
+    if (!attached && contexts.length) {
+      const current = await readSources(contexts.map(({ id }) => id));
+      if (contexts.some((message, index) => {
+        const entry = current[index];
+        return !entry || !sameMessage(message, entry);
+      })) {
+        throw new BuiltInAgentRuntimeError(sourceUnavailable, true);
+      }
+    }
   };
   function sourceContext(entry: SourceMessage) {
     const { id, author, body, createdAt, label, thread } = entry;
-    return { source: [...originals.keys()].indexOf(id) + 1, author, body, createdAt, label, ...(canWriteDraft && thread && { thread }) };
+    return { source: [...originals.keys()].indexOf(id) + 1, author, body, createdAt, label,
+      ...(canWriteDraft && attached?.kind !== "shared" && thread && { thread }) };
   }
   const search = destination ? undefined : async (query: string) => {
     const { results } = await chat.searchMessages(job.userId, query, job.taskChannelId, messageWindow);
@@ -330,8 +367,11 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
     throw new BuiltInAgentRuntimeError("Your MCP connections changed. Ask the agent to propose the action again.", false);
   }
   const previousMessages = !previous && canWriteDraft
-    ? await personalHistory(job, store, chat, grantRevisions, originals, historySources) : undefined;
+    ? await personalHistory(job, store, readSources, grantRevisions, originals, historySources) : undefined;
   if (previousMessages) historyCitationCount = originals.size;
+  if (attachedThread && channelContext && !previous) {
+    for (const source of contextSources(channelContext, attachedThread)) originals.set(source.id, source);
+  }
   const connectors = await Promise.all(grants.map(async (grant) => {
     const { url, tools, token, oauth_state, revision } = grant;
     const authorizeConnector = async () => {
@@ -353,17 +393,23 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
   };
   let writingDraft = previous?.context.writingDraft;
   let writingDraftStartsNew = previous?.context.writingDraftStartsNew;
-  const threadMessages = channelContext?.messages.map(({ author, body, createdAt }) => ({ author, body, createdAt }));
+  const threadMessages = channelContext?.messages.map(({ id, author, body, createdAt }) => ({
+    author, body, createdAt,
+    ...(attached && { source: [...originals.keys()].indexOf(id) + 1, ...(id === attached.messageId && { selected: true }) }),
+  }));
+  const previousSources = [...originals.values()]
+    .filter(({ id }) => !attached || !channelSourceIds?.includes(id)).map(sourceContext);
   let response: string;
   try {
     response = await runPersonalAgentModel({
       provider, authorize: authorizeModel, signal, search, scheduled: Boolean(scheduled), connectors,
       ...(canWriteDraft && { writeDraft: async ({ thread, ...draft }: PersonalAgentWritingDraftContent, startsNew?: boolean) => {
         // Buttons can target a thread supplied by the requester or one grounded in an authorized search result.
-        const targets = [...originals.values()].map((source) => source.thread);
+        const targets = attached ? [] : [...originals.values()].map((source) => source.thread);
         if (channelContext && replyThread) targets.push(replyThread);
         const validThread = thread && targets.some((target) => sameThread(thread, target))
-          ? await readContext(job.userId, { kind: "local", ...thread }, []).then(() => thread).catch(unavailableDraftThread) : undefined;
+          ? await readContext(job.userId, { kind: "local", ...thread, surface: attached?.surface }, [])
+            .then(() => thread).catch(unavailableDraftThread) : undefined;
         writingDraft = { ...draft, ...(validThread && { thread: validThread }) };
         writingDraftStartsNew = startsNew;
       } }),
@@ -377,12 +423,13 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
         },
       },
       input: JSON.stringify({ question: job.question, currentTime: new Date().toISOString(),
-        ...(destination && channelContext ? { conversation: channelContext.label, messages: threadMessages }
+        ...(destination && channelContext ? { conversation: channelContext.label, messages: threadMessages,
+          ...(attached && { previousMessages, previousSources }) }
           : messageWindow ? { scheduledTask: scheduled?.name, lookBackSince: messageWindow.since.toISOString(),
             lookBackUntil: messageWindow.until.toISOString(), recentMessages: recent.map(sourceContext) }
-            : { previousMessages, previousSources: [...originals.values()].map(sourceContext) }),
+            : { previousMessages, previousSources }),
         ...(job.writingDraft && { writingDraft: { title: job.writingDraft.title, text: job.writingDraft.text } }),
-        ...(replyThread && channelContext && { replyThread, threadMessages }),
+        ...(replyThread && channelContext && { replyThread, ...(!destination && { threadMessages }) }),
       }),
     });
   } catch (error) {

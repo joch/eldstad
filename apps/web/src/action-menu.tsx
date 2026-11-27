@@ -6,6 +6,7 @@ const menus = {
   reactions: { container: "reaction-picker", trigger: "message-action", panel: "reaction-options", label: "Add reaction", icon: "smile" },
   message: { container: "message-menu", trigger: "message-action", panel: "message-menu-items", label: "Message actions", icon: "more" },
   channel: { container: "channel-menu", trigger: "icon-button channel-menu-trigger", panel: "message-menu-items channel-menu-items", label: "Channel actions", icon: "more" },
+  thread: { container: "channel-menu", trigger: "icon-button channel-menu-trigger", panel: "message-menu-items channel-menu-items", label: "Thread actions", icon: "more" },
   personalAgent: { container: "channel-menu", trigger: "icon-button channel-menu-trigger", panel: "message-menu-items channel-menu-items", label: "Agent options", icon: "more" },
   account: { container: "account-menu", trigger: "account-name", panel: "message-menu-items account-menu-items", label: "Account menu", icon: "chevronDown" },
 } as const;

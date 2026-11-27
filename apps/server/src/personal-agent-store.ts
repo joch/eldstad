@@ -138,8 +138,13 @@ function taskFingerprint({ name, instructions, recurrence, time, timeZone, date,
 }
 
 function isSameRequest(row: RunRow, { question, origin, draftId }: RunInput) {
-  return row.question === question && row.origin?.kind === origin?.kind && row.origin?.channelId === origin?.channelId
-    && row.origin?.threadId === origin?.threadId && row.writing_draft_input?.id === draftId;
+  return row.question === question && sameOriginScope(row.origin, origin) && row.origin?.messageId === origin?.messageId
+    && row.writing_draft_input?.id === draftId;
+}
+
+function sameOriginScope(left: PersonalAgentOrigin | null | undefined, right: PersonalAgentOrigin | null | undefined) {
+  return left?.kind === right?.kind && left?.channelId === right?.channelId && left?.threadId === right?.threadId
+    && left?.surface === right?.surface;
 }
 
 function connectorConfigs(rows: PersonalConnectorRecord[]): BuiltInAgentConfig["connectors"] {
@@ -268,12 +273,12 @@ export class PersonalAgentStore {
   }
 
   private async readWritingDraft(client: PoolClient, workspaceId: string, userId: string, draftId: string) {
-    const { rows: [row] } = await client.query<Pick<RunRow, "writing_draft">>(
-      `select writing_draft from personal_agent_runs
+    const { rows: [row] } = await client.query<{ origin: RunRow["origin"]; writing_draft: PersonalAgentWritingDraft }>(
+      `select origin, writing_draft from personal_agent_runs
        where workspace_id = $1 and user_id = $2 and id = $3 and status = 'succeeded' and writing_draft is not null`,
       [workspaceId, userId, draftId],
     );
-    return row?.writing_draft ?? undefined;
+    return row;
   }
 
   private async replaceWritingDraft(client: PoolClient, workspaceId: string, userId: string, draft: PersonalAgentWritingDraft) {
@@ -289,7 +294,7 @@ export class PersonalAgentStore {
   async getWritingDraft(userId: string, draftId: string): Promise<PersonalAgentWritingDraft> {
     return this.transaction(async (client) => {
       const workspaceId = await this.memberWorkspace(client, userId);
-      const draft = await this.readWritingDraft(client, workspaceId, userId, draftId);
+      const draft = (await this.readWritingDraft(client, workspaceId, userId, draftId))?.writing_draft;
       if (!draft) throw draftNotFound();
       return draft;
     });
@@ -299,7 +304,7 @@ export class PersonalAgentStore {
     return this.transaction(async (client) => {
       const workspaceId = await this.memberWorkspace(client, userId);
       if (!await this.lockAgent(client, workspaceId, userId)) throw draftNotFound();
-      const current = await this.readWritingDraft(client, workspaceId, userId, draftId);
+      const current = (await this.readWritingDraft(client, workspaceId, userId, draftId))?.writing_draft;
       if (!current) throw draftNotFound();
       if (current.text === text) return current;
       if (current.revision !== expectedRevision) throw new RequestError(409, draftChanged);
@@ -549,11 +554,11 @@ export class PersonalAgentStore {
         throw new RequestError(429, "Wait for one of your pending agent questions to finish.");
       }
       const draft = input.draftId ? await this.readWritingDraft(client, workspaceId, userId, input.draftId) : undefined;
-      if (input.draftId && !draft) throw draftNotFound();
+      if (input.draftId && (!draft || !sameOriginScope(draft.origin, input.origin))) throw draftNotFound();
       const { rows: [run] } = await client.query<RunRow>(
         `insert into personal_agent_runs (workspace_id, user_id, idempotency_key, question, origin, writing_draft_input)
          values ($1, $2, $3, $4, $5, $6) returning ${runFields}`,
-        [...owner, input.idempotencyKey, input.question, input.origin ?? null, draft ?? null],
+        [...owner, input.idempotencyKey, input.question, input.origin ?? null, draft?.writing_draft ?? null],
       );
       return runOf(run);
     });
@@ -969,9 +974,15 @@ export class PersonalAgentStore {
        from personal_agent_runs run join workspace_members member using (workspace_id, user_id)
        join personal_agent_runs earlier using (workspace_id, user_id)
        where run.id = $1 and run.workspace_id = $2 and run.user_id = $3 and run.claim_id = $4
-         and run.status = 'running' and run.claim_until > clock_timestamp() and run.origin is null
+         and run.status = 'running' and run.claim_until > clock_timestamp()
          and member.revoked_at is null and member.role in ('owner', 'admin', 'member')
-         and earlier.status = 'succeeded' and earlier.origin is null and earlier.task_id is null
+         and earlier.status = 'succeeded' and earlier.task_id is null
+         and (run.origin is null and earlier.origin is null or (
+           run.origin->>'surface' = 'chat' and earlier.origin->>'surface' = 'chat'
+           and earlier.origin->>'kind' = run.origin->>'kind'
+           and earlier.origin->>'channelId' = run.origin->>'channelId'
+           and earlier.origin->>'threadId' = run.origin->>'threadId'
+         ))
          and (earlier.created_at, earlier.id) < (run.created_at, run.id)
        order by earlier.created_at desc, earlier.id desc limit 4`,
       [job.id, job.workspaceId, job.userId, job.lease],
@@ -997,7 +1008,7 @@ export class PersonalAgentStore {
       const base = job.writingDraft;
       if ("answer" in result && result.writingDraft) {
         if (base && !result.writingDraftStartsNew) {
-          const current = await this.readWritingDraft(client, job.workspaceId, job.userId, base.id);
+          const current = (await this.readWritingDraft(client, job.workspaceId, job.userId, base.id))?.writing_draft;
           if (current?.revision === base.revision) {
             revised = { ...result.writingDraft, id: base.id, revision: base.revision + 1 };
           } else {

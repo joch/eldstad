@@ -81,6 +81,41 @@
 .personal-agent-composer .personal-agent-private { margin: 2px 5px; }
 .personal-agent-composer .personal-agent-cancel { justify-self: start; font-size: 12px; }
 .personal-agent-composer .personal-agent-ask { flex: none; }
+.personal-agent-context {
+  display: flex;
+  align-items: center;
+  justify-self: start;
+  max-width: 100%;
+  margin: 2px 5px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--panel);
+  font-size: 12px;
+}
+.personal-agent-context a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 7px;
+  color: var(--accent);
+  text-underline-offset: 2px;
+}
+.personal-agent-context span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.personal-agent-context button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--quiet);
+  cursor: pointer;
+}
+.personal-agent-context button:hover { color: var(--ink); }
+.personal-agent-context .chat-icon { width: 14px; height: 14px; flex: none; }
 .personal-agent-draft-status { margin: 0 4px 6px; color: var(--quiet); font-size: 13px; }
 
 .personal-writing-draft { display: grid; gap: 6px; max-width: 720px; margin: 8px 0 0; }
@@ -106,5 +141,7 @@
   .personal-writing-draft textarea { font-size: 16px; }
   .personal-writing-draft .secondary { min-height: 44px; }
   .personal-agent-origin a { display: inline-flex; align-items: center; min-height: 44px; }
+  .personal-agent-context a { min-height: 44px; }
+  .personal-agent-context button { width: 44px; height: 44px; }
   .personal-agent-preview :is(.primary, .secondary), .personal-agent-composer .personal-agent-ask { min-height: 44px; }
 }

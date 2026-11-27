@@ -322,7 +322,8 @@ export async function runPersonalAgentModel(request: Pick<ModelRun, "provider" |
   const purpose = request.scheduled
     ? "Deliver the scheduled task result in the requester's private chat. Use the supplied recent messages and search for more in the same time window when needed. Cite message records by their bracketed source numbers. If no relevant messages are available, say so."
     : search ? "Answer in a private conversation with the requester. Search when the question depends on workspace facts. Cite retrieved records by their bracketed source numbers."
-      : "Draft an editable message in the requester's voice for the originating conversation. Rely on the supplied channel context and the user's request. Return only the suggested message.";
+      : writeDraft ? "Answer or draft privately using the attached thread and earlier private exchanges for that thread. A message marked selected is the message the requester attached. Cite supplied message records by their bracketed source numbers."
+        : "Draft an editable message in the requester's voice for the originating conversation. Rely on the supplied channel context and the user's request. Return only the suggested message.";
   try {
     await authorize();
     await addConnectorTools(activeConfigs, { authorize, signal, transport }, connectors, tools, request.approval);

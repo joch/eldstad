@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, request as forwardRequest } from "node:http";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { askAgentAnswer, askAgentContextQuestion, askAgentDraftQuestion, askAgentSelectedText } from "./built-in-agent-provider-fixture.mjs";
 
 const homeUrl = process.env.ELDSTAD_FEDERATION_HOME_URL;
 const peerUrl = process.env.ELDSTAD_FEDERATION_PEER_URL;
@@ -453,6 +454,28 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   assert.ok(remoteRoot);
   const { message: hostReply } = await postLocal(home, hosting.owner, shared.id, messageInput("The host can reply to the remote topic.", remoteRoot.id));
   assert.ok((await getShared()).messages.some(({ id, threadId }) => id === hostReply.id && threadId === remoteRoot.id));
+
+  if (process.env.ELDSTAD_FEDERATION_AGENT_TEST === "true") {
+    const { message: selected } = await postLocal(home, hosting.owner, shared.id, messageInput(askAgentSelectedText, remoteRoot.id));
+    const origin = { kind: "shared", channelId: mounted.id, threadId: remoteRoot.id, messageId: selected.id, surface: "chat" };
+    await peer.json("/api/personal-agent", { method: "PUT", cookie: receiving.owner, body: { name: "Agent" } });
+    const ask = (question, context = origin, cookie = receiving.owner) => ({ method: "POST", cookie,
+      body: { question, origin: context, idempotencyKey: randomUUID() } });
+    const path = "/api/personal-agent/runs";
+    await peer.expectStatus(path, ask(askAgentContextQuestion, origin, receiving.member), 404);
+    await peer.expectStatus(path, ask(askAgentContextQuestion, { ...origin, messageId: earlyRoot.id }), 404);
+    const askAndWait = async (question) => {
+      const { run } = await peer.json(path, ask(question), 202);
+      const result = await eventually(() => peer.json(`${path}/${run.id}`, { cookie: receiving.owner }),
+        ({ run }) => run.status === "succeeded" || run.status === "failed", "the attached shared-thread run completes");
+      assert.equal(result.run.status, "succeeded", result.run.error);
+      return result.run;
+    };
+    assert.equal((await askAndWait(askAgentContextQuestion)).answer, askAgentAnswer);
+    const drafted = await askAndWait(askAgentDraftQuestion);
+    assert.equal(drafted.writingDraft.text, "Thanks for confirming Alder.");
+    assert.equal(drafted.writingDraft.thread, undefined);
+  }
 
   const removeAtHome = (id) => home.expectStatus(`${localChannels}/${shared.id}/messages/${id}`, {
     method: "DELETE", cookie: hosting.owner,
