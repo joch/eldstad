@@ -23,6 +23,7 @@ self.addEventListener("push", (event) => {
   if (!path) return;
   const body = payload.kind === "direct" ? "You have a new direct message."
     : payload.kind === "thread" ? "New reply in a thread you follow."
+    : payload.kind === "channel" ? "You have a new channel message."
     : "You were mentioned.";
 
   event.waitUntil(self.registration.showNotification("Eldstad", {

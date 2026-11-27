@@ -165,6 +165,8 @@ On a workspace with push configured, open **Settings → Personal → Notificati
 
 Enable **Replies in followed threads** to also receive push for new replies in local channel threads you follow. This account setting starts off and applies to every device where you have turned on Eldstad notifications. A reply that also mentions you sends one notification. Notification previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
 
+In **Channel details → Overview**, change **Notifications** for a channel on its home workspace. **Use my defaults** follows your account settings. **All messages** includes new posts and replies, **Mentions only** includes personal and role mentions, and **Muted** turns off push for the channel. The choice applies to all your devices with push enabled. Activity and unread indicators still work as usual.
+
 To enable push on a self-hosted HTTPS workspace, generate a VAPID key pair once with `pnpm --filter @eldstad/server exec web-push generate-vapid-keys`. Add these settings to the workspace's Compose environment file.
 
 | Setting | Use |

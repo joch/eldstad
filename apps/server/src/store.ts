@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences, maxDirectMessageRecipients, maxWorkspaceInviteDays, maxWorkspaceInviteJoins } from "@eldstad/protocol";
 import type {
-  AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
+  AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
@@ -205,7 +205,10 @@ interface Tables {
     direct_user_high: Generated<string | null>;
     direct_group_ids: Generated<string[] | null>;
   };
-  channel_members: { channel_id: string; user_id: string; role: Generated<"owner" | "member">; dm_closed_through: Generated<string | null> };
+  channel_members: {
+    channel_id: string; user_id: string; role: Generated<"owner" | "member">;
+    dm_closed_through: Generated<string | null>; push_mode: Generated<ChannelPushMode>;
+  };
   channel_shares: {
     id: Generated<string>;
     channel_id: string;
@@ -291,6 +294,7 @@ interface Tables {
     channel_id: string;
     message_id: string;
     followed_thread_eligible: Generated<boolean>;
+    channel_message_eligible: Generated<boolean>;
     run_after: Generated<Date>;
     expires_at: Generated<Date>;
     attempts: Generated<number>;
@@ -394,7 +398,8 @@ export interface PushJob {
 }
 
 export type PushOutcome = "done" | "gone" | "retry";
-type PushKind = "direct" | "mention" | "thread";
+type PushKind = "direct" | "mention" | "thread" | "channel";
+type TargetedPush = { recipients?: string[]; threadRecipients?: string[] };
 
 const REPLAY_LIMIT = 256;
 const PUSH_RETRY_SECONDS = [5, 30, 120, 300];
@@ -3037,6 +3042,21 @@ export class ChatStore {
     if (!membership) throw unavailable();
   }
 
+  async getChannelPushMode(userId: string, channelId: string): Promise<ChannelPushMode> {
+    const membership = await this.visibleChannels(this.db, userId).clearSelect().select("membership.push_mode")
+      .where("channel.id", "=", channelId).where(isRoomChannel).executeTakeFirst();
+    if (!membership) throw unavailable();
+    return membership.push_mode;
+  }
+
+  async setChannelPushMode(userId: string, channelId: string, mode: ChannelPushMode): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      await this.lockMemberChannel(transaction, userId, channelId, { roomOnly: true });
+      await transaction.updateTable("channel_members").set({ push_mode: mode })
+        .where("channel_id", "=", channelId).where("user_id", "=", userId).execute();
+    });
+  }
+
   async subscribePush(userId: string, { endpoint, keys }: ChatPushSubscription): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
       await transaction.selectFrom("user").select("id").where("id", "=", userId).forNoKeyUpdate().executeTakeFirstOrThrow();
@@ -3110,7 +3130,7 @@ export class ChatStore {
       .where("job.expires_at", ">", sql<Date>`clock_timestamp()`).where("workspace_member.revoked_at", "is", null)
       .where("message.deleted_at", "is", null)
       .where("channel.archived_at", "is", null)
-      .whereRef("message.author_id", "!=", "device.user_id")
+      .where(sql<boolean>`message.author_id is distinct from device.user_id`)
       .where((filter) => filter.or([
         sql<boolean>`message.sequence > coalesce(position.through_sequence, 0)`, filter("mention.unread_edit", "=", true),
       ]))
@@ -3125,10 +3145,21 @@ export class ChatStore {
         ])).then("direct" as const)
         .when(filter.and([
           isRoomChannel,
+          filter("member.push_mode", "!=", "muted"),
           filter("mention.activity_read", "=", false),
         ])).then("mention" as const)
         .when(filter.and([
           isRoomChannel,
+          filter("member.push_mode", "=", "all"),
+          filter("job.channel_message_eligible", "=", true),
+          filter("mention.activity_read", "is distinct from", true),
+        ])).then("channel" as const)
+        .when(filter.and([
+          isRoomChannel,
+          filter.or([
+            filter("member.push_mode", "=", "default"),
+            filter.and([filter("member.push_mode", "=", "all"), filter("mention.activity_read", "is distinct from", true)]),
+          ]),
           filter("job.followed_thread_eligible", "=", true),
           filter("workspace_member.followed_thread_push", "=", true),
           filter.exists(this.followedThreads(this.db, filter.ref("device.user_id")).select("root.id")
@@ -3311,11 +3342,9 @@ export class ChatStore {
       const message = await transaction.insertInto("messages").values({ channel_id: grant.id, author_id: user.id,
         body: input.body, idempotency_key: input.idempotencyKey, thread_id: input.threadId, sequence, is_guest: true,
       }).returningAll().executeTakeFirstOrThrow();
-      if (this.pushEnabled && input.threadId) {
-        const recipients = await this.threadPushRecipients(transaction, grant.workspace_id, grant.id, input.threadId, user.id);
-        await this.queuePush(transaction, grant.id, message.id, new Set(), new Set(recipients.map(({ user_id }) => user_id)));
-      }
-      await this.recordPost(transaction, grant.id, sequence, message.id);
+      const threadRecipients = this.pushEnabled && input.threadId
+        ? await this.threadPushRecipients(transaction, grant.workspace_id, grant.id, input.threadId, user.id) : [];
+      await this.recordPost(transaction, grant.id, sequence, message.id, { authorId: user.id, threadRecipients: threadRecipients.map(({ user_id }) => user_id) });
       return project(message);
     });
   }
@@ -3478,23 +3507,37 @@ export class ChatStore {
       .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.user_id", "=", "member.user_id")
         .on("workspace_member.workspace_id", "=", workspaceId))
       .where("member.channel_id", "=", channelId).where("member.user_id", "!=", authorId)
+      .where("member.push_mode", "in", ["default", "all"])
       .where("workspace_member.revoked_at", "is", null).where("workspace_member.followed_thread_push", "=", true)
       .where((filter) => filter.exists(this.followedThreads(database, filter.ref("member.user_id")).select("root.id")
         .where("root.channel_id", "=", channelId).where("root.id", "=", threadId)))
       .select("member.user_id").execute();
   }
 
-  private async queuePush(database: Database, channelId: string, messageId: string, recipients: Set<string>, threadRecipients: Set<string>) {
+  private async queuePush(database: Database, channelId: string, messageId: string,
+    { recipients = [], threadRecipients = [] }: TargetedPush, authorId?: string | null) {
     const userIds = [...new Set([...recipients, ...threadRecipients])];
-    if (!userIds.length) return;
-    const devices = await database.selectFrom("push_subscriptions").select(["id as subscription_id", "binding_id", "user_id"])
-      .where("user_id", "in", userIds).where(({ not, exists, selectFrom, ref }) => not(exists(selectFrom("message_mention_recipients")
+    if (!userIds.length && authorId === undefined) return;
+    // Only new posts can produce an ordinary channel notification. An edit can add mentions.
+    const channelMessage = authorId === undefined ? sql<boolean>`false`
+      : sql<boolean>`(${isRoomChannel} and member.push_mode = 'all' and member.user_id is distinct from ${authorId})`;
+    const devices = await database.selectFrom("push_subscriptions as device")
+      .innerJoin("channel_members as member", (join) => join.onRef("member.user_id", "=", "device.user_id").on("member.channel_id", "=", channelId))
+      .innerJoin("channels as channel", "channel.id", "member.channel_id")
+      .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.user_id", "=", "member.user_id")
+        .onRef("workspace_member.workspace_id", "=", "channel.workspace_id"))
+      .select(["device.id as subscription_id", "device.binding_id", "device.user_id", channelMessage.as("channel_message_eligible")])
+      .where("workspace_member.revoked_at", "is", null)
+      .where((filter) => filter.or([isDirectChannel, filter("member.push_mode", "!=", "muted")]))
+      .where((filter) => userIds.length ? filter.or([channelMessage, filter("device.user_id", "in", userIds)]) : channelMessage)
+      .where(({ not, exists, selectFrom, ref }) => not(exists(selectFrom("message_mention_recipients")
         .select("user_id").where("channel_id", "=", channelId).where("message_id", "=", messageId)
-        .where("user_id", "=", ref("push_subscriptions.user_id")).where("push_queued", "=", true))))
-      .forKeyShare().execute();
+        .where("user_id", "=", ref("device.user_id")).where("push_queued", "=", true))))
+      .forKeyShare("device").execute();
     if (!devices.length) return;
+    const followers = new Set(threadRecipients);
     await database.insertInto("mention_push_jobs").values(devices.map(({ user_id, ...device }) => ({
-      ...device, channel_id: channelId, message_id: messageId, followed_thread_eligible: threadRecipients.has(user_id),
+      ...device, channel_id: channelId, message_id: messageId, followed_thread_eligible: followers.has(user_id),
     }))).onConflict((conflict) => conflict.columns(["subscription_id", "message_id"]).doNothing()).execute();
     await database.insertInto("message_mention_recipients").values([...new Set(devices.map(({ user_id }) => user_id))].map((user_id) => ({
       channel_id: channelId, message_id: messageId, user_id, push_queued: true,
@@ -3695,6 +3738,7 @@ export class ChatStore {
       const steered = agentIds.length > 0 && await this.enqueueOrSteerBuiltInAgents(transaction, user.id, channelId, message, agentIds);
       const mentionRecipients = resolvedReferences.length
         ? await this.syncMentionRecipients(transaction, channelId, message.id, resolvedReferences) : [];
+      let push: TargetedPush = {};
       if (this.pushEnabled) {
         let recipients = mentionRecipients;
         if (directPeerId) recipients = [directPeerId];
@@ -3706,9 +3750,9 @@ export class ChatStore {
         const threadRecipients = !directPeerId && !directGroupIds && input.threadId
           ? await this.threadPushRecipients(transaction, workspaceId, channelId, input.threadId, user.id)
           : [];
-        await this.queuePush(transaction, channelId, message.id, new Set(recipients), new Set(threadRecipients.map(({ user_id }) => user_id)));
+        push = { recipients, threadRecipients: threadRecipients.map(({ user_id }) => user_id) };
       }
-      await this.recordPost(transaction, channelId, sequence, message.id);
+      await this.recordPost(transaction, channelId, sequence, message.id, { ...push, authorId: user.id });
       return withMessageDetails(messageOf({ ...message, steered_agent: steered }, chatPerson(user.id, user.name, user.avatarId)), attachments, references);
     });
   }
@@ -3754,7 +3798,7 @@ export class ChatStore {
           await this.saveReferences(transaction, channelId, messageId, resolved);
           const added = await this.syncMentionRecipients(transaction, channelId, messageId, resolved, true);
           if (this.pushEnabled && added.length) {
-            await this.queuePush(transaction, channelId, messageId, new Set(added), new Set());
+            await this.queuePush(transaction, channelId, messageId, { recipients: added });
           }
         }
         const sequence = await this.nextSequence(transaction, channelId);
@@ -3801,7 +3845,9 @@ export class ChatStore {
     });
   }
 
-  private async recordPost(database: Database, channelId: string, sequence: string, messageId: string): Promise<void> {
+  private async recordPost(database: Database, channelId: string, sequence: string, messageId: string,
+    { authorId = null, ...push }: TargetedPush & { authorId?: string | null } = {}): Promise<void> {
+    if (this.pushEnabled) await this.queuePush(database, channelId, messageId, push, authorId);
     await database.insertInto("channel_events").values({
       channel_id: channelId, sequence, kind: "message.created", subject_id: messageId, viewer_id: null,
     }).execute();

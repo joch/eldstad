@@ -1,5 +1,5 @@
 import type {
-  ChannelCreationPolicy, ChannelMemberChoice, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
+  ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
   ChannelPeople, ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
@@ -374,6 +374,12 @@ export const api = {
     request<{ members: ChannelMemberChoice[] }>(`${channelPath(id)}/members`, { signal }),
   channelPeople: (id: string, shared: boolean, signal: AbortSignal) =>
     request<ChannelPeople>(`${shared ? federationChannelPath(id) : channelPath(id)}/people`, { signal }),
+  channelPushPreferences: (id: string, signal: AbortSignal) =>
+    request<ChannelPushPreferences>(`${channelPath(id)}/notifications`, { signal }),
+  updateChannelPushPreferences: (id: string, preferences: ChannelPushPreferences, signal: AbortSignal) =>
+    request<ChannelPushPreferences>(`${channelPath(id)}/notifications`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(preferences), signal,
+    }),
   channelOwnershipChoices: (id: string, signal: AbortSignal) =>
     request<{ members: ChatPerson[] }>(`${channelPath(id)}/ownership`, { signal }),
   transferChannelOwnership: (id: string, memberId: string, signal: AbortSignal) =>

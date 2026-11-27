@@ -9,6 +9,7 @@ type VapidDetails = { publicKey: string; privateKey: string; subject: string };
 type PushTransport = (subscription: ChatPushSubscription, payload: string, topic: string, signal: AbortSignal) => Promise<PushOutcome>;
 
 const pushBodies = {
+  channel: "You have a new channel message.",
   direct: "You have a new direct message.",
   mention: "You were mentioned.",
   thread: "New reply in a thread you follow.",

@@ -1,9 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { ChannelPerson, ChatChannel, ChatMessage } from "@eldstad/protocol";
+import type { ChannelPerson, ChannelPushMode, ChatChannel, ChatMessage } from "@eldstad/protocol";
 import { CopyLinkAction } from "./action-menu";
 import { api, ApiError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
+import { OptionPicker } from "./search-channel-picker";
 import "./channel-details.css";
 
 const detailsTabs = ["overview", "people", "pins"] as const;
@@ -92,6 +93,8 @@ export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenP
           <ChatIcon name="people" />
           <div><h3>Who can see this?</h3><p>{audience}</p></div>
         </div>
+        {sharing?.direction !== "incoming" && !channel.archivedAt &&
+          <ChannelNotifications key={channel.id} channelId={channel.id} onSessionExpired={onSessionExpired} />}
         <div className="channel-details-copy"><CopyLinkAction target="channel" url={url} /></div>
       </section>
       <section className="channel-details-panel channel-details-people" role="tabpanel" id={id + "-people"}
@@ -127,6 +130,88 @@ export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenP
   </dialog>;
 }
 
+const notificationModes = [
+  { id: "default", label: "Use my defaults" },
+  { id: "all", label: "All messages" },
+  { id: "mentions", label: "Mentions only" },
+  { id: "muted", label: "Muted" },
+] as const satisfies readonly { id: ChannelPushMode; label: string }[];
+const notificationHints: Record<ChannelPushMode, string> = {
+  default: "Mentions, plus replies in followed threads if you’ve enabled those alerts.",
+  all: "Push notifications for new posts and replies.",
+  mentions: "Push notifications when someone mentions you or one of your roles.",
+  muted: "Push is off for this channel. Activity and unread badges stay on.",
+};
+
+type ChannelNotificationState = { kind: "loading" | "failed" | "unavailable" }
+  | { kind: "ready"; mode: ChannelPushMode; status?: "saving" | "saved" | "failed" };
+
+function ChannelNotifications({ channelId, onSessionExpired }: { channelId: string; onSessionExpired: () => void }) {
+  const hintId = useId();
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<ChannelNotificationState>({ kind: "loading" });
+  const saveRequest = useRef<AbortController>(undefined);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
+    void api.channelPushPreferences(channelId, signal).then(({ mode }) => {
+      if (!controller.signal.aborted) setState({ kind: "ready", mode });
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) onSessionExpired();
+      else setState({ kind: error instanceof ApiError && [403, 404].includes(error.status) ? "unavailable" : "failed" });
+    });
+    return () => controller.abort();
+  }, [attempt, channelId, onSessionExpired]);
+
+  useEffect(() => () => saveRequest.current?.abort(), []);
+
+  async function save(next: ChannelPushMode, trigger: HTMLButtonElement) {
+    if (state.kind !== "ready" || saveRequest.current) return;
+    const { mode } = state;
+    const controller = new AbortController();
+    saveRequest.current = controller;
+    setState({ kind: "ready", mode: next, status: "saving" });
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
+      const saved = await api.updateChannelPushPreferences(channelId, { mode: next }, signal);
+      if (!controller.signal.aborted) setState({ kind: "ready", mode: saved.mode, status: "saved" });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) onSessionExpired();
+      else if (error instanceof ApiError && [403, 404].includes(error.status)) setState({ kind: "unavailable" });
+      else setState({ kind: "ready", mode, status: "failed" });
+    } finally {
+      saveRequest.current = undefined;
+      if (!controller.signal.aborted) requestAnimationFrame(() => {
+        if (document.activeElement === document.body) trigger.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  return <div className="channel-details-notifications">
+    <h3>Notifications</h3>
+    {state.kind === "loading" && <p role="status">Loading notifications…</p>}
+    {state.kind === "unavailable" && <p role="alert">Channel notifications are unavailable.</p>}
+    {state.kind === "failed" && <div className="channel-details-retry">
+      <p role="alert">Could not load notifications.</p>
+      <button type="button" className="text-button" onClick={() => {
+        setState({ kind: "loading" });
+        setAttempt((previous) => previous + 1);
+      }}>Try again</button>
+    </div>}
+    {state.kind === "ready" && <>
+      <OptionPicker label="Notifications" hideLabel stacked value={state.mode} options={notificationModes}
+        descriptionId={hintId} disabled={state.status === "saving"} onChange={(mode, trigger) => void save(mode, trigger)} />
+      <p id={hintId}>{notificationHints[state.mode]}</p>
+      {state.status === "saving" && <p role="status">Saving…</p>}
+      {state.status === "saved" && <span className="sr-only" role="status">Notification setting saved.</span>}
+      {state.status === "failed" && <p className="form-error" role="alert">Could not save notifications. Try again.</p>}
+    </>}
+  </div>;
+}
+
 function ChannelPeopleList({ channelId, shared, onSessionExpired }: {
   channelId: string;
   shared: boolean;
@@ -147,7 +232,7 @@ function ChannelPeopleList({ channelId, shared, onSessionExpired }: {
   }, [attempt, channelId, onSessionExpired, shared]);
 
   if (!result) return <p role="status">Loading people…</p>;
-  if ("unavailable" in result) return <div className="channel-details-people-error">
+  if ("unavailable" in result) return <div className="channel-details-retry">
     <p role="alert">{result.unavailable ? "Channel people are unavailable." : "Could not load channel people."}</p>
     {!result.unavailable && <button type="button" className="text-button" onClick={() => {
       setResult(undefined);

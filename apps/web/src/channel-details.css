@@ -89,6 +89,11 @@
 
 .channel-details-audience > .chat-icon { margin-top: 2px; color: var(--accent); }
 .channel-details-audience p, .channel-details-peer p { margin-top: 3px; font-size: 13px; }
+.channel-details-notifications { display: grid; gap: 5px; min-width: 0; }
+.channel-details-notifications p { font-size: 13px; }
+.channel-details-notifications .form-error { color: var(--accent); }
+.channel-details-notifications .search-scope-picker { width: min(100%, 260px); }
+.channel-details-notifications .search-scope-options { inset-block: auto calc(100% + 6px); }
 .channel-details-copy { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .channel-details-copy > button {
   display: inline-flex;
@@ -132,7 +137,7 @@
 .channel-details-roster small { color: var(--quiet); font-size: 11px; }
 .channel-details-roster .channel-details-guest { padding: 2px 5px; border-radius: 5px; color: var(--accent); background: var(--heat-wash); }
 .channel-details-peer { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
-.channel-details-people-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.channel-details-retry { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 
 .channel-details-pins { margin: 0; padding: 0; list-style: none; }
 .channel-details-pins li + li { border-top: 1px solid var(--hair); }
@@ -181,5 +186,5 @@
   }
 
   .channel-details-panel:not([hidden]) { min-height: min(235px, 42dvh); }
-  .channel-details-people-error .text-button { min-height: 44px; }
+  .channel-details-retry .text-button { min-height: 44px; }
 }

@@ -53,6 +53,7 @@ test("Web Push gives the browser an exact destination and keeps the legacy paylo
     ["mention", "You were mentioned."],
     ["direct", "You have a new direct message."],
     ["thread", "New reply in a thread you follow."],
+    ["channel", "You have a new channel message."],
   ] as const) {
     let payload: unknown;
     const delivered = await deliverNextPush({

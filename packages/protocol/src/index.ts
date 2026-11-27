@@ -434,6 +434,13 @@ export interface ChatPushPreferences {
   followedThreads: boolean;
 }
 
+export const channelPushModes = ["default", "all", "mentions", "muted"] as const;
+export type ChannelPushMode = typeof channelPushModes[number];
+
+export interface ChannelPushPreferences {
+  mode: ChannelPushMode;
+}
+
 export interface ChatPushConfig extends ChatPushPreferences {
   publicKey: string | null;
 }

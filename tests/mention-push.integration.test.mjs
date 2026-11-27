@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createECDH, randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { normalizeSlackPayload } from "../apps/server/dist/slack.js";
 import { connect, migrate } from "../apps/server/dist/store.js";
 import { deliverNextPush } from "../apps/server/dist/web-push.js";
 
@@ -254,6 +255,103 @@ test("mention push queues authorized recipients once and respects read, enrollme
     assert.equal(await store.authorizedPush(claimed), undefined);
     assert.equal(await countJobs(), 0);
     assert.equal(await deliver(), false);
+  });
+
+  await t.test("a channel preference changes only that member's future push notifications", async () => {
+    const channel = await store.createChannel(johnny.id, { name: "push-settings", visibility: "private", description: "" });
+    const send = (author, threadId = null, channelId = channel.id) => store.post(author, {
+      idempotencyKey: randomUUID(), threadId, body: "Checking channel notifications.",
+    }, channelId);
+    async function expectDelivery(message, kind) {
+      const before = attempts.length;
+      assert.equal(await countJobs(), 1, "one job across applicable notification reasons");
+      assert.equal(await deliver(), true);
+      assert.equal(attempts.length, before + 1);
+      const { subscription, payload } = attempts.at(-1);
+      assert.deepEqual(subscription, secondDevice);
+      assertDestination(payload, message.id, kind);
+    }
+
+    await assert.rejects(store.getChannelPushMode(nora.id, channel.id), { statusCode: 404 });
+    await assert.rejects(store.setChannelPushMode(nora.id, channel.id, "all"), { statusCode: 404 });
+    await store.setPrivateChannelMember(johnny.id, channel.id, nora.id, true);
+    assert.equal(await store.getChannelPushMode(nora.id, channel.id), "default");
+    await store.setPushPreferences(nora.id, { followedThreads: true });
+    const root = await send(johnny);
+    assert.equal(await deliver(), false);
+
+    const earlierMention = await store.post(johnny, draft(), channel.id);
+    await store.setChannelPushMode(nora.id, channel.id, "all");
+    assert.equal(await store.getChannelPushMode(nora.id, channel.id), "all");
+    assert.equal(await store.getChannelPushMode(nora.id, defaultChannelId), "default");
+    assert.equal(await store.getChannelPushMode(johnny.id, channel.id), "default");
+    await store.editMessage(johnny, channel.id, earlierMention.id, { body: "No individual action is needed.", expectedVersion: 0 });
+    const beforeEarlierMention = attempts.length;
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.length, beforeEarlierMention, "a later all-messages selection does not promote a removed mention");
+    assert.equal(await deliver(), false, "all messages does not replay old posts");
+    await send(nora);
+    await send(johnny, null, defaultChannelId);
+    assert.equal(await deliver(), false, "self posts and ordinary posts in another channel do not notify");
+
+    const post = await send(johnny);
+    await expectDelivery(post, "channel");
+    assert.equal(JSON.parse(attempts.at(-1).payload).notification.body, "You have a new channel message.");
+    await expectDelivery(await send(johnny, root.id), "channel");
+    const { webhook, secret } = await store.createWebhook(johnny.id, "Release checks", channel.id);
+    const webhookPost = { ...normalizeSlackPayload({ text: "Build passed." }), deliveryKey: randomUUID() };
+    const webhookMessage = await store.postWebhook(webhook.id, secret, webhookPost);
+    assert.equal(await store.postWebhook(webhook.id, secret, webhookPost), webhookMessage);
+    await expectDelivery({ id: webhookMessage }, "channel");
+    const read = await send(johnny);
+    await store.markRead(nora, { threadId: null, through: read.sequence }, channel.id);
+    const beforeRead = attempts.length;
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.length, beforeRead, "reading the channel before dispatch suppresses its push");
+    await store.setThreadFollow(nora.id, root.id, true);
+    await expectDelivery(await store.post(johnny, draft(root.id), channel.id));
+    const acknowledgedMention = await store.post(johnny, draft(root.id), channel.id);
+    await store.markMentionRead(nora.id, acknowledgedMention.id);
+    const beforeAcknowledgement = attempts.length;
+    assert.equal(await deliver(), true);
+    assert.equal(attempts.length, beforeAcknowledgement, "an acknowledged mention does not fall back to an ordinary push");
+
+    const queued = await send(johnny);
+    const claimed = await store.claimPush();
+    assert.equal(claimed?.message_id, queued.id);
+    await store.setChannelPushMode(nora.id, channel.id, "mentions");
+    assert.equal(await store.authorizedPush(claimed), undefined, "mentions only suppresses an already-claimed ordinary post");
+    await store.finishPush(claimed, "done");
+    await send(johnny, root.id);
+    assert.equal(await deliver(), false, "mentions only also suppresses followed replies");
+    await expectDelivery(await store.post(johnny, draft(root.id), channel.id));
+
+    const queuedMention = await store.post(johnny, draft(root.id), channel.id);
+    const claimedMention = await store.claimPush();
+    assert.equal(claimedMention?.message_id, queuedMention.id);
+    await store.setChannelPushMode(nora.id, channel.id, "muted");
+    assert.equal(await store.authorizedPush(claimedMention), undefined, "muting suppresses an already-claimed mention");
+    await store.finishPush(claimedMention, "done");
+    const mutedMention = await store.post(johnny, draft(root.id), channel.id);
+    assert.equal(await deliver(), false, "muted mentions create no push job");
+    const activity = await store.activity(nora.id);
+    assert.equal(activity.mentions.find(({ messageId }) => messageId === mutedMention.id)?.unread, true,
+      "muting leaves the unread mention in Activity");
+    await expectDelivery(await send(johnny, null, direct.id), "direct");
+
+    await store.setChannelPushMode(nora.id, channel.id, "default");
+    assert.equal(await store.getChannelPushMode(nora.id, channel.id), "default");
+    assert.equal(await deliver(), false, "unmuting does not replay missed notifications");
+    await expectDelivery(await send(johnny, root.id), "thread");
+    await expectDelivery(await store.post(johnny, draft(root.id), channel.id));
+
+    await store.setChannelPushMode(nora.id, channel.id, "all");
+    await send(johnny);
+    assert.equal(await countJobs(), 1);
+    await store.setChannelArchived(johnny.id, channel.id, true);
+    assert.equal(await store.getChannelPushMode(nora.id, channel.id), "all");
+    await assert.rejects(store.setChannelPushMode(nora.id, channel.id, "muted"), { statusCode: 409 });
+    assert.equal(await deliver(), false, "archiving the channel drops pending alerts");
   });
 
   await t.test("group DMs notify only the other active participants and suppress duplicate reasons", async () => {

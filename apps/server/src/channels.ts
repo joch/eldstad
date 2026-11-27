@@ -1,4 +1,5 @@
-import { maxDirectMessageRecipients, type ChannelVisibility, type ChatUser, type ConversationLinkKind } from "@eldstad/protocol";
+import { channelPushModes, maxDirectMessageRecipients, type ChannelPushPreferences, type ChannelVisibility, type ChatUser,
+  type ConversationLinkKind } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { RequestError, type ChatStore } from "./store.js";
 
@@ -144,6 +145,19 @@ export function registerChannelRoutes(
   });
   app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/people", { schema: { params: channelParams } }, async (request) =>
     store.getChannelPeople((await requireUser(request)).id, request.params.id.toLowerCase()));
+  app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/notifications", { schema: { params: channelParams } },
+    async (request): Promise<ChannelPushPreferences> => ({
+      mode: await store.getChannelPushMode((await requireUser(request)).id, request.params.id.toLowerCase()),
+    }));
+  app.patch<{ Params: ChannelParams; Body: ChannelPushPreferences }>("/api/chat/channels/:id/notifications", {
+    schema: { params: channelParams, body: {
+      type: "object", additionalProperties: false, required: ["mode"], properties: { mode: { type: "string", enum: channelPushModes } },
+    } },
+  }, async (request): Promise<ChannelPushPreferences> => {
+    const user = await requireUser(request);
+    await store.setChannelPushMode(user.id, request.params.id.toLowerCase(), request.body.mode);
+    return { mode: request.body.mode };
+  });
   app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/ownership", { schema: { params: channelParams } }, async (request) => ({
     members: await store.channelOwnershipCandidates((await requireUser(request)).id, request.params.id.toLowerCase()),
   }));

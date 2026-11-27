@@ -72,6 +72,20 @@ test("a followed thread notification opens the exact reply and shares its tag wi
   assert.deepEqual(opened, [origin + messagePath]);
 });
 
+test("channel message push hides the sender, channel, and content and opens the exact message", async () => {
+  const { dispatch, notifications, opened } = worker();
+  await dispatch("push", { data: { json: () => ({
+    url: messagePath, kind: "channel", author: "Private sender", body: "Private content", channel: "Private channel",
+  }) } });
+  assert.equal(notifications.length, 1);
+  const [notification] = notifications;
+  assert.equal(notification.body, "You have a new channel message.");
+  assert.equal(notification.tag, "message:" + messagePath);
+  assert.deepEqual(Object.keys(notification.data), ["url"]);
+  await dispatch("notificationclick", { notification: { ...notification, close() {} } });
+  assert.deepEqual(opened, [origin + messagePath]);
+});
+
 test("the service worker ignores absent, malformed and non-message push destinations", async () => {
   const { dispatch, notifications } = worker();
   await dispatch("push", {});
