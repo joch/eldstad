@@ -1,11 +1,15 @@
-import { createHash } from "node:crypto";
-import type { PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask, PersonalAgentTaskActivity, PersonalAgentTaskInput } from "@eldstad/protocol";
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { BuiltInAgentConfig, BuiltInAgentConnectorInput, PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask,
+  PersonalAgentTaskActivity, PersonalAgentTaskInput } from "@eldstad/protocol";
 import type { Pool, PoolClient } from "pg";
 import { activityPreview, RequestError } from "./store.js";
 
 type Profile = { name: string };
 type RunInput = { idempotencyKey: string; question: string; origin?: PersonalAgentOrigin };
-type RunOutput = { answer: string; sources?: PersonalAgentRun["sources"] } | { error: string };
+type RunOutput = {
+  answer: string; sources?: PersonalAgentRun["sources"]; connectorGrants?: readonly PersonalConnectorGrant[];
+} | { error: string };
 type RunRow = {
   id: string;
   question: string;
@@ -46,9 +50,32 @@ export type PersonalAgentJob = {
   scheduledUntil?: string;
 };
 
+export type PersonalConnectorRecord = {
+  url: string;
+  position: number;
+  tools: string[];
+  token: string | null;
+  oauth_state: string | null;
+  oauth_needs_reconnect: boolean;
+  revision: string;
+};
+
+export type PersonalConnectorGrant = Pick<PersonalConnectorRecord, "url" | "revision">;
+type PersonalOAuthStatus = "pending" | "connected" | "failed";
+type PersonalOAuthFlow = { id: string; url: string; secret: string | null; status: PersonalOAuthStatus | "exchanging" };
+export type PersonalAgentOAuthBinding = { userId: string; url: string } &
+  ({ flowId: string } | { workspaceId?: string; revision?: string });
+type OAuthChange<T> = { value: T; secret?: string; reconnect?: true };
+
 const historyLimit = 50;
 const pendingLimit = 3;
 const taskLimit = 12;
+const connectorFields = "url, position, tools, token, oauth_state, oauth_needs_reconnect, revision";
+const activePersonalAgentRun = `
+  run.id = $1 and run.workspace_id = $2 and run.user_id = $3 and run.claim_id = $4
+  and run.status = 'running' and run.claim_until > clock_timestamp()
+  and member.revoked_at is null and member.role in ('owner', 'admin', 'member')`;
+
 const runFields = "id, question, origin, status, answer, error, sources, created_at, task_id, task_name, scheduled_for";
 const tasksWithLastRun = `select task.id, task.settings, task.paused, task.next_run_at, task.last_run_id,
     run.status as last_status, run.created_at as last_created_at
@@ -97,6 +124,17 @@ function isSameRequest(row: RunRow, { question, origin }: RunInput) {
   return row.question === question && row.origin?.kind === origin?.kind && row.origin?.channelId === origin?.channelId
     && row.origin?.threadId === origin?.threadId;
 }
+
+function connectorConfigs(rows: PersonalConnectorRecord[]): BuiltInAgentConfig["connectors"] {
+  return rows.map(({ url, tools, token, oauth_state, oauth_needs_reconnect }) => ({
+    url, tools, hasToken: Boolean(token),
+    ...(oauth_state && { oauthStatus: oauth_needs_reconnect ? "reconnect" : "connected" }),
+  }));
+}
+
+const connectorChangedMessage = "Your MCP connections changed. Try again.";
+const connectorChanged = () => new RequestError(409, connectorChangedMessage);
+const flowNotFound = () => new RequestError(404, "MCP authorization not found.");
 
 export class PersonalAgentStore {
   constructor(private readonly pool: Pool) {}
@@ -186,6 +224,197 @@ export class PersonalAgentStore {
         [workspaceId, userId, displayName],
       );
       return agent;
+    });
+  }
+
+  private async personalConnectorWorkspace(client: PoolClient, userId: string, lock = false) {
+    const workspaceId = await this.memberWorkspace(client, userId);
+    const agentExists = lock ? await this.lockAgent(client, workspaceId, userId) : Boolean((await client.query(
+      "select 1 from personal_agents where workspace_id = $1 and user_id = $2", [workspaceId, userId],
+    )).rowCount);
+    if (!agentExists) throw new RequestError(409, "Set up your personal agent first.");
+    return workspaceId;
+  }
+
+  private async connectorRows(client: PoolClient, workspaceId: string, userId: string, lock = false) {
+    const { rows } = await client.query<PersonalConnectorRecord>(
+      `select ${connectorFields} from personal_agent_connectors
+       where workspace_id = $1 and user_id = $2 order by position${lock ? " for update" : ""}`, [workspaceId, userId],
+    );
+    return rows;
+  }
+
+  async personalConnectorConfigs(userId: string): Promise<BuiltInAgentConfig["connectors"]> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.personalConnectorWorkspace(client, userId);
+      return connectorConfigs(await this.connectorRows(client, workspaceId, userId));
+    });
+  }
+
+  async personalConnectorCredentials(userId: string, url: string): Promise<PersonalConnectorRecord | undefined> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.personalConnectorWorkspace(client, userId);
+      const { rows: [connector] } = await client.query<PersonalConnectorRecord>(
+        `select ${connectorFields} from personal_agent_connectors where workspace_id = $1 and user_id = $2 and url = $3`,
+        [workspaceId, userId, url],
+      );
+      return connector;
+    });
+  }
+
+  async requirePersonalConnectorAccess(userId: string, expected?: PersonalConnectorGrant): Promise<void> {
+    if (!expected) {
+      await this.transaction((client) => this.personalConnectorWorkspace(client, userId));
+      return;
+    }
+    const saved = await this.personalConnectorCredentials(userId, expected.url);
+    if (saved?.revision !== expected.revision) throw connectorChanged();
+  }
+
+  async setPersonalConnectors(userId: string, input: BuiltInAgentConnectorInput[],
+    expectedRevisions?: ReadonlyMap<string, string | null>): Promise<BuiltInAgentConfig["connectors"]> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.personalConnectorWorkspace(client, userId, true);
+      const owner = [workspaceId, userId];
+      const current = await this.connectorRows(client, workspaceId, userId, true);
+      const savedByUrl = new Map(current.map((connector) => [connector.url, connector]));
+      if (expectedRevisions && [...expectedRevisions].some(([url, revision]) => (savedByUrl.get(url)?.revision ?? null) !== revision)) {
+        throw connectorChanged();
+      }
+      const updated: PersonalConnectorRecord[] = [];
+      for (const [position, { url, tools, token, auth, oauthFlowId }] of input.entries()) {
+        const saved = savedByUrl.get(url);
+        let oauthState = auth === "oauth" || (auth === undefined && !token) ? saved?.oauth_state ?? null : null;
+        let reconnect = Boolean(oauthState && saved?.oauth_needs_reconnect);
+        if (oauthFlowId) {
+          const flow = await this.connectedPersonalOAuthFlow(client, workspaceId, { userId, url, flowId: oauthFlowId });
+          if (!flow?.secret) throw new RequestError(422, "Connect this MCP server with OAuth before saving it.");
+          oauthState = flow.secret;
+          reconnect = false;
+          await client.query("delete from personal_agent_oauth_flows where id = $1", [flow.id]);
+        }
+        if (auth === "oauth" && !oauthState) throw new RequestError(422, "Connect this MCP server with OAuth before saving it.");
+        const bearer = auth === "none" || oauthState ? null : token ?? saved?.token ?? null;
+        if (auth === "bearer" && !bearer) throw new RequestError(422, "Enter a bearer token for this MCP server.");
+
+        // Keep an unchanged grant usable by a running request, even when servers are reordered.
+        const unchanged = saved && !oauthFlowId && saved.token === bearer && saved.oauth_state === oauthState &&
+          isDeepStrictEqual(saved.tools, tools);
+        updated.push({
+          url, position, tools, token: bearer, oauth_state: oauthState, oauth_needs_reconnect: reconnect,
+          revision: unchanged ? saved.revision : randomUUID(),
+        });
+      }
+      if (!isDeepStrictEqual(current, updated)) {
+        await client.query("delete from personal_agent_connectors where workspace_id = $1 and user_id = $2", owner);
+        for (const { url, position, tools, token, oauth_state, oauth_needs_reconnect, revision } of updated) {
+          await client.query(
+            `insert into personal_agent_connectors (workspace_id, user_id, ${connectorFields})
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [...owner, url, position, tools, token, oauth_state, oauth_needs_reconnect, revision],
+          );
+        }
+      }
+      return connectorConfigs(updated);
+    });
+  }
+
+  async createPersonalOAuthFlow({ userId, stateDigest, url, secret }: {
+    userId: string; stateDigest: string; url: string; secret: string;
+  }): Promise<string> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.personalConnectorWorkspace(client, userId);
+      await client.query("delete from personal_agent_oauth_flows where expires_at <= clock_timestamp()");
+      const { rows: [flow] } = await client.query<{ id: string }>(
+        `insert into personal_agent_oauth_flows (workspace_id, user_id, state_digest, url, status, secret, expires_at)
+         values ($1, $2, $3, $4, 'pending', $5, clock_timestamp() + interval '15 minutes') returning id`,
+        [workspaceId, userId, stateDigest, url, secret],
+      );
+      return flow.id;
+    });
+  }
+
+  async claimPersonalOAuthFlow(userId: string, stateDigest: string): Promise<{ id: string; url: string; secret: string }> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.personalConnectorWorkspace(client, userId);
+      const { rows: [flow] } = await client.query<Pick<PersonalOAuthFlow, "id" | "url" | "secret">>(
+        `update personal_agent_oauth_flows set status = 'exchanging'
+         where workspace_id = $1 and user_id = $2 and state_digest = $3
+           and status = 'pending' and expires_at > clock_timestamp() returning id, url, secret`,
+        [workspaceId, userId, stateDigest],
+      );
+      if (!flow?.secret) throw flowNotFound();
+      return { ...flow, secret: flow.secret };
+    });
+  }
+
+  async finishPersonalOAuthFlow(userId: string, flowId: string, secret: string | null): Promise<boolean> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.personalConnectorWorkspace(client, userId);
+      const { rowCount } = await client.query(
+        `update personal_agent_oauth_flows set status = $4, secret = $5
+         where workspace_id = $1 and user_id = $2 and id = $3
+           and status = 'exchanging' and expires_at > clock_timestamp()`,
+        [workspaceId, userId, flowId, secret ? "connected" : "failed", secret],
+      );
+      return rowCount === 1;
+    });
+  }
+
+  async personalOAuthStatus(userId: string, flowId: string): Promise<PersonalOAuthStatus> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.personalConnectorWorkspace(client, userId);
+      const { rows: [flow] } = await client.query<Pick<PersonalOAuthFlow, "status">>(
+        `select status from personal_agent_oauth_flows where workspace_id = $1 and user_id = $2
+         and id = $3 and expires_at > clock_timestamp()`, [workspaceId, userId, flowId],
+      );
+      if (!flow) throw flowNotFound();
+      return flow.status === "exchanging" ? "pending" : flow.status;
+    });
+  }
+
+  private async connectedPersonalOAuthFlow(client: PoolClient, workspaceId: string,
+    { userId, url, flowId }: Extract<PersonalAgentOAuthBinding, { flowId: string }>) {
+    const { rows: [flow] } = await client.query<Pick<PersonalOAuthFlow, "id" | "secret">>(
+      `select id, secret from personal_agent_oauth_flows where workspace_id = $1 and user_id = $2
+       and id = $3 and url = $4 and status = 'connected' and expires_at > clock_timestamp() for update`,
+      [workspaceId, userId, flowId, url],
+    );
+    return flow;
+  }
+
+  async withPersonalAgentOAuth<T>(binding: PersonalAgentOAuthBinding,
+    change: (secret: string | null, reconnect: boolean) => Promise<OAuthChange<T>>): Promise<T> {
+    return this.transaction(async (client) => {
+      await client.query("set local lock_timeout = '4s'");
+      const workspaceId = await this.personalConnectorWorkspace(client, binding.userId);
+      if ("flowId" in binding) {
+        const flow = await this.connectedPersonalOAuthFlow(client, workspaceId, binding);
+        if (!flow?.secret) throw flowNotFound();
+        const result = await change(flow.secret, false);
+        if (result.secret || result.reconnect) await client.query(
+          "update personal_agent_oauth_flows set status = $2, secret = $3 where id = $1",
+          [flow.id, result.reconnect ? "failed" : "connected", result.reconnect ? null : result.secret],
+        );
+        return result.value;
+      }
+      if (binding.workspaceId && binding.workspaceId !== workspaceId) throw connectorChanged();
+      const owner = [workspaceId, binding.userId, binding.url];
+      // Serialize rotating refresh tokens with other refreshes and settings saves.
+      const { rows: [saved] } = await client.query<Pick<PersonalConnectorRecord, "revision" | "oauth_state" | "oauth_needs_reconnect">>(
+        `select revision, oauth_state, oauth_needs_reconnect from personal_agent_connectors
+         where workspace_id = $1 and user_id = $2 and url = $3 for update`, owner,
+      );
+      if (binding.revision && saved?.revision !== binding.revision) throw connectorChanged();
+      const result = await change(saved?.oauth_state ?? null, saved?.oauth_needs_reconnect ?? false);
+      if (saved?.oauth_state && (result.secret || result.reconnect)) {
+        await client.query(
+          `update personal_agent_connectors set oauth_state = coalesce($4, oauth_state), oauth_needs_reconnect = $5
+           where workspace_id = $1 and user_id = $2 and url = $3`,
+          [...owner, result.secret, Boolean(result.reconnect)],
+        );
+      }
+      return result.value;
     });
   }
 
@@ -422,12 +651,30 @@ export class PersonalAgentStore {
   async mayRun(job: PersonalAgentJob): Promise<boolean> {
     const { rowCount } = await this.pool.query(
       `select 1 from personal_agent_runs run join workspace_members member using (workspace_id, user_id)
-       where run.id = $1 and run.workspace_id = $2 and run.user_id = $3 and run.claim_id = $4
-         and run.status = 'running' and run.claim_until > clock_timestamp()
-         and member.revoked_at is null and member.role in ('owner', 'admin', 'member')`,
+       where ${activePersonalAgentRun}`,
       [job.id, job.workspaceId, job.userId, job.lease],
     );
     return rowCount === 1;
+  }
+
+  async personalConnectorsForRun(job: PersonalAgentJob): Promise<PersonalConnectorRecord[]> {
+    const { rows } = await this.pool.query<PersonalConnectorRecord>(
+      `select ${connectorFields} from personal_agent_runs run join workspace_members member using (workspace_id, user_id)
+       join personal_agent_connectors connector using (workspace_id, user_id)
+       where ${activePersonalAgentRun} order by connector.position`,
+      [job.id, job.workspaceId, job.userId, job.lease],
+    );
+    return rows;
+  }
+
+  async authorizePersonalConnector(job: PersonalAgentJob, { url, revision }: PersonalConnectorGrant): Promise<void> {
+    const { rowCount } = await this.pool.query(
+      `select 1 from personal_agent_runs run join workspace_members member using (workspace_id, user_id)
+       join personal_agent_connectors connector using (workspace_id, user_id)
+       where ${activePersonalAgentRun} and connector.url = $5 and connector.revision = $6`,
+      [job.id, job.workspaceId, job.userId, job.lease, url, revision],
+    );
+    if (rowCount !== 1) throw connectorChanged();
   }
 
   async previousQuestions(job: PersonalAgentJob): Promise<string[]> {
@@ -447,8 +694,28 @@ export class PersonalAgentStore {
   }
 
   async finish(job: PersonalAgentJob, output: RunOutput): Promise<boolean> {
+    const grants = "answer" in output ? output.connectorGrants : undefined;
+    if (!grants?.length) return this.persistRun(this.pool, job, output);
+    return this.transaction(async (client) => {
+      const owner = [job.workspaceId, job.userId];
+      const { rowCount } = await client.query(
+        `select 1 from workspace_members where workspace_id = $1 and user_id = $2
+         and revoked_at is null and role in ('owner', 'admin', 'member') for share`, owner,
+      );
+      // Lock in the same order as saving settings. Refreshes keep the grant revision.
+      if (!rowCount || !await this.lockAgent(client, job.workspaceId, job.userId)) return false;
+      const { rows } = await client.query<PersonalConnectorGrant>(
+        "select url, revision from personal_agent_connectors where workspace_id = $1 and user_id = $2", owner,
+      );
+      const revisions = new Map(rows.map(({ url, revision }) => [url, revision]));
+      const valid = grants.every(({ url, revision }) => revisions.get(url) === revision);
+      return this.persistRun(client, job, valid ? output : { error: connectorChangedMessage });
+    });
+  }
+
+  private async persistRun(database: Pool | PoolClient, job: PersonalAgentJob, output: RunOutput): Promise<boolean> {
     const success = "answer" in output;
-    const { rowCount } = await this.pool.query(
+    const { rowCount } = await database.query(
       `with active_member as materialized (
          select workspace_id, user_id from workspace_members
          where workspace_id = $2 and user_id = $3 and revoked_at is null and role in ('owner', 'admin', 'member') for share

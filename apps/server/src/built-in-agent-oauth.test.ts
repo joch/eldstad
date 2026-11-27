@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import {
   completeMcpOAuth, mcpOAuthCallbackPath, mcpOAuthClientMetadata, mcpOAuthMetadataPath,
-  McpOAuthReconnectError, refreshMcpOAuth, startMcpOAuth,
+  McpOAuthReconnectError, personalMcpOAuthCallbackPath, personalMcpOAuthMetadataPath, refreshMcpOAuth, startMcpOAuth,
 } from "./built-in-agent-oauth.js";
 
 const connector = "https://mcp.example.test/mcp";
@@ -128,6 +128,36 @@ test("MCP OAuth supports dynamic registration with a local callback", async () =
   await completeMcpOAuth(connector, developmentOrigin, data, { code: "one-time", iss: issuer }, access);
   assert.equal(requests[0].body.get("client_id"), "registered-client");
   assert.equal(requests[0].body.get("redirect_uri"), developmentOrigin + mcpOAuthCallbackPath);
+});
+
+test("personal MCP OAuth uses a separate client and binds authorization and refresh to its callback", async () => {
+  const { access, requests } = fixture();
+  const personal = { ...access, callbackPath: personalMcpOAuthCallbackPath } as const;
+  const metadata = mcpOAuthClientMetadata(origin, personalMcpOAuthCallbackPath);
+  const { authorizationUrl, data } = await startMcpOAuth(connector, origin, flowState, personal);
+  const request = new URL(authorizationUrl);
+  assert.equal(metadata.client_name, "Eldstad personal agent");
+  assert.equal(metadata.client_id, origin + personalMcpOAuthMetadataPath);
+  assert.notEqual(metadata.client_id, mcpOAuthClientMetadata(origin).client_id);
+  assert.deepEqual(metadata.redirect_uris, [origin + personalMcpOAuthCallbackPath]);
+  assert.equal(request.searchParams.get("client_id"), metadata.client_id);
+  assert.equal(request.searchParams.get("redirect_uri"), metadata.redirect_uris[0]);
+
+  const code = { code: "personal-one-time", iss: issuer };
+  await assert.rejects(completeMcpOAuth(connector, origin, data, code, access), McpOAuthReconnectError);
+  assert.equal(requests.length, 0, "the channel callback cannot exchange a personal code");
+  const connected = await completeMcpOAuth(connector, origin, data, code, personal);
+  assert.equal(requests[0].body.get("client_id"), metadata.client_id);
+  assert.equal(requests[0].body.get("redirect_uri"), metadata.redirect_uris[0]);
+  await assert.rejects(refreshMcpOAuth(connector, origin, connected, access), McpOAuthReconnectError);
+  assert.equal(requests.length, 1, "the channel client cannot refresh a personal credential");
+  const refreshed = await refreshMcpOAuth(connector, origin, connected, personal);
+  assert.equal(requests[1].body.get("client_id"), metadata.client_id);
+  assert.equal(refreshed.tokens?.access_token, "access-two");
+
+  const channel = await startMcpOAuth(connector, origin, flowState, access);
+  await assert.rejects(completeMcpOAuth(connector, origin, channel.data, code, personal), McpOAuthReconnectError);
+  assert.equal(requests.length, 2, "the personal callback cannot exchange a channel code");
 });
 
 test("MCP OAuth rejects mismatched resources, missing S256, private endpoints and discovery redirects", async () => {

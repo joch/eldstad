@@ -69,6 +69,12 @@ Open **Agent** below **Activity** to start your private chat. Keep the default n
 
 In a channel or thread, select your agent from the `@` picker to open a private composer. The agent uses the requested conversation and checks what its audience can see. The question and reply are visible only to you. **Use as draft** adds the proposed reply to the regular composer for you to edit and send. The Agent chat links back to the originating conversation. Shared-channel requests use history within the active share.
 
+### MCP connections
+
+In the Agent conversation menu, open **MCP connections** and choose **Add MCP server**. Enter the server's public HTTPS Streamable HTTP URL and choose OAuth, a bearer token, or no authentication. Load the tool list, select the read-only tools your agent may use, and save. The connections belong to your personal agent and are available when you ask directly in Agent chat.
+
+Personal MCP OAuth uses `/api/personal-agent/connectors/oauth/callback` and `/.well-known/eldstad-personal-mcp-client` on your instance. Use **Reconnect** if the server requires consent again.
+
 ### Scheduled tasks
 
 Open **Scheduled tasks** in Agent, or ask in chat using a phrase such as “Every weekday at 09:00, summarize new posts in #releases.” Review the instructions, time zone, next run, and message source before saving. A task can run once, daily, on weekdays, or weekly. You can edit, pause, resume, or remove it from the list. Removing a task keeps its previous results in your private chat.

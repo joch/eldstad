@@ -13,11 +13,12 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
-  contextFixtures, personalAgentModel, personalDraft, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
+  contextFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
+  personalOAuthQuestion, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
   secondConnectorUrl, steeringFixtures, waitForSteeringSignal,
 } from "./built-in-agent-provider-fixture.mjs";
 import {
-  oauthAnswer, oauthAuthorizationPath, oauthCallbackPath, oauthIssuer, oauthRefreshedAnswer, oauthScope, oauthServer,
+  oauthAnswer, oauthAuthorizationPath, oauthCallbackPath, oauthIssuer, oauthRefreshedAnswer, oauthScope, oauthServer, personalOAuthCallbackPath,
 } from "./built-in-agent-oauth-fixture.mjs";
 
 const databaseSetting = process.env.ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL;
@@ -29,6 +30,7 @@ const secret = () => randomBytes(32).toString("base64url");
 const settingsPath = "/api/workspace/built-in-agent";
 const connectorToolsPath = `${settingsPath}/connector/tools`;
 const connectorOAuthPath = `${settingsPath}/connector/oauth`;
+const personalConnectorsPath = "/api/personal-agent/connectors";
 const providersPath = "/api/workspace/ai-providers";
 const channelsPath = "/api/chat/channels";
 const avatarImage = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf9sAAAAASUVORK5CYII=", "base64");
@@ -131,6 +133,23 @@ test("channel agents can run independently with separate MCP credentials", {
   const write = async (path, options, status) => (await request(path, options, status)).body?.cancel();
   const post = (body, cookie) => ({ method: "POST", body, cookie });
   const put = (body, cookie) => ({ method: "PUT", body, cookie });
+  async function authorizeOAuth(callback, cookie, expected = [200], fetchMode = "navigate") {
+    assert.equal(callback.origin, app.origin);
+    const response = await new Promise((resolve, reject) => {
+      getHttp(callback, { signal: AbortSignal.timeout(8_000), headers: {
+        Cookie: cookie, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": fetchMode,
+      } }, (message) => {
+        const chunks = [];
+        message.setEncoding("utf8");
+        message.on("data", (chunk) => chunks.push(chunk));
+        message.once("end", () => resolve({ status: message.statusCode, headers: message.headers, body: chunks.join("") }));
+        message.once("error", reject);
+      }).once("error", reject);
+    });
+    assert.ok(expected.includes(response.status), `OAuth callback returned ${response.status}, wanted ${expected.join(" or ")}.`);
+    return response;
+  }
+
   const signIn = async (email) => {
     const response = await request("/api/auth/sign-in/email", post({ email, password }));
     await response.body.cancel();
@@ -219,6 +238,33 @@ test("channel agents can run independently with separate MCP credentials", {
       new Set([`/messages/${visibleMessage.id}`, `/messages/${restrictedMessage.id}`]));
     assert.deepEqual(outsiderAnswer.sources.map(({ href }) => new URL(href).pathname), [`/messages/${visibleMessage.id}`]);
 
+    const personalConnector = { url: connectorUrl, auth: "bearer", token: connectorToken, tools: ["customer_lookup"] };
+    await write(personalConnectorsPath, {}, 401);
+    await write(personalConnectorsPath, put({ connectors: [{ ...personalConnector, tools: ["customer_update"] }] }, owner), 422);
+    const { tools } = await json(`${personalConnectorsPath}/tools`, post({ url: connectorUrl, auth: "bearer", token: connectorToken }, owner));
+    assert.equal(tools.find(({ name }) => name === "customer_lookup")?.readOnly, true);
+    assert.equal(tools.find(({ name }) => name === "customer_update")?.readOnly, false);
+    const expected = { connectors: [{ url: connectorUrl, tools: ["customer_lookup"], hasToken: true }] };
+    assert.deepEqual(await json(personalConnectorsPath, put({ connectors: [personalConnector] }, owner)), expected);
+    assert.deepEqual(await json(personalConnectorsPath, { cookie: outsider.cookie }), { connectors: [] });
+    assert.deepEqual(await json(personalConnectorsPath, { cookie: owner }), expected);
+    const { run: connected } = await ask(owner, { question: personalConnectorQuestion, idempotencyKey: randomUUID() });
+    assert.equal((await finish(owner, connected.id)).answer, connectorAnswer);
+    const { run: disconnecting } = await ask(owner, { question: personalDisconnectQuestion, idempotencyKey: randomUUID() });
+    await app.waitForSteeringRequest("personal-mcp-disconnect");
+    await json(personalConnectorsPath, put({ connectors: [] }, owner));
+    await app.releaseSteeringRequest("personal-mcp-disconnect");
+    const personalRunPath = `${path}/runs/${disconnecting.id}`;
+    let disconnected;
+    for (let check = 0; check < 100; check += 1) {
+      ({ run: disconnected } = await json(personalRunPath, { cookie: owner }));
+      if (disconnected.status !== "running") break;
+      await wait(80);
+    }
+    assert.equal(disconnected?.status, "failed", "disconnecting prevents delivery of an in-flight answer");
+    assert.equal(disconnected.answer, undefined);
+    assert.deepEqual(await json(personalConnectorsPath, put({ connectors: [personalConnector] }, owner)), expected);
+
     await sendPlain(channelMessages, "This reply was visible when the draft started.", visibleMessage.id);
     const { run: draftRun } = await ask(owner, { question: "Suggest a reply privately", idempotencyKey: randomUUID(),
       origin: { kind: "local", channelId: defaultChannelId, threadId: visibleMessage.id } });
@@ -253,6 +299,47 @@ test("channel agents can run independently with separate MCP credentials", {
     } finally {
       await write(`${channelPath}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
     }
+  });
+  await t.test("personal MCP OAuth binds consent and credentials to the personal agent", async () => {
+    const start = `${personalConnectorsPath}/oauth/start`;
+    const { flowId, authorizationUrl } = await json(start, post({ url: oauthServer }, requester.cookie));
+    const authorize = new URL(authorizationUrl);
+    assert.equal(authorize.origin, oauthIssuer);
+    assert.equal(authorize.searchParams.get("code_challenge_method"), "S256");
+    const callback = new URL(authorize.searchParams.get("redirect_uri"));
+    assert.equal(callback.pathname, personalOAuthCallbackPath);
+    assert.equal(callback.origin, app.origin);
+    callback.searchParams.set("code", `fixture-code-${authorize.searchParams.get("code_challenge")}`);
+    callback.searchParams.set("state", authorize.searchParams.get("state"));
+    callback.searchParams.set("iss", oauthIssuer);
+    const poll = `${personalConnectorsPath}/oauth/${flowId}`;
+    assert.equal((await json(poll, { cookie: requester.cookie })).status, "pending");
+    await write(poll, { cookie: owner }, [403, 404]);
+    await authorizeOAuth(callback, owner, [400, 403, 404]);
+    await authorizeOAuth(callback, requester.cookie, [403], "cors");
+    const response = await authorizeOAuth(callback, requester.cookie);
+    assert.equal(response.headers["referrer-policy"], "no-referrer");
+    assert.ok(!response.body.includes(callback.searchParams.get("code")));
+    assert.equal((await json(poll, { cookie: requester.cookie })).status, "connected");
+    await authorizeOAuth(callback, requester.cookie, [400, 404, 409, 410]);
+    const connection = { url: oauthServer, auth: "oauth", oauthFlowId: flowId, tools: ["customer_lookup"] };
+    await write(personalConnectorsPath, put({ connectors: [connection] }, owner), [403, 404, 409, 422]);
+    assert.deepEqual(await json(personalConnectorsPath, put({ connectors: [connection] }, requester.cookie)), {
+      connectors: [{ url: oauthServer, tools: ["customer_lookup"], hasToken: false, oauthStatus: "connected" }],
+    });
+    await write(personalConnectorsPath, put({ connectors: [connection] }, requester.cookie), [404, 409, 422]);
+    const { run: queued } = await json("/api/personal-agent/runs", post({
+      question: personalOAuthQuestion, idempotencyKey: randomUUID(),
+    }, requester.cookie), 202);
+    let answer;
+    for (let check = 0; check < 100; check += 1) {
+      ({ run: answer } = await json(`/api/personal-agent/runs/${queued.id}`, { cookie: requester.cookie }));
+      if (["succeeded", "failed"].includes(answer.status)) break;
+      await wait(80);
+    }
+    assert.equal(answer?.status, "succeeded", JSON.stringify(answer));
+    assert.equal(answer.answer, oauthRefreshedAnswer);
+    await json(personalConnectorsPath, put({ connectors: [] }, requester.cookie));
   });
   await t.test("scheduled personal tasks persist, run privately, and respect current channel access", async () => {
     const tasksPath = "/api/personal-agent/tasks";
@@ -676,23 +763,6 @@ test("channel agents can run independently with separate MCP credentials", {
       const poll = `${connectorOAuthPath}/${flowId}`;
       assert.equal((await json(poll, { cookie: owner })).status, "pending");
       return { flowId, callback, poll };
-    }
-
-    async function authorizeOAuth(callback, cookie, expected = [200], fetchMode = "navigate") {
-      assert.equal(callback.origin, app.origin);
-      const response = await new Promise((resolve, reject) => {
-        getHttp(callback, { signal: AbortSignal.timeout(8_000), headers: {
-          Cookie: cookie, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": fetchMode,
-        } }, (message) => {
-          const chunks = [];
-          message.setEncoding("utf8");
-          message.on("data", (chunk) => chunks.push(chunk));
-          message.once("end", () => resolve({ status: message.statusCode, headers: message.headers, body: chunks.join("") }));
-          message.once("error", reject);
-        }).once("error", reject);
-      });
-      assert.ok(expected.includes(response.status), `OAuth callback returned ${response.status}, wanted ${expected.join(" or ")}.`);
-      return response;
     }
 
     const metadata = await json("/.well-known/eldstad-mcp-client");

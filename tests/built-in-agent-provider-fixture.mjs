@@ -19,6 +19,9 @@ export const personalAgentModel = "fixture-personal";
 export const privateBeacon = "beacon confidential source is Cedar";
 export const publicBeacon = "beacon shared source is Pine";
 export const personalDraft = "I’ll check Pine and post the result here.";
+export const personalConnectorQuestion = "Look up Contoso's renewal with my MCP server";
+export const personalOAuthQuestion = "Look up Contoso's seats with my OAuth MCP server";
+export const personalDisconnectQuestion = "Check my MCP connection while answering about Contoso";
 export const contextFixtures = {
   root: "@sales fixture prompt context with a root request",
   reply: "@sales fixture prompt context with a thread request",
@@ -245,6 +248,23 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       if (context?.question === "Suggest a reply privately") await holdSteeringRequest("personal-draft", request);
       if (context?.question === "Check beacon access during this run"
         && body.input.some(({ type }) => type === "function_call_output")) await holdSteeringRequest("personal-revoke", request);
+      if ([personalConnectorQuestion, personalOAuthQuestion, personalDisconnectQuestion].includes(context?.question)) {
+        assert.deepEqual(body.tools.map(({ name }) => name), ["search_eldstad_messages", "connector_1"]);
+        const oauthLookup = context.question === personalOAuthQuestion;
+        const result = body.input.find(({ type }) => type === "function_call_output");
+        if (!result) {
+          pendingConnectorCalls.add(oauthLookup ? oauthServer : connectorUrl);
+          return streamResponse(body, [{ type: "function_call", id: "fc_personal_mcp_fixture",
+            call_id: "call_personal_mcp_fixture", status: "completed", name: "connector_1", arguments: '{"customer":"Contoso"}' }]);
+        }
+        const answer = oauthLookup ? oauthRefreshedAnswer : connectorAnswer;
+        assert.ok(JSON.stringify(result.output).includes(answer));
+        if (context.question === personalDisconnectQuestion) await holdSteeringRequest("personal-mcp-disconnect", request);
+        return streamResponse(body, [{
+          type: "message", id: "msg_" + randomUUID().replaceAll("-", ""), role: "assistant", status: "completed",
+          content: [{ type: "output_text", text: answer, annotations: [] }],
+        }]);
+      }
       return personalResponse(body, context);
     }
     if (context) {

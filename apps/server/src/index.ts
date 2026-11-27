@@ -17,7 +17,7 @@ import { registerAttachmentRoutes } from "./attachments.js";
 import { createAttachmentStorage } from "./attachment-storage.js";
 import { registerBrowserSecurity } from "./browser-security.js";
 import { registerBuiltInAgentRoutes, runBuiltInAgentWorker } from "./built-in-agents.js";
-import { mcpOAuthCallbackPath } from "./built-in-agent-oauth.js";
+import { mcpOAuthCallbackPath, personalMcpOAuthCallbackPath } from "./built-in-agent-oauth.js";
 import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerComposerDrafts } from "./composer-drafts.js";
@@ -33,6 +33,7 @@ import { createGuestSignupMailer, createPasswordResetMailer, createWorkspaceSign
 import { bindPasswordProof, confirmTwoFactorSetupPath, passwordAttempt, passwordProofField, passwordTwoFactor,
   registerPasswordTwoFactor, verifyRecoveryCodePath, verifyTotpPath, type PasswordAttempt } from "./password-two-factor.js";
 import { personalAgentContext, readPersonalAgentProvider, registerPersonalAgentRoutes, runPersonalAgentWorker } from "./personal-agent.js";
+import { registerPersonalAgentConnectorRoutes } from "./personal-agent-connectors.js";
 import { PersonalAgentStore } from "./personal-agent-store.js";
 import { registerProfileRoutes } from "./profile.js";
 import { isLoopback, readPublicOrigin } from "./public-origin.js";
@@ -218,7 +219,9 @@ async function serve(config: Config): Promise<void> {
     if (!request.url.startsWith("/api/")) return;
     reply.header("Cache-Control", "no-store");
     const origin = request.headers.origin;
-    const mcpOAuthCallback = config.aiProviders && request.method === "GET" && request.routeOptions.url === mcpOAuthCallbackPath;
+    const mcpOAuthCallback = request.method === "GET" &&
+      ((config.aiProviders && request.routeOptions.url === mcpOAuthCallbackPath) ||
+       (personalProvider && request.routeOptions.url === personalMcpOAuthCallbackPath));
     // OAuth providers return the browser by top-level navigation. Each callback validates its own state.
     if (((config.google && isGoogleCallback(request)) || (!config.demo && isCompanyOidcCallback(request)) || mcpOAuthCallback) && origin === undefined
         && (request.headers["sec-fetch-mode"] === "navigate" || request.headers["sec-fetch-site"] !== "cross-site")) return;
@@ -416,6 +419,7 @@ async function serve(config: Config): Promise<void> {
   const federation = registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
   const readPersonalContext = personalAgentContext(store, federation.personalAgentContext);
   registerPersonalAgentRoutes(app, personalAgents, personalProvider, readPersonalContext, requireUser, store);
+  if (personalProvider) registerPersonalAgentConnectorRoutes(app, personalAgents, config.secret, config.origin, requireUser);
 
   app.get<{ Querystring: ChannelQuery & { after?: unknown } }>("/api/chat/events", {
     schema: { querystring: channelQuerySchema },
@@ -487,7 +491,7 @@ async function serve(config: Config): Promise<void> {
         () => app.log.warn("Could not process a built-in agent run."));
     }
     if (personalProvider) {
-      personalAgentWorker = runPersonalAgentWorker(personalAgents, store, config.origin, personalProvider, readPersonalContext,
+      personalAgentWorker = runPersonalAgentWorker(personalAgents, store, config.secret, config.origin, personalProvider, readPersonalContext,
         agentShutdown.signal, () => app.log.warn("Could not process a personal agent run."));
     }
     if (config.push) {

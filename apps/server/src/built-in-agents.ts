@@ -1,14 +1,16 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
-import { maxBuiltInAgentConnectors, type ChatUser } from "@eldstad/protocol";
+import type { ChatUser } from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { connectorConfigInput, connectorConnectionInput, connectorEndpoint, connectorUrl,
+  oauthCallbackInput, oauthStateDigest, oauthStatusParams, validConnectorAuth } from "./agent-connector-input.js";
 import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } from "./ai-providers.js";
 import {
-  BuiltInAgentRuntimeError, parseBuiltInAgentUrl, runBuiltInAgent, testBuiltInAgentProvider,
+  BuiltInAgentRuntimeError, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
-import { connectorToolName, discoverBuiltInAgentConnector } from "./built-in-agent-tools.js";
+import { discoverBuiltInAgentConnector } from "./built-in-agent-tools.js";
 import {
   completeMcpOAuth, McpOAuthReconnectError, mcpOAuthCallbackPath, mcpOAuthClientMetadata, mcpOAuthMetadataPath, startMcpOAuth,
 } from "./built-in-agent-oauth.js";
@@ -23,32 +25,14 @@ const threadParams = z.object({ channelId: uuid, threadId: uuid });
 const runParams = threadParams.extend({ runId: uuid });
 const agentParams = z.object({ agentId: uuid });
 const configBodyLimit = 128 * 1024;
-const secretInput = z.string().min(1).max(4096).regex(/^[\x21-\x7e]+$/);
 const providerKind = z.enum(["openai", "opper"]);
 const providerParams = z.object({ kind: providerKind });
 const providerModel = z.string().trim().min(1).max(200);
 const providerInput = z.strictObject({ kind: providerKind, model: providerModel });
 const providerTestInput = z.strictObject({ model: providerModel });
-const connectorUrl = z.string().trim().min(1).max(2048);
-const connectorConnectionInput = z.strictObject({
-  url: connectorUrl,
-  token: secretInput.optional(),
-  auth: z.enum(["none", "bearer", "oauth"]).optional(),
-  oauthFlowId: uuid.optional(),
-});
-function validConnectorAuth({ token, auth, oauthFlowId }: z.infer<typeof connectorConnectionInput>) {
-  return (!token || auth === "bearer" || auth === undefined) && (!oauthFlowId || auth === "oauth");
-}
 const connectorOwner = { channelId: uuid, agentId: uuid.optional() };
 const connectorToolCatalogInput = connectorConnectionInput.extend(connectorOwner).refine(validConnectorAuth);
 const oauthStartInput = z.strictObject({ ...connectorOwner, url: connectorUrl });
-const oauthStatusParams = z.object({ flowId: uuid });
-const oauthCallbackInput = z.object({
-  state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  code: z.string().min(1).max(4096).regex(/^[\x21-\x7e]+$/).optional(),
-  iss: z.string().max(2048).optional(),
-  error: z.string().max(256).optional(),
-});
 const configInput = z.strictObject({
   name: z.string().trim().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/),
   instructions: z.string().trim().min(1).max(8_000),
@@ -56,29 +40,13 @@ const configInput = z.strictObject({
   enabled: z.boolean(),
   provider: providerInput,
   web: z.boolean(),
-  connectors: z.array(connectorConnectionInput.extend({
-    tools: z.array(z.string().regex(connectorToolName)).min(1).max(12),
-  }).refine(validConnectorAuth)).max(maxBuiltInAgentConnectors),
+  connectors: connectorConfigInput,
 });
 
 function parse<T>(schema: z.ZodType<T>, input: unknown, message: string): T {
   const result = schema.safeParse(input);
   if (!result.success) throw new RequestError(400, message);
   return result.data;
-}
-
-function connectorEndpoint(input: string): string {
-  try {
-    const url = parseBuiltInAgentUrl(input);
-    if (url.search || url.hash) throw new Error();
-    return url.href;
-  } catch {
-    throw new RequestError(400, "Enter a public HTTPS URL without credentials, a query, or a fragment.");
-  }
-}
-
-function oauthStateDigest(state: string) {
-  return createHash("sha256").update(state).digest("hex");
 }
 
 export function registerBuiltInAgentRoutes(

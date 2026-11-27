@@ -7,6 +7,7 @@ import { messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { MessageText } from "./message-text";
+import { PersonalAgentConnectors } from "./personal-agent-connectors";
 import { defaultPersonalAgentName } from "./personal-agent-data";
 import type { usePersonalAgent } from "./personal-agent-data";
 import { proposePersonalAgentTask } from "./personal-agent-task-draft";
@@ -235,6 +236,7 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
   const name = data?.agent?.name ?? defaultPersonalAgentName;
   const runs = data?.runs ?? noRuns;
   const [renaming, setRenaming] = useState(false);
+  const [showConnections, setShowConnections] = useState(false);
   const [taskPane, setTaskPane] = useState<TaskPaneEntry>();
   const [saved, setSaved] = useState("");
   const [composerRevision, setComposerRevision] = useState(0);
@@ -267,6 +269,11 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
 
   function finishRename() {
     setRenaming(false);
+    requestAnimationFrame(() => options.current?.focus({ preventScroll: true }));
+  }
+
+  function closeConnections() {
+    setShowConnections(false);
     requestAnimationFrame(() => options.current?.focus({ preventScroll: true }));
   }
 
@@ -316,10 +323,13 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
         onClick={() => taskPane ? closeTasks() : openTasks()}><ChatIcon name={taskPane ? "reply" : "clock"} />
         <span>{taskPane ? "Agent chat" : "Scheduled tasks"}</span>
       </button>}
-      {canAsk && !taskPane && <ActionMenu kind="personalAgent" openerRef={options}>{(close) =>
+      {canAsk && !taskPane && <ActionMenu kind="personalAgent" openerRef={options}>{(close) => <>
         <button type="button" onClick={() => { close(); setRenaming(true); }}><ChatIcon name="edit" />Rename agent</button>
-      }</ActionMenu>}
+        <button type="button" onClick={() => { close(); setShowConnections(true); }}><ChatIcon name="link" />MCP connections</button>
+      </>}</ActionMenu>}
     </header>
+    {showConnections && data?.agent && <PersonalAgentConnectors onClose={closeConnections} onSessionExpired={onSessionExpired}
+      onSaved={() => { setSaved("MCP connections saved."); closeConnections(); }} />}
     {failed && <div className="connection"><p role="alert">Could not load your agent.</p>
       <button type="button" className="text-button" onClick={agent.refresh}>Try again</button></div>}
     {data && !data.available && <div className="connection"><p>Your workspace operator needs to configure an AI model for personal agents.</p></div>}

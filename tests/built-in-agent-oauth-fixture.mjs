@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 export const oauthServer = "https://oauth-crm.eldstad.example.test/mcp";
 export const oauthIssuer = "https://auth.eldstad.example.test";
 export const oauthCallbackPath = "/api/workspace/built-in-agent/connector/oauth/callback";
+export const personalOAuthCallbackPath = "/api/personal-agent/connectors/oauth/callback";
 export const oauthAuthorizationPath = "/authorize";
 export const oauthScope = "customers:read";
 export const oauthAnswer = "Contoso has 120 seats.";
@@ -69,7 +70,8 @@ export function createConnectorOAuthFixture(appOrigin) {
       if (url === registrationEndpoint) {
         const metadata = await request.json();
         assert.equal(metadata.token_endpoint_auth_method, "none");
-        assert.deepEqual(metadata.redirect_uris, [new URL(oauthCallbackPath, appOrigin).href]);
+        const callbackPath = metadata.client_name === "Eldstad personal agent" ? personalOAuthCallbackPath : oauthCallbackPath;
+        assert.deepEqual(metadata.redirect_uris, [new URL(callbackPath, appOrigin).href]);
         const clientId = `oauth-fixture-client-${randomUUID()}`;
         registrations.set(clientId, metadata);
         return Response.json({ ...metadata, client_id: clientId }, { status: 201 });
@@ -86,6 +88,9 @@ export function createConnectorOAuthFixture(appOrigin) {
         assert.ok(verifier && verifier.length >= 43);
         const challenge = createHash("sha256").update(verifier).digest("base64url");
         assert.equal(form.get("code"), `fixture-code-${challenge}`, "the exchanged verifier matches the browser challenge");
+        if (client.client_name === "Eldstad personal agent") {
+          return issueTokens(clientId, { expired: true, refreshed: false });
+        }
         redeemed += 1;
         return issueTokens(clientId, { expired: redeemed > 1, refreshed: false, revoked: redeemed === 3 });
       }

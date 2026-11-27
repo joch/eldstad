@@ -106,6 +106,7 @@ const builtInAgentSettingsPath = "/api/workspace/built-in-agent";
 const builtInAgentConnectorOAuthPath = `${builtInAgentSettingsPath}/connector/oauth`;
 const aiProvidersPath = "/api/workspace/ai-providers";
 const personalAgentPath = "/api/personal-agent";
+const personalAgentConnectorsPath = `${personalAgentPath}/connectors`;
 const personalAgentTasksPath = `${personalAgentPath}/tasks`;
 
 function personalAgentTaskPath(id: string) {
@@ -167,6 +168,18 @@ function uploadAttachment(channelId: string, attachmentId: string, file: File, s
 
 export const api = {
   personalAgent: (signal: AbortSignal) => request<PersonalAgentResponse>(personalAgentPath, { signal }),
+  personalAgentConnectors: (signal: AbortSignal) =>
+    request<{ connectors: BuiltInAgentConfig["connectors"] }>(personalAgentConnectorsPath, { signal }),
+  savePersonalAgentConnectors: (connectors: BuiltInAgentConnectorInput[], signal: AbortSignal) =>
+    request<{ connectors: BuiltInAgentConfig["connectors"] }>(personalAgentConnectorsPath, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ connectors }), signal,
+    }),
+  personalAgentConnectorTools: (input: Omit<BuiltInAgentConnectorInput, "tools">, signal: AbortSignal) =>
+    post<{ tools: BuiltInAgentConnectorTool[] }>(`${personalAgentConnectorsPath}/tools`, input, signal),
+  startPersonalAgentConnectorOAuth: (input: { url: string }, signal: AbortSignal) =>
+    post<{ flowId: string; authorizationUrl: string }>(`${personalAgentConnectorsPath}/oauth/start`, input, signal),
+  personalAgentConnectorOAuthStatus: (flowId: string, signal: AbortSignal) =>
+    request<{ status: "pending" | "connected" | "failed" }>(`${personalAgentConnectorsPath}/oauth/${encodeURIComponent(flowId)}`, { signal }),
   personalAgentRun: (id: string, signal: AbortSignal) => request<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs/${encodeURIComponent(id)}`, { signal }),
   personalAgentTasks: (signal: AbortSignal) => request<{ tasks: PersonalAgentTask[] }>(personalAgentTasksPath, { signal }),
   previewPersonalAgentTask: (input: Pick<PersonalAgentTaskInput, "recurrence" | "time" | "timeZone" | "date" | "weekday">, signal: AbortSignal) =>
