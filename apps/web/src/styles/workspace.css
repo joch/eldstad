@@ -6,14 +6,14 @@
   --conversation-gutter: clamp(12px, 2.1vw, 24px);
   --composer-bottom: 16px;
   display: grid;
-  grid-template-columns: var(--sidebar-width, minmax(170px, 214px)) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width, minmax(184px, 236px)) minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
 }
 
-.workspace.has-thread { grid-template-columns: var(--sidebar-width, minmax(160px, 198px)) minmax(0, 1fr) var(--thread-width, clamp(253px, 32vw, 520px)); }
+.workspace.has-thread { grid-template-columns: var(--sidebar-width, minmax(174px, 220px)) minmax(0, 1fr) var(--thread-width, clamp(253px, 32vw, 520px)); }
 
 :is(.rail-column, .thread-column) { position: relative; display: flex; min-width: 0; min-height: 0; }
 .column-resizer {

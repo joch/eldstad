@@ -79,3 +79,5 @@ docker compose --env-file .env.workspace -f compose.production.yaml up -d --no-d
 ```
 
 Check `/healthz` and `/version` over public HTTPS and verify that a signed-in user can open a conversation and an attachment. The version response contains the Git commit baked into the image. If recovery requires undoing migrations, restore the matching backup alongside the previous image.
+
+Versioned images show their installed version in **Settings → About Eldstad**. Opening that panel checks the version of the public `stable` image on GHCR. Eldstad caches the result and sends no workspace data. When a newer version is available, use the release and deploy steps above to install it.

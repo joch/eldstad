@@ -16,6 +16,12 @@ export interface ChatUser extends ChatPerson {
   guest?: boolean;
 }
 
+export interface ReleaseUpdateStatus {
+  currentVersion: string | null;
+  latestVersion: string | null;
+  status: "available" | "current" | "unavailable" | "unversioned";
+}
+
 export type WorkspaceRole = "owner" | "admin" | "member";
 export type ChannelCreationPolicy = "everyone" | "admins" | "owners";
 
@@ -82,6 +88,14 @@ export interface WorkspaceJoining {
 }
 
 export type ChannelVisibility = "workspace" | "private";
+
+export interface CreateChannelInput {
+  name: string;
+  description?: string;
+  visibility: ChannelVisibility;
+  groupId?: string;
+}
+
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
 export const maxDirectMessageRecipients = 7;
 

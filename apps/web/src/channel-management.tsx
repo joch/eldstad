@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { ChannelMemberChoice, ChannelVisibility, ChatChannel, ChatPerson } from "@eldstad/protocol";
+import type { ChannelMemberChoice, ChannelVisibility, ChatChannel, ChatPerson, WorkspaceChannelGroup } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ChannelLifecyclePanel } from "./channel-lifecycle";
 import { ChannelOwnership } from "./channel-ownership";
@@ -147,7 +147,8 @@ export function ChannelSettings({ channel, isDefault, onBack, onPendingChange, o
   </>;
 }
 
-export function CreateChannel({ onBack, onCreated, onPendingChange, onSessionExpired }: {
+export function CreateChannel({ channelGroups, onBack, onCreated, onPendingChange, onSessionExpired }: {
+  channelGroups: readonly WorkspaceChannelGroup[];
   onBack: () => void;
   onCreated: (channel: ChatChannel) => void;
   onPendingChange: (pending: boolean) => void;
@@ -157,8 +158,11 @@ export function CreateChannel({ onBack, onCreated, onPendingChange, onSessionExp
   const lifetime = useRef<AbortController>(null);
   const sending = useRef(false);
   const [visibility, setVisibility] = useState<ChannelVisibility>("workspace");
+  const [groupId, setGroupId] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const groups = channelGroups.filter(({ canManage }) => canManage);
+  const selectedGroupId = groups.find(({ id }) => id === groupId)?.id ?? "";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -185,6 +189,7 @@ export function CreateChannel({ onBack, onCreated, onPendingChange, onSessionExp
         name: String(fields.get("name") ?? "").trim(),
         description: String(fields.get("description") ?? "").trim(),
         visibility,
+        groupId: selectedGroupId || undefined,
       }, signal);
       if (!signal.aborted) onCreated(channel);
     } catch (cause) {
@@ -218,6 +223,8 @@ export function CreateChannel({ onBack, onCreated, onPendingChange, onSessionExp
       <p className="input-hint" id="channel-visibility-hint">{visibility === "private"
         ? "Starts with just you. You can add people in channel settings."
         : "Everyone in the workspace can read and post."}</p>
+      {groups.length > 0 && <OptionPicker label="Channel group" value={selectedGroupId} onChange={setGroupId} disabled={pending}
+        options={[{ id: "", label: "Ungrouped" }, ...groups.map(({ id, name }) => ({ id, label: name }))]} stacked />}
       {error && <p className="form-error" role="alert">{error}</p>}
       <button type="submit" className="primary" disabled={pending}>{pending ? "Creating channel…" : "Create channel"}</button>
     </form>

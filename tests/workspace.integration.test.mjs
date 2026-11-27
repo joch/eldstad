@@ -124,7 +124,7 @@ test("workspace setup, administration, and access revocation", {
   const ownerChat = await json("/api/chat", { cookie: ownerCookie });
   assert.equal(ownerChat.workspace.name, workspaceName);
   assert.equal(ownerChat.workspace.canManageMembers, true);
-  assert.equal(ownerChat.channel.name, "releases");
+  assert.equal(ownerChat.channel.name, "general");
   assert.equal(ownerChat.channel.canManageWebhooks, true);
   const foundOwner = (await json(accountsPath, { cookie: ownerCookie })).members.find(({ email }) => email === owner.email);
   assert.equal(foundOwner.role, "owner");
@@ -202,7 +202,7 @@ test("workspace setup, administration, and access revocation", {
     assert.equal(initial.defaultChannelId, originalChannelId);
     assert.equal(initial.channelCreationPolicy, "everyone");
     assert.deepEqual(new Set(initial.channels.map(({ id, name }) => `${id}:${name}`)),
-      new Set([`${originalChannelId}:releases`, `${shared.id}:engineering`]));
+      new Set([`${originalChannelId}:general`, `${shared.id}:engineering`]));
     await expectStatus(settingsPath, { cookie: memberCookie }, 403);
     await expectStatus(settingsPath, updateSettings(memberCookie, "Denied rename", shared.id), 403);
     await expectStatus(settingsPath, updateSettings(ownerCookie, "   ", shared.id), 400);
@@ -446,10 +446,16 @@ test("workspace setup, administration, and access revocation", {
     await createGroup(memberCookie, "delivery", 409);
     const { group: memberGroup } = await createGroup(memberCookie, "Planning");
     await renameGroup(memberGroup.id, memberCookie, "DELIVERY", 409);
-    const { channel: memberPrivate } = await json(channelsPath, {
-      method: "POST", cookie: memberCookie, body: { name: "member-group-private", visibility: "private" },
-    }, 201);
+    const createGroupedChannel = (groupId) => ({
+      method: "POST", cookie: memberCookie, body: { name: "member-group-private", visibility: "private", groupId },
+    });
+    await expectStatus(channelsPath, createGroupedChannel("not-a-uuid"), 400);
+    await expectStatus(channelsPath, createGroupedChannel(randomUUID()), 404);
+    await expectStatus(channelsPath, createGroupedChannel(ownerGroup.id), 403);
+    const { channel: memberPrivate } = await json(channelsPath, createGroupedChannel(memberGroup.id.toUpperCase()), 201);
     const memberPrivateKey = channelKey(memberPrivate);
+    assert.deepEqual((await groupList(memberCookie)).find(({ id }) => id === memberGroup.id).channels, [memberPrivateKey]);
+    assert.deepEqual((await groupList(ownerCookie)).find(({ id }) => id === memberGroup.id).channels, []);
     const { channel: dm } = await json("/api/chat/direct-messages", {
       method: "POST", cookie: ownerCookie, body: { userId: foundMember.id },
     });
@@ -476,12 +482,11 @@ test("workspace setup, administration, and access revocation", {
       assign(ownerGroup.id, ownerCookie, defaultKey),
       assign(ownerGroup.id, ownerCookie, sharedKey),
       assign(ownerGroup.id, ownerCookie, privateKey),
-      assign(memberGroup.id, memberCookie, memberPrivateKey),
     ]);
     const ownerView = await groupList(ownerCookie);
     assert.deepEqual(new Set(ownerView.find(({ id }) => id === ownerGroup.id).channels), new Set([defaultKey, sharedKey, privateKey]));
     assert.deepEqual((await json(channelsPath, { cookie: ownerCookie })).channelGroups.find(({ id }) => id === ownerGroup.id).channels,
-      [sharedKey, privateKey, defaultKey], "channels appear in alphabetical order within the group");
+      [sharedKey, defaultKey, privateKey], "channels appear in alphabetical order within the group");
     assert.deepEqual(ownerView.find(({ id }) => id === memberGroup.id),
       { id: memberGroup.id, name: "Project planning", canManage: true, channels: [] });
     const memberView = await groupList(memberCookie);

@@ -1,11 +1,10 @@
-import { channelPushModes, maxDirectMessageRecipients, type ChannelPushPreferences, type ChannelVisibility, type ChatUser,
-  type ConversationLinkKind } from "@eldstad/protocol";
+import { channelPushModes, maxDirectMessageRecipients, type ChannelPushPreferences, type ChatUser,
+  type ConversationLinkKind, type CreateChannelInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { RequestError, type ChatStore } from "./store.js";
 
 type ChannelParams = { id: string };
 type MemberParams = ChannelParams & { memberId: string };
-type ChannelInput = { name: string; description?: string; visibility: ChannelVisibility };
 type ChannelSettingsInput = { name: string; description: string };
 type LinkParams = { kind: ConversationLinkKind; id: string };
 type DirectMessageInput = { userId: string } | { userIds: string[] };
@@ -30,6 +29,7 @@ const createChannelSchema = {
   properties: {
     ...channelDetails,
     visibility: { type: "string", enum: ["workspace", "private"] },
+    groupId: uuid,
   },
 };
 const updateChannelSchema = {
@@ -113,9 +113,12 @@ export function registerChannelRoutes(
     await store.setDirectMessageSidebarClosed(user.id, request.params.id.toLowerCase(), request.body.closed);
     return reply.code(204).send();
   });
-  app.post<{ Body: ChannelInput }>("/api/chat/channels", { schema: { body: createChannelSchema } }, async (request, reply) => {
+  app.post<{ Body: CreateChannelInput }>("/api/chat/channels", { schema: { body: createChannelSchema } }, async (request, reply) => {
     const user = await requireUser(request);
-    const channel = await store.createChannel(user.id, { ...normalizeChannelDetails(request.body), visibility: request.body.visibility });
+    const { visibility, groupId } = request.body;
+    const channel = await store.createChannel(user.id, {
+      ...normalizeChannelDetails(request.body), visibility, groupId: groupId?.toLowerCase(),
+    });
     return reply.code(201).send({ channel });
   });
   app.patch<{ Params: ChannelParams; Body: ChannelSettingsInput }>("/api/chat/channels/:id", {

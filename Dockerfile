@@ -19,6 +19,7 @@ RUN find apps/server/dist packages/protocol/dist \( -name '*.test.js' -o -name '
 
 FROM node:24-bookworm-slim
 ARG ELDSTAD_REVISION
+ARG ELDSTAD_VERSION
 ARG ELDSTAD_SOURCE=https://github.com/joch/eldstad
 LABEL org.opencontainers.image.source=$ELDSTAD_SOURCE \
       org.opencontainers.image.revision=$ELDSTAD_REVISION \
@@ -34,6 +35,7 @@ COPY --from=build /app/apps/web/dist ./apps/web/dist
 COPY LICENSE ./
 ENV NODE_ENV=production
 ENV ELDSTAD_REVISION=$ELDSTAD_REVISION
+ENV ELDSTAD_VERSION=$ELDSTAD_VERSION
 ENV APP_ASSET_DIR=/app/apps/web/dist
 ENV ELDSTAD_UPLOAD_DIR=/var/lib/eldstad/uploads
 RUN install -d -m 0700 -o node -g node /var/lib/eldstad/uploads

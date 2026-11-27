@@ -3,6 +3,7 @@ set -euo pipefail
 
 image=${1:?Pass a locally built image}
 revision=${2:?Pass its Git revision}
+version=${3:-}
 test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$revision"
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -41,10 +42,10 @@ trap cleanup EXIT
 compose up --detach --no-build --wait --wait-timeout 60
 address=$(compose port app 3000)
 
-node --input-type=module - "$address" "$revision" <<'JS'
+node --input-type=module - "$address" "$revision" "$version" <<'JS'
 import assert from "node:assert/strict";
 
-const [, , address, revision] = process.argv;
+const [, , address, revision, version] = process.argv;
 const origin = process.env.ELDSTAD_PUBLIC_ORIGIN;
 async function request(path, status = 200, { body, ...headers } = {}) {
   const response = await fetch(`http://${address}${path}`, {
@@ -59,7 +60,7 @@ async function request(path, status = 200, { body, ...headers } = {}) {
 }
 
 assert.deepEqual(await (await request("/healthz")).json(), { ready: true });
-assert.deepEqual(await (await request("/version")).json(), { revision });
+assert.deepEqual(await (await request("/version")).json(), { revision, ...(version && { version }) });
 const html = await (await request("/", 200, { Accept: "text/html" })).text();
 const asset = html.match(/src="(\/assets\/index-[\w-]+\.js)"/)?.[1];
 assert.ok(asset, "The frontend entrypoint is missing");

@@ -31,7 +31,7 @@ Clone the repository with an account that has access. With Docker and Compose in
 docker compose up --build --wait
 ```
 
-Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` or `nora@example.test` with `eldstad-demo-password`. Use a second browser profile or a private window to try both accounts. The `#releases` channel is seeded on startup. Set `ELDSTAD_PORT` if port 4178 is in use.
+Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` or `nora@example.test` with `eldstad-demo-password`. Use a second browser profile or a private window to try both accounts. A fresh demo starts in `#general`. Set `ELDSTAD_PORT` if port 4178 is in use.
 
 The demo runs on loopback with known credentials. [Run a workspace](#run-a-workspace) to try built-in agents, email recovery, Google sign-in, or passkeys.
 
@@ -72,7 +72,7 @@ Use the same Compose project for later operations so it keeps using the workspac
 
 The app binds to loopback and PostgreSQL stays on the Compose network. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and forward `text/event-stream` responses without buffering. Avoid recording secret webhook URLs in reverse proxy access logs.
 
-Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. Open the account menu and choose **Settings → Workspace → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
+Open the configured origin and create the owner account using the setup token. Eldstad creates `#general` as the default channel. Open the account menu and choose **Settings → Workspace → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
 
 Back up PostgreSQL, uploads, and the private environment file before upgrading. Keep the authentication secret with the backup because Eldstad also uses it to encrypt credentials stored in PostgreSQL. See [Backups and upgrades](docs/operations.md).
 
@@ -159,7 +159,7 @@ Open the **…** menu in the channel header to copy a link that works for people
 
 You can manage guest access for a private, unshared channel you own in **Channel settings → Members**. Workspace owners and admins can also use **Settings → Workspace → People → Guests** and select a channel they own. Use an email address without an existing account on this instance. Send the one-time invitation link privately to the invited person, who verifies that email address using email delivery or an enabled identity provider. Guests see their channel from the moment they join, including its new messages, threads, and published files. Channel activity reports unread messages within that history. Guest posts keep their **Guest** label, and posts from shared workspaces show **External** with the source workspace.
 
-Open **Settings → Workspace → Channels**, or use **Organize channels** next to the channel list heading. Select **New channel** to create a channel, or use the sidebar **+** to open the form directly. Select an existing channel to open its settings, or use **Move** to put it in a different sidebar group. The workspace’s channel-creation policy also controls who can create groups. Group creators and workspace owners can change the groups they manage. Members see only the channels they can access. Each browser remembers which groups you collapsed, and unread local channels stay visible in collapsed groups.
+Open **Settings → Workspace → Channels**, or use **Organize channels** next to the channel list heading. Select **New channel** to create a channel, or use the sidebar **+** to open the form directly. Use **Channel group** to place the new channel in a group you manage. Select an existing channel to open its settings, or use **Move** to put it in a different sidebar group. The workspace’s channel-creation policy also controls who can create groups. Group creators and workspace owners can change the groups they manage. Members see only the channels they can access. Each browser remembers which groups you collapsed, and unread local channels stay visible in collapsed groups.
 
 From **Channel settings → General**, the channel owner can archive, restore, or permanently delete a channel. Archive keeps its history available in **Archived channels** and ends federation sharing. Choose a new default channel before archiving or deleting the current default. Ask departing channel owners to hand over their channels before you revoke their access.
 
