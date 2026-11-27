@@ -1210,7 +1210,6 @@ a.message-reference:hover { background: var(--panel); }
 
 .composer { min-width: 0; margin: 2px clamp(12px, 2.1vw, 20px) 18px; }
 .composer-error { margin: 0 4px 6px; }
-.composer-saved { margin: 0 4px 5px; color: var(--quiet); font-size: 12px; }
 .composer-sync-conflict {
   display: grid;
   gap: 6px;

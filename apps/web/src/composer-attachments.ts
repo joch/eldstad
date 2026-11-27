@@ -156,12 +156,6 @@ export function useComposerDrafts(onSessionExpired: () => void, userId: string) 
     if (sync) onDraftChange(scope, previous, next);
   }
 
-  function isDraftSaved(scope: string): boolean {
-    const raw = collection.saved[scope];
-    const draft = collection.drafts[scope];
-    return Boolean(raw && draft && raw === serializeSavedDraft(draft));
-  }
-
   function releasePreview(url?: string) {
     if (url && previewUrls.current.delete(url)) URL.revokeObjectURL(url);
   }
@@ -261,6 +255,5 @@ export function useComposerDrafts(onSessionExpired: () => void, userId: string) 
     void api.discardAttachment(channelId, id).catch(() => {});
   }
 
-  return { drafts: collection.drafts, getDraft, updateDraft, clearDraft, addAttachments, retryAttachment, removeAttachment, isDraftSaved,
-    resolveDraft, syncState };
+  return { drafts: collection.drafts, getDraft, updateDraft, clearDraft, addAttachments, retryAttachment, removeAttachment, resolveDraft, syncState };
 }
