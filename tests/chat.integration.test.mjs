@@ -37,6 +37,7 @@ test("two demo accounts can catch up, retry a send, and read channel and thread 
 
   const [johnny, nora] = await signInDemo();
   const initial = await json(api, { cookie: nora });
+  assert.equal(initial.channel.name, "general");
   const johnnySession = await json("/api/session", { cookie: johnny });
   assert.equal(initial.user.email, "nora@example.test");
   assert.equal(johnnySession.user.email, "johnny@example.test");

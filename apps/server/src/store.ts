@@ -256,11 +256,11 @@ export class ChatStore {
         ?? await transaction.selectFrom("workspaces").select("id")
           .where("installation_id", "=", installation.id).where("slug", "=", "eldstad-demo").executeTakeFirstOrThrow();
       const channel = await transaction.insertInto("channels")
-        .values({ workspace_id: workspace.id, name: "releases", description: "Deploys, checks, and release decisions" })
+        .values({ workspace_id: workspace.id, name: "general" })
         .onConflict((conflict) => conflict.columns(["workspace_id", "name"]).doNothing())
         .returning("id").executeTakeFirst()
         ?? await transaction.selectFrom("channels").select("id")
-          .where("workspace_id", "=", workspace.id).where("name", "=", "releases").executeTakeFirstOrThrow();
+          .where("workspace_id", "=", workspace.id).where("name", "=", "general").executeTakeFirstOrThrow();
       await transaction.updateTable("workspaces").set({ default_channel_id: channel.id }).where("id", "=", workspace.id)
         .where("default_channel_id", "is", null).executeTakeFirst();
 

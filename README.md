@@ -31,7 +31,7 @@ Clone the repository with an account that has access. With Docker and Compose in
 docker compose up --build --wait
 ```
 
-Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` or `nora@example.test` with `eldstad-demo-password`. Use a second browser profile or a private window to try both accounts. The `#releases` channel is seeded on startup. Set `ELDSTAD_PORT` if port 4178 is in use.
+Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` or `nora@example.test` with `eldstad-demo-password`. Use a second browser profile or a private window to try both accounts. A fresh demo starts in `#general`. Set `ELDSTAD_PORT` if port 4178 is in use.
 
 The demo runs on loopback with known credentials. [Run a workspace](#run-a-workspace) to try built-in agents, email recovery, Google sign-in, or passkeys.
 

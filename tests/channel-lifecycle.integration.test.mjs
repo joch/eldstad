@@ -15,12 +15,14 @@ async function expectStatus(path, options, status) {
 test("channel owners can archive read-only history, restore it, and permanently delete it", async () => {
   const [owner, member] = await signInDemo();
   const { user } = await json("/api/session", { cookie: member });
-  const { defaultChannelId } = await json(channelsPath, { cookie: owner });
+  const { defaultChannelId, channels } = await json(channelsPath, { cookie: owner });
+  const defaultChannel = channels.find(({ id }) => id === defaultChannelId);
+  assert.ok(defaultChannel);
   await expectStatus(`${channelsPath}/${defaultChannelId}/archive`, {
     method: "PATCH", cookie: owner, body: { archived: true },
   }, 409);
   await expectStatus(`${channelsPath}/${defaultChannelId}`, {
-    method: "DELETE", cookie: owner, body: { name: "releases" },
+    method: "DELETE", cookie: owner, body: { name: defaultChannel.name },
   }, 409);
 
   const name = "lifecycle-" + randomUUID().slice(0, 8);

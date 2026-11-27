@@ -87,7 +87,7 @@ Personal MCP OAuth uses `/api/personal-agent/connectors/oauth/callback` and `/.w
 
 ### Scheduled tasks
 
-Open **Scheduled tasks** in Agent, or ask in chat using a phrase such as “Every weekday at 09:00, summarize new posts in #releases.” Review the instructions, time zone, next run, and message source before saving. A task can run once, daily, on weekdays, or weekly. You can edit, pause, resume, or remove it from the list. Removing a task keeps its previous results in your private chat.
+Open **Scheduled tasks** in Agent, or ask in chat using a phrase such as “Every weekday at 09:00, summarize new posts in #general.” Review the instructions, time zone, next run, and message source before saving. A task can run once, daily, on weekdays, or weekly. You can edit, pause, resume, or remove it from the list. Removing a task keeps its previous results in your private chat.
 
 Tasks run on the server, including when your browser is closed. Each run uses messages from local conversations you can read at that time and delivers its result in the private Agent chat. You can also show completed runs in Activity. The first run looks back up to 24 hours. Later runs look back to the previous successful run with the same instructions and source, up to seven days. After downtime, the server catches up one overdue run per task and then resumes the regular schedule. Pausing or removing a task stops pending work and prevents delivery of an in-flight answer.
 
