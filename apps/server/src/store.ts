@@ -4,7 +4,7 @@ import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/pro
 import type {
   AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentRun, BuiltInAgentSettings,
-  ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, ComposerDraftContent, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
+  ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SavedMessage, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
   CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
@@ -1175,11 +1175,14 @@ export class ChatStore {
     });
   }
 
-  async createChannel(userId: string, input: { name: string; description: string; visibility: ChannelVisibility }): Promise<ChatChannel> {
+  async createChannel(userId: string, { groupId, ...input }: CreateChannelInput & { description: string }): Promise<ChatChannel> {
     return this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId, role, channel_creation_policy } = await workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
-      if (!canCreateChannel(role, channel_creation_policy)) throw new RequestError(403, "Your workspace role cannot create channels.");
-      const channel = await transaction.insertInto("channels").values({ workspace_id: workspaceId, ...input })
+      const workspace = await workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      if (!canCreateChannel(workspace.role, workspace.channel_creation_policy)) {
+        throw new RequestError(403, "Your workspace role cannot create channels.");
+      }
+      if (groupId) await this.requireGroupManager(transaction, userId, workspace, groupId);
+      const channel = await transaction.insertInto("channels").values({ workspace_id: workspace.id, ...input, group_id: groupId ?? null })
         .onConflict((conflict) => conflict.columns(["workspace_id", "name"]).doNothing())
         .returning(["id", "name", "description", "visibility"]).executeTakeFirst();
       if (!channel) throw new RequestError(409, "That channel name is already in use.");
@@ -1188,10 +1191,10 @@ export class ChatStore {
         await transaction.insertInto("channel_members").columns(["channel_id", "user_id"]).expression(
           transaction.selectFrom("workspace_members")
             .select([sql<string>`${channel.id}::uuid`.as("channel_id"), "user_id"])
-            .where("workspace_id", "=", workspaceId).where("user_id", "!=", userId).where("revoked_at", "is", null),
+            .where("workspace_id", "=", workspace.id).where("user_id", "!=", userId).where("revoked_at", "is", null),
         ).execute();
       }
-      return channelOf({ ...channel, role: "owner", workspace_role: role });
+      return channelOf({ ...channel, role: "owner", workspace_role: workspace.role });
     });
   }
 

@@ -446,10 +446,16 @@ test("workspace setup, administration, and access revocation", {
     await createGroup(memberCookie, "delivery", 409);
     const { group: memberGroup } = await createGroup(memberCookie, "Planning");
     await renameGroup(memberGroup.id, memberCookie, "DELIVERY", 409);
-    const { channel: memberPrivate } = await json(channelsPath, {
-      method: "POST", cookie: memberCookie, body: { name: "member-group-private", visibility: "private" },
-    }, 201);
+    const createGroupedChannel = (groupId) => ({
+      method: "POST", cookie: memberCookie, body: { name: "member-group-private", visibility: "private", groupId },
+    });
+    await expectStatus(channelsPath, createGroupedChannel("not-a-uuid"), 400);
+    await expectStatus(channelsPath, createGroupedChannel(randomUUID()), 404);
+    await expectStatus(channelsPath, createGroupedChannel(ownerGroup.id), 403);
+    const { channel: memberPrivate } = await json(channelsPath, createGroupedChannel(memberGroup.id.toUpperCase()), 201);
     const memberPrivateKey = channelKey(memberPrivate);
+    assert.deepEqual((await groupList(memberCookie)).find(({ id }) => id === memberGroup.id).channels, [memberPrivateKey]);
+    assert.deepEqual((await groupList(ownerCookie)).find(({ id }) => id === memberGroup.id).channels, []);
     const { channel: dm } = await json("/api/chat/direct-messages", {
       method: "POST", cookie: ownerCookie, body: { userId: foundMember.id },
     });
@@ -476,7 +482,6 @@ test("workspace setup, administration, and access revocation", {
       assign(ownerGroup.id, ownerCookie, defaultKey),
       assign(ownerGroup.id, ownerCookie, sharedKey),
       assign(ownerGroup.id, ownerCookie, privateKey),
-      assign(memberGroup.id, memberCookie, memberPrivateKey),
     ]);
     const ownerView = await groupList(ownerCookie);
     assert.deepEqual(new Set(ownerView.find(({ id }) => id === ownerGroup.id).channels), new Set([defaultKey, sharedKey, privateKey]));

@@ -113,7 +113,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
     sections={sections} active={active} pending={profile.pending || workspaceSettings.pending || groupsPending || detailPending}
     onClose={() => { if (profile.canClose()) onClose(); }}
     onSelect={(next) => { setSection(next); showChannels(false); }}
-    detail={showingCreate ? <CreateChannel onBack={showChannels} onCreated={onChannelCreated}
+    detail={showingCreate ? <CreateChannel channelGroups={directory.channelGroups} onBack={showChannels} onCreated={onChannelCreated}
       onPendingChange={setDetailPending} onSessionExpired={onSignedOut} />
       : showingChannel ? <ChannelSettings key={channel.id} channel={channel} isDefault={directory?.defaultChannelId === channel.id}
       onBack={showChannels} onSessionExpired={onSignedOut} onPendingChange={setDetailPending} onSaved={onChannelSaved}

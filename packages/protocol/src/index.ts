@@ -88,6 +88,14 @@ export interface WorkspaceJoining {
 }
 
 export type ChannelVisibility = "workspace" | "private";
+
+export interface CreateChannelInput {
+  name: string;
+  description?: string;
+  visibility: ChannelVisibility;
+  groupId?: string;
+}
+
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
 export const maxDirectMessageRecipients = 7;
 

@@ -1,5 +1,5 @@
 import type {
-  ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelVisibility, ChannelWebhook, ChatChannel, ChatChannelDirectory,
+  ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, CreateChannelInput,
   ChannelPeople, ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
@@ -411,7 +411,7 @@ export const api = {
     for (const [key, value] of Object.entries(filters)) if (value !== undefined) params.set(key, String(value));
     return request<ChatSearchResponse>(`/api/chat/search?${params}`, { signal });
   },
-  createChannel: (input: { name: string; description: string; visibility: ChannelVisibility }, signal: AbortSignal) =>
+  createChannel: (input: CreateChannelInput, signal: AbortSignal) =>
     post<{ channel: ChatChannel }>("/api/chat/channels", input, signal),
   updateChannel: (channelId: string, input: { name: string; description: string }, signal: AbortSignal) =>
     request<{ channel: ChatChannel }>(channelPath(channelId), {
