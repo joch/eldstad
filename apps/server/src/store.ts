@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
   AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
-  BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentRun, BuiltInAgentSettings,
+  BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SavedMessage, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
@@ -2777,6 +2777,26 @@ export class ChatStore {
 
   async requireAiProviderAdmin(userId: string): Promise<void> {
     await workspaceForRole(this.db, userId, "admin");
+  }
+
+  async requireAiProviderOwner(userId: string): Promise<void> {
+    await workspaceForRole(this.db, userId, "owner");
+  }
+
+  async personalAgentModel(): Promise<BuiltInAgentProviderInput | null> {
+    const settings = await this.db.selectFrom("workspaces").where("demo", "=", false)
+      .select(["personal_agent_provider_kind as kind", "personal_agent_model as model"]).executeTakeFirst();
+    return settings?.kind && settings.model ? { kind: settings.kind, model: settings.model } : null;
+  }
+
+  async setPersonalAgentModel(userId: string, provider: BuiltInAgentProviderInput): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const workspace = await workspaceForRole(transaction, userId, "owner", { lock: true });
+      await transaction.updateTable("workspaces").set({
+        personal_agent_provider_kind: provider.kind,
+        personal_agent_model: provider.model,
+      }).where("id", "=", workspace.id).execute();
+    });
   }
 
   private async authorizeBuiltInAgentConnector(database: Database, userId: string, channelId: string, agentId?: string) {

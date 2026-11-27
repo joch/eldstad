@@ -67,7 +67,9 @@ The OAuth callback is `/api/workspace/built-in-agent/connector/oauth/callback` o
 
 ## Personal agent
 
-Set `ELDSTAD_PERSONAL_AGENT_PROVIDER` to `openai` or `opper` and `ELDSTAD_PERSONAL_AGENT_MODEL` to a Responses-compatible model that supports function calls. Use the provider key and optional base URL from the table above. Restart Eldstad after configuring the environment. The configured provider processes questions and relevant chat messages.
+Configure the provider key and optional base URL from the table above. A workspace owner can then open **Settings → AI providers → Personal agent model** and save a Responses-compatible model that supports function calls. The selected model applies to new personal agent runs and scheduled tasks without a restart. The provider processes questions and relevant chat messages.
+
+Existing `ELDSTAD_PERSONAL_AGENT_PROVIDER` and `ELDSTAD_PERSONAL_AGENT_MODEL` environment values provide the default until an owner saves a model in Settings.
 
 Open **Agent** below **Activity** to start your private chat. Keep the default name or give it a name. You can rename it from the conversation menu. Ask about local discussions you can read, including private channels, threads, and direct messages. The agent cites retrieved messages with links. Your recent personal requests and answers stay in your Agent chat.
 

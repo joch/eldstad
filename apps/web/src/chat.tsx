@@ -918,6 +918,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         refreshDirectory();
         local.refresh();
         refreshActivity();
+        personalAgent.refresh();
       }} onChannelCreated={(created) => {
         setMobileNav(false);
         selectChannel(created.id);

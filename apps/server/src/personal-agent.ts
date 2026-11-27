@@ -53,6 +53,14 @@ export function readPersonalAgentProvider(providers: AiProviderRegistry | undefi
   if (apiKey) return { kind, baseUrl, apiKey, model };
 }
 
+type ReadPersonalAgentProvider = () => Promise<BuiltInAgentProvider | undefined>;
+
+export async function requirePersonalAgentProvider(readProvider: ReadPersonalAgentProvider): Promise<BuiltInAgentProvider> {
+  const provider = await readProvider();
+  if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
+  return provider;
+}
+
 export function personalAgentContext(store: ChatStore, peerContext: ContextReader) {
   return (userId: string, origin: PersonalAgentOrigin, sourceIds?: string[]): Promise<ChannelContext> => origin.kind === "local"
     ? store.personalAgentChannelContext(userId, origin.channelId, origin.threadId, sourceIds, origin.messageId, origin.surface === "chat")
@@ -72,10 +80,10 @@ type PersonalApprovalContext = {
 type DraftThread = NonNullable<PersonalAgentWritingDraft["thread"]>;
 
 export function registerPersonalAgentRoutes(app: FastifyInstance, store: PersonalAgentStore,
-  provider: BuiltInAgentProvider | undefined, readContext: ReadContext, requireUser: (request: FastifyRequest) => Promise<ChatUser>, chat: ChatStore) {
+  readProvider: ReadPersonalAgentProvider, readContext: ReadContext, requireUser: (request: FastifyRequest) => Promise<ChatUser>, chat: ChatStore) {
   app.get(route, async (request): Promise<PersonalAgentResponse> => {
     const user = await requireUser(request);
-    return { available: Boolean(provider), ...await store.get(user.id) };
+    return { available: Boolean(await readProvider()), ...await store.get(user.id) };
   });
   app.get<{ Params: { runId: string } }>(`${route}/runs/:runId`, async (request) => ({
     run: await store.getRun((await requireUser(request)).id, checked(uuid, request.params.runId)),
@@ -86,7 +94,7 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
       const parsed = uuid.safeParse(request.params.runId);
       if (!parsed.success) throw new RequestError(400, "Choose a personal agent run.");
       if (action === "retry") {
-        if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
+        await requirePersonalAgentProvider(readProvider);
         const run = await store.getRun(id, parsed.data);
         if (run.retryable && run.origin) await readContext(id, run.origin);
       }
@@ -95,7 +103,7 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
   }
   app.post<{ Params: { runId: string } }>(`${route}/runs/:runId/approval`, async (request) => {
     const { id } = await requireUser(request);
-    if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
+    await requirePersonalAgentProvider(readProvider);
     const input = approvalDecisionInput.safeParse(request.body);
     if (!input.success) throw new RequestError(400, "Check the edited draft and approve or decline the action.");
     const { approvalId, decision, edits } = input.data;
@@ -103,7 +111,7 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
   });
   app.post<{ Params: { runId: string } }>(`${route}/runs/:runId/approval/draft`, async (request) => {
     const { id } = await requireUser(request);
-    if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
+    const provider = await requirePersonalAgentProvider(readProvider);
     const input = approvalDraftRevisionInput.safeParse(request.body);
     if (!input.success) throw new RequestError(400, "Enter revision instructions and check the edited draft.");
     const runId = checked(uuid, request.params.runId);
@@ -142,7 +150,7 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
   });
   app.post(`${route}/runs`, async (request, reply) => {
     const user = await requireUser(request);
-    if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
+    await requirePersonalAgentProvider(readProvider);
     const input = askInput.safeParse(request.body);
     if (!input.success) throw new RequestError(400, "Enter a valid question and conversation.");
     const { idempotencyKey, question, origin, draftId } = input.data;
@@ -158,7 +166,7 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
     return date;
   };
   const checkSource = async (userId: string, input: { channelId?: string }) => {
-    if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
+    await requirePersonalAgentProvider(readProvider);
     if (input.channelId) await chat.checkPersonalTaskChannel(userId, input.channelId);
   };
 
@@ -467,15 +475,17 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
 }
 
 export async function runPersonalAgentWorker(store: PersonalAgentStore, chat: ChatStore, secret: string, origin: string,
-  provider: BuiltInAgentProvider, readContext: ReadContext, shutdown: AbortSignal, onError: () => void) {
+  readProvider: ReadPersonalAgentProvider, readContext: ReadContext, shutdown: AbortSignal, onError: () => void) {
   let nextSweep = 0;
+  let available = false;
   while (!shutdown.aborted) {
     try {
       if (Date.now() >= nextSweep) {
         nextSweep = Date.now() + 5_000;
-        await store.enqueueDueTasks(nextTaskRun);
+        available = Boolean(await readProvider());
+        if (available) await store.enqueueDueTasks(nextTaskRun);
       }
-      const job = await store.claim();
+      const job = available ? await store.claim() : undefined;
       if (job) {
         const stopped = new AbortController();
         const stopMonitor = new AbortController();
@@ -483,6 +493,7 @@ export async function runPersonalAgentWorker(store: PersonalAgentStore, chat: Ch
         const monitor = monitorAgentRun(() => store.mayRun(job), AbortSignal.any([signal, stopMonitor.signal]), stopped);
         let result: Awaited<ReturnType<typeof answerPersonalQuestion>> | { error: string; retryable: boolean };
         try {
+          const provider = await requirePersonalAgentProvider(readProvider);
           result = await answerPersonalQuestion(job, store, chat, secret, origin, provider, readContext, signal);
         } catch (error) {
           result = error instanceof BuiltInAgentRuntimeError ? { error: error.message, retryable: error.retryable }

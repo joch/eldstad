@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
-import { maxBuiltInAgentChannels, type ChatUser } from "@eldstad/protocol";
+import { maxBuiltInAgentChannels, type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings } from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -33,6 +33,9 @@ const providerKind = z.enum(["openai", "opper"]);
 const providerParams = z.object({ kind: providerKind });
 const providerModel = z.string().trim().min(1).max(200);
 const providerInput = z.strictObject({ kind: providerKind, model: providerModel });
+const personalAgentModelInput = z.strictObject({
+  provider: providerInput.extend({ model: providerModel.regex(/^[^\x00-\x1f\x7f]+$/) }),
+});
 const providerTestInput = z.strictObject({ model: providerModel });
 const connectorOwner = { channelId: uuid, agentId: uuid.optional() };
 const connectorToolCatalogInput = connectorConnectionInput.extend(connectorOwner).refine(validConnectorAuth);
@@ -60,11 +63,27 @@ function parse<T>(schema: z.ZodType<T>, input: unknown, message: string): T {
 export function registerBuiltInAgentRoutes(
   app: FastifyInstance, store: ChatStore, secret: string, origin: string, providers: AiProviderRegistry,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+  personalAgentDefault?: BuiltInAgentProviderInput,
 ) {
   const descriptions = describeAiProviders(providers);
   app.get(providersPath, async (request) => {
     await store.requireAiProviderAdmin((await requireUser(request)).id);
     return { providers: descriptions };
+  });
+
+  const personalAgentModelPath = `${providersPath}/personal-agent`;
+  app.get(personalAgentModelPath, async (request): Promise<PersonalAgentModelSettings> => {
+    await store.requireAiProviderOwner((await requireUser(request)).id);
+    const provider = await store.personalAgentModel() ?? personalAgentDefault;
+    return { provider: provider ? { kind: provider.kind, model: provider.model } : null };
+  });
+  app.put(personalAgentModelPath, async (request): Promise<PersonalAgentModelSettings> => {
+    const { id } = await requireUser(request);
+    await store.requireAiProviderOwner(id);
+    const { provider } = parse(personalAgentModelInput, request.body, "Choose an AI provider and enter a valid model.");
+    if (!providers[provider.kind].apiKey) throw new RequestError(422, "Configure the provider’s API key on the server first.");
+    await store.setPersonalAgentModel(id, provider);
+    return { provider };
   });
 
   app.get(`${providersPath}/:kind/models`, async (request) => {

@@ -36,6 +36,7 @@ const connectorToolsPath = `${settingsPath}/connector/tools`;
 const connectorOAuthPath = `${settingsPath}/connector/oauth`;
 const personalConnectorsPath = "/api/personal-agent/connectors";
 const providersPath = "/api/workspace/ai-providers";
+const personalModelPath = `${providersPath}/personal-agent`;
 const channelsPath = "/api/chat/channels";
 const avatarImage = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf9sAAAAASUVORK5CYII=", "base64");
 
@@ -181,6 +182,7 @@ test("channel agents can run independently with separate MCP credentials", {
     name: "Workspace owner", email: "owner@example.test", password, workspaceName: "Agent workflow", token: setupToken,
   }), 201);
   const owner = await signIn("owner@example.test");
+  assert.deepEqual(await json(personalModelPath, { cookie: owner }), { provider: { kind: "openai", model: personalAgentModel } });
   const requester = await invite("Requester", owner);
   const outsider = await invite("Outsider", owner);
   const { defaultChannelId } = await json(channelsPath, { cookie: owner });
@@ -1108,15 +1110,47 @@ test("channel agents can run independently with separate MCP credentials", {
   await write(runPath(revoked.id), { cookie: requester.cookie }, 404);
   assert.equal((await status(revoked.id, "cancelled", revoked.id, owner)).replyMessageId, null);
 
+  const personalModel = { kind: "opper", model: "fixture/model-alpha" };
+  await write(personalModelPath, {}, 401);
+  await write(personalModelPath, { cookie: outsider.cookie }, 403);
+  await write(personalModelPath, put({ provider: personalModel }, outsider.cookie), 403);
+  await write(personalModelPath, put({ provider: { kind: "unknown", model } }, owner), 400);
+  await write(personalModelPath, put({ provider: { kind: "openai", model: "model\nother" } }, owner), 400);
+  await write(personalModelPath, put({ provider: { ...personalModel, apiKey: "client-key" } }, owner), 400);
+  assert.deepEqual(await json(personalModelPath, put({ provider: { ...personalModel, model: ` ${personalModel.model} ` } }, owner)),
+    { provider: personalModel });
+
   await app.close();
   app = await launch();
   const restartedOwner = await signIn("owner@example.test");
+  assert.deepEqual(await json(personalModelPath, { cookie: restartedOwner }), { provider: personalModel });
+  const personalPath = "/api/personal-agent";
+  const requestPersonalAgent = () => post({ question: "What are the beacons?", idempotencyKey: randomUUID() }, restartedOwner);
+  assert.equal((await json(personalPath, { cookie: restartedOwner })).available, false);
+  await write(`${personalPath}/runs`, requestPersonalAgent(), 503);
+  await write(personalModelPath, put({ provider: { kind: "opper", model } }, restartedOwner), 422);
+  assert.deepEqual(await json(personalModelPath, { cookie: restartedOwner }), { provider: personalModel });
   const restartedProviders = await json(providersPath, { cookie: restartedOwner });
   assert.deepEqual(restartedProviders.providers.find(({ kind }) => kind === "opper"),
     { kind: "opper", baseUrl: opperBaseUrl, configured: false });
   await write(`/api/workspace/members/${outsider.id}/role`,
     { method: "PATCH", body: { role: "admin" }, cookie: restartedOwner });
   const administrator = await signIn("outsider@example.test");
+  await write(personalModelPath, { cookie: administrator }, 403);
+  await write(personalModelPath, put({ provider: personalModel }, administrator), 403);
+  const restoredPersonalModel = { kind: "openai", model: personalAgentModel };
+  assert.deepEqual(await json(personalModelPath, put({ provider: restoredPersonalModel }, restartedOwner)),
+    { provider: restoredPersonalModel });
+  assert.equal((await json(personalPath, { cookie: restartedOwner })).available, true);
+  const { run: afterModelChange } = await json(`${personalPath}/runs`, requestPersonalAgent(), 202);
+  const updatedRunPath = `${personalPath}/runs/${afterModelChange.id}`;
+  for (let check = 0; check < 100; check += 1) {
+    const { run } = await json(updatedRunPath, { cookie: restartedOwner });
+    if (run.status === "succeeded") break;
+    assert.notEqual(run.status, "failed", `${JSON.stringify(run)}\n${logs()}`);
+    await wait(80);
+  }
+  assert.equal((await json(updatedRunPath, { cookie: restartedOwner })).run.status, "succeeded", logs());
   await write(`${channelPath}/members/${outsider.id}`, { method: "PUT", cookie: restartedOwner }, 204);
   await write(connectorToolsPath, post(discoverConnector, administrator), 403);
   assert.deepEqual((await json(settingsPath, { cookie: administrator })).agents, []);

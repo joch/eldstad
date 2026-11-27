@@ -33,7 +33,8 @@ import { messageReferenceSchema } from "./message-reference-schema.js";
 import { createGuestSignupMailer, createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
 import { bindPasswordProof, confirmTwoFactorSetupPath, passwordAttempt, passwordProofField, passwordTwoFactor,
   registerPasswordTwoFactor, verifyRecoveryCodePath, verifyTotpPath, type PasswordAttempt } from "./password-two-factor.js";
-import { personalAgentContext, readPersonalAgentProvider, registerPersonalAgentRoutes, runPersonalAgentWorker } from "./personal-agent.js";
+import { personalAgentContext, readPersonalAgentProvider, registerPersonalAgentRoutes, requirePersonalAgentProvider,
+  runPersonalAgentWorker } from "./personal-agent.js";
 import { registerPersonalAgentConnectorRoutes } from "./personal-agent-connectors.js";
 import { PersonalAgentStore } from "./personal-agent-store.js";
 import { registerProfileRoutes } from "./profile.js";
@@ -204,7 +205,15 @@ async function serve(config: Config): Promise<void> {
   const pushShutdown = new AbortController();
   const agentShutdown = new AbortController();
   const personalAgents = new PersonalAgentStore(pool);
-  const personalProvider = readPersonalAgentProvider(config.aiProviders, process.env);
+  const fallbackPersonalProvider = readPersonalAgentProvider(config.aiProviders, process.env);
+  const hasPersonalAgentCredentials = Object.values(config.aiProviders ?? {}).some(({ configured }) => configured);
+  const readPersonalProvider = async () => {
+    if (!config.aiProviders || !hasPersonalAgentCredentials) return;
+    const selected = await store.personalAgentModel();
+    if (!selected) return fallbackPersonalProvider;
+    const { baseUrl, apiKey } = config.aiProviders[selected.kind];
+    if (apiKey) return { ...selected, baseUrl, apiKey };
+  };
   let pushWorker: Promise<void> | undefined;
   let agentWorker: Promise<void> | undefined;
   let personalAgentWorker: Promise<void> | undefined;
@@ -226,7 +235,7 @@ async function serve(config: Config): Promise<void> {
     const origin = request.headers.origin;
     const mcpOAuthCallback = request.method === "GET" &&
       ((config.aiProviders && request.routeOptions.url === mcpOAuthCallbackPath) ||
-       (personalProvider && request.routeOptions.url === personalMcpOAuthCallbackPath));
+       (hasPersonalAgentCredentials && request.routeOptions.url === personalMcpOAuthCallbackPath));
     // OAuth providers return the browser by top-level navigation. Each callback validates its own state.
     if (((config.google && isGoogleCallback(request)) || (!config.demo && isCompanyOidcCallback(request)) || mcpOAuthCallback) && origin === undefined
         && (request.headers["sec-fetch-mode"] === "navigate" || request.headers["sec-fetch-site"] !== "cross-site")) return;
@@ -413,7 +422,10 @@ async function serve(config: Config): Promise<void> {
   registerIncomingWebhooks(app, store);
   registerActivityRoutes(app, store, requireUser, personalAgents);
   registerAgentRoutes(app, store, config.origin, requireUser);
-  if (config.aiProviders) registerBuiltInAgentRoutes(app, store, config.secret, config.origin, config.aiProviders, requireUser);
+  if (config.aiProviders) {
+    const fallback = fallbackPersonalProvider && { kind: fallbackPersonalProvider.kind, model: fallbackPersonalProvider.model };
+    registerBuiltInAgentRoutes(app, store, config.secret, config.origin, config.aiProviders, requireUser, fallback);
+  }
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser);
   registerComposerDrafts(app, store, requireUser);
@@ -430,8 +442,14 @@ async function serve(config: Config): Promise<void> {
   registerFederationHome(app, store, config.origin, requireUser);
   const federation = registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
   const readPersonalContext = personalAgentContext(store, federation.personalAgentContext);
-  registerPersonalAgentRoutes(app, personalAgents, personalProvider, readPersonalContext, requireUser, store);
-  if (personalProvider) registerPersonalAgentConnectorRoutes(app, personalAgents, config.secret, config.origin, requireUser);
+  registerPersonalAgentRoutes(app, personalAgents, readPersonalProvider, readPersonalContext, requireUser, store);
+  if (hasPersonalAgentCredentials) {
+    registerPersonalAgentConnectorRoutes(app, personalAgents, config.secret, config.origin, async (request) => {
+      const user = await requireUser(request);
+      await requirePersonalAgentProvider(readPersonalProvider);
+      return user;
+    });
+  }
 
   app.get<{ Querystring: ChannelQuery & { after?: unknown } }>("/api/chat/events", {
     schema: { querystring: channelQuerySchema },
@@ -508,8 +526,8 @@ async function serve(config: Config): Promise<void> {
       agentWorker = runBuiltInAgentWorker(store, config.secret, config.origin, config.aiProviders, agentShutdown.signal,
         () => app.log.warn("Could not process a built-in agent run."));
     }
-    if (personalProvider) {
-      personalAgentWorker = runPersonalAgentWorker(personalAgents, store, config.secret, config.origin, personalProvider, readPersonalContext,
+    if (hasPersonalAgentCredentials) {
+      personalAgentWorker = runPersonalAgentWorker(personalAgents, store, config.secret, config.origin, readPersonalProvider, readPersonalContext,
         agentShutdown.signal, () => app.log.warn("Could not process a personal agent run."));
     }
     if (config.push) {
