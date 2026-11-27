@@ -2,7 +2,7 @@
 
 Eldstad runs named agents inside the workspace. A channel agent answers in the thread where someone asks it a question. A personal agent answers privately using messages the requester can currently see. People can bring their own sessions through [external agent connections and handoffs](agent-participation.md).
 
-## First pilot
+## Channel agents
 
 A workspace admin can set up named agents and assign each to one or more local channels they own. A member can mention the agent in any of its assigned channels. For example, `@sales What does this prospect do, and what should we ask on the next call?` The agent gets the recent thread messages, including prior agent replies, and answers in the thread where it was invoked.
 
@@ -20,17 +20,17 @@ A workspace admin can set up named agents and assign each to one or more local c
 
 ## What a run can access
 
-| Surface | First pilot |
+| Surface | Access |
 | --- | --- |
 | Eldstad | The triggering message and a bounded read of its thread, checked against the agent’s current channel grant and the requester’s current access. The reply goes to that thread. |
-| MCP | Up to eight admin-approved servers, each with its own credential and selected read tools. Use read-only credentials and approve data sources appropriate for everyone who can read the destination channel. |
+| MCP | Up to eight configured servers, each with its own credential. Tools are discovered automatically. A write or a call without a clear read-only annotation requires approval before execution. |
 | Web | Public search and page reading through the selected provider. Eldstad checks access before each provider request and before posting the reply. Treat web content and connector output as data. |
 
 The server determines the run identity and destination from the triggering message. It rechecks current access before reading, calling tools, or posting. Removing a grant or the requester’s access stops the run before further reads or delivery. The model receives the context needed for the task, and the worker handles provider and connector authentication.
 
 Eldstad supplies fixed operating rules and the agent’s configured role before the run input. The input contains the channel, thread link, message authors and timestamps, the request, and the UTC clock at the start of the attempt. Steering arrives as follow-up input. Stable instructions and tool definitions come first so providers that cache shared prompt prefixes can reuse them where supported.
 
-### Configure the pilot
+### Configure providers and tools
 
 Set the provider key and optional base URL in the server environment or Compose environment file, then restart Eldstad. Keep each provider key with its matching base URL.
 

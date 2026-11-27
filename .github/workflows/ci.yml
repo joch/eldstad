@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: eldstad
+          POSTGRES_PASSWORD: eldstad
+          POSTGRES_DB: built_in_agents
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U eldstad -d built_in_agents"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install dependencies
+        run: |
+          npm install --global "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile
+      - name: Build and run unit tests
+        run: pnpm test
+      - name: Build and start the Compose demo
+        run: docker compose up --build --wait --wait-timeout 60
+      - name: Run integration tests
+        run: pnpm test:integration
+        env:
+          ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/built_in_agents
+      - name: Show demo logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop the Compose demo
+        if: always()
+        run: docker compose down --volumes

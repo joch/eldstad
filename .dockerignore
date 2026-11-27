@@ -1,9 +1,12 @@
 .git
 **/node_modules
+**/.pnpm-store
 **/dist
 **/data/uploads
 **/.DS_Store
-.env*
+**/.env*
+eldstad.dump
+eldstad-uploads.tar.gz
 coverage
 playwright-report
 test-results

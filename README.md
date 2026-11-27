@@ -1,6 +1,13 @@
 # Eldstad
 
-Eldstad is a self-hosted team chat project for people and their agents. The development build supports local sign-in, a shared channel, threaded replies, reconnect catch-up, and Slack- and Discord-compatible incoming webhooks.
+Eldstad is an open-source, self-hosted team chat app for people and their agents. Each installation serves one workspace and can share channels with other Eldstad installations.
+
+- Channels, direct messages, threads, reactions, files, and searchable history
+- Cross-device drafts, activity, and push notifications in the installable web app
+- Channel and personal agents, plus MCP connections for agents you already use
+- Slack- and Discord-compatible incoming webhooks
+
+[Run a workspace](#run-a-workspace) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
 
 ## Try the local demo
 
@@ -10,7 +17,7 @@ With Docker and Compose installed, run this from the repository root.
 docker compose up --build
 ```
 
-Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` and `nora@example.test` in two separate browser profiles, using `eldstad-demo-password` for either account. The `#releases` channel is seeded on startup. Use a second browser profile or a private window for a second sign-in. Set `ELDSTAD_PORT` if port 4178 is in use.
+Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` or `nora@example.test` with `eldstad-demo-password`. Use a second browser profile or a private window to try both accounts. The `#releases` channel is seeded on startup. Set `ELDSTAD_PORT` if port 4178 is in use.
 
 The supplied Compose configuration is a loopback-only development demo with known credentials. Start a thread from a channel message's reply button. Desktop opens a side thread. On a phone, the channel list opens from the menu and a thread uses the conversation area. The open channel or thread marks itself read when you reach the bottom. Each view also keeps a separate Mark read action.
 
@@ -18,7 +25,11 @@ Stop the demo with `docker compose down`. The database volume retains messages a
 
 ## Run a workspace
 
-Use a separate Compose project and database for the workspace. Create an untracked `.env.pilot` file with permissions `0600` and these settings.
+The workspace configuration starts a separate Compose project with its own database and uploads. From the repository root, copy the [example environment file](.env.example) and keep it private.
+
+```sh
+(umask 077; cp -n .env.example .env.workspace)
+```
 
 | Setting | Value |
 | --- | --- |
@@ -26,17 +37,19 @@ Use a separate Compose project and database for the workspace. Create an untrack
 | `ELDSTAD_PUBLIC_ORIGIN` | The exact HTTPS origin people will visit, without a trailing path. For local testing, use `http://localhost:<port>`. |
 | `ELDSTAD_AUTH_SECRET` | A random session secret of at least 32 characters |
 | `ELDSTAD_DB_PASSWORD` | A random URL-safe database password |
-| `ELDSTAD_SETUP_TOKEN` | A random one-time owner setup token of 32 to 256 characters |
+| `ELDSTAD_SETUP_TOKEN` | A random owner setup token of 32 to 256 characters |
 
 Generate distinct values for the three secrets with `openssl rand -hex 32`, then start the workspace.
 
 ```sh
-docker compose --env-file .env.pilot -f compose.yaml -f compose.pilot.yaml up --build
+docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml up --build -d --wait
 ```
 
-The app binds to loopback. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and stream `text/event-stream` responses.
+The app binds to loopback and PostgreSQL stays on the Compose network. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and forward `text/event-stream` responses without buffering. Avoid recording secret webhook URLs in reverse proxy access logs.
 
 Open the configured origin and create the owner account using the setup token. Eldstad creates `#releases`. Open the account menu and choose **Settings → Workspace → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
+
+Back up PostgreSQL, uploads, and the private environment file before upgrading. Keep the authentication secret with the backup because Eldstad also uses it to encrypt credentials stored in PostgreSQL. See [Backups and upgrades](docs/operations.md).
 
 In **General**, workspace owners can rename the workspace, select a default channel, and decide who can create channels. In **People**, owners and admins can manage invitations and revoke access for regular members. Owners can assign Owner, Admin, or Member. At least one active owner must remain. Private channels and direct messages require conversation membership.
 
@@ -52,7 +65,7 @@ Choose **Approved email domains** to limit self-service sign-up to verified addr
 
 ### Enable Google sign-in
 
-Create a [Google OAuth web application client](https://better-auth.com/docs/authentication/google). Register your instance origin followed by `/api/auth/callback/google` as the authorized redirect URI, for example `https://chat.example.com/api/auth/callback/google`. Add both settings below to `.env.pilot` and recreate the app container. For other installations, set them in the app process environment.
+Create a [Google OAuth web application client](https://better-auth.com/docs/authentication/google). Register your instance origin followed by `/api/auth/callback/google` as the authorized redirect URI, for example `https://chat.example.com/api/auth/callback/google`. Add both settings below to `.env.workspace` and recreate the app container. For other installations, set them in the app process environment.
 
 | Setting | Value |
 | --- | --- |
@@ -93,7 +106,7 @@ After setup, Eldstad asks for a second factor on every password sign-in, includi
 
 With email configured, choose **Forgot password?** on the sign-in screen and enter the email address for your account. Eldstad sends a private reset link to active members. The link expires after 30 minutes and works once. A successful reset signs the account out of existing Eldstad sessions.
 
-To enable self-service recovery, add these settings to the workspace's `.env.pilot` and recreate the app container. Use a sender address your SMTP provider allows. Percent-encode special characters in the SMTP username and password.
+To enable self-service recovery, add these settings to the workspace's `.env.workspace` and recreate the app container. Use a sender address your SMTP provider allows. Percent-encode special characters in the SMTP username and password.
 
 | Setting | Value |
 | --- | --- |
@@ -103,7 +116,7 @@ To enable self-service recovery, add these settings to the workspace's `.env.pil
 For recovery without email, run this from the workspace’s Compose directory using its project name and environment file.
 
 ```sh
-docker compose --env-file .env.pilot -f compose.yaml -f compose.pilot.yaml \
+docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml \
   exec -T app node apps/server/dist/reset-password.js member@example.com
 ```
 
@@ -267,30 +280,19 @@ HTTP clients can discover the same tools with `GET /api/v1/agent/tools` and call
 
 ## Development checks
 
-Use Node.js 24 or later and pnpm 10. Compile the workspace and exercise the real demo API while Compose is running.
+Use Node.js 24 and the pnpm version from `package.json` to install, build, and run unit tests.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm test
-pnpm test:integration
 ```
 
-The API checks create synthetic chat messages. Use `ELDSTAD_TEST_URL` to target a separate loopback demo if you want to keep its database separate from your normal demo.
+See [Contributing](CONTRIBUTING.md) for the repository layout and integration test setup.
 
-The workspace integration test uses a fresh disposable non-demo instance. Set `ELDSTAD_WORKSPACE_TEST_URL` to its localhost origin and `ELDSTAD_WORKSPACE_TEST_SETUP_TOKEN` to its configured setup token.
+## Agent setup and design
 
-Set `ELDSTAD_DM_TEST_URL` and `ELDSTAD_DM_TEST_SETUP_TOKEN` for a separate empty workspace to test DM access, search, threads, and attachments.
-
-The password reset test uses its own fresh disposable non-demo instance. Set `ELDSTAD_PASSWORD_RESET_TEST_URL`, `ELDSTAD_PASSWORD_RESET_TEST_SETUP_TOKEN`, and `ELDSTAD_PASSWORD_RESET_TEST_DATABASE_URL` with a PostgreSQL connection string on loopback. The test exercises the operator command and changes an expiry in that test database.
-
-To also verify email delivery, point the app's SMTP URL at a disposable Mailpit instance and set `ELDSTAD_PASSWORD_RESET_TEST_INBOX_URL` to the inbox's loopback HTTP origin. Plaintext SMTP is available for local testing when both the app origin and mail server are on loopback.
-
-The signup integration test exercises verification mail, concurrent redemption, expiry, revocation, and policy changes. Use a fresh disposable non-demo workspace and Mailpit inbox with `ELDSTAD_SIGNUP_TEST_URL`, `ELDSTAD_SIGNUP_TEST_SETUP_TOKEN`, `ELDSTAD_SIGNUP_TEST_DATABASE_URL`, and `ELDSTAD_SIGNUP_TEST_INBOX_URL` set to the corresponding local resources.
-
-## Design
-
-- [Team chat specification](docs/team-chat-spec.md)
+- [Configure channel and personal agents](docs/built-in-agents.md)
+- [Original team chat design](docs/team-chat-spec.md)
 - [Agent participation and MCP spec](docs/agent-participation.md)
-- [Built-in channel agent setup](docs/built-in-agents.md#configure-the-pilot)
 
-[AGPL-3.0-only](LICENSE)
+Eldstad is licensed under the [GNU Affero General Public License v3.0 only](LICENSE).

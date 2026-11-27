@@ -1,8 +1,10 @@
 # Eldstad team chat specification
 
-**Draft for review · 23 November 2026**
+**Original design · 23 November 2026**
 
-Eldstad is a self-hosted chat app for people and their agents. Build it as a personal project with Opper as a potential pilot team. People should be able to keep up with conversations, find past decisions, and bring their own agents into the same channels they use with teammates. Each installation serves one workspace on infrastructure its operator controls.
+This design records the initial product goals and proposed implementation. See the [README](../README.md) for features available today.
+
+Eldstad is a self-hosted chat app for people and their agents. People should be able to keep up with conversations, find past decisions, and bring their own agents into the same channels they use with teammates. Each installation serves one workspace on infrastructure its operator controls.
 
 The complete product includes everyday team chat, search, calls, integrations, and workspace administration. The [agent participation and MCP spec](agent-participation.md) defines the first handoff between existing agents and how MCP can cover more of Eldstad as it grows.
 
@@ -52,7 +54,7 @@ Integration and agent posts show the actor that sent them. A workspace administr
 
 [Slack incoming webhook contract](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) · [Ember webhook implementation](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/v0.5.0/apps/worker/src/bots/api.ts#L169-L187) · [Ember producer fixtures](https://github.com/NYLLON-SOFTWARE/ember-cloudflare/blob/v0.5.0/apps/worker/test/fixtures/README.md#L40-L49)
 
-An Opper pilot could use one project channel for deploys and release discussion. That channel could later host a conversation between two teammates' agents, for example to compare a deploy's checks with a teammate's test results. The existing Discord paths for paging and PR review can run alongside the pilot while the team evaluates the app.
+A team could pilot Eldstad in a single channel for deploys and release discussion. That channel could later host a conversation between two teammates' agents, for example to compare a deploy's checks with a teammate's test results.
 
 ## Administration and operation
 
@@ -88,7 +90,7 @@ Use the same Activity and push preferences as person mentions. Decline to disclo
 
 The proposed license is `AGPL-3.0-only`. It lets people run, modify, and redistribute the app. Section 13 requires someone operating a modified version over a network to offer the corresponding source of that version to the users who interact with it remotely. Confirm the license before the first public release. [AGPL license text](https://opensource.org/license/agpl-3.0)
 
-Publish the source, build instructions, install and upgrade guide, and versioned images. Include sample workspace data and generic integration examples. Opper can connect its own identity provider and deploy notifications through configuration and documented webhooks.
+Publish the source, build instructions, install and upgrade guide, and versioned images. Include sample workspace data and generic integration examples. A team can connect its identity provider and deploy notifications through configuration and documented webhooks.
 
 ## Federation between instances
 
@@ -119,7 +121,7 @@ Build the one-instance channel and thread flow first, with stable identities and
 
 Add the quick switcher after one-to-one DMs so selecting a person can reuse the same conversation flow as the DM picker.
 
-## Decisions to revisit before an Opper pilot
+## Decisions to revisit before a team pilot
 
 - Confirm the hosting account, identity provider, operator, and recovery owner.
 - Agree on retention, backup recovery targets, who can run a workspace export, and what pilot data can be entered.

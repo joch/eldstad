@@ -120,6 +120,13 @@ test("deleting a direct message removes its unread indicator without creating a 
   const { user } = await json(chat, { cookie: member });
   const open = () => json(`${chat}/direct-messages`, { cookie: owner, method: "POST", body: { userId: user.id } });
   const { channel } = await open();
+  const before = await snapshot(member, channel.id);
+  const latestRoot = before.messages.findLast(({ threadId }) => threadId === null);
+  if (latestRoot) {
+    await json(scoped(`${chat}/read`, channel.id), {
+      cookie: member, method: "POST", body: { threadId: null, through: latestRoot.sequence },
+    });
+  }
   const { message } = await send(owner, channel.id, draft("directdeletefixture"));
   assert.equal((await snapshot(member, channel.id)).channel.direct.unread, true);
   assert.equal((await deleteMessage(owner, channel.id, message.id)).status, 204);
