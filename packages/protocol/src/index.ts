@@ -316,6 +316,7 @@ export interface BuiltInAgentProviderInput {
 
 export interface BuiltInAgentConnectorInput {
   url: string;
+  /** Empty uses automatic discovery. Non-empty keeps a previously saved read-only selection. */
   tools: string[];
   token?: string;
   auth?: "none" | "bearer" | "oauth";
@@ -356,15 +357,24 @@ export interface BuiltInAgentSettings {
   providers: AiProvider[];
 }
 
+export interface AgentToolApproval {
+  id: string;
+  server: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  expiresAt: string;
+}
+
 export interface BuiltInAgentRun {
   id: string;
   triggerMessageId: string;
   name: string;
-  status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  status: "queued" | "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled";
   error: string | null;
   replyMessageId: string | null;
   canManage: boolean;
   canRetry?: boolean;
+  approval?: AgentToolApproval;
 }
 
 /** Retain references in unchanged text on either side of a single edit. */
@@ -532,12 +542,13 @@ export interface PersonalAgentRun {
   id: string;
   question: string;
   createdAt: string;
-  status: "queued" | "running" | "succeeded" | "failed";
+  status: "queued" | "running" | "waiting_approval" | "succeeded" | "failed";
   answer?: string;
   error?: string;
   origin?: PersonalAgentOrigin;
   scheduled?: { taskId: string; name: string; scheduledFor: string };
   sources?: { href: string; label: string }[];
+  approval?: AgentToolApproval;
 }
 
 export interface PersonalAgentTaskInput {

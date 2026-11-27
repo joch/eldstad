@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import type { BuiltInAgentRun } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { ReviewAgentAction } from "./agent-tool-approval";
 import { ChatIcon } from "./chat-icons";
 
 const statusText = {
   queued: "Queued",
   running: "Running",
+  waiting_approval: "Awaiting approval",
   failed: "Failed",
   cancelled: "Cancelled",
   succeeded: "Replied",
 } satisfies Record<BuiltInAgentRun["status"], string>;
 
 function isActive(run: BuiltInAgentRun) {
-  return run.status === "queued" || run.status === "running";
+  return run.status === "queued" || run.status === "running" || run.status === "waiting_approval";
 }
 
 export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessionExpired }: {
@@ -69,26 +71,34 @@ export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessio
 
   useEffect(() => () => action.current?.abort(), []);
 
-  async function update(id: string, kind: "cancel" | "retry") {
-    if (action.current) return;
+  async function change(id: string, send: (signal: AbortSignal) => Promise<{ run: BuiltInAgentRun }>) {
+    if (action.current) throw new Error("Another change is in progress.");
     const controller = new AbortController();
     action.current = controller;
     setPending(id);
     setError("");
     try {
-      const { run } = await api.updateThreadAgentRun(channelId, threadId, id, kind, controller.signal);
+      const { run } = await send(controller.signal);
       if (!controller.signal.aborted) setRuns((current) => current.map((item) => item.id === id ? run : item)
         .filter(({ status }) => status !== "succeeded"));
     } catch (cause) {
-      if (controller.signal.aborted) return;
-      if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
-      else setError(messageForError(cause, kind === "retry" ? "Could not retry this run." : "Could not cancel this run."));
+      if (!controller.signal.aborted && cause instanceof ApiError && cause.status === 401) onSessionExpired();
+      throw cause;
     } finally {
       action.current = null;
       if (!controller.signal.aborted) {
         setPending(undefined);
         setRevision((count) => count + 1);
       }
+    }
+  }
+
+  async function update(id: string, kind: "cancel" | "retry") {
+    try {
+      await change(id, (signal) => api.updateThreadAgentRun(channelId, threadId, id, kind, signal));
+    } catch (cause) {
+      if (cause instanceof Error && (cause.name === "AbortError" || cause instanceof ApiError && cause.status === 401)) return;
+      setError(messageForError(cause, kind === "retry" ? "Could not retry this run." : "Could not cancel this run."));
     }
   }
 
@@ -100,6 +110,10 @@ export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessio
         <strong>@{run.name}</strong><span className="thread-agent-state"> · {statusText[run.status]}</span>
         {run.error && <p>{run.error}</p>}
       </div>
+      {run.canManage && run.status === "waiting_approval" && run.approval &&
+        <ReviewAgentAction key={run.approval.id} approval={run.approval} disabled={pending !== undefined}
+          onDecision={(approvalId, decision) => change(run.id, (signal) =>
+            api.decideThreadAgentApproval(channelId, threadId, run.id, approvalId, decision, signal))} />}
       {run.canManage && (isActive(run) || (run.status === "failed" && run.canRetry)) &&
         <button type="button" className="secondary" disabled={pending !== undefined} onClick={() =>
           void update(run.id, isActive(run) ? "cancel" : "retry")}>

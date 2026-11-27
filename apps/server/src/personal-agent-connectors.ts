@@ -76,7 +76,7 @@ export function registerPersonalAgentConnectorRoutes(
 
   app.put(path, { bodyLimit: maxConfigBytes }, async (request) => {
     const { id: userId } = await requireUser(request);
-    const { connectors } = readInput(configInput, request.body, "Check the MCP server URLs, credentials, and selected tools.");
+    const { connectors } = readInput(configInput, request.body, "Check the MCP server URLs and credentials.");
     const desired = connectors.map((connector) => ({
       ...connector, url: connectorEndpoint(connector.url), tools: [...new Set(connector.tools)],
     }));
@@ -90,9 +90,10 @@ export function registerPersonalAgentConnectorRoutes(
       expectedRevisions.set(input.url, saved?.revision ?? null);
       const auth = connectorAuth(input, saved);
       const unchanged = saved && auth === savedAuth(saved) && !input.token && !input.oauthFlowId
-        && input.tools.every((name) => saved.tools.includes(name));
+        && (input.tools.length === 0 ? saved.tools.length === 0 : input.tools.every((name) => saved.tools.includes(name)));
       if (!unchanged) {
         const catalog = await discover(userId, input, saved);
+        if (!input.tools.length && !catalog.length) throw new RequestError(422, "This MCP server has no supported tools.");
         const allowed = new Set(catalog.filter(({ readOnly }) => readOnly).map(({ name }) => name));
         if (input.tools.some((name) => !allowed.has(name))) {
           throw new RequestError(422, "Select available tools marked read-only before saving.");
@@ -161,7 +162,7 @@ export function registerPersonalAgentConnectorRoutes(
       if (claimed) await store.finishPersonalOAuthFlow(claimed.userId, claimed.flowId, null).catch(() => {});
     }
     const heading = connected ? "MCP server connected" : "Could not connect the MCP server";
-    const detail = connected ? "Return to Eldstad to select your agent’s tools and save."
+    const detail = connected ? "Return to Eldstad to save your connection."
       : "Return to Eldstad and try connecting again from the same signed-in account.";
     return reply.code(connected ? 200 : 400).headers({
       "Cache-Control": "no-store",

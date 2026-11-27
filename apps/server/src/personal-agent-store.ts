@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { BuiltInAgentConfig, BuiltInAgentConnectorInput, PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask,
+import type { AgentToolApproval, BuiltInAgentConfig, BuiltInAgentConnectorInput, PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask,
   PersonalAgentTaskActivity, PersonalAgentTaskInput } from "@eldstad/protocol";
 import type { Pool, PoolClient } from "pg";
+import type { McpApprovalAction } from "./mcp-agent-approval.js";
+import { approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, uncertainAction,
+  type ApprovalCheckpoint, type ApprovalDecision, type ApprovalRecord } from "./mcp-agent-approval-store.js";
 import { activityPreview, RequestError } from "./store.js";
 
 type Profile = { name: string };
@@ -89,7 +92,7 @@ function scheduleOf(row: Pick<RunRow, "task_id" | "task_name" | "scheduled_for">
   }
 }
 
-function runOf(row: RunRow): PersonalAgentRun {
+function runOf(row: RunRow, approval?: AgentToolApproval): PersonalAgentRun {
   const scheduled = scheduleOf(row);
   return {
     id: row.id,
@@ -101,6 +104,7 @@ function runOf(row: RunRow): PersonalAgentRun {
     ...(row.error !== null && { error: row.error }),
     ...(row.sources.length > 0 && { sources: row.sources }),
     ...(scheduled && { scheduled }),
+    ...(row.status === "waiting_approval" && approval && { approval }),
   };
 }
 
@@ -174,7 +178,7 @@ export class PersonalAgentStore {
   private async pendingRuns(client: PoolClient, workspaceId: string, userId: string) {
     const { rows: [pending] } = await client.query<{ count: number }>(
       `select count(*)::int as count from personal_agent_runs
-       where workspace_id = $1 and user_id = $2 and status in ('queued', 'running')`, [workspaceId, userId],
+       where workspace_id = $1 and user_id = $2 and status in ('queued', 'running', 'waiting_approval')`, [workspaceId, userId],
     );
     return pending.count;
   }
@@ -198,7 +202,9 @@ export class PersonalAgentStore {
         `select ${runFields} from personal_agent_runs where workspace_id = $1 and user_id = $2
          order by created_at desc, id desc limit $3`, [workspaceId, userId, historyLimit],
       );
-      return { agent, runs: rows.reverse().map(runOf) };
+      const approvals = await this.listPersonalApprovals(client, workspaceId, userId,
+        rows.filter(({ status }) => status === "waiting_approval").map(({ id }) => id));
+      return { agent, runs: rows.reverse().map((run) => runOf(run, approvals.get(run.id))) };
     });
   }
 
@@ -209,7 +215,9 @@ export class PersonalAgentStore {
         `select ${runFields} from personal_agent_runs where workspace_id = $1 and user_id = $2 and id = $3`, [workspaceId, userId, runId],
       );
       if (!run) throw new RequestError(404, "Personal agent run not found.");
-      return runOf(run);
+      const approval = run.status === "waiting_approval"
+        ? (await this.listPersonalApprovals(client, workspaceId, userId, [run.id])).get(run.id) : undefined;
+      return runOf(run, approval);
     });
   }
 
@@ -314,6 +322,20 @@ export class PersonalAgentStore {
             [...owner, url, position, tools, token, oauth_state, oauth_needs_reconnect, revision],
           );
         }
+        const { rows: stale } = await client.query<{ id: string }>(
+          `update personal_agent_runs run set status = 'failed', error = $3,
+             task_finished_at = case when task_id is not null then clock_timestamp() end
+           where run.workspace_id = $1 and run.user_id = $2 and run.status in ('waiting_approval', 'queued')
+             and exists (
+               select 1 from agent_tool_approvals approval
+               where approval.personal_run_id = run.id and approval.decision in ('pending', 'approved', 'declined')
+                 and not exists (
+                   select 1 from personal_agent_connectors connector where connector.workspace_id = run.workspace_id
+                     and connector.user_id = run.user_id and connector.url = approval.action->>'serverUrl'
+                     and connector.revision = approval.connector_revision))
+           returning id`, [...owner, changedApproval],
+        );
+        await this.closePersonalApprovals(client, stale.map(({ id }) => id));
       }
       return connectorConfigs(updated);
     });
@@ -430,7 +452,9 @@ export class PersonalAgentStore {
       );
       if (existing) {
         if (!isSameRequest(existing, input)) throw new RequestError(409, "This request key was already used for a different question.");
-        return runOf(existing);
+        const approval = existing.status === "waiting_approval"
+          ? (await this.listPersonalApprovals(client, workspaceId, userId, [existing.id])).get(existing.id) : undefined;
+        return runOf(existing, approval);
       }
       if (await this.pendingRuns(client, workspaceId, userId) >= pendingLimit) {
         throw new RequestError(429, "Wait for one of your pending agent questions to finish.");
@@ -526,10 +550,12 @@ export class PersonalAgentStore {
   }
 
   private async cancelTaskRuns(client: PoolClient, workspaceId: string, userId: string, id: string, error: string) {
-    await client.query(
+    const { rows } = await client.query<{ id: string }>(
       `update personal_agent_runs set status = 'failed', error = $4, claim_id = null, claim_until = null, task_finished_at = clock_timestamp()
-       where workspace_id = $1 and user_id = $2 and task_id = $3 and status in ('queued', 'running')`, [workspaceId, userId, id, error],
+       where workspace_id = $1 and user_id = $2 and task_id = $3 and status in ('queued', 'running', 'waiting_approval')
+       returning id`, [workspaceId, userId, id, error],
     );
+    await this.closePersonalApprovals(client, rows.map(({ id }) => id));
   }
 
   async enqueueDueTasks(nextRun: NextTaskRun): Promise<number> {
@@ -539,9 +565,9 @@ export class PersonalAgentStore {
        left join personal_agent_runs last_run on last_run.id = task.last_run_id
        where task.next_run_at <= statement_timestamp()
          and member.revoked_at is null and member.role in ('owner', 'admin', 'member')
-         and (last_run.id is null or last_run.status not in ('queued', 'running'))
+         and (last_run.id is null or last_run.status not in ('queued', 'running', 'waiting_approval'))
          and (select count(*) from personal_agent_runs run where run.workspace_id = task.workspace_id and run.user_id = task.user_id
-           and run.status in ('queued', 'running')) < $1
+           and run.status in ('queued', 'running', 'waiting_approval')) < $1
        order by task.next_run_at, task.id limit 24`, [pendingLimit],
     );
     let queued = 0;
@@ -556,7 +582,7 @@ export class PersonalAgentStore {
           `select due.*, clock_timestamp() as now from (${tasksWithLastRun} and task.id = $3
              and task.next_run_at <= clock_timestamp() for update of task) due`, [workspaceId, userId, id],
         );
-        if (!task?.next_run_at || task.last_status === "queued" || task.last_status === "running"
+        if (!task?.next_run_at || task.last_status === "queued" || task.last_status === "running" || task.last_status === "waiting_approval"
           || await this.pendingRuns(client, workspaceId, userId) >= pendingLimit) return false;
         const { settings } = task;
         const following = settings.recurrence === "once" ? undefined : nextRun(settings, task.now);
@@ -614,6 +640,19 @@ export class PersonalAgentStore {
   }
 
   async claim(): Promise<PersonalAgentJob | undefined> {
+    await this.pool.query(
+      `with expired as (
+         update personal_agent_runs run set status = 'failed', error = $1,
+           task_finished_at = case when task_id is not null then clock_timestamp() end
+         where run.status = 'waiting_approval' and exists (
+           select 1 from agent_tool_approvals approval where approval.personal_run_id = run.id
+             and approval.decision = 'pending' and approval.expires_at <= clock_timestamp())
+         returning id
+       )
+       update agent_tool_approvals approval set decision = 'closed', action = null, checkpoint = null
+       from expired where approval.personal_run_id = expired.id and approval.decision in ('pending', 'approved', 'declined')`,
+      [expiredApproval],
+    );
     type ClaimRow = Omit<PersonalAgentJob, "origin" | "taskChannelId" | "scheduled" | "scheduledSince" | "scheduledUntil">
       & Pick<RunRow, "origin" | "task_id" | "task_name" | "scheduled_for" | "created_at">
       & { task_channel_id: string | null; scheduled_since: Date | null };
@@ -677,6 +716,134 @@ export class PersonalAgentStore {
     if (rowCount !== 1) throw connectorChanged();
   }
 
+  private async listPersonalApprovals(client: PoolClient, workspaceId: string, userId: string, ids: string[]) {
+    if (!ids.length) return new Map<string, AgentToolApproval>();
+    const { rows } = await client.query<Pick<ApprovalRecord, "id" | "action" | "expires_at"> & { personal_run_id: string }>(
+      `select approval.id, approval.action, approval.expires_at, approval.personal_run_id
+       from agent_tool_approvals approval join personal_agent_connectors connector
+         on connector.workspace_id = $1 and connector.user_id = $2 and connector.url = approval.action->>'serverUrl'
+         and connector.revision = approval.connector_revision
+       where approval.personal_run_id = any($3::uuid[]) and approval.decision = 'pending'
+         and approval.expires_at > clock_timestamp()`, [workspaceId, userId, ids],
+    );
+    const result = new Map<string, AgentToolApproval>();
+    for (const row of rows) {
+      const summary = approvalSummary(row);
+      if (summary) result.set(row.personal_run_id, summary);
+    }
+    return result;
+  }
+
+  private async latestPersonalApproval(database: Pool | PoolClient, runId: string): Promise<ApprovalRecord | undefined> {
+    const { rows: [approval] } = await database.query<ApprovalRecord>(
+      `select id, action, checkpoint, decision, expires_at, connector_revision, steering_version
+       from agent_tool_approvals where personal_run_id = $1 order by ordinal desc limit 1`, [runId],
+    );
+    return approval;
+  }
+
+  private async closePersonalApprovals(client: PoolClient, ids: string[]) {
+    if (!ids.length) return;
+    await client.query(
+      `update agent_tool_approvals set decision = 'closed', action = null, checkpoint = null
+       where personal_run_id = any($1::uuid[]) and decision in ('pending', 'approved', 'declined')`, [ids],
+    );
+  }
+
+  private async lockApprovalRun(client: PoolClient, job: PersonalAgentJob) {
+    const { rowCount: member } = await client.query(
+      `select 1 from workspace_members where workspace_id = $1 and user_id = $2
+       and revoked_at is null and role in ('owner', 'admin', 'member') for share`, [job.workspaceId, job.userId],
+    );
+    if (!member || !await this.lockAgent(client, job.workspaceId, job.userId)) return false;
+    const { rowCount: run } = await client.query(
+      `select 1 from personal_agent_runs run join workspace_members member using (workspace_id, user_id)
+       where ${activePersonalAgentRun} for update of run`, [job.id, job.workspaceId, job.userId, job.lease],
+    );
+    return run === 1;
+  }
+
+  private async personalApprovalGrantIsCurrent(client: PoolClient, workspaceId: string, userId: string, grant: PersonalConnectorGrant) {
+    const { rowCount } = await client.query(
+      `select 1 from personal_agent_connectors where workspace_id = $1 and user_id = $2 and url = $3 and revision = $4`,
+      [workspaceId, userId, grant.url, grant.revision],
+    );
+    return rowCount === 1;
+  }
+
+  async pauseForApproval(job: PersonalAgentJob, { action, checkpoint, grant }: ApprovalCheckpoint & {
+    grant: PersonalConnectorGrant;
+  }): Promise<boolean> {
+    return this.transaction(async (client) => {
+      if (grant.url !== action.serverUrl || !await this.lockApprovalRun(client, job)
+        || !await this.personalApprovalGrantIsCurrent(client, job.workspaceId, job.userId, grant)) return false;
+      await this.closePersonalApprovals(client, [job.id]);
+      await client.query(
+        "insert into agent_tool_approvals (personal_run_id, action, checkpoint, connector_revision) values ($1, $2, $3, $4)",
+        [job.id, action, checkpoint, grant.revision],
+      );
+      await client.query(
+        "update personal_agent_runs set status = 'waiting_approval', claim_id = null, claim_until = null where id = $1", [job.id],
+      );
+      return true;
+    });
+  }
+
+  async approvalForJob(job: PersonalAgentJob) {
+    if (!await this.mayRun(job)) throw new RequestError(409, changedApproval);
+    const row = await this.latestPersonalApproval(this.pool, job.id);
+    if (!row || row.decision === "closed") return;
+    if (row.decision === "started") throw new RequestError(409, uncertainAction);
+    if (row.expires_at.getTime() <= Date.now()) throw new RequestError(409, expiredApproval);
+    const checkpoint = decidedCheckpoint(row);
+    if (!checkpoint) throw new RequestError(409, changedApproval);
+    return checkpoint;
+  }
+
+  async decideApproval(userId: string, runId: string, approvalId: string, decision: ApprovalDecision): Promise<PersonalAgentRun> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.memberWorkspace(client, userId);
+      if (!await this.lockAgent(client, workspaceId, userId)) throw new RequestError(404, "Personal agent run not found.");
+      const { rows: [run] } = await client.query<Pick<RunRow, "id" | "status">>(
+        `select id, status from personal_agent_runs where workspace_id = $1 and user_id = $2 and id = $3 for update`,
+        [workspaceId, userId, runId],
+      );
+      if (!run) throw new RequestError(404, "Personal agent run not found.");
+      if (run.status !== "waiting_approval") throw new RequestError(409, changedApproval);
+      const latest = await this.latestPersonalApproval(client, runId);
+      if (latest?.id !== approvalId || !latest.action || !latest.connector_revision
+        || !await this.personalApprovalGrantIsCurrent(client, workspaceId, userId,
+          { url: latest.action.serverUrl, revision: latest.connector_revision })) {
+        throw new RequestError(409, changedApproval);
+      }
+      const { rowCount } = await client.query(
+        "update agent_tool_approvals set decision = $2 where id = $1 and decision = 'pending' and expires_at > clock_timestamp()",
+        [approvalId, decision === "approve" ? "approved" : "declined"],
+      );
+      if (rowCount !== 1) throw new RequestError(409, expiredApproval);
+      const { rows: [updated] } = await client.query<RunRow>(
+        `update personal_agent_runs set status = 'queued' where id = $1 returning ${runFields}`, [runId],
+      );
+      return runOf(updated);
+    });
+  }
+
+  async consumeApproval(job: PersonalAgentJob, approvalId: string, action: McpApprovalAction,
+    grant: PersonalConnectorGrant): Promise<boolean> {
+    return this.transaction(async (client) => {
+      if (grant.url !== action.serverUrl || !await this.lockApprovalRun(client, job)
+        || !await this.personalApprovalGrantIsCurrent(client, job.workspaceId, job.userId, grant)) return false;
+      const latest = await this.latestPersonalApproval(client, job.id);
+      if (latest?.id !== approvalId || latest.connector_revision !== grant.revision
+        || !isDeepStrictEqual(latest.action, action)) return false;
+      const { rowCount } = await client.query(
+        `update agent_tool_approvals set decision = 'started', action = null, checkpoint = null
+         where id = $1 and decision = 'approved' and expires_at > clock_timestamp()`, [approvalId],
+      );
+      return rowCount === 1;
+    });
+  }
+
   async previousQuestions(job: PersonalAgentJob): Promise<string[]> {
     const { rows } = await this.pool.query<{ question: string }>(
       `select left(earlier.question, 2000) as question
@@ -695,25 +862,29 @@ export class PersonalAgentStore {
 
   async finish(job: PersonalAgentJob, output: RunOutput): Promise<boolean> {
     const grants = "answer" in output ? output.connectorGrants : undefined;
-    if (!grants?.length) return this.persistRun(this.pool, job, output);
     return this.transaction(async (client) => {
-      const owner = [job.workspaceId, job.userId];
-      const { rowCount } = await client.query(
-        `select 1 from workspace_members where workspace_id = $1 and user_id = $2
-         and revoked_at is null and role in ('owner', 'admin', 'member') for share`, owner,
-      );
-      // Lock in the same order as saving settings. Refreshes keep the grant revision.
-      if (!rowCount || !await this.lockAgent(client, job.workspaceId, job.userId)) return false;
-      const { rows } = await client.query<PersonalConnectorGrant>(
-        "select url, revision from personal_agent_connectors where workspace_id = $1 and user_id = $2", owner,
-      );
-      const revisions = new Map(rows.map(({ url, revision }) => [url, revision]));
-      const valid = grants.every(({ url, revision }) => revisions.get(url) === revision);
-      return this.persistRun(client, job, valid ? output : { error: connectorChangedMessage });
+      if (!await this.lockApprovalRun(client, job)) return false;
+      let result = output;
+      if (grants?.length) {
+        const { rows } = await client.query<PersonalConnectorGrant>(
+          "select url, revision from personal_agent_connectors where workspace_id = $1 and user_id = $2", [job.workspaceId, job.userId],
+        );
+        const revisions = new Map(rows.map(({ url, revision }) => [url, revision]));
+        if (grants.some(({ url, revision }) => revisions.get(url) !== revision)) result = { error: connectorChangedMessage };
+      }
+      if ("error" in result) {
+        const { rowCount } = await client.query(
+          "select 1 from agent_tool_approvals where personal_run_id = $1 and decision = 'started' limit 1", [job.id],
+        );
+        if (rowCount) result = { error: uncertainAction };
+      }
+      const saved = await this.persistRun(client, job, result);
+      if (saved) await this.closePersonalApprovals(client, [job.id]);
+      return saved;
     });
   }
 
-  private async persistRun(database: Pool | PoolClient, job: PersonalAgentJob, output: RunOutput): Promise<boolean> {
+  private async persistRun(database: PoolClient, job: PersonalAgentJob, output: RunOutput): Promise<boolean> {
     const success = "answer" in output;
     const { rowCount } = await database.query(
       `with active_member as materialized (

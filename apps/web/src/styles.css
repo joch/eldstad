@@ -352,6 +352,7 @@ button:disabled { cursor: default; opacity: .6; }
 }
 .thread-agent-run {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -362,7 +363,7 @@ button:disabled { cursor: default; opacity: .6; }
   font-size: 13px;
 }
 .thread-agent-run > .chat-icon { flex: none; color: var(--accent); }
-.thread-agent-run-details { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.thread-agent-run-details { flex: 1; min-width: min(100%, 100px); overflow-wrap: anywhere; }
 .thread-agent-run-details p, .thread-agent-state { margin: 0; color: var(--quiet); }
 .thread-agent-run .secondary { flex: none; }
 
@@ -1600,7 +1601,7 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .built-in-agent-form legend { padding: 0 0 8px; font-size: 14px; font-weight: 700; }
 .built-in-agent-form .settings-picker { width: 100%; }
 .built-in-agent-toggle { display: flex; align-items: center; gap: 8px; min-height: 32px; }
-:is(.built-in-agent-toggle, .connector-tool-choice) input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
+.built-in-agent-toggle input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
 .built-in-agent-form .input-hint, .ai-providers-intro { margin: 0; }
 .built-in-agent-connector {
   display: grid;
@@ -1626,10 +1627,9 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   list-style: none;
 }
 .connector-tool-list li + li { border-block-start: 1px solid var(--hair); }
-.connector-tool-choice { display: flex; align-items: start; gap: 9px; padding: 9px 11px; }
-.connector-tool-choice input[type="checkbox"] { flex: 0 0 15px; margin-block-start: 1px; }
-.connector-tool-choice > span { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
-.connector-tool-choice :is(code, small) { color: var(--quiet); font-size: 12px; font-weight: 400; }
+.connector-tool-entry { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 8px; padding: 9px 11px; overflow-wrap: anywhere; }
+.connector-tool-entry > :is(code, small) { flex-basis: 100%; color: var(--quiet); font-size: 12px; font-weight: 400; }
+.connector-tool-entry > .connector-tool-access { flex-basis: auto; margin-inline-start: auto; }
 .ai-provider-card {
   display: grid;
   gap: 12px;

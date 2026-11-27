@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api, ApiError, messageForError } from "./api";
 import { ChatIcon } from "./chat-icons";
-import { AgentConnectorFields, connectorDrafts, connectorDraftState, maxConnectorTools, type ConnectorDraft,
+import { AgentConnectorFields, connectorDrafts, connectorDraftState, type ConnectorDraft,
   type SavedConnector } from "./mcp-connector-editor";
 
 export function PersonalAgentConnectors({ onClose, onSaved, onSessionExpired }: {
@@ -73,7 +73,7 @@ export function PersonalAgentConnectors({ onClose, onSaved, onSessionExpired }: 
       <header className="members-dialog-header">
         <div>
           <h2 id={title}>MCP connections</h2>
-          <p>Connect tools your agent can use when you ask a question here.</p>
+          <p>Your agent discovers tools automatically. Changes require your approval.</p>
         </div>
         <button type="button" className="icon-button" aria-label="Close MCP connections" autoFocus disabled={pending} onClick={onClose}>
           <ChatIcon name="close" />
@@ -89,7 +89,6 @@ export function PersonalAgentConnectors({ onClose, onSaved, onSessionExpired }: 
       {saved && <form className="channel-form built-in-agent-form" onSubmit={submit}>
         <fieldset disabled={pending}>
           <legend className="sr-only">MCP servers</legend>
-          {drafts.length > 0 && <p className="input-hint">Choose up to {maxConnectorTools} read-only tools per server.</p>}
           <AgentConnectorFields scope={{ kind: "personal" }} available connectors={drafts} draftState={draftState}
             onSessionExpired={onSessionExpired} onChange={(update) => { setDrafts(update); setError(""); }} />
         </fieldset>

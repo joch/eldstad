@@ -43,9 +43,11 @@ Open **Settings → AI providers** as a workspace owner or admin to test a model
 
 With **Allow public web access** enabled, OpenAI uses the Responses web search tool. Page opening depends on model support. Opper AI uses its public search and page-fetch endpoints with the configured Opper AI key. It can open a public HTTPS link or domain named in the conversation, or a public HTTPS link returned by search.
 
-Choose **Add MCP server** and enter its public HTTPS Streamable HTTP endpoint. For **OAuth**, choose **Connect with OAuth**, open the authorization link, and approve access. Return to Eldstad, select the agent’s tools, and save. Each MCP server on an agent has its own connection. Eldstad refreshes access when the server issues a refresh token. Use **Reconnect** when the provider requires consent again. Choose **Bearer token** for a server that provides a static credential, or **No authentication** for a public server, then select **Load tools**.
+Choose **Add MCP server** and enter its public HTTPS Streamable HTTP endpoint. For **OAuth**, choose **Connect with OAuth**, open the authorization link, and approve access. Return to Eldstad and save the connection. Each MCP server on an agent has its own connection. Eldstad refreshes access when the server issues a refresh token. Use **Reconnect** when the provider requires consent again. Choose **Bearer token** for a server that provides a static credential, or **No authentication** for a public server.
 
-Choose up to 12 tools marked read-only by the server. The agent checks the selected tools again when it runs. Anyone who can read the thread can read the agent’s replies. Use an OAuth account or bearer token with access appropriate for that channel’s audience.
+Eldstad discovers the tools automatically. **Preview tools** shows which tools the server describes as read-only and which require approval. Save an older connection to switch it from its previous read-only selection to automatic discovery. Anyone who can read the thread can read the agent’s replies. Use a server you trust and an OAuth account or bearer token with access appropriate for that channel’s audience.
+
+When the agent proposes a write or a tool call without a clear read-only annotation, the person who requested the run can open **Review action**. The review shows the server, tool, exact arguments, and expiry. **Approve once** authorizes that call. **Decline** lets the agent continue without it. If the outcome of a write is uncertain, check the connected service before asking the agent to do it again.
 
 The OAuth callback is `/api/workspace/built-in-agent/connector/oauth/callback` on your Eldstad instance. For HTTPS deployments, the client metadata document is `/.well-known/eldstad-mcp-client`. The authorization server must support PKCE S256 and either Client ID Metadata Documents for public clients or dynamic client registration.
 
@@ -59,7 +61,7 @@ The OAuth callback is `/api/workspace/built-in-agent/connector/oauth/callback` o
 
 - **Channel admins.** Keep one transferable owner per channel. Let the owner appoint multiple existing channel members to manage day-to-day settings, membership, and channel agents using workspace-approved connectors. Reserve ownership transfer and admin appointments for the channel owner.
 - **More channels and workspace availability.** Make the same agent available in multiple channels or offer it workspace-wide. Availability defines where members can invoke it. Each run still uses explicit access grants, connector data approved for the destination audience, and the destination conversation for its reply.
-- **Actions and proactivity.** Add approvals for writes such as updating a CRM record or sending an email. A later phase can add opt-in briefings or agent handoff triggers with a defined audience, schedule, and pause control.
+- **Proactivity.** Add opt-in briefings or agent handoff triggers with a defined audience, schedule, and pause control.
 
 ## Personal agent
 
@@ -71,7 +73,7 @@ In a channel or thread, select your agent from the `@` picker to open a private 
 
 ### MCP connections
 
-In the Agent conversation menu, open **MCP connections** and choose **Add MCP server**. Enter the server's public HTTPS Streamable HTTP URL and choose OAuth, a bearer token, or no authentication. Load the tool list, select the read-only tools your agent may use, and save. The connections belong to your personal agent and are available when you ask directly in Agent chat.
+In the Agent conversation menu, open **MCP connections** and choose **Add MCP server**. Enter the server's public HTTPS Streamable HTTP URL, choose OAuth, a bearer token, or no authentication, and save. Connected tools are available for direct questions, private draft requests, and scheduled tasks. Review proposed actions in your Agent chat or the private draft preview.
 
 Personal MCP OAuth uses `/api/personal-agent/connectors/oauth/callback` and `/.well-known/eldstad-personal-mcp-client` on your instance. Use **Reconnect** if the server requires consent again.
 

@@ -5,7 +5,6 @@ import { api, ApiError, messageForError } from "./api";
 import { ChatIcon } from "./chat-icons";
 import { OptionPicker } from "./search-channel-picker";
 
-export const maxConnectorTools = 12;
 export type SavedConnector = BuiltInAgentConfig["connectors"][number];
 type ConnectorAuth = NonNullable<BuiltInAgentConnectorInput["auth"]>;
 const connectorAuthOptions: { id: ConnectorAuth; label: string }[] = [
@@ -18,7 +17,6 @@ type OAuthConsent = { flowId: string; authorizationUrl: string; opened: boolean 
 export type ConnectorDraft = {
   key: number;
   url: string;
-  tools: string[];
   token: string;
   auth: ConnectorAuth;
   oauthFlowId?: string;
@@ -38,7 +36,7 @@ function savedAuth(connector: SavedConnector): ConnectorAuth {
 
 export function connectorDrafts(connectors: readonly SavedConnector[]): ConnectorDraft[] {
   return connectors.map((connector, key) => ({
-    key, url: connector.url, tools: connector.tools, token: "", auth: savedAuth(connector),
+    key, url: connector.url, token: "", auth: savedAuth(connector),
   }));
 }
 
@@ -47,17 +45,16 @@ export function connectorDraftState(drafts: ConnectorDraft[], saved: readonly Sa
   const endpoints = drafts.map(({ url }) => normalizedEndpoint(url));
   const duplicateEndpoints = new Set(endpoints.filter((url, index) => url && endpoints.indexOf(url) !== index));
   const valid = drafts.length <= maxBuiltInAgentConnectors && duplicateEndpoints.size === 0
-    && drafts.every(({ auth, token, tools, catalog, discovering, oauthFlowId, oauthPending }, index) => {
+    && drafts.every(({ auth, token, discovering, oauthFlowId, oauthPending }, index) => {
       const endpoint = endpoints[index];
-      if (!endpoint || discovering || oauthPending || tools.length === 0 || tools.length > maxConnectorTools) return false;
+      if (!endpoint || discovering || oauthPending) return false;
       const previous = savedConnectors.get(endpoint);
-      const unchangedAuth = previous && savedAuth(previous) === auth && !token && !oauthFlowId;
-      const allowedTools = catalog ? catalog.filter(({ readOnly }) => readOnly).map(({ name }) => name)
-        : unchangedAuth ? previous.tools : [];
-      return tools.every((tool) => allowedTools.includes(tool));
+      if (auth === "bearer") return Boolean(token || previous?.hasToken);
+      if (auth === "oauth") return Boolean(oauthFlowId || previous?.oauthStatus);
+      return true;
     });
-  const input: BuiltInAgentConnectorInput[] = drafts.map(({ url, auth, token, tools, oauthFlowId }, index) => ({
-    url: endpoints[index] ?? url, tools, auth,
+  const input: BuiltInAgentConnectorInput[] = drafts.map(({ url, auth, token, oauthFlowId }, index) => ({
+    url: endpoints[index] ?? url, tools: [], auth,
     ...(auth === "bearer" && token && { token }),
     ...(auth === "oauth" && oauthFlowId && { oauthFlowId }),
   }));
@@ -78,38 +75,17 @@ function normalizedEndpoint(value: string) {
   }
 }
 
-function ConnectorToolChoices({ labelId, catalog, selection, onSelect }: {
+function ConnectorToolCatalog({ labelId, catalog }: {
   labelId: string;
-  catalog?: BuiltInAgentConnectorTool[];
-  selection: string[];
-  onSelect: (name: string, enabled: boolean) => void;
+  catalog: BuiltInAgentConnectorTool[];
 }) {
-  const returnedNames = new Set(catalog?.map(({ name }) => name));
-  const missing = selection.filter((name) => !returnedNames.has(name));
-  if (!catalog?.length && !missing.length) return null;
-
   return <ul className="connector-tool-list" aria-labelledby={labelId}>
-    {missing.map((name) => <li key={name}>
-      <label className="connector-tool-choice">
-        <input type="checkbox" checked onChange={() => onSelect(name, false)} />
-        <span><strong>{name}</strong>{catalog && <small>Unavailable on this server</small>}</span>
-      </label>
+    {catalog.map(({ name, title, description, readOnly }) => <li key={name} className="connector-tool-entry">
+      <strong>{title || name}</strong>
+      <small className="connector-tool-access">{readOnly ? "Read only" : "Requires approval"}</small>
+      {title && title !== name && <code>{name}</code>}
+      {description && <small>{description}</small>}
     </li>)}
-    {catalog?.map(({ name, title, description, readOnly }) => {
-      const checked = selection.includes(name);
-      return <li key={name}>
-        <label className="connector-tool-choice">
-          <input type="checkbox" checked={checked} disabled={!checked && (!readOnly || selection.length >= maxConnectorTools)}
-            onChange={(event) => onSelect(name, event.currentTarget.checked)} />
-          <span>
-            <strong>{title || name}</strong>
-            {title && title !== name && <code>{name}</code>}
-            {description && <small>{description}</small>}
-            {!readOnly && <small>Unavailable for read-only access</small>}
-          </span>
-        </label>
-      </li>;
-    })}
   </ul>;
 }
 
@@ -133,7 +109,7 @@ function ConnectorEditor({ connector, index, scope, available, duplicate, savedC
   const [consent, setConsent] = useState<OAuthConsent>();
   const endpoint = normalizedEndpoint(connector.url);
   const savedConnector = endpoint ? savedConnectors.get(endpoint) : undefined;
-  const { auth, catalog, discovering, oauthFlowId, oauthPending, oauthReconnect, tools } = connector;
+  const { auth, catalog, discovering, oauthFlowId, oauthPending, oauthReconnect } = connector;
   const canReachConnector = Boolean(endpoint && available && !duplicate);
   const reconnect = Boolean(oauthReconnect || (!oauthFlowId && savedConnector?.oauthStatus === "reconnect"));
   const connected = Boolean(!reconnect && (oauthFlowId || savedConnector?.oauthStatus === "connected"));
@@ -152,10 +128,10 @@ function ConnectorEditor({ connector, index, scope, available, duplicate, savedC
     setConsent(undefined);
   }
 
-  function resetAuthentication(nextAuth: ConnectorAuth, previous?: SavedConnector) {
+  function resetAuthentication(nextAuth: ConnectorAuth) {
     stopRequests();
     return {
-      auth: nextAuth, token: "", tools: previous && savedAuth(previous) === nextAuth ? previous.tools : [],
+      auth: nextAuth, token: "",
       oauthFlowId: undefined, oauthPending: false, oauthReconnect: false, catalog: undefined, discovering: false, error: undefined,
     };
   }
@@ -192,7 +168,6 @@ function ConnectorEditor({ connector, index, scope, available, duplicate, savedC
     onChange(flowId
       ? { oauthFlowId: flowId, oauthPending: false, oauthReconnect: false, catalog: undefined, error: undefined }
       : { oauthPending: false, error });
-    if (flowId) void loadTools(flowId);
   });
   const expireSession = useEffectEvent(() => onSessionExpired());
 
@@ -236,15 +211,14 @@ function ConnectorEditor({ connector, index, scope, available, duplicate, savedC
     };
   }, [consent, scope.kind]);
 
-  async function loadTools(completedFlow?: string) {
-    if (!endpoint || !(completedFlow ? canReachConnector : canLoadTools) || request.current) return;
-    const activeFlow = completedFlow ?? oauthFlowId;
+  async function loadTools() {
+    if (!endpoint || !canLoadTools || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     onChange({ discovering: true, error: undefined });
     try {
       const input = { url: endpoint, auth,
-        ...(auth === "oauth" && activeFlow && { oauthFlowId: activeFlow }),
+        ...(auth === "oauth" && oauthFlowId && { oauthFlowId }),
         ...(auth === "bearer" && connector.token && { token: connector.token }),
       };
       const data = scope.kind === "personal"
@@ -278,12 +252,12 @@ function ConnectorEditor({ connector, index, scope, available, duplicate, savedC
         if (nextEndpoint === endpoint) onChange({ url });
         else {
           const previous = nextEndpoint ? savedConnectors.get(nextEndpoint) : undefined;
-          onChange({ ...resetAuthentication(previous ? savedAuth(previous) : auth, previous), url });
+          onChange({ ...resetAuthentication(previous ? savedAuth(previous) : auth), url });
         }
       }} />
     {duplicate && <p id={id + "-duplicate"} className="form-error">This server is already connected to this agent.</p>}
     <OptionPicker label="Authentication" stacked options={connectorAuthOptions} value={auth}
-      onChange={(nextAuth) => { if (nextAuth !== auth) onChange(resetAuthentication(nextAuth, savedConnector)); }} />
+      onChange={(nextAuth) => { if (nextAuth !== auth) onChange(resetAuthentication(nextAuth)); }} />
     {auth === "bearer" && <>
       <label htmlFor={id + "-token"}>Bearer token</label>
       <input id={id + "-token"} type="password" autoComplete="new-password" maxLength={4096}
@@ -312,18 +286,15 @@ function ConnectorEditor({ connector, index, scope, available, duplicate, savedC
       {consent?.opened && <p className="input-hint" role="status">Waiting for authorization. Return here after approving access.</p>}
     </div>}
     <div className="connector-tool-header">
-      <h4 id={id + "-tools"}>Allowed tools</h4>
+      <h4 id={id + "-tools"}>Discovered tools</h4>
       <button type="button" className="secondary" disabled={discovering || !canLoadTools}
-        onClick={() => void loadTools()}>{discovering ? "Loading tools…" : catalog ? "Refresh tools" : "Load tools"}</button>
+        onClick={() => void loadTools()}>{discovering ? "Loading tools…" : catalog ? "Refresh tools" : "Preview tools"}</button>
     </div>
     {connector.error && <p className="form-error" role="alert">{connector.error}</p>}
     {discovering && <span className="sr-only" role="status">Loading MCP tools</span>}
-    {canLoadTools && !catalog && !discovering && !connector.error && (!savedConnector || connector.token || oauthFlowId) &&
-      <p className="input-hint">Load tools to choose which ones this agent can use.</p>}
+    {savedConnector?.tools.length ? <p className="input-hint">Save to switch this connection to automatic tool discovery.</p> : null}
     {catalog?.length === 0 && <p className="input-hint" role="status">This server returned no tools.</p>}
-    {catalog?.length ? <p className="input-hint" aria-live="polite">{tools.length} of {maxConnectorTools} tools selected</p> : null}
-    <ConnectorToolChoices labelId={id + "-tools"} catalog={catalog} selection={tools}
-      onSelect={(name, enabled) => onChange({ tools: enabled ? [...tools, name] : tools.filter((tool) => tool !== name) })} />
+    {catalog && catalog.length > 0 && <ConnectorToolCatalog labelId={id + "-tools"} catalog={catalog} />}
   </section>;
 }
 
@@ -341,7 +312,7 @@ export function AgentConnectorFields({ scope, available, connectors, draftState,
 
   function add() {
     const key = nextKey.current++;
-    onChange((current) => [...current, { key, url: "", token: "", auth: "oauth", tools: [] }]);
+    onChange((current) => [...current, { key, url: "", token: "", auth: "oauth" }]);
   }
 
   return <>

@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences, maxDirectMessageRecipients, maxWorkspaceInviteDays, maxWorkspaceInviteJoins } from "@eldstad/protocol";
 import type {
-  AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
+  AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, ComposerDraftContent, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
@@ -12,9 +12,12 @@ import type {
   WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
 } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
-import { type ColumnType, type Expression, type Generated, Kysely, PostgresDialect, sql } from "kysely";
+import { type ColumnType, type Expression, type ExpressionBuilder, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
+import type { McpApprovalAction } from "./mcp-agent-approval.js";
+import { approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, uncertainAction,
+  type ApprovalCheckpoint, type ApprovalDecision, type ApprovalRecord } from "./mcp-agent-approval-store.js";
 import { signInMethodFlags, signInMethods, type SignInCapabilities, type SignInMethod, type SignInMethods } from "./sign-in-methods.js";
 import { admitsSignupEmail } from "./signup-domains.js";
 
@@ -256,6 +259,10 @@ interface Tables {
     steering_version: Generated<number>;
   };
   built_in_agent_steering: { channel_id: string; message_id: string; run_id: string };
+  agent_tool_approvals: Omit<ApprovalRecord, "id" | "decision" | "expires_at"> & {
+    id: Generated<string>; ordinal: Generated<string>; decision: Generated<ApprovalRecord["decision"]>;
+    expires_at: Generated<Date>; built_in_run_id: string | null; personal_run_id: string | null;
+  };
   agent_handoffs: {
     id: Generated<string>;
     channel_id: string;
@@ -523,10 +530,11 @@ function referenceOf(row: MessageReferenceRow): MessageReference {
   throw new Error("A message reference is missing its target.");
 }
 
-function builtInAgentRunOf(row: BuiltInAgentRunRecord & { name: string }, userId: string): BuiltInAgentRun {
+function builtInAgentRunOf(row: BuiltInAgentRunRecord & { name: string }, userId: string, approval?: AgentToolApproval): BuiltInAgentRun {
   return { id: row.id, triggerMessageId: row.trigger_message_id, name: row.name, status: row.status,
     error: row.error, replyMessageId: row.reply_message_id, canManage: row.requester_id === userId,
-    ...(row.retryable && row.requester_id === userId && { canRetry: true }) };
+    ...(row.retryable && row.requester_id === userId && { canRetry: true }),
+    ...(row.status === "waiting_approval" && row.requester_id === userId && approval && { approval }) };
 }
 
 function checkedReferenceRanges(body: string, input: readonly MessageReference[]): MessageReference[] {
@@ -3920,7 +3928,7 @@ export class ChatStore {
           original_body_digest: message.original_body_digest ?? digestMessageBody(message.body),
         }).where("channel_id", "=", channelId).where("id", "=", messageId).returningAll().executeTakeFirstOrThrow();
         message = { ...edited, steered_agent: message.steered_agent };
-        if (message.steered_agent) await this.updateBuiltInAgentSteering(transaction, channelId, messageId);
+        await this.updateBuiltInAgentSteering(transaction, channelId, messageId);
         if (resolved) {
           await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
           await this.saveReferences(transaction, channelId, messageId, resolved);
@@ -4275,9 +4283,10 @@ export class ChatStore {
         await transaction.deleteFrom("built_in_agent_connectors").where("agent_id", "=", agentId).execute();
         if (connectors.length) await transaction.insertInto("built_in_agent_connectors").values(connectors).execute();
       }
-      await transaction.updateTable("built_in_agent_runs").set({
+      const cancelled = await transaction.updateTable("built_in_agent_runs").set({
         status: "cancelled", error: "The agent settings changed.", claim_id: null, claim_until: null,
-      }).where("agent_id", "=", agentId).where("status", "in", ["queued", "running"]).execute();
+      }).where("agent_id", "=", agentId).where("status", "in", ["queued", "running", "waiting_approval"]).returning("id").execute();
+      await this.closeBuiltInAgentApprovals(transaction, cancelled.map(({ id }) => id));
       return builtInAgentConfig({ ...settings, name: input.name, avatar_id: previous?.avatar_id ?? null }, connectors);
     });
   }
@@ -4316,6 +4325,13 @@ export class ChatStore {
       await this.updateBuiltInAgentSteering(database, channelId, message.id);
     }
     if (start.length) {
+      if (message.thread_id) {
+        const superseded = await database.updateTable("built_in_agent_runs").set({ status: "cancelled", error: changedApproval })
+          .where("channel_id", "=", channelId).where("thread_id", "=", message.thread_id)
+          .where("requester_id", "=", userId).where("agent_id", "in", start.map(({ id }) => id))
+          .where("status", "=", "waiting_approval").returning("id").execute();
+        await this.closeBuiltInAgentApprovals(database, superseded.map(({ id }) => id));
+      }
       await database.insertInto("built_in_agent_runs").values(start.map((agent) => ({
         agent_id: agent.id, channel_id: channelId, thread_id: message.thread_id ?? message.id,
         trigger_message_id: message.id, requester_id: userId, revision: agent.revision,
@@ -4326,14 +4342,36 @@ export class ChatStore {
   }
 
   private async updateBuiltInAgentSteering(database: Database, channelId: string, messageId: string) {
+    const matches = (query: ExpressionBuilder<Tables, "built_in_agent_runs">) => query.or([
+      query("trigger_message_id", "=", messageId), query("id", "in", database.selectFrom("built_in_agent_steering")
+        .where("channel_id", "=", channelId).where("message_id", "=", messageId).select("run_id")),
+    ]);
     await database.updateTable("built_in_agent_runs").set((eb) => ({ steering_version: eb("steering_version", "+", 1) }))
-      .where("status", "in", ["queued", "running"]).where("id", "in", database.selectFrom("built_in_agent_steering")
-        .where("channel_id", "=", channelId).where("message_id", "=", messageId).select("run_id")).execute();
+      .where("channel_id", "=", channelId).where("status", "in", ["queued", "running"]).where(matches).execute();
+    const cancelled = await database.updateTable("built_in_agent_runs").set({ status: "cancelled", error: changedApproval })
+      .where("channel_id", "=", channelId).where("status", "=", "waiting_approval").where(matches).returning("id").execute();
+    await this.closeBuiltInAgentApprovals(database, cancelled.map(({ id }) => id));
   }
 
   private builtInAgentRuns(database: Database) {
     return database.selectFrom("built_in_agent_runs as run").innerJoin("agents as agent", "agent.id", "run.agent_id")
       .selectAll("run").select("agent.name");
+  }
+
+  private builtInAgentApprovals(database: Database, runId: string) {
+    return database.selectFrom("agent_tool_approvals").selectAll()
+      .where("built_in_run_id", "=", runId).orderBy("ordinal", "desc");
+  }
+
+  private async closeBuiltInAgentApprovals(database: Database, ids: string[]) {
+    if (!ids.length) return;
+    await database.updateTable("agent_tool_approvals").set({ decision: "closed", action: null, checkpoint: null })
+      .where("built_in_run_id", "in", ids).where("decision", "in", ["pending", "approved", "declined"]).execute();
+  }
+
+  private async hasStartedBuiltInAgentAction(database: Database, runId: string) {
+    return Boolean(await database.selectFrom("agent_tool_approvals").select("id")
+      .where("built_in_run_id", "=", runId).where("decision", "=", "started").executeTakeFirst());
   }
 
   async listBuiltInAgentRuns(userId: string, channelId: string, threadId: string): Promise<BuiltInAgentRun[]> {
@@ -4342,7 +4380,13 @@ export class ChatStore {
       await this.checkThread(transaction, channelId, threadId);
       const runs = await this.builtInAgentRuns(transaction).where("run.channel_id", "=", channelId)
         .where("run.thread_id", "=", threadId).orderBy("run.created_at", "desc").limit(50).execute();
-      return runs.map((run) => builtInAgentRunOf(run, userId));
+      return await Promise.all(runs.map(async (run) => {
+        const action = run.status === "waiting_approval" && run.requester_id === userId
+          && await this.authorizedBuiltInAgentRun(transaction, run)
+          && await this.builtInAgentApprovals(transaction, run.id).where("decision", "=", "pending")
+            .where("expires_at", ">", sql<Date>`clock_timestamp()`).executeTakeFirst();
+        return builtInAgentRunOf(run, userId, action ? approvalSummary(action) : undefined);
+      }));
     });
   }
 
@@ -4352,11 +4396,12 @@ export class ChatStore {
       const run = await this.builtInAgentRuns(transaction).where("run.id", "=", runId).where("run.channel_id", "=", channelId)
         .where("run.thread_id", "=", threadId).where("run.requester_id", "=", userId).forUpdate("run").executeTakeFirst();
       if (!run) throw unavailable();
-      const cancellable = run.status === "queued" || run.status === "running";
+      const cancellable = run.status === "queued" || run.status === "running" || run.status === "waiting_approval";
       if (action === "cancel" ? !cancellable : run.status !== "failed" || !run.retryable) {
         throw new RequestError(409, "This agent run has already changed.");
       }
       if (action === "retry") {
+        if (await this.hasStartedBuiltInAgentAction(transaction, run.id)) throw new RequestError(409, uncertainAction);
         if (!await this.authorizedBuiltInAgentRun(transaction, run)) {
           throw new RequestError(409, "This agent or its original mention is no longer available.");
         }
@@ -4367,12 +4412,19 @@ export class ChatStore {
       const updated = await transaction.updateTable("built_in_agent_runs").where("id", "=", run.id).set({
         status: action === "cancel" ? "cancelled" : "queued", error: null, retryable: false, claim_id: null, claim_until: null,
       }).returningAll().executeTakeFirstOrThrow();
+      if (action === "cancel") await this.closeBuiltInAgentApprovals(transaction, [run.id]);
       return builtInAgentRunOf({ ...updated, name: run.name }, userId);
     });
   }
 
   async claimBuiltInAgentRun(): Promise<BuiltInAgentJob | undefined> {
     return this.db.transaction().execute(async (transaction) => {
+      const expires = await transaction.updateTable("built_in_agent_runs")
+        .set({ status: "failed", error: expiredApproval })
+        .where("status", "=", "waiting_approval").where("id", "in", transaction.selectFrom("agent_tool_approvals")
+          .select("built_in_run_id").where("decision", "=", "pending").where("expires_at", "<=", sql<Date>`clock_timestamp()`))
+        .returning("id").execute();
+      await this.closeBuiltInAgentApprovals(transaction, expires.map(({ id }) => id));
       const candidate = await transaction.selectFrom("built_in_agent_runs").select("id")
         .where((eb) => eb.or([eb("status", "=", "queued"),
           eb.and([eb("status", "=", "running"), eb("claim_until", "<", sql<Date>`clock_timestamp()`)])]))
@@ -4403,10 +4455,79 @@ export class ChatStore {
       .executeTakeFirst();
   }
 
-  private async currentBuiltInAgentJob(database: Database, job: BuiltInAgentJob) {
-    return database.selectFrom("built_in_agent_runs").selectAll().where("id", "=", job.id)
+  private async currentBuiltInAgentJob(database: Database, job: BuiltInAgentJob, lock = false) {
+    const query = database.selectFrom("built_in_agent_runs").selectAll().where("id", "=", job.id)
       .where("claim_id", "=", job.claim_id).where("status", "=", "running")
-      .where("claim_until", ">", sql<Date>`clock_timestamp()`).executeTakeFirst();
+      .where("claim_until", ">", sql<Date>`clock_timestamp()`);
+    return (lock ? query.forUpdate() : query).executeTakeFirst();
+  }
+
+  async pauseBuiltInAgentForApproval(job: BuiltInAgentJob, { action, checkpoint }: ApprovalCheckpoint,
+    steeringVersion: number): Promise<boolean> {
+    return this.db.transaction().execute(async (transaction) => {
+      await this.lockChannel(transaction, job.channel_id);
+      const run = await this.currentBuiltInAgentJob(transaction, job, true);
+      if (!run || run.steering_version !== steeringVersion || !await this.authorizedBuiltInAgentRun(transaction, run)) return false;
+      await this.closeBuiltInAgentApprovals(transaction, [run.id]);
+      await transaction.insertInto("agent_tool_approvals").values({
+        built_in_run_id: run.id, personal_run_id: null, action, checkpoint,
+        steering_version: steeringVersion, connector_revision: null,
+      }).execute();
+      await transaction.updateTable("built_in_agent_runs").set({
+        status: "waiting_approval", claim_id: null, claim_until: null,
+      }).where("id", "=", run.id).execute();
+      return true;
+    });
+  }
+
+  async builtInAgentApprovalForJob(job: BuiltInAgentJob) {
+    const run = await this.currentBuiltInAgentJob(this.db, job);
+    if (!run) throw unavailable();
+    const row = await this.builtInAgentApprovals(this.db, job.id).executeTakeFirst();
+    if (!row || row.decision === "closed") return;
+    if (row.decision === "started") throw new RequestError(409, uncertainAction);
+    if (row.steering_version !== run.steering_version) throw new RequestError(409, changedApproval);
+    if (row.expires_at.getTime() <= Date.now()) throw new RequestError(409, expiredApproval);
+    const checkpoint = decidedCheckpoint(row);
+    if (!checkpoint) throw new RequestError(409, changedApproval);
+    return checkpoint;
+  }
+
+  async decideBuiltInAgentApproval(userId: string, channelId: string, threadId: string, runId: string,
+    approvalId: string, decision: ApprovalDecision) {
+    return this.db.transaction().execute(async (transaction) => {
+      await this.lockMemberChannel(transaction, userId, channelId);
+      const run = await this.builtInAgentRuns(transaction).where("run.id", "=", runId).where("run.channel_id", "=", channelId)
+        .where("run.thread_id", "=", threadId).where("run.requester_id", "=", userId).forUpdate("run").executeTakeFirst();
+      if (!run) throw unavailable();
+      if (run.status !== "waiting_approval" || !await this.authorizedBuiltInAgentRun(transaction, run)) {
+        throw new RequestError(409, changedApproval);
+      }
+      const latest = await this.builtInAgentApprovals(transaction, run.id).executeTakeFirst();
+      if (latest?.id !== approvalId || latest.steering_version !== run.steering_version) throw new RequestError(409, changedApproval);
+      const decided = await transaction.updateTable("agent_tool_approvals")
+        .set({ decision: decision === "approve" ? "approved" : "declined" }).where("id", "=", approvalId)
+        .where("decision", "=", "pending").where("expires_at", ">", sql<Date>`clock_timestamp()`).returning("id").executeTakeFirst();
+      if (!decided) throw new RequestError(409, expiredApproval);
+      const updated = await transaction.updateTable("built_in_agent_runs").set({ status: "queued" })
+        .where("id", "=", runId).returningAll().executeTakeFirstOrThrow();
+      return builtInAgentRunOf({ ...updated, name: run.name }, userId);
+    });
+  }
+
+  async consumeBuiltInAgentApproval(job: BuiltInAgentJob, approvalId: string, action: McpApprovalAction): Promise<boolean> {
+    return this.db.transaction().execute(async (transaction) => {
+      await this.lockChannel(transaction, job.channel_id);
+      const run = await this.currentBuiltInAgentJob(transaction, job, true);
+      if (!run || !await this.authorizedBuiltInAgentRun(transaction, run)) return false;
+      const latest = await this.builtInAgentApprovals(transaction, job.id).executeTakeFirst();
+      if (latest?.id !== approvalId || latest.steering_version !== run.steering_version
+        || !isDeepStrictEqual(latest.action, action)) return false;
+      const started = await transaction.updateTable("agent_tool_approvals")
+        .set({ decision: "started", checkpoint: null, action: null }).where("id", "=", approvalId)
+        .where("decision", "=", "approved").where("expires_at", ">", sql<Date>`clock_timestamp()`).returning("id").executeTakeFirst();
+      return Boolean(started);
+    });
   }
 
   async mayRunBuiltInAgent(job: BuiltInAgentJob): Promise<boolean> {
@@ -4489,12 +4610,16 @@ export class ChatStore {
       const result = transaction.updateTable("built_in_agent_runs").where("id", "=", run.id);
       const release = { claim_id: null, claim_until: null } as const;
       // A follow-up can commit during the final model call. Keep the same run queued with that input.
-      const requeue = output === "requeue" || (steeringVersion !== undefined && steeringVersion !== run.steering_version);
+      const steeringChanged = steeringVersion !== undefined && steeringVersion !== run.steering_version;
+      const requeue = output === "requeue" || steeringChanged;
       if (!agent || requeue || "error" in output) {
+        const started = await this.hasStartedBuiltInAgentAction(transaction, run.id);
         const update = !agent ? { status: "cancelled", error: "The agent or conversation is no longer available." } as const
+          : started ? { status: "failed", error: uncertainAction, retryable: false } as const
           : !requeue && "error" in output ? { status: "failed", ...output } as const
           : { status: "queued", error: null } as const;
         await result.set({ ...release, ...update }).execute();
+        if (update.status !== "queued" || steeringChanged) await this.closeBuiltInAgentApprovals(transaction, [run.id]);
         return;
       }
       const sequence = await this.nextSequence(transaction, run.channel_id);
@@ -4504,6 +4629,7 @@ export class ChatStore {
       }).returning("id").executeTakeFirstOrThrow();
       await this.recordPost(transaction, run.channel_id, sequence, message.id);
       await result.set({ ...release, status: "succeeded", reply_message_id: message.id }).execute();
+      await this.closeBuiltInAgentApprovals(transaction, [run.id]);
     });
   }
 

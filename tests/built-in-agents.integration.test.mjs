@@ -15,7 +15,7 @@ import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
   contextFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
   personalOAuthQuestion, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
-  secondConnectorUrl, steeringFixtures, waitForSteeringSignal,
+  secondConnectorUrl, steeringFixtures, waitForSteeringSignal, writeAnswer, writeArguments, writeQuestion,
 } from "./built-in-agent-provider-fixture.mjs";
 import {
   oauthAnswer, oauthAuthorizationPath, oauthCallbackPath, oauthIssuer, oauthRefreshedAnswer, oauthScope, oauthServer, personalOAuthCallbackPath,
@@ -81,6 +81,9 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
       readAgentContext: async (kind) => JSON.parse(await readFile(join(steeringDirectory, `context-${kind}.json`), "utf8")),
       waitForSteeringRequest: (kind) => waitForSteeringSignal(steeringDirectory, `${kind}-arrived`),
       releaseSteeringRequest: (kind) => writeFile(join(steeringDirectory, `${kind}-released`), ""),
+      observedWrites: () => readFile(join(steeringDirectory, "approved-write"), "utf8")
+        .then((body) => body.trimEnd().split("\n").map((line) => JSON.parse(line)))
+        .catch((error) => { if (error.code === "ENOENT") return []; throw error; }),
     };
     await wait(100);
   }
@@ -409,6 +412,66 @@ test("channel agents can run independently with separate MCP credentials", {
     await write(`${tasksPath}/${task.id}`, { method: "DELETE", cookie: owner }, 204);
     assert.deepEqual(await tasks(owner), []);
     assert.equal((await json(runPath, { cookie: owner })).run.id, runId, "removing a schedule keeps prior private results");
+  });
+  await t.test("automatic personal MCP writes pause for an exact approval and resume after restart", async () => {
+    const { connectors } = await json(personalConnectorsPath, put({
+      connectors: [{ url: connectorUrl, auth: "bearer", token: connectorToken }],
+    }, owner));
+    assert.deepEqual(connectors, [{ url: connectorUrl, tools: [], hasToken: true }]);
+    const start = async (origin) => (await json("/api/personal-agent/runs", post({
+      question: writeQuestion, idempotencyKey: randomUUID(), ...(origin && { origin }),
+    }, owner), 202)).run.id;
+    const path = (id) => `/api/personal-agent/runs/${id}`;
+    async function statusOf(id, wanted) {
+      for (let attempt = 0; attempt < 80; attempt++) {
+        const { run } = await json(path(id), { cookie: owner });
+        if (run.status === wanted) return run;
+        assert.notEqual(run.status, "failed", JSON.stringify(run));
+        await wait(100);
+      }
+      assert.fail(`Personal run did not enter ${wanted}.\n${logs()}`);
+    }
+    const id = await start();
+    const { approval } = await statusOf(id, "waiting_approval");
+    assert.equal(approval.tool, "customer_update");
+    assert.equal(approval.server, new URL(connectorUrl).origin);
+    assert.deepEqual(approval.arguments, writeArguments);
+    assert.deepEqual(await app.observedWrites(), []);
+    await write(`${path(id)}/approval`, post({ approvalId: approval.id, decision: "approve" }, requester.cookie), 404);
+    await app.close();
+    app = await launch(opperKey);
+    assert.deepEqual((await statusOf(id, "waiting_approval")).approval, approval);
+    const approve = { approvalId: approval.id, decision: "approve" };
+    await json(`${path(id)}/approval`, post(approve, owner));
+    await write(`${path(id)}/approval`, post(approve, owner), 409);
+    assert.equal((await statusOf(id, "succeeded")).answer, writeAnswer);
+    assert.deepEqual(await app.observedWrites(), [writeArguments]);
+
+    const draft = await start({ kind: "local", channelId: defaultChannelId });
+    const waitingDraft = await statusOf(draft, "waiting_approval");
+    await json(`${path(draft)}/approval`, post({ approvalId: waitingDraft.approval.id, decision: "decline" }, owner));
+    assert.match((await statusOf(draft, "succeeded")).answer, /did not run/);
+    assert.deepEqual(await app.observedWrites(), [writeArguments]);
+
+    const { task } = await json("/api/personal-agent/tasks", post({
+      idempotencyKey: randomUUID(),
+      task: { name: "Review workflow fixture", instructions: writeQuestion, recurrence: "daily", time: "09:00",
+        timeZone: "Europe/Stockholm", notify: false },
+    }, owner), 201);
+    await pool.query("update personal_agent_tasks set next_run_at = clock_timestamp() - interval '1 minute' where id = $1", [task.id]);
+    let scheduledId;
+    for (let attempt = 0; attempt < 90 && !scheduledId; attempt++) {
+      const { tasks } = await json("/api/personal-agent/tasks", { cookie: owner });
+      scheduledId = tasks.find(({ id }) => id === task.id)?.lastRun?.id;
+      if (!scheduledId) await wait(100);
+    }
+    assert.ok(scheduledId);
+    const waitingTask = await statusOf(scheduledId, "waiting_approval");
+    await json(`${path(scheduledId)}/approval`, post({ approvalId: waitingTask.approval.id, decision: "approve" }, owner));
+    assert.equal((await statusOf(scheduledId, "succeeded")).answer, writeAnswer);
+    assert.deepEqual(await app.observedWrites(), [writeArguments, writeArguments]);
+    await write(`/api/personal-agent/tasks/${task.id}`, { method: "DELETE", cookie: owner }, 204);
+    await json(personalConnectorsPath, put({ connectors: [] }, owner));
   });
   await write(settingsPath, {}, 401);
   await write(settingsPath, { cookie: requester.cookie }, 403);
@@ -894,4 +957,26 @@ test("channel agents can run independently with separate MCP credentials", {
   const guestThread = await json("/api/guest/chat", { cookie: guest });
   assert.equal(guestThread.messages.find(({ id }) => id === visibleRun.replyMessageId)?.author.avatarId, supportAvatar.avatarId);
   await write(supportAvatarPath, { cookie: guest });
+
+  await t.test("a channel MCP write is visible and approvable only by its requester", async () => {
+    const { agent: audit } = await json(settingsPath, post({
+      ...setup, name: "review-actions", connectors: [{ url: connectorUrl, token: connectorToken }],
+    }, restartedOwner), 201);
+    const mention = "@review-actions";
+    const input = draft(`${mention} ${writeQuestion}`, null, false);
+    input.references = [{ kind: "agent", id: audit.id, start: 0, end: mention.length }];
+    const root = await send(input, administrator);
+    const pending = await status(root.id, "waiting_approval", root.id, administrator);
+    assert.deepEqual(pending.approval.arguments, writeArguments);
+    assert.equal((await getRuns(root.id, restartedOwner)).find(({ id }) => id === pending.id)?.approval, undefined);
+    assert.deepEqual(await app.observedWrites(), []);
+    const approvalPath = action(root.id, pending.id, "approval");
+    const decision = { approvalId: pending.approval.id, decision: "approve" };
+    await write(approvalPath, post(decision, restartedOwner), 404);
+    await json(approvalPath, post(decision, administrator));
+    const finished = await status(root.id, "succeeded", root.id, administrator);
+    const chat = await json(`/api/chat?channelId=${channel.id}`, { cookie: administrator });
+    assert.equal(chat.messages.find(({ id }) => id === finished.replyMessageId)?.body, writeAnswer);
+    assert.deepEqual(await app.observedWrites(), [writeArguments]);
+  });
 });

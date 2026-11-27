@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import type { ChatUser } from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
@@ -7,6 +7,7 @@ import { z } from "zod";
 import { connectorConfigInput, connectorConnectionInput, connectorEndpoint, connectorUrl,
   oauthCallbackInput, oauthStateDigest, oauthStatusParams, validConnectorAuth } from "./agent-connector-input.js";
 import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } from "./ai-providers.js";
+import { approvalDecisionInput, readAgentCheckpoint, sealAgentCheckpoint } from "./agent-approval-checkpoint.js";
 import {
   BuiltInAgentRuntimeError, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
@@ -15,6 +16,7 @@ import {
   completeMcpOAuth, McpOAuthReconnectError, mcpOAuthCallbackPath, mcpOAuthClientMetadata, mcpOAuthMetadataPath, startMcpOAuth,
 } from "./built-in-agent-oauth.js";
 import { decryptMcpOAuth, encryptMcpOAuth, mcpOAuthCredentials } from "./built-in-agent-oauth-credentials.js";
+import { AgentToolApprovalRequired } from "./mcp-agent-approval.js";
 import { RequestError, type BuiltInAgentJob, type ChatStore } from "./store.js";
 
 const path = "/api/workspace/built-in-agent";
@@ -140,7 +142,7 @@ export function registerBuiltInAgentRoutes(
       if (flowId) await store.finishBuiltInAgentOAuthFlow(flowId, null).catch(() => {});
     }
     const heading = connected ? "MCP server connected" : "Could not connect the MCP server";
-    const detail = connected ? "Return to Eldstad to select the agent’s tools and save."
+    const detail = connected ? "Return to Eldstad to save your connection."
       : "Return to Eldstad and try connecting again from the same signed-in account.";
     return reply.code(connected ? 200 : 400).headers({
       "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
@@ -148,17 +150,15 @@ export function registerBuiltInAgentRoutes(
     }).type("text/html; charset=utf-8").send(`<!doctype html><html lang="en"><meta charset="utf-8"><title>${heading}</title><h1>${heading}</h1><p>${detail}</p></html>`);
   });
 
-  app.post(`${path}/connector/tools`, async (request) => {
-    const user = await requireUser(request);
-    const input = parse(connectorToolCatalogInput, request.body, "Check the channel, MCP server URL, and token.");
+  async function connectorCatalog(userId: string, input: z.infer<typeof connectorToolCatalogInput>) {
     const url = connectorEndpoint(input.url);
-    const saved = await store.builtInAgentConnectorCredentials(user.id, input.channelId, url, input.agentId);
+    const saved = await store.builtInAgentConnectorCredentials(userId, input.channelId, url, input.agentId);
     const useOAuth = input.auth === "oauth" || (input.auth === undefined && !input.token && Boolean(saved?.oauth_state));
     try {
-      const access = { authorize: () => store.requireBuiltInAgentConnectorAccess(user.id, input.channelId, input.agentId),
+      const access = { authorize: () => store.requireBuiltInAgentConnectorAccess(userId, input.channelId, input.agentId),
         signal: AbortSignal.timeout(12_000) };
       const oauth = useOAuth && (input.oauthFlowId
-        ? mcpOAuthCredentials(store, secret, origin, { flowId: input.oauthFlowId, userId: user.id, channelId: input.channelId, agentId: input.agentId, url }, access)
+        ? mcpOAuthCredentials(store, secret, origin, { flowId: input.oauthFlowId, userId, channelId: input.channelId, agentId: input.agentId, url }, access)
         : input.agentId && saved?.oauth_state
           ? mcpOAuthCredentials(store, secret, origin, { agentId: input.agentId, url }, access) : undefined);
       if (useOAuth && !oauth) throw new McpOAuthReconnectError();
@@ -172,7 +172,10 @@ export function registerBuiltInAgentRoutes(
       if (error instanceof RequestError) throw error;
       throw new RequestError(502, "Could not load tools from the MCP server. Check its URL and credentials.");
     }
-  });
+  }
+
+  app.post(`${path}/connector/tools`, async (request) => connectorCatalog((await requireUser(request)).id,
+    parse(connectorToolCatalogInput, request.body, "Check the channel, MCP server URL, and token.")));
 
   async function saveAgent(request: FastifyRequest, agentId?: string) {
     const user = await requireUser(request);
@@ -185,6 +188,13 @@ export function registerBuiltInAgentRoutes(
     if (new Set(connections.map(({ url }) => url)).size !== connections.length) {
       throw new RequestError(400, "Add each MCP server only once per agent.");
     }
+    await Promise.all(connections.filter(({ tools }) => tools.length === 0).map(async ({ url, token, auth, oauthFlowId }) => {
+      const saved = await store.builtInAgentConnectorCredentials(user.id, input.channelId, url, agentId);
+      if (saved && !saved.tools.length && !token && !oauthFlowId &&
+          (auth === undefined || auth === (saved.oauth_state ? "oauth" : saved.token ? "bearer" : "none"))) return;
+      const { tools } = await connectorCatalog(user.id, { url, token, auth, oauthFlowId, agentId, channelId: input.channelId });
+      if (!tools.length) throw new RequestError(422, "This MCP server has no supported tools.");
+    }));
     const connectors = await Promise.all(connections.map(async ({ url, tools, token, auth, oauthFlowId }) => ({
       url, tools: [...new Set(tools)], auth, oauthFlowId,
       ...(token && { token: await symmetricEncrypt({ key: secret, data: token }) }),
@@ -205,6 +215,12 @@ export function registerBuiltInAgentRoutes(
     const user = await requireUser(request);
     const { channelId, threadId } = parse(threadParams, request.params, "Choose a channel thread.");
     return { runs: await store.listBuiltInAgentRuns(user.id, channelId, threadId) };
+  });
+  app.post(`${runPath}/:runId/approval`, async (request) => {
+    const { id } = await requireUser(request);
+    const { channelId, threadId, runId } = parse(runParams, request.params, "Choose an agent run.");
+    const { approvalId, decision } = parse(approvalDecisionInput, request.body, "Choose whether to approve or decline this action.");
+    return { run: await store.decideBuiltInAgentApproval(id, channelId, threadId, runId, approvalId, decision) };
   });
   for (const action of ["cancel", "retry"] as const) {
     app.post(`${runPath}/:runId/${action}`, async (request) => {
@@ -236,6 +252,7 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
     .catch(() => revoke.abort());
   let output: { body: string } | { error: string; retryable: boolean };
   let steeringVersion: number | undefined;
+  let contextDigest: string | undefined;
   try {
     const work = await store.readBuiltInAgentJob(job);
     if (!work) {
@@ -243,6 +260,12 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
       return;
     }
     const { agent, thread, precedingReplies, request, connectors } = work;
+    contextDigest = createHash("sha256").update(JSON.stringify([agent.revision, thread, precedingReplies, request])).digest("hex");
+    const pending = await store.builtInAgentApprovalForJob(job);
+    const previous = pending && await readAgentCheckpoint<string>(secret, job.id, pending.checkpoint);
+    if (previous && previous.context !== contextDigest) {
+      throw new BuiltInAgentRuntimeError("The conversation changed. Ask the agent to propose the action again.", false);
+    }
     steeringVersion = work.steeringVersion;
     const provider = providers[agent.provider_kind];
     if (!provider.apiKey) throw new BuiltInAgentRuntimeError("The agent’s model provider needs an API key on the server.", false);
@@ -271,19 +294,35 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
         return requests;
       },
       authorize,
+      approval: {
+        ...(pending && previous && { resume: { state: previous.state, action: pending.action, decision: pending.decision } }),
+        consume: async (action) => {
+          if (!pending) return false;
+          const current = await store.readBuiltInAgentJob(job);
+          if (!current || contextDigest !== createHash("sha256").update(JSON.stringify(
+            [current.agent.revision, current.thread, current.precedingReplies, current.request],
+          )).digest("hex")) return false;
+          return store.consumeBuiltInAgentApproval(job, pending.id, action);
+        },
+      },
       provider: {
         kind: provider.kind, model: agent.provider_model, baseUrl: provider.baseUrl, apiKey: provider.apiKey,
       },
       connectors: await Promise.all(connectors.map(async ({ url, tools, token, oauth_state }) => ({
-        url, tools, token: token ? await symmetricDecrypt({ key: secret, data: token }) : undefined,
+        url, tools, approvalBinding: agent.revision, token: token ? await symmetricDecrypt({ key: secret, data: token }) : undefined,
         ...(oauth_state && { oauth: mcpOAuthCredentials(store, secret, origin, { agentId: agent.agent_id, url }, { signal, authorize }) }),
       }))),
     });
     output = { body: body.trim().slice(0, 16_000) };
     if (!output.body) output = { error: "The model returned an empty reply.", retryable: true };
   } catch (error) {
+    if (error instanceof AgentToolApprovalRequired && contextDigest && steeringVersion !== undefined && !shutdown.aborted) {
+      const checkpoint = await sealAgentCheckpoint(secret, job.id, error.state, contextDigest);
+      if (await store.pauseBuiltInAgentForApproval(job, { action: error.action, checkpoint }, steeringVersion)) return;
+    }
     output = error instanceof BuiltInAgentRuntimeError ? { error: error.message, retryable: error.retryable }
-      : { error: timeout.aborted ? "The agent took too long to respond." : "The agent could not complete this request.", retryable: true };
+      : error instanceof RequestError ? { error: error.message, retryable: false }
+        : { error: timeout.aborted ? "The agent took too long to respond." : "The agent could not complete this request.", retryable: true };
   } finally {
     stopMonitor.abort();
     await monitor;

@@ -169,7 +169,7 @@ function TaskEditor({ initial, task, proposal, channels, pending, onCancel, onSa
   </form>;
 }
 
-const stateLabels = { queued: "Queued", running: "Running", succeeded: "Completed", failed: "Failed" };
+const stateLabels = { queued: "Queued", running: "Running", waiting_approval: "Awaiting approval", succeeded: "Completed", failed: "Failed" };
 
 export function PersonalAgentTasks({ entry, channels, available, onClose, onSaved, onOpenRun, onSessionExpired }: {
   entry: TaskPaneEntry;
@@ -314,7 +314,7 @@ export function PersonalAgentTasks({ entry, channels, available, onClose, onSave
               {last && <div className="personal-task-result">
                 <span className="personal-agent-status">Last run · {stateLabels[last.status]}</span>
                 <button type="button" className="text-button" onClick={() => onOpenRun(last.id)}>
-                  View result
+                  {last.status === "waiting_approval" ? "Open approval" : "View result"}
                 </button>
               </div>}
             </div>

@@ -19,7 +19,7 @@ export function validConnectorAuth({ token, auth, oauthFlowId }: z.infer<typeof 
 }
 
 export const connectorConfigInput = z.array(connectorConnectionInput.extend({
-  tools: z.array(z.string().regex(connectorToolName)).min(1).max(12),
+  tools: z.array(z.string().regex(connectorToolName)).max(12).default([]),
 }).refine(validConnectorAuth)).max(maxBuiltInAgentConnectors);
 
 export const oauthStatusParams = z.object({ flowId: uuid });

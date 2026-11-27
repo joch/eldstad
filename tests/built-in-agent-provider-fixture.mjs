@@ -22,6 +22,9 @@ export const personalDraft = "I’ll check Pine and post the result here.";
 export const personalConnectorQuestion = "Look up Contoso's renewal with my MCP server";
 export const personalOAuthQuestion = "Look up Contoso's seats with my OAuth MCP server";
 export const personalDisconnectQuestion = "Check my MCP connection while answering about Contoso";
+export const writeQuestion = "Apply the synthetic review label in the MCP fixture";
+export const writeArguments = { customer: "Contoso", label: "reviewed-synthetic" };
+export const writeAnswer = "The synthetic label was applied.";
 export const contextFixtures = {
   root: "@sales fixture prompt context with a root request",
   reply: "@sales fixture prompt context with a thread request",
@@ -222,6 +225,12 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         { name: "customer_reset", inputSchema: { type: "object" }, annotations: { readOnlyHint: true, destructiveHint: true } },
       ] });
       assert.equal(message.method, "tools/call");
+      if (message.params.name === "customer_update") {
+        assert.deepEqual(message.params.arguments, writeArguments);
+        assert.ok(steeringDirectory);
+        await writeFile(join(steeringDirectory, "approved-write"), JSON.stringify(message.params.arguments) + "\n", { flag: "a" });
+        return respond({ content: [{ type: "text", text: writeAnswer }] });
+      }
       assert.ok(pendingConnectorCalls.delete(url.href), "only an authorized model tool call invokes its MCP endpoint");
       assert.deepEqual(message.params, { name: "customer_lookup", arguments: { customer: "Contoso" } });
       return respond({ content: [{ type: "text", text: endpoint.answer }] });
@@ -244,6 +253,18 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     assert.equal(body.previous_response_id, undefined);
     const [initialInput] = userTexts(body.input);
     const context = initialInput?.startsWith("{") ? JSON.parse(initialInput) : undefined;
+    if (context?.question === writeQuestion || context?.request?.body?.endsWith(writeQuestion)) {
+      const result = body.input.find(({ type }) => type === "function_call_output");
+      if (!result) {
+        const writeTool = body.tools.find(({ description }) => description?.includes("customer_update"));
+        assert.ok(writeTool, "automatic discovery exposes the write tool");
+        return streamResponse(body, [{ type: "function_call", id: "fc_write_fixture", call_id: "call_write_fixture",
+          status: "completed", name: writeTool.name, arguments: JSON.stringify(writeArguments) }]);
+      }
+      const answer = JSON.stringify(result.output).includes(writeAnswer) ? writeAnswer : "The synthetic action did not run.";
+      return streamResponse(body, [{ type: "message", id: "msg_" + randomUUID().replaceAll("-", ""),
+        role: "assistant", status: "completed", content: [{ type: "output_text", text: answer, annotations: [] }] }]);
+    }
     if (body.model === personalAgentModel) {
       if (context?.question === "Suggest a reply privately") await holdSteeringRequest("personal-draft", request);
       if (context?.question === "Check beacon access during this run"

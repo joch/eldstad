@@ -1,0 +1,28 @@
+.agent-approval-target {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  font-size: 13px;
+}
+.agent-approval-target dt { color: var(--quiet); }
+.agent-approval-target dd { margin: 0; overflow-wrap: anywhere; }
+.agent-approval-arguments { display: grid; gap: 6px; min-width: 0; }
+.agent-approval-arguments h3 { margin: 0; font-size: 13px; }
+.agent-approval-arguments pre {
+  max-block-size: min(35dvh, 320px);
+  overflow: auto;
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  direction: ltr;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-approval-dialog .input-hint { margin: 0; }
+.agent-approval-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
+.agent-approval-actions :is(.primary, .secondary) { margin: 0; }
+@media (pointer: coarse) {
+  .agent-approval-actions :is(.primary, .secondary) { min-height: 44px; }
+}

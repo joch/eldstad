@@ -5,10 +5,11 @@ import test from "node:test";
 import { RunContext } from "@openai/agents";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import {
-  BuiltInAgentRuntimeError, runBuiltInAgent, testBuiltInAgentProvider,
+  BuiltInAgentRuntimeError, runBuiltInAgent, runPersonalAgentModel, testBuiltInAgentProvider,
   type BuiltInAgentConnector, type BuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
 import { opperWebTools } from "./built-in-agent-tools.js";
+import { AgentToolApprovalRequired, type McpApprovalAction, type McpApprovalControl } from "./mcp-agent-approval.js";
 
 function streamResponse(...output: object[]): Response {
   const response = {
@@ -165,6 +166,108 @@ test("runtime closes open MCP sessions and skips the model when a selected tool 
     assert.deepEqual(connector.calls, []);
     assert.ok(connector.closed);
   }
+});
+
+for (const kind of ["channel", "personal"] as const) {
+  test(`the ${kind} runtime pauses autodiscovered writes and resumes exactly the approved arguments`, async () => {
+    const crm = mcpFixture("crm", { readOnlyHint: true, destructiveHint: true });
+    const connector = { ...crm.config, tools: [], approvalBinding: "v1" };
+    const args = { customer: "Cedar", change: { name: "Cedar Studio" } };
+    const consumed: McpApprovalAction[] = [];
+    let result: string | undefined;
+    const transport: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url === crm.config.url) return crm.respond(request);
+      const payload = await request.json();
+      assert.deepEqual(payload.tools.map(({ name }: { name: string }) => name), ["connector_1"]);
+      const output = payload.input.find(({ type }: { type: string }) => type === "function_call_output");
+      if (!output) return streamResponse(modelTool("connector_1", args));
+      result = output.output;
+      return streamResponse(modelText("Finished the request."));
+    };
+    const consume = async (action: McpApprovalAction) => {
+      if (consumed.length) return false;
+      consumed.push(action);
+      return true;
+    };
+    const invoke = (approval: McpApprovalControl, config = connector) => {
+      const request = { ...connectorRun(config), approval };
+      return kind === "personal" ? runPersonalAgentModel(request, transport) : runBuiltInAgent(request, transport);
+    };
+    let pending: AgentToolApprovalRequired | undefined;
+    await assert.rejects(invoke({ consume }), (error) => {
+      if (!(error instanceof AgentToolApprovalRequired)) return false;
+      pending = error;
+      return true;
+    });
+    assert.ok(pending);
+    assert.deepEqual(crm.calls, []);
+    assert.equal(consumed.length, 0);
+    assert.equal(pending.action.toolName, "lookup");
+    assert.equal(pending.action.serverUrl, crm.config.url);
+    assert.equal(pending.action.callId, "call_fixture");
+    assert.deepEqual(pending.action.arguments, args);
+    assert.ok(!pending.state.includes(crm.config.token));
+
+    const allowed = { state: pending.state, action: pending.action, decision: "approved" } as const;
+    await assert.rejects(invoke({ consume, resume: { ...allowed, action: {
+      ...allowed.action, arguments: { ...args, customer: "Pine" },
+    } } }), /changed before the agent could resume/);
+    await assert.rejects(invoke({ consume, resume: allowed }, { ...connector, approvalBinding: "v2" }),
+      /changed before the agent could resume/);
+    assert.deepEqual(crm.calls, []);
+
+    assert.equal(await invoke({ consume, resume: { ...allowed, decision: "declined" } }), "Finished the request.");
+    assert.deepEqual(crm.calls, []);
+    assert.equal(consumed.length, 0);
+    assert.match(result ?? "", /requester declined/i);
+
+    assert.equal(await invoke({ consume, resume: allowed }), "Finished the request.");
+    assert.deepEqual(consumed, [pending.action]);
+    assert.deepEqual(crm.calls, [{ name: "lookup", arguments: args }]);
+    assert.match(result ?? "", /crm result/);
+    assert.equal(await invoke({ consume, resume: allowed }), "Finished the request.");
+    assert.deepEqual(crm.calls, [{ name: "lookup", arguments: args }], "replaying an approved snapshot sends no second write");
+  });
+}
+
+test("an OAuth 401 response does not replay an approved write", async () => {
+  const crm = mcpFixture("crm", {});
+  let rereads = 0;
+  let writeAttempts = 0;
+  const oauth = {
+    async token(rejected?: string) {
+      if (rejected) rereads++;
+      return crm.config.token;
+    },
+    async reject() {},
+  };
+  const req = connectorRun({ ...crm.config, tools: [], approvalBinding: "v1", oauth });
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url === crm.config.url) {
+      if (request.method === "POST" && (await request.clone().json()).method === "tools/call") {
+        writeAttempts++;
+        return new Response(null, { status: 401 });
+      }
+      return crm.respond(request);
+    }
+    const payload = await request.json();
+    return payload.input.some(({ type }: { type: string }) => type === "function_call_output")
+      ? streamResponse(modelText("The action could not be confirmed.")) : streamResponse(modelTool("connector_1", {}));
+  };
+  const consume = async () => true;
+  let interrupted: AgentToolApprovalRequired | undefined;
+  await assert.rejects(runBuiltInAgent({ ...req, approval: { consume } }, transport), (error) => {
+    if (!(error instanceof AgentToolApprovalRequired)) return false;
+    interrupted = error;
+    return true;
+  });
+  assert.ok(interrupted);
+  const resume = { state: interrupted.state, action: interrupted.action, decision: "approved" } as const;
+  assert.equal(await runBuiltInAgent({ ...req, approval: { consume, resume } }, transport), "The action could not be confirmed.");
+  assert.equal(writeAttempts, 1);
+  assert.equal(rereads, 0);
 });
 
 test("runtime cannot fetch a permitted page after the requester's access is revoked", async () => {

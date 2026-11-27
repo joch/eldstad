@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun } from "@eldstad/protocol";
-import { api, ApiError } from "./api";
+import { api, ApiError, type AgentApprovalDecision } from "./api";
 
 export const defaultPersonalAgentName = "Agent";
 
@@ -48,6 +48,7 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
         setData({ ...result, runs: sortRuns(result.runs) });
         setFailed(false);
         if (result.runs.some(agentRunPending)) delay = 1_500;
+        else if (result.runs.some(({ status }) => status === "waiting_approval")) delay = 12_000;
       } catch (error) {
         if (controller.signal.aborted) return;
         if (error instanceof ApiError && error.status === 401) return onSessionExpired();
@@ -111,6 +112,10 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
     }, signal),
     (current, { run }) => ({ ...current, runs: sortRuns([...current.runs.filter(({ id }) => id !== run.id), run]) }),
   );
+  const decide = (runId: string, approvalId: string, decision: AgentApprovalDecision) => mutate(
+    (signal) => api.decidePersonalAgentApproval(runId, approvalId, decision, signal),
+    (current, { run }) => ({ ...current, runs: sortRuns([...current.runs.filter(({ id }) => id !== run.id), run]) }),
+  );
 
-  return { data, failed, refresh, saveName, ask };
+  return { data, failed, refresh, saveName, ask, decide };
 }

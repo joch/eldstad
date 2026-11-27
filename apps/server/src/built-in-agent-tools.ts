@@ -1,16 +1,18 @@
+import { createHash } from "node:crypto";
 import type { BuiltInAgentConnectorTool } from "@eldstad/protocol";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { tool, type Tool } from "@openai/agents";
 import { z } from "zod";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import { McpOAuthReconnectError } from "./built-in-agent-oauth.js";
+import { mcpApprovalAction, sameMcpApprovalAction, type McpApprovalControl, type McpApprovalTarget } from "./mcp-agent-approval.js";
 
 type ConnectorConnection = { url: string; token?: string; oauth?: {
   token: (rejected?: string) => Promise<string>;
   reject: (rejected: string) => Promise<void>;
 } };
 type ConnectorTool = Awaited<ReturnType<Client["listTools"]>>["tools"][number];
-export type BuiltInAgentConnector = ConnectorConnection & { tools: string[] };
+export type BuiltInAgentConnector = ConnectorConnection & { tools: string[]; approvalBinding?: string };
 export const connectorToolName = /^[a-zA-Z0-9_.-]{1,64}$/;
 type ToolAccess = { authorize: () => Promise<void>; signal: AbortSignal; transport?: typeof fetch };
 
@@ -114,6 +116,7 @@ async function loadConnectorTools(config: ConnectorConnection, access: ToolAcces
   const fetchDisconnect = publicAgentFetch({ ...access, endpoint, timeout: 1_000, maxBytes: 2_048 });
   const oauth = config.oauth;
   let token = oauth ? await oauth.token() : config.token;
+  let writeInProgress = false;
   const fetchMcp: typeof fetch = async (input, options) => {
     const disconnect = options?.method === "DELETE";
     const send = (accessToken?: string) => {
@@ -123,7 +126,7 @@ async function loadConnectorTools(config: ConnectorConnection, access: ToolAcces
     };
     const presented = token;
     const response = await send(presented);
-    if (response.status !== 401 || disconnect || !oauth || !presented) return response;
+    if (response.status !== 401 || disconnect || writeInProgress || !oauth || !presented) return response;
     await response.body?.cancel();
     const refreshed = await oauth.token(presented);
     token = refreshed;
@@ -149,7 +152,17 @@ async function loadConnectorTools(config: ConnectorConnection, access: ToolAcces
     for (const entry of listed.tools) {
       entries.set(entry.name, entries.has(entry.name) ? null : entry);
     }
-    return { client, entries, close };
+    const callApprovedTool = async (name: string, args: Record<string, unknown>) => {
+      // A failed response can leave an action's outcome unknown. Never replay an approved write.
+      if (writeInProgress) throw new Error("An approved tool call is already in progress.");
+      writeInProgress = true;
+      try {
+        return await client.callTool({ name, arguments: args }, { timeout: toolTimeout, signal: access.signal });
+      } finally {
+        writeInProgress = false;
+      }
+    };
+    return { client, entries, close, callApprovedTool };
   } catch (error) {
     await close();
     throw error;
@@ -180,36 +193,65 @@ export async function openBuiltInAgentConnector(
   config: BuiltInAgentConnector,
   access: ToolAccess,
   connectionNumber: number,
-): Promise<{ tools: Tool[]; close: () => Promise<void> }> {
-  const { client, entries, close } = await loadConnectorTools(config, access);
+  approval?: McpApprovalControl,
+): Promise<{ tools: Tool[]; approvalTargets: McpApprovalTarget[]; close: () => Promise<void> }> {
+  const { client, entries, close, callApprovedTool } = await loadConnectorTools(config, access);
   const toolPrefix = connectionNumber === 1 ? "connector" : `connector_${connectionNumber}`;
   try {
-    const tools: Tool[] = config.tools.map((name, index) => {
+    const legacy = config.tools.length > 0;
+    const names = legacy ? config.tools : [...entries.keys()].filter((name) => entries.get(name) && connectorToolName.test(name)).sort();
+    const approvalTargets: McpApprovalTarget[] = [];
+    const tools: Tool[] = names.flatMap((name, index) => {
       const entry = entries.get(name);
-      if (!entry || !markedReadOnly(entry)) {
+      if (!entry || (legacy && !markedReadOnly(entry))) {
         throw new Error("A selected connector tool was unavailable or no longer marked read-only.");
       }
+      const readOnly = markedReadOnly(entry);
+      if (!readOnly && (!approval || !config.approvalBinding)) return [];
       const parameters = {
         ...entry.inputSchema,
         properties: (entry.inputSchema.properties ?? {}) as Record<string, Record<string, unknown>>,
         required: entry.inputSchema.required ?? [],
         additionalProperties: true as const,
       };
-      return tool<typeof parameters>({
-        name: `${toolPrefix}_${index + 1}`,
-        description: `Read-only tool ${entry.name} from MCP server ${connectionNumber}. ${entry.description ?? ""}`.slice(0, 600),
+      const alias = `${toolPrefix}_${index + 1}`;
+      const target: McpApprovalTarget | undefined = readOnly ? undefined : {
+        alias, toolName: name, serverUrl: config.url,
+        binding: createHash("sha256").update(JSON.stringify([config.approvalBinding, entry])).digest("hex"),
+      };
+      if (target) approvalTargets.push(target);
+      return [tool<typeof parameters>({
+        name: alias,
+        description: `${readOnly ? "Read-only tool" : "Tool that requires approval"} ${entry.name} from MCP server ${connectionNumber}. ${entry.description ?? ""}`.slice(0, 600),
         parameters,
         strict: false,
-        execute: async (args) => {
-          const argumentsObject = z.record(z.string(), z.unknown()).parse(args);
-          const result = await client.callTool({ name, arguments: argumentsObject }, { timeout: toolTimeout, signal: access.signal });
-          if (result.isError) return "The connector could not complete that lookup.";
+        needsApproval: !readOnly,
+        execute: async (args, _context, details) => {
+          let approvedArguments: Record<string, unknown> | undefined;
+          if (target) {
+            const resumed = approval?.resume;
+            const call = details?.toolCall;
+            if (resumed?.decision !== "approved" || call?.name !== alias || !approval) {
+              return "This tool call has no matching approval.";
+            }
+            const action = mcpApprovalAction(target, call.callId, call.arguments);
+            await access.authorize();
+            if (!sameMcpApprovalAction(resumed.action, action) || !await approval.consume(action)) {
+              return "This tool call has no matching approval.";
+            }
+            approvedArguments = action.arguments;
+            access.signal.throwIfAborted();
+          }
+          const result = approvedArguments ? await callApprovedTool(name, approvedArguments)
+            : await client.callTool({ name, arguments: z.record(z.string(), z.unknown()).parse(args) },
+              { timeout: toolTimeout, signal: access.signal });
+          if (result.isError) return readOnly ? "The connector could not complete that lookup." : "The connector returned an error for this action.";
           const resultData = result.structuredContent ?? result.content.flatMap((item) => item.type === "text" ? [item.text] : []);
           return JSON.stringify(resultData).slice(0, outputLimit);
         },
-      });
+      })];
     });
-    return { tools, close };
+    return { tools, approvalTargets, close };
   } catch (error) {
     await close();
     throw error;

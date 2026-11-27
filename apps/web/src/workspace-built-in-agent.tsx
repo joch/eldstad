@@ -4,7 +4,7 @@ import type { AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, Built
 import { api, ApiError, messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
-import { AgentConnectorFields, connectorDrafts, connectorDraftState, maxConnectorTools, type ConnectorDraft } from "./mcp-connector-editor";
+import { AgentConnectorFields, connectorDrafts, connectorDraftState, type ConnectorDraft } from "./mcp-connector-editor";
 import { avatarTypes, AvatarPreparationError, prepareAvatar } from "./prepare-avatar";
 import { ProviderModelPicker } from "./provider-model-picker";
 import { OptionPicker } from "./search-channel-picker";
@@ -193,7 +193,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       </label>
       {draft.web && <p className="input-hint">Search and page reading use {aiProviderLabels[provider.kind]}.
         {provider.kind === "openai" && " Choose a model that supports web search."}</p>}
-      {draft.connectors.length > 0 && <p className="input-hint">Choose up to {maxConnectorTools} read-only tools per server.
+      {draft.connectors.length > 0 && <p className="input-hint">The agent discovers tools automatically. Changes require the requester’s approval.
         Anyone who can read this channel, including guests, may see tool results in agent replies.</p>}
       <AgentConnectorFields key={draft.channelId} scope={{ kind: "channel", channelId: draft.channelId, agentId: saved?.id }}
         available={availableChannel} connectors={draft.connectors} draftState={connectors} onSessionExpired={onSessionExpired}
