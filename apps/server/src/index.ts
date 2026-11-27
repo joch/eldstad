@@ -27,6 +27,7 @@ import { googleAuthOptions, isGoogleCallback, readGoogleConfig, registerGoogleAu
 import { registerGuestChatRoutes } from "./guest-chat.js";
 import { registerGuestInviteRoutes } from "./guest-invites.js";
 import { registerMessageActions } from "./message-actions.js";
+import { registerLinkPreviews } from "./link-previews.js";
 import { messageReferenceSchema } from "./message-reference-schema.js";
 import { createGuestSignupMailer, createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
 import { bindPasswordProof, confirmTwoFactorSetupPath, passwordAttempt, passwordProofField, passwordTwoFactor,
@@ -402,6 +403,7 @@ async function serve(config: Config): Promise<void> {
   registerChannelRoutes(app, store, requireUser);
   registerComposerDrafts(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
+  registerLinkPreviews(app, store, config.origin, requireUser);
   registerProfileRoutes(app, store, requireUser, currentUser);
   registerPushRoutes(app, store, config.push, requireUser);
   registerSearchRoutes(app, store, requireUser);

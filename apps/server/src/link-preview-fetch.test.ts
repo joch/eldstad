@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { fetchLinkImage, fetchLinkMetadata, parsePreviewUrl } from "./link-preview-fetch.js";
+
+const article = new URL("https://example.com/articles/coffee");
+const signal = new AbortController().signal;
+const htmlHeaders = { "Content-Type": "text/html; charset=UTF-8" };
+
+test("parses only public HTTP(S) preview URLs without credentials or queries", () => {
+  assert.equal(parsePreviewUrl("https://example.com:443/article#notes")?.href, "https://example.com/article");
+  assert.equal(parsePreviewUrl("http://example.com:80/")?.href, "http://example.com/");
+  for (const value of [
+    "ftp://example.com/article",
+    "https://example.com:10443/article",
+    "https://user@example.com/article",
+    "https://example.com/article?ticket=secret",
+    "https://example.com/article?",
+    "https://localhost/article",
+    "https://dev.internal./article",
+    "http://127.0.0.1/article",
+    "http://[::1]/article",
+  ]) assert.equal(parsePreviewUrl(value), undefined, value);
+});
+
+test("extracts inert Open Graph metadata and chooses a validated image relative to the final page", async () => {
+  const requests: string[] = [];
+  const metadata = await fetchLinkMetadata(article, signal, async (target, options) => {
+    requests.push(String(target));
+    assert.equal(options?.redirect, "manual");
+    assert.equal(options?.credentials, "omit");
+    assert.equal(options?.referrerPolicy, "no-referrer");
+    if (requests.length === 1) return new Response(null, { status: 302, headers: { Location: "/notes/coffee" } });
+    return new Response(
+      "<!doctype html><html><head>" +
+      "<!-- <meta property=og:title content=Comment> -->" +
+      "<script>const example = '<meta property=og:title content=Script>';</script>" +
+      "<title>Generic document title</title>" +
+      "<META CONTENT='Coffee &amp; sandwiches &#x2615;' PROPERTY='OG:TITLE'>" +
+      "<meta name=twitter:title content='Generic Twitter title'>" +
+      "<meta name=description content='A description with &lt;br&gt; &gt; Coffee'>" +
+      "<meta property=og:site_name content='Example &#38; Co.'>" +
+      "<meta property=og:image:secure_url content='https://example.com/signed.png?key=secret'>" +
+      "<meta property=og:image content='images/coffee.png#crop'>" +
+      "</head><body><meta property=og:description content='Body content'></body></html>",
+      { headers: htmlHeaders },
+    );
+  });
+
+  assert.deepEqual(requests, [article.href, "https://example.com/notes/coffee"]);
+  assert.deepEqual(metadata, {
+    url: "https://example.com/notes/coffee",
+    title: "Coffee & sandwiches ☕",
+    description: "A description with <br> > Coffee",
+    siteName: "Example & Co.",
+    imageUrl: "https://example.com/notes/images/coffee.png",
+  });
+});
+
+test("falls back to the HTML title without retaining excess text", async () => {
+  const metadata = await fetchLinkMetadata(article, signal, async () => new Response(
+    "<head><title> Café\n&nbsp; noir </title><meta name=description content='" + "a".repeat(1_000) + "'></head>",
+    { headers: htmlHeaders },
+  ));
+  assert.equal(metadata?.title, "Café noir");
+  assert.equal(metadata?.description?.length, 330);
+});
+
+test("skips redirects outside the URL policy and stops redirect loops", async () => {
+  const requests: string[] = [];
+  const blocked = await fetchLinkMetadata(article, signal, async (target) => {
+    requests.push(String(target));
+    return new Response(null, { status: 302, headers: { Location: "http://localhost/" } });
+  });
+  assert.equal(blocked, null);
+  assert.deepEqual(requests, [article.href]);
+
+  const loop = await fetchLinkMetadata(article, signal, async (target) => {
+    requests.push(String(target));
+    return new Response(null, { status: 302, headers: { Location: article.href } });
+  });
+  assert.equal(loop, null);
+  assert.equal(requests.length, 5); // One blocked redirect, then the initial URL and three redirect hops.
+});
+
+test("skips non-HTML content and metadata beyond the HTML read limit", async () => {
+  const wrongType = await fetchLinkMetadata(article, signal, async () => new Response("<title>Text file</title>"));
+  assert.equal(wrongType, null);
+
+  const tooLate = await fetchLinkMetadata(article, signal, async () => new Response(
+    " ".repeat(192 * 1_024) + "<title>Beyond the limit</title>",
+    { headers: htmlHeaders },
+  ));
+  assert.equal(tooLate, null);
+
+  const withinLimit = await fetchLinkMetadata(article, signal, async () => new Response(
+    "<title>A page with a large body</title><body>" + " ".repeat(192 * 1_024),
+    { headers: htmlHeaders },
+  ));
+  assert.equal(withinLimit?.title, "A page with a large body");
+});
+
+test("returns bounded raster images that match their declared format", async () => {
+  const imageUrl = new URL("https://example.com/coffee.png");
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/1sAAAAASUVORK5CYII=", "base64",
+  );
+  const image = await fetchLinkImage(imageUrl, signal, async () => new Response(png, {
+    headers: { "Content-Type": "image/png" },
+  }));
+  assert.equal(image?.contentType, "image/png");
+  assert.deepEqual(image?.bytes, Uint8Array.from(png));
+
+  const mismatched = await fetchLinkImage(imageUrl, signal, async () => new Response(png, {
+    headers: { "Content-Type": "image/jpeg" },
+  }));
+  assert.equal(mismatched, null);
+
+  const svg = await fetchLinkImage(imageUrl, signal, async () => new Response("<svg xmlns='http://www.w3.org/2000/svg'/>", {
+    headers: { "Content-Type": "image/svg+xml" },
+  }));
+  assert.equal(svg, null);
+
+  const oversized = new Uint8Array(512 * 1_024 + 1);
+  oversized.set(png);
+  const oversizedImage = await fetchLinkImage(imageUrl, signal, async () => new Response(oversized, {
+    headers: { "Content-Type": "image/png" },
+  }));
+  assert.equal(oversizedImage, null);
+
+  png.writeUInt32BE(8_192, 16);
+  const oversizedDimensions = await fetchLinkImage(imageUrl, signal, async () => new Response(png, {
+    headers: { "Content-Type": "image/png" },
+  }));
+  assert.equal(oversizedDimensions, null);
+});
+
+test("reads dimensions from JPEG and WebP thumbnails", async () => {
+  const samples = [
+    ["image/jpeg",
+      "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP7//2Q=="],
+    ["image/webp", "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAgA0JaQAA3AA/vv9UAA="],
+  ];
+  for (const [contentType, encoded] of samples) {
+    const bytes = Buffer.from(encoded, "base64");
+    const image = await fetchLinkImage(article, signal, async () => new Response(bytes, {
+      headers: { "Content-Type": contentType },
+    }));
+    assert.equal(image?.contentType, contentType);
+    assert.deepEqual(image?.bytes, Uint8Array.from(bytes));
+  }
+});

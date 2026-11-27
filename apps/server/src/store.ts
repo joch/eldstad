@@ -3324,6 +3324,18 @@ export class ChatStore {
     });
   }
 
+  async messagePreviewBody(userId: string, channelId: string, messageId: string, editVersion: number): Promise<string> {
+    const channels = this.visibleChannels(this.db, userId).clearSelect().select("channel.id")
+      .where("channel.id", "=", channelId);
+    const message = await this.db.selectFrom("messages").select("body")
+      .where("channel_id", "in", channels).where("id", "=", messageId).where("edit_version", "=", editVersion)
+      .where("deleted_at", "is", null).where("author_id", "is not", null).where("agent_id", "is", null)
+      .where("slack_content", "is", null).where("is_handoff", "=", false).where("is_guest", "=", false)
+      .executeTakeFirst();
+    if (!message) throw unavailable();
+    return message.body;
+  }
+
   async snapshot(user: ChatUser, channelId?: string): Promise<ChatSnapshot> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, user.id, channelId);

@@ -6,7 +6,7 @@ import type {
 } from "@eldstad/protocol";
 import type { AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask,
-  PersonalAgentTaskActivity, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
+  PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -71,6 +71,14 @@ export function post<Result>(path: string, body: object, signal?: AbortSignal) {
 
 function channelPath(channelId: string) {
   return `/api/chat/channels/${encodeURIComponent(channelId)}`;
+}
+
+function messageLinkPreviewPath(channelId: string, messageId: string, editVersion: number) {
+  return `${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/link-preview/${editVersion}`;
+}
+
+export function messageLinkPreviewImageUrl(channelId: string, messageId: string, editVersion: number) {
+  return `${messageLinkPreviewPath(channelId, messageId, editVersion)}/image`;
 }
 
 const agentsPath = "/api/agents";
@@ -417,6 +425,8 @@ export const api = {
   resolveLink: (kind: ConversationLinkKind, id: string, signal: AbortSignal) =>
     request<{ channelId: string }>(`/api/chat/resolve/${kind}/${encodeURIComponent(id)}`, { signal }),
   snapshot: (channelId: string, signal: AbortSignal) => request<ChatSnapshot>(inChannel("/api/chat", channelId), { signal }),
+  messageLinkPreview: (channelId: string, messageId: string, editVersion: number, signal: AbortSignal) =>
+    request<{ preview: MessageLinkPreviewData | null }>(messageLinkPreviewPath(channelId, messageId, editVersion), { signal }),
   send: (channelId: string, input: SendMessageInput) => post<{ message: ChatMessage }>(inChannel("/api/chat/messages", channelId), input),
   editMessage: (channelId: string, messageId: string, input: EditMessageInput) =>
     request<{ message: ChatMessage }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}`, {

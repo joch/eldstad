@@ -1,5 +1,5 @@
 import { Fragment, lazy, memo, Suspense } from "react";
-import type { MessageReference } from "@eldstad/protocol";
+import { httpLinkSpans, type MessageReference } from "@eldstad/protocol";
 import { codeBlockSpans, inlineCodeSpans } from "./message-code";
 import { inlineFormatSpans, unescapeLinkLabel } from "./message-format";
 import { SafeLink } from "./safe-link";
@@ -8,9 +8,22 @@ const AgentMarkdown = lazy(() => import("./agent-markdown"));
 
 const displayText = (text: string) => text.replace(/\r\n?/g, "\n");
 
+function renderPlainText(text: string) {
+  const links = httpLinkSpans(text);
+  if (!links.length) return displayText(text);
+
+  let cursor = 0;
+  const parts = links.map(({ start, end, url }) => {
+    const prefix = displayText(text.slice(cursor, start));
+    cursor = end;
+    return <Fragment key={start}>{prefix}<SafeLink href={url} className="message-link" text={text.slice(start, end)} /></Fragment>;
+  });
+  return <>{parts}{displayText(text.slice(cursor))}</>;
+}
+
 function renderReferences(body: string, start: number, end: number, references: MessageReference[] | undefined,
   onOpenChannel: ((id: string) => void) | undefined) {
-  if (!references?.length) return displayText(body.slice(start, end));
+  if (!references?.length) return renderPlainText(body.slice(start, end));
   let cursor = start;
   const parts = [];
   for (const reference of references) {
@@ -23,10 +36,10 @@ function renderReferences(body: string, start: number, end: number, references: 
         onOpenChannel(reference.id);
       }}>{label}</a>
       : <span className="message-reference" data-reference-kind={reference.kind}>{label}</span>;
-    parts.push(<Fragment key={reference.start}>{displayText(body.slice(cursor, reference.start))}{element}</Fragment>);
+    parts.push(<Fragment key={reference.start}>{renderPlainText(body.slice(cursor, reference.start))}{element}</Fragment>);
     cursor = reference.end;
   }
-  return <>{parts}{displayText(body.slice(cursor, end))}</>;
+  return <>{parts}{renderPlainText(body.slice(cursor, end))}</>;
 }
 
 function renderFormatting(body: string, start: number, end: number, references: MessageReference[] | undefined,

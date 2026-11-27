@@ -32,6 +32,7 @@ import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, MessageReactionsDialog, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
+import { MessageLinkPreview } from "./message-link-preview";
 import { PersonalAgentComposer, PersonalAgentPage, PersonalAgentPreview } from "./personal-agent";
 import { defaultPersonalAgentName, sameAgentOrigin, usePersonalAgent } from "./personal-agent-data";
 import { useRecentConversations } from "./recent-conversations";
@@ -247,6 +248,10 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
           title={`Edited ${editedLabel}`} aria-hidden="true">Edited</time>}
         {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments}
           getUrl={(id, preview) => attachmentUrl(attachmentChannelId, id, preview)} />}
+        {attachmentChannelId && !editing && !integration && !agent && !message.slack && !message.handoff
+          && !message.author.workspaceName && !message.author.guest && content.body &&
+          <MessageLinkPreview channelId={attachmentChannelId} messageId={message.id} body={content.body}
+            editVersion={content.editVersion ?? 0} onSessionExpired={onSessionExpired} />}
         {children}
       </div>
     </article>
