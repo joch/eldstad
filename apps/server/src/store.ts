@@ -6,6 +6,7 @@ import type {
   AgentConnection, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
+  MessageReactionPeople,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SendMessageInput, SetReactionInput, SlackMessageContent,
   CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
@@ -4787,6 +4788,33 @@ export class ChatStore {
       }).returning("id").executeTakeFirstOrThrow();
       await this.recordPost(transaction, webhook.channel_id, sequence, message.id);
       return message.id;
+    });
+  }
+
+  async listReactionPeople(userId: string, channelId: string, messageId: string): Promise<MessageReactionPeople[]> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const channel = await this.memberChannel(transaction, userId, channelId);
+      const message = await transaction.selectFrom("messages").select("id")
+        .where("channel_id", "=", channelId).where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
+      if (!message) throw unavailable();
+
+      const rows = await transaction.selectFrom("message_reactions as reaction")
+        .innerJoin("user as person", "person.id", "reaction.user_id")
+        .leftJoin("workspace_members as membership", (join) => join.onRef("membership.user_id", "=", "person.id")
+          .on("membership.workspace_id", "=", channel.workspace_id).on("membership.revoked_at", "is", null))
+        .leftJoin("user_avatars as avatar", "avatar.user_id", "membership.user_id")
+        .where("reaction.channel_id", "=", channelId).where("reaction.message_id", "=", messageId)
+        .select(["reaction.emoji", "person.id", "person.name", "avatar.id as avatar_id"])
+        .orderBy("reaction.emoji").orderBy("person.name").orderBy("person.id").execute();
+
+      const groups = new Map<MessageReactionEmoji, MessageReactionPeople>();
+      for (const { emoji, id, name, avatar_id } of rows) {
+        const person = chatPerson(id, name, avatar_id);
+        const group = groups.get(emoji);
+        if (group) group.people.push(person);
+        else groups.set(emoji, { emoji, people: [person] });
+      }
+      return [...groups.values()];
     });
   }
 

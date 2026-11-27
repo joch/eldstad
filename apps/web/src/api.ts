@@ -6,7 +6,7 @@ import type {
 } from "@eldstad/protocol";
 import type { AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
 import type { MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentTaskActivity,
-  PersonalAgentTaskInput, ProfileDetails } from "@eldstad/protocol";
+  MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -453,6 +453,8 @@ export const api = {
     post<{ run: BuiltInAgentRun }>(`${agentRunsPath(channelId, threadId)}/${encodeURIComponent(runId)}/${action}`, {}, signal),
   react: (channelId: string, messageId: string, emoji: MessageReactionEmoji, reacted: boolean) =>
     post<{ reactions: MessageReaction[] }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`, { emoji, reacted }),
+  reactionPeople: (channelId: string, messageId: string, signal?: AbortSignal) =>
+    request<{ reactions: MessageReactionPeople[] }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`, { signal }),
   markUnread: (channelId: string, messageId: string) =>
     post<{ scopeId: string; through: number }>(`${channelPath(channelId)}/unread`, { messageId }),
   webhooks: (channelId: string, signal: AbortSignal) => request<{ webhooks: ChannelWebhook[] }>(inChannel("/api/chat/webhooks", channelId), { signal }),

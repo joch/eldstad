@@ -69,6 +69,13 @@ export function registerMessageActions(
       return reply.code(204).send();
     },
   );
+  app.get<{ Params: MessageParams }>(
+    "/api/chat/channels/:channelId/messages/:messageId/reactions", { schema: { params: messageParams } }, async (request) => {
+      const { id: userId } = await requireUser(request);
+      const { channelId, messageId } = request.params;
+      return { reactions: await store.listReactionPeople(userId, channelId.toLowerCase(), messageId.toLowerCase()) };
+    },
+  );
   app.post<{ Params: MessageParams; Body: SetReactionInput }>(
     "/api/chat/channels/:channelId/messages/:messageId/reactions", { schema: reactionSchema }, async (request) => {
       const { id: userId } = await requireUser(request);

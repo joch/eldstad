@@ -28,7 +28,7 @@ import { useDraftDestinations } from "./draft-destinations";
 import { GuestAuthorLabels } from "./guest-chat";
 import { HandoffCard } from "./handoff-card";
 import { MemberProfileCard } from "./member-profile-card";
-import { DeleteMessageDialog, MessageControls, ReactionList } from "./message-actions";
+import { DeleteMessageDialog, MessageControls, MessageReactionsDialog, ReactionList } from "./message-actions";
 import { MessageEditor } from "./message-editor";
 import { MessageText } from "./message-text";
 import { PersonalAgentComposer, PersonalAgentPage, PersonalAgentPreview } from "./personal-agent";
@@ -646,9 +646,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [detailsRoute, setDetailsRoute] = useState<ChatRoute>();
   const detailsOpen = detailsRoute === route;
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
+  const [reactionTarget, setReactionTarget] = useState<{
+    channelId: string; messageId: string; opener: HTMLElement; visit: ChatRoute;
+  }>();
+  const activeReactionTarget = reactionTarget?.visit === route ? reactionTarget : undefined;
   const [profileTarget, setProfileTarget] = useState<{ person: ChatAuthor; opener: HTMLElement; visit: ChatRoute }>();
   const activeProfile = profileTarget?.visit === route ? profileTarget : undefined;
-  const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen && !activeProfile, setMobileNav);
+  const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen
+    && !activeReactionTarget && !activeProfile, setMobileNav);
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment, isDraftSaved } = useComposerDrafts(onSignOut, user.id);
   const draftDestinations = useDraftDestinations(drafts, directory, sharedChannels, searchOpen && searchRecipients === undefined, onSignOut);
   const draftConversations = new Set([...draftDestinations.values()].map(({ kind, channelId }) => draftScope(kind, channelId)));
@@ -705,8 +710,22 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const acknowledgeTarget = scheduledToAcknowledge ? agentRunAnchor : focusId;
   const acknowledgeActivity = mentionToAcknowledge ? api.markMentionRead
     : handoffToAcknowledge ? api.markHandoffRead : api.markPersonalAgentTaskRead;
-  const activityCovered = mobileNav || searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || detailsOpen || Boolean(activeProfile)
+  const activityCovered = mobileNav || searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || detailsOpen
+    || Boolean(activeReactionTarget) || Boolean(activeProfile)
     || explicitUnread?.visit === route;
+
+  const loadReactionPeople = useCallback(async (channelId: string, messageId: string, signal?: AbortSignal) => {
+    try {
+      return (await api.reactionPeople(channelId, messageId, signal)).reactions;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) onSignOut();
+      throw error;
+    }
+  }, [onSignOut]);
+
+  const loadSelectedReactionPeople = useCallback((signal?: AbortSignal) => activeReactionTarget
+    ? loadReactionPeople(activeReactionTarget.channelId, activeReactionTarget.messageId, signal)
+    : Promise.resolve([]), [activeReactionTarget, loadReactionPeople]);
 
   const openSearch = useCallback((opener = document.activeElement, recipients?: readonly string[], channelId?: string) => {
     searchOpener.current = opener instanceof HTMLElement ? opener : null;
@@ -1058,11 +1077,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     function leaveProfile() {
       setProfileTarget(undefined);
       setDetailsRoute(undefined);
+      setReactionTarget(undefined);
     }
     return <MemberProfileCard key={person.id} person={person} opener={opener} allowDetails={localMember} onSessionExpired={onSignOut}
       onClose={() => setProfileTarget(undefined)} onEdit={ownProfile ? () => {
         leaveProfile();
-        openSettings({ section: "profile" }, opener);
+        openSettings({ section: "profile" }, activeReactionTarget?.opener ?? opener);
       } : undefined} onMessage={localMember && !ownProfile ? async (signal) => {
         const { channel } = await api.openDirectMessage(person.id, signal);
         if (signal.aborted) return;
@@ -1572,7 +1592,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const unreadChannel = firstUnread(roots, channel.id);
   const autoReadScope = parentMessage?.id ?? channel.id;
   const autoRead = !sharedLink && !mobileNav && !unavailableLink && !searchOpen
-    && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen && !activeProfile
+    && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen && !activeReactionTarget && !activeProfile
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
   const sharedWith = local.snapshot?.channel.sharedWith;
   const archived = Boolean(!sharedLink && local.snapshot?.channel.archivedAt);
@@ -1752,12 +1772,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       disabled={actionsInFlight.includes("react:" + message.id)} unreadDisabled={actionsInFlight.includes(scope)}
       pinned={Boolean(message.pinnedAt)} pinDisabled={actionsInFlight.includes(pinKey)} onTogglePin={onTogglePin}
       onReaction={selectedLocalId && !archived ? (emoji, reacted) => reactTo(message, emoji, reacted) : undefined}
+      onViewReactions={selectedLocalId && message.reactions?.length ? (opener) => {
+        setReactionTarget({ channelId: selectedLocalId, messageId: message.id, opener, visit: route });
+      } : undefined}
       onMarkUnread={markUnread} onReply={onReply} replyTrigger={replyTrigger} onEdit={onEdit} onDelete={onDelete} />;
   }
 
   function renderReactions(message: ChatMessage) {
     if (message.deleted) return null;
     return <ReactionList reactions={message.reactions ?? []} disabled={archived || actionsInFlight.includes("react:" + message.id)}
+      loadPeople={selectedLocalId ? (signal) => loadReactionPeople(selectedLocalId, message.id, signal) : undefined}
       onReaction={(emoji, reacted) => reactTo(message, emoji, reacted)} />;
   }
 
@@ -1917,6 +1941,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           setDetailsRoute(undefined);
           requestAnimationFrame(() => channelDetailsButton.current?.focus({ preventScroll: true }));
         }} />}
+      {activeReactionTarget && <MessageReactionsDialog opener={activeReactionTarget.opener} loadPeople={loadSelectedReactionPeople}
+        onClose={() => setReactionTarget(undefined)} onOpenProfile={openMemberProfile} />}
       {renderMemberProfile()}
       {deleteTarget && <DeleteMessageDialog
         hasReplies={Boolean(replies.get(deleteTarget.messageId)?.length)} onConfirm={() => deleteMessage(deleteTarget)}

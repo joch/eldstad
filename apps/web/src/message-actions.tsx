@@ -1,33 +1,146 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { reactionEmojis } from "@eldstad/protocol";
-import type { MessageReaction, MessageReactionEmoji } from "@eldstad/protocol";
+import type { ChatPerson, MessageReaction, MessageReactionEmoji, MessageReactionPeople } from "@eldstad/protocol";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { messageForError } from "./api";
+import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
+import "./message-reactions.css";
 
 const REACTION_LABELS: Record<MessageReactionEmoji, string> = { "👍": "Thumbs up", "👀": "Eyes", "✅": "Check mark" };
 type ReactToMessage = (emoji: MessageReactionEmoji, reacted: boolean) => void;
+type LoadReactionPeople = (signal?: AbortSignal) => Promise<MessageReactionPeople[]>;
+type ReactionAnchor = { emoji: MessageReactionEmoji; element: HTMLButtonElement };
 
-export function ReactionList({ reactions, disabled, onReaction }: {
-  reactions: MessageReaction[]; disabled: boolean; onReaction: ReactToMessage;
+function reactionLabel(emoji: MessageReactionEmoji, count: number) {
+  return `${REACTION_LABELS[emoji]}, ${count} ${count === 1 ? "reaction" : "reactions"}`;
+}
+
+function ReactionPreview({ id, anchor, people, onEnter, onLeave }: {
+  id: string; anchor: HTMLElement; people: ChatPerson[]; onEnter: () => void; onLeave: () => void;
 }) {
+  const preview = useRef<HTMLDivElement>(null);
+  const names = people.slice(0, 3).map(({ name }) => name);
+  const others = people.length - names.length;
+
+  useLayoutEffect(() => {
+    const element = preview.current;
+    if (!element) return;
+
+    function place() {
+      if (!element) return;
+      const { left, right, top, bottom } = anchor.getBoundingClientRect();
+      const { clientWidth, clientHeight } = document.documentElement;
+      const { offsetWidth, offsetHeight } = element;
+      const centered = (left + right - offsetWidth) / 2;
+      const above = top - offsetHeight - 6;
+      element.style.visibility = bottom <= 0 || top >= clientHeight ? "hidden" : "visible";
+      element.style.left = `${Math.max(8, Math.min(centered, clientWidth - offsetWidth - 8))}px`;
+      element.style.top = `${above >= 8 ? above : bottom + 6}px`;
+    }
+
+    place();
+    const resize = new ResizeObserver(place);
+    resize.observe(element);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      resize.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchor]);
+
+  const description = others ? `${names.join(", ")} and ${others} more`
+    : new Intl.ListFormat("en").format(names);
+  return createPortal(<div id={id} ref={preview} className="reaction-preview" role="tooltip"
+    onPointerEnter={onEnter} onPointerLeave={onLeave}>{description}</div>,
+    anchor.closest("dialog[open]") ?? document.body);
+}
+
+export function ReactionList({ reactions, disabled, onReaction, loadPeople }: {
+  reactions: MessageReaction[]; disabled: boolean; onReaction: ReactToMessage; loadPeople?: LoadReactionPeople;
+}) {
+  const previewId = useId();
+  const [hovered, setHovered] = useState<ReactionAnchor>();
+  const [focused, setFocused] = useState<ReactionAnchor>();
+  const [lookup, setLookup] = useState<{ anchor: ReactionAnchor; version: string; people: ChatPerson[] }>();
+  const leaveTimer = useRef<number>(undefined);
+  const canPreview = Boolean(loadPeople) && !disabled;
+  const anchor = canPreview ? hovered ?? focused : undefined;
+  const reaction = anchor && reactions.find(({ emoji }) => emoji === anchor.emoji);
+  const version = reaction ? `${reaction.emoji}-${reaction.count}-${reaction.reacted}` : undefined;
+  const people = lookup && lookup.anchor === anchor && lookup.version === version ? lookup.people : undefined;
+  const readPeople = useEffectEvent((signal: AbortSignal) => loadPeople?.(signal));
+
+  useEffect(() => {
+    if (!anchor || !version) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void readPeople(AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]))?.then((groups) => {
+        if (controller.signal.aborted) return;
+        const people = groups.find(({ emoji }) => emoji === anchor.emoji)?.people ?? [];
+        setLookup({ anchor, version, people });
+      }).catch(() => { /* The full dialog provides an error state and retry. */ });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [anchor, version]);
+
+  useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
+
+  const previewOpen = Boolean(people?.length);
+  useEffect(() => {
+    if (!previewOpen) return;
+    function dismiss(event: KeyboardEvent) {
+      if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
+      event.stopPropagation();
+      setHovered(undefined);
+      setFocused(undefined);
+    }
+    window.addEventListener("keydown", dismiss, true);
+    return () => window.removeEventListener("keydown", dismiss, true);
+  }, [previewOpen]);
+
+  function finishHover() {
+    window.clearTimeout(leaveTimer.current);
+    leaveTimer.current = window.setTimeout(() => setHovered(undefined), 140);
+  }
+
   if (!reactions.length) return null;
   return <div className="reaction-list" role="group" aria-label="Reactions">
     {reactions.map(({ emoji, count, reacted }) => <button key={emoji} type="button" className="reaction-chip"
-      aria-label={REACTION_LABELS[emoji] + ", " + count + (count === 1 ? " reaction" : " reactions")}
+      aria-label={reactionLabel(emoji, count)} aria-describedby={previewOpen && anchor?.emoji === emoji ? previewId : undefined}
+      onPointerEnter={({ currentTarget, pointerType }) => {
+        if (!canPreview || pointerType !== "mouse") return;
+        window.clearTimeout(leaveTimer.current);
+        setHovered({ emoji, element: currentTarget });
+      }}
+      onPointerLeave={({ pointerType }) => { if (pointerType === "mouse") finishHover(); }}
+      onFocus={({ currentTarget }) => {
+        if (canPreview && currentTarget.matches(":focus-visible")) setFocused({ emoji, element: currentTarget });
+      }}
+      onBlur={() => setFocused(undefined)}
       aria-pressed={reacted} disabled={disabled} onClick={() => onReaction(emoji, !reacted)}>
       <span aria-hidden="true">{emoji}</span><span>{count}</span>
     </button>)}
+    {previewOpen && people && anchor && <ReactionPreview id={previewId} anchor={anchor.element} people={people}
+      onEnter={() => window.clearTimeout(leaveTimer.current)} onLeave={finishHover} />}
   </div>;
 }
 
 export function MessageControls({ url, reactions, disabled, unreadDisabled, pinned, pinDisabled,
-  onReaction, onMarkUnread, onTogglePin, onReply, replyTrigger, onEdit, onDelete }: {
+  onReaction, onMarkUnread, onTogglePin, onReply, replyTrigger, onEdit, onDelete, onViewReactions }: {
   url: string; reactions: MessageReaction[]; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
   pinned?: boolean; pinDisabled?: boolean; onTogglePin?: () => void;
   onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void; onDelete?: () => void;
+  onViewReactions?: (opener: HTMLElement) => void;
   replyTrigger?: { id: string; expanded: boolean };
 }) {
+  const menuTrigger = useRef<HTMLElement>(null);
   return <div className="message-controls">
     {onReaction && <ActionMenu kind="reactions">{(close) => reactionEmojis.map((emoji) => {
       const reacted = reactions.some((entry) => entry.emoji === emoji && entry.reacted);
@@ -40,10 +153,14 @@ export function MessageControls({ url, reactions, disabled, unreadDisabled, pinn
     {onReply && replyTrigger && <button type="button" id={replyTrigger.id} className="message-action" aria-label="Reply in thread"
       title="Reply in thread" aria-expanded={replyTrigger.expanded} aria-controls={replyTrigger.expanded ? "thread-view" : undefined}
       onClick={onReply}><ChatIcon name="reply" /></button>}
-    <ActionMenu kind="message">{(close) => <>
+    <ActionMenu kind="message" openerRef={menuTrigger}>{(close) => <>
       {onEdit && <button type="button" onClick={() => { close(); onEdit(); }}><ChatIcon name="edit" /> Edit message</button>}
       {onReply && !replyTrigger && <button type="button" onClick={() => { close(); onReply(); }}><ChatIcon name="reply" /> Reply in thread</button>}
       <CopyLinkAction url={url} target="message" />
+      {onViewReactions && Boolean(reactions.length) && <button type="button" aria-haspopup="dialog" onClick={() => {
+        close();
+        if (menuTrigger.current) onViewReactions(menuTrigger.current);
+      }}><ChatIcon name="people" /> View reactions</button>}
       {onTogglePin && <button type="button" disabled={pinDisabled} onClick={() => { close(); onTogglePin(); }}>
         <ChatIcon name="pin" /> {pinned ? "Unpin from channel" : "Pin to channel"}
       </button>}
@@ -54,6 +171,77 @@ export function MessageControls({ url, reactions, disabled, unreadDisabled, pinn
       </button>}
     </>}</ActionMenu>
   </div>;
+}
+
+export function MessageReactionsDialog({ opener, loadPeople, onClose, onOpenProfile }: {
+  opener: HTMLElement; loadPeople: LoadReactionPeople; onClose: () => void;
+  onOpenProfile: (person: ChatPerson, opener: HTMLElement) => void;
+}) {
+  const titleId = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [lookup, setLookup] = useState<{ groups: MessageReactionPeople[] } | { error: string }>();
+  const [emoji, setEmoji] = useState<MessageReactionEmoji>();
+  const groups = lookup && "groups" in lookup ? lookup.groups : [];
+  const selected = groups.find((group) => group.emoji === emoji) ?? groups[0];
+
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    opener.focus({ preventScroll: true });
+    element?.showModal();
+    return () => element?.close();
+  }, [opener]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
+    void loadPeople(signal).then((groups) => {
+      if (!controller.signal.aborted) setLookup({ groups: groups.filter(({ people }) => people.length > 0) });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setLookup({ error: messageForError(error, "Could not load reactions.") });
+    });
+    return () => controller.abort();
+  }, [attempt, loadPeople]);
+
+  return <dialog className="message-reactions-dialog" ref={dialog} aria-labelledby={titleId}
+    onCancel={(event) => { event.preventDefault(); event.stopPropagation(); onClose(); }}
+    onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+    onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="message-reactions-sheet">
+      <header className="message-reactions-header">
+        <h2 id={titleId}>Reactions</h2>
+        <button type="button" className="icon-button" autoFocus aria-label="Close reactions" onClick={onClose}>
+          <ChatIcon name="close" />
+        </button>
+      </header>
+      {groups.length > 0 && <div className="message-reactions-filters" role="group" aria-label="Filter by reaction">
+        {groups.map(({ emoji, people }) => <button key={emoji} type="button"
+          aria-label={reactionLabel(emoji, people.length)} aria-pressed={selected?.emoji === emoji} onClick={() => setEmoji(emoji)}>
+          <span aria-hidden="true">{emoji}</span> {people.length}
+        </button>)}
+      </div>}
+      <div className="message-reactions-content">
+        {!lookup && <p role="status">Loading reactions…</p>}
+        {lookup && "error" in lookup && <div className="message-reactions-error">
+          <p role="alert">{lookup.error}</p>
+          <button type="button" className="text-button" onClick={() => {
+            setLookup(undefined);
+            setAttempt((previous) => previous + 1);
+          }}>Try again</button>
+        </div>}
+        {lookup && "groups" in lookup && !selected && <p>No reactions yet.</p>}
+        {selected && <ul className="message-reactions-roster" aria-label={REACTION_LABELS[selected.emoji]}>
+          {selected.people.map((person) => <li key={person.id}>
+            <button type="button" aria-haspopup="dialog"
+              onClick={({ currentTarget }) => onOpenProfile(person, currentTarget)}>
+              <Avatar name={person.name} avatarId={person.avatarId} />
+              <span>{person.name}</span>
+            </button>
+          </li>)}
+        </ul>}
+      </div>
+    </div>
+  </dialog>;
 }
 
 export function DeleteMessageDialog({ hasReplies, onCancel, onConfirm }: {

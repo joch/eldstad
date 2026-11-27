@@ -246,6 +246,11 @@ export interface MessageReaction {
   reacted: boolean;
 }
 
+export interface MessageReactionPeople {
+  emoji: MessageReactionEmoji;
+  people: ChatPerson[];
+}
+
 export interface SetReactionInput {
   emoji: MessageReactionEmoji;
   reacted: boolean;
