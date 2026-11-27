@@ -7,6 +7,7 @@ import { symmetricDecrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AiProviderRegistry } from "./ai-providers.js";
+import { monitorAgentRun, recentAgentMessages, type AgentConversationMessage } from "./agent-conversation.js";
 import { approvalDecisionInput, approvalDraftRevisionInput, readAgentCheckpoint, sealAgentCheckpoint } from "./agent-approval-checkpoint.js";
 import { reviseMcpApprovalDraft } from "./agent-approval-draft.js";
 import { boundMcpOAuthCredentials } from "./built-in-agent-oauth-credentials.js";
@@ -33,6 +34,7 @@ const tasksRoute = `${route}/tasks`;
 const createTaskInput = z.strictObject({ idempotencyKey: uuid, task: taskScheduleInput });
 const taskPauseInput = z.strictObject({ paused: z.boolean() });
 const maxSearchSources = 12;
+const maxHistorySources = 36;
 const sourceUnavailable = "The conversation or source changed while the agent was working. Try again.";
 
 type ChannelContext = Awaited<ReturnType<ChatStore["personalAgentChannelContext"]>>;
@@ -57,6 +59,8 @@ type ReadContext = ReturnType<typeof personalAgentContext>;
 type PersonalApprovalContext = {
   conversation?: ChannelContext;
   sources: SourceMessage[];
+  historySources?: SourceMessage[];
+  historyCitationCount?: number;
   grants: PersonalConnectorGrant[];
   writingDraft?: PersonalAgentWritingDraftContent;
   writingDraftStartsNew?: boolean;
@@ -72,6 +76,19 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
   app.get<{ Params: { runId: string } }>(`${route}/runs/:runId`, async (request) => ({
     run: await store.getRun((await requireUser(request)).id, checked(uuid, request.params.runId)),
   }));
+  for (const action of ["cancel", "retry"] as const) {
+    app.post<{ Params: { runId: string } }>(`${route}/runs/:runId/${action}`, async (request) => {
+      const { id } = await requireUser(request);
+      const parsed = uuid.safeParse(request.params.runId);
+      if (!parsed.success) throw new RequestError(400, "Choose a personal agent run.");
+      if (action === "retry") {
+        if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
+        const run = await store.getRun(id, parsed.data);
+        if (run.retryable && run.origin) await readContext(id, run.origin);
+      }
+      return { run: await store.changeRun(id, parsed.data, action) };
+    });
+  }
   app.post<{ Params: { runId: string } }>(`${route}/runs/:runId/approval`, async (request) => {
     const { id } = await requireUser(request);
     if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
@@ -207,11 +224,54 @@ function unavailableDraftThread(error: unknown): undefined {
   return undefined;
 }
 
+async function personalHistory(job: PersonalAgentJob, store: PersonalAgentStore, chat: ChatStore,
+  grants: PersonalConnectorGrant[], originals: Map<string, SourceMessage>, historySources: Map<string, SourceMessage>) {
+  const currentGrants = new Map(grants.map(({ url, revision }) => [url, revision]));
+  const reads = new Map<string, Promise<SourceMessage | undefined>>();
+  const accepted: { exchange: Awaited<ReturnType<PersonalAgentStore["previousExchanges"]>>[number]; refs: Map<string, string> }[] = [];
+  for (const exchange of (await store.previousExchanges(job)).reverse()) {
+    if (exchange.exchange_context?.connectorGrants.some(({ url, revision }) => currentGrants.get(url) !== revision)) continue;
+    const refs = new Map<string, string>();
+    for (const { href, label } of exchange.sources) {
+      const path = URL.parse(href)?.pathname.match(/^\/messages\/([^/]+)$/);
+      const id = uuid.safeParse(path?.[1]);
+      const number = /^\[(\d{1,2})\]/.exec(label)?.[1];
+      if (id.success && number) refs.set(number, id.data);
+    }
+    if (refs.size !== exchange.sources.length) continue;
+    const ids = new Set([...(exchange.exchange_context?.messageIds ?? []), ...refs.values()]);
+    if (new Set([...historySources.keys(), ...ids]).size > maxHistorySources) continue;
+    const sources = await Promise.all([...ids].map((id) => {
+      if (!reads.has(id)) reads.set(id, chat.readPersonalAgentSource(job.userId, id));
+      return reads.get(id)!;
+    }));
+    if (sources.some((source) => !source)) continue;
+    for (const source of sources) if (source) historySources.set(source.id, source);
+    accepted.push({ exchange, refs });
+  }
+  const messages = accepted.reverse().flatMap(({ exchange, refs }): AgentConversationMessage[] => {
+    for (const id of refs.values()) originals.set(id, historySources.get(id)!);
+    const ids = [...originals.keys()];
+    const createdAt = exchange.created_at.toISOString();
+    const answer = exchange.answer.replace(/\[(\d{1,2})\]/g, (match, number: string) => {
+      const id = refs.get(number);
+      return id ? `[${ids.indexOf(id) + 1}]` : match;
+    });
+    return [
+      { author: { kind: "person", name: "Requester" }, body: exchange.question, createdAt },
+      { author: { kind: "agent", name: "Personal agent" }, body: answer, createdAt },
+    ];
+  });
+  return recentAgentMessages(messages, 8);
+}
+
 async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgentStore, chat: ChatStore,
   secret: string, origin: string, provider: BuiltInAgentProvider, readContext: ReadContext, signal: AbortSignal) {
   const pending = await store.approvalForJob(job);
   const previous = pending && await readAgentCheckpoint<PersonalApprovalContext>(secret, job.id, pending.checkpoint);
   const originals = new Map<string, SourceMessage>(previous?.context.sources.map((source) => [source.id, source]));
+  const historySources = new Map<string, SourceMessage>(previous?.context.historySources?.map((source) => [source.id, source]));
+  let historyCitationCount = previous?.context.historyCitationCount ?? 0;
   const destination = job.origin;
   const scheduled = job.scheduled;
   const canWriteDraft = !destination && !scheduled;
@@ -237,7 +297,8 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
         throw new BuiltInAgentRuntimeError(sourceUnavailable, true);
       }
     }
-    const sourcesStillReadable = await Promise.all([...originals].map(async ([id, previous]) => {
+    const contexts = new Map([...historySources, ...originals]);
+    const sourcesStillReadable = await Promise.all([...contexts].map(async ([id, previous]) => {
       const current = await chat.readPersonalAgentSource(job.userId, id);
       return current && sameMessage(current, previous);
     }));
@@ -252,7 +313,7 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
     const matches = [];
     for (const { messageId } of results.slice(0, 5)) {
       let entry = originals.get(messageId);
-      if (!entry && originals.size < maxSearchSources) {
+      if (!entry && originals.size < maxSearchSources + historyCitationCount) {
         entry = await chat.readPersonalAgentSource(job.userId, messageId);
         if (entry) originals.set(messageId, entry);
       }
@@ -268,6 +329,9 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
   if (previous && JSON.stringify(previous.context.grants) !== JSON.stringify(grantRevisions)) {
     throw new BuiltInAgentRuntimeError("Your MCP connections changed. Ask the agent to propose the action again.", false);
   }
+  const previousMessages = !previous && canWriteDraft
+    ? await personalHistory(job, store, chat, grantRevisions, originals, historySources) : undefined;
+  if (previousMessages) historyCitationCount = originals.size;
   const connectors = await Promise.all(grants.map(async (grant) => {
     const { url, tools, token, oauth_state, revision } = grant;
     const authorizeConnector = async () => {
@@ -316,7 +380,7 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
         ...(destination && channelContext ? { conversation: channelContext.label, messages: threadMessages }
           : messageWindow ? { scheduledTask: scheduled?.name, lookBackSince: messageWindow.since.toISOString(),
             lookBackUntil: messageWindow.until.toISOString(), recentMessages: recent.map(sourceContext) }
-            : { earlierQuestions: await store.previousQuestions(job) }),
+            : { previousMessages, previousSources: [...originals.values()].map(sourceContext) }),
         ...(job.writingDraft && { writingDraft: { title: job.writingDraft.title, text: job.writingDraft.text } }),
         ...(replyThread && channelContext && { replyThread, threadMessages }),
       }),
@@ -327,13 +391,14 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
       const grant = grantRevisions.find(({ url }) => url === error.action.serverUrl);
       if (grant) {
         const checkpoint = await sealAgentCheckpoint<PersonalApprovalContext>(secret, job.id, error.state,
-          { conversation: channelContext, sources: [...originals.values()], grants: grantRevisions, writingDraft, writingDraftStartsNew });
+          { conversation: channelContext, sources: [...originals.values()], historySources: [...historySources.values()], historyCitationCount,
+            grants: grantRevisions, writingDraft, writingDraftStartsNew });
         if (await store.pauseForApproval(job, { action: error.action, checkpoint, grant })) return;
       }
     }
     throw error;
   }
-  if (grants.length) await authorizeModel();
+  await authorizeModel();
   const answer = response.replaceAll("\u0000", "").trim();
   if (!answer) throw new BuiltInAgentRuntimeError("The model returned no reply.", true);
   const sources: NonNullable<PersonalAgentRun["sources"]> = [];
@@ -347,6 +412,9 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
     answer: destination ? answer.slice(0, personalAgentQuestionLimit) : answer,
     ...(sources.length && { sources }),
     ...(grants.length && { connectorGrants: grantRevisions }),
+    ...(canWriteDraft && { exchangeContext: {
+      messageIds: [...new Set([...historySources.keys(), ...originals.keys(), ...(channelSourceIds ?? [])])], connectorGrants: grantRevisions,
+    } }),
     ...(writingDraft && { writingDraft, writingDraftStartsNew }),
   };
 }
@@ -362,12 +430,20 @@ export async function runPersonalAgentWorker(store: PersonalAgentStore, chat: Ch
       }
       const job = await store.claim();
       if (job) {
-        let result: Awaited<ReturnType<typeof answerPersonalQuestion>> | { error: string };
+        const stopped = new AbortController();
+        const stopMonitor = new AbortController();
+        const signal = AbortSignal.any([shutdown, stopped.signal]);
+        const monitor = monitorAgentRun(() => store.mayRun(job), AbortSignal.any([signal, stopMonitor.signal]), stopped);
+        let result: Awaited<ReturnType<typeof answerPersonalQuestion>> | { error: string; retryable: boolean };
         try {
-          result = await answerPersonalQuestion(job, store, chat, secret, origin, provider, readContext, shutdown);
+          result = await answerPersonalQuestion(job, store, chat, secret, origin, provider, readContext, signal);
         } catch (error) {
-          result = { error: error instanceof BuiltInAgentRuntimeError || error instanceof RequestError
-            ? error.message : "The agent could not complete this request." };
+          result = error instanceof BuiltInAgentRuntimeError ? { error: error.message, retryable: error.retryable }
+            : error instanceof RequestError ? { error: error.message, retryable: false }
+              : { error: "The agent could not complete this request.", retryable: true };
+        } finally {
+          stopMonitor.abort();
+          await monitor;
         }
         if (!shutdown.aborted && result) await store.finish(job, result);
         continue;

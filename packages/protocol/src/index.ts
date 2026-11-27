@@ -324,6 +324,7 @@ export interface BuiltInAgentConnectorInput {
 }
 
 export const maxBuiltInAgentConnectors = 8;
+export const maxBuiltInAgentChannels = 50;
 
 export interface BuiltInAgentConnectorTool {
   name: string;
@@ -335,7 +336,8 @@ export interface BuiltInAgentConnectorTool {
 export interface BuiltInAgentConfigInput {
   name: string;
   instructions: string;
-  channelId: string;
+  channelId?: string;
+  channelIds?: string[];
   enabled: boolean;
   provider: BuiltInAgentProviderInput;
   web: boolean;
@@ -344,6 +346,8 @@ export interface BuiltInAgentConfigInput {
 
 export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "connectors"> {
   id: string;
+  channelId: string;
+  channelIds: string[];
   avatarId?: string;
   connectors: (Pick<BuiltInAgentConnectorInput, "url" | "tools"> & {
     hasToken: boolean;
@@ -572,9 +576,10 @@ export interface PersonalAgentRun {
   id: string;
   question: string;
   createdAt: string;
-  status: "queued" | "running" | "waiting_approval" | "succeeded" | "failed";
+  status: "queued" | "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled";
   answer?: string;
   error?: string;
+  retryable?: boolean;
   origin?: PersonalAgentOrigin;
   scheduled?: { taskId: string; name: string; scheduledFor: string };
   sources?: { href: string; label: string }[];

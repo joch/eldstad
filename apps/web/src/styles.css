@@ -1501,10 +1501,12 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 }
 .agent-channel-option:hover, .agent-channel-option:focus-within { background: var(--panel); }
 .agent-channel-option:has(:checked) { background: var(--heat-wash); }
-.agent-channel-option input {
+.agent-channel-option input[type="checkbox"] {
   width: 16px;
   height: 16px;
+  min-height: 16px;
   margin: 0;
+  padding: 0;
   accent-color: var(--accent);
 }
 .agent-channel-option small { color: var(--quiet); font-size: 12px; }

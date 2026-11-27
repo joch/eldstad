@@ -19,6 +19,10 @@ export const personalAgentModel = "fixture-personal";
 export const privateBeacon = "beacon confidential source is Cedar";
 export const publicBeacon = "beacon shared source is Pine";
 export const personalDraft = "I’ll check Pine and post the result here.";
+export const personalHistoryQuestion = "Turn your previous answer about the beacon into an editable draft";
+export const personalHistoryRevoked = "Check whether the inaccessible exchange was excluded";
+export const personalStopQuestion = "Wait for the personal run Stop test";
+export const personalRetryQuestion = "Recover from a temporary personal run error";
 export const writingDraftQuestion = "Create the fixture thread reply draft for";
 export const writingDraftRevise = "Revise the fixture writing draft";
 export const writingDraftConflict = "Hold the fixture writing draft revision";
@@ -130,12 +134,12 @@ function personalResponse(request, context) {
   if (context.conversation) {
     assert.deepEqual(tools, [], "channel drafts have no workspace search or external tools");
     assert.match(JSON.stringify(context.messages), new RegExp(publicBeacon));
-    assert.ok(!JSON.stringify(context).includes(privateBeacon) && context.earlierQuestions === undefined,
+    assert.ok(!JSON.stringify(context).includes(privateBeacon) && context.previousMessages === undefined,
       "channel drafts use only the destination conversation");
     text = personalDraft;
   } else if (context.scheduledTask) {
     assert.deepEqual(tools, ["search_eldstad_messages"]);
-    assert.equal(context.earlierQuestions, undefined);
+    assert.equal(context.previousMessages, undefined);
     assert.ok(context.lookBackSince);
     assert.match(JSON.stringify(context.recentMessages), new RegExp(privateBeacon));
     assert.ok(!JSON.stringify(context).includes(publicBeacon), "a scoped schedule receives no messages from other channels");
@@ -317,6 +321,27 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         role: "assistant", status: "completed", content: [{ type: "output_text", text: answer, annotations: [] }] }]);
     }
     if (body.model === personalAgentModel) {
+      if (context?.question === personalStopQuestion) await holdSteeringRequest("personal-stop", request);
+      if (context?.question === personalRetryQuestion && !failedRetries.has(personalRetryQuestion)) {
+        failedRetries.add(personalRetryQuestion);
+        return Response.json({ error: { message: "Fixture service is temporarily unavailable." } }, { status: 503 });
+      }
+      if (context?.question === personalHistoryQuestion) {
+        const priorAnswer = context.previousMessages?.at(-1);
+        assert.equal(priorAnswer?.author.kind, "agent");
+        assert.match(priorAnswer.body, /Cedar and Pine are the beacons/);
+        assert.ok(context.previousMessages.some(({ author, body }) => author.kind === "person" && body === "What are the beacons?"));
+        assert.ok(context.previousSources.some(({ body }) => body === privateBeacon));
+        const result = body.input.find(({ type }) => type === "function_call_output");
+        if (!result) return streamResponse(body, [{ type: "function_call", id: "fc_history_draft", call_id: "call_history_draft",
+          status: "completed", name: "write_draft", arguments: JSON.stringify({ title: "Beacon reply",
+            text: "We found Cedar and Pine.", newDraft: true, thread: null }) }]);
+        return streamResponse(body, [{ type: "message", id: "msg_history_draft", role: "assistant", status: "completed",
+          content: [{ type: "output_text", text: priorAnswer.body, annotations: [] }] }]);
+      }
+      if (context?.question === personalHistoryRevoked) {
+        assert.doesNotMatch(JSON.stringify([context.previousMessages, context.previousSources]), /Cedar/);
+      }
       if (context?.question?.startsWith(writingDraftQuestion)
         || [writingDraftRevise, writingDraftConflict, writingDraftIndependent].includes(context?.question)) {
         const edited = context.writingDraft;

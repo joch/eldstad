@@ -18,6 +18,7 @@ import {
   secondConnectorUrl, steeringFixtures, waitForSteeringSignal, writeAnswer, writeArguments, writeQuestion,
   draftConnectorUrl, editDraftQuestion, fixtureDraftSent, fixtureMessage,
   writingDraftQuestion, writingDraftRevise, writingDraftConflict, writingDraftIndependent,
+  personalHistoryQuestion, personalHistoryRevoked, personalStopQuestion, personalRetryQuestion,
 } from "./built-in-agent-provider-fixture.mjs";
 import {
   oauthAnswer, oauthAuthorizationPath, oauthCallbackPath, oauthIssuer, oauthRefreshedAnswer, oauthScope, oauthServer, personalOAuthCallbackPath,
@@ -245,6 +246,10 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.deepEqual(new Set(ownerAnswer.sources.map(({ href }) => new URL(href).pathname)),
       new Set([`/messages/${visibleMessage.id}`, `/messages/${restrictedMessage.id}`]));
     assert.deepEqual(outsiderAnswer.sources.map(({ href }) => new URL(href).pathname), [`/messages/${visibleMessage.id}`]);
+    const followUp = await ask(owner, { question: personalHistoryQuestion, idempotencyKey: randomUUID() });
+    const fromHistory = await finish(owner, followUp.run.id);
+    assert.equal(fromHistory.writingDraft.text, "We found Cedar and Pine.");
+    assert.deepEqual(fromHistory.sources.map(({ href }) => new URL(href).pathname), ownerAnswer.sources.map(({ href }) => new URL(href).pathname));
 
     const personalConnector = { url: connectorUrl, auth: "bearer", token: connectorToken, tools: ["customer_lookup"] };
     await write(personalConnectorsPath, {}, 401);
@@ -308,6 +313,48 @@ test("channel agents can run independently with separate MCP credentials", {
       await write(`${channelPath}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
     }
   });
+  await t.test("personal follow-ups exclude inaccessible sources, and runs can stop and retry", async () => {
+    const path = "/api/personal-agent/runs";
+    const ask = async (question, cookie = requester.cookie) => (await json(path, post({ question, idempotencyKey: randomUUID() }, cookie), 202)).run;
+    async function waitFor(id, wanted, cookie = requester.cookie) {
+      let run;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        ({ run } = await json(`${path}/${id}`, { cookie }));
+        if (run.status === wanted) return run;
+        if (["succeeded", "failed", "cancelled"].includes(run.status)) break;
+        await wait(80);
+      }
+      assert.fail(`Expected personal run ${wanted}, received ${JSON.stringify(run)}.\n${logs()}`);
+    }
+    const seeded = await ask("Look up the beacons for my test");
+    assert.match((await waitFor(seeded.id, "succeeded")).answer, /Cedar and Pine/);
+    await write(`${channelPath}/members/${requester.id}`, { method: "DELETE", cookie: owner }, 204);
+    try {
+      const followUp = await ask(personalHistoryRevoked);
+      assert.doesNotMatch((await waitFor(followUp.id, "succeeded")).answer, /Cedar/);
+    } finally {
+      await write(`${channelPath}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
+    }
+
+    const running = await ask(personalStopQuestion);
+    await app.waitForSteeringRequest("personal-stop");
+    const cancel = `${path}/${running.id}/cancel`;
+    await write(cancel, post({}, outsider.cookie), 404);
+    assert.equal((await json(cancel, post({}, requester.cookie))).run.status, "cancelled");
+    await write(`${path}/${running.id}/retry`, post({}, requester.cookie), 409);
+
+    const transient = await ask(personalRetryQuestion);
+    const failed = await waitFor(transient.id, "failed");
+    assert.equal(failed.retryable, true);
+    const retry = `${path}/${transient.id}/retry`;
+    await write(retry, post({}, outsider.cookie), 404);
+    const { run: queued } = await json(retry, post({}, requester.cookie));
+    assert.equal(queued.id, transient.id);
+    assert.equal(queued.status, "queued");
+    assert.match((await waitFor(transient.id, "succeeded")).answer, /Cedar and Pine/);
+    assert.equal((await waitFor(running.id, "cancelled")).answer, undefined);
+  });
+
   await t.test("a private writing draft can be edited, revised in chat, and saved as a thread draft", async () => {
     const channelMessages = `/api/chat/messages?channelId=${defaultChannelId}`;
     const { message: root } = await json(channelMessages, post({ idempotencyKey: randomUUID(), threadId: null,
@@ -592,7 +639,7 @@ test("channel agents can run independently with separate MCP credentials", {
   const configResult = await json(settingsPath, post(setup, owner), 201);
   const agentId = configResult.agent.id;
   const agentPath = `${settingsPath}/${agentId}`;
-  assert.deepEqual(configResult.agent, { ...setup, id: agentId });
+  assert.deepEqual(configResult.agent, { ...setup, id: agentId, channelIds: [channel.id] });
   const savedSettings = await json(settingsPath, { cookie: owner });
   assert.deepEqual(savedSettings.providers.toSorted(byKind), providerList.providers.toSorted(byKind));
   assert.deepEqual(savedSettings.agents, [configResult.agent]);
@@ -627,6 +674,33 @@ test("channel agents can run independently with separate MCP credentials", {
   assert.deepEqual(replies.map(({ id, body, author }) => ({ id, body, name: author.name, kind: author.kind })), [
     { id: first.replyMessageId, body: sampleAnswer, name: "sales", kind: "agent" },
   ]);
+
+  await t.test("the same agent runs in multiple assigned channels and loses access when removed", async () => {
+    const { channel: secondary } = await json(channelsPath, post({ name: "agent-second", visibility: "private" }, owner), 201);
+    await write(`${channelsPath}/${secondary.id}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
+    await write(agentPath, put({ ...setup, channelIds: [channel.id, channel.id] }, owner), 400);
+    const { agent } = await json(agentPath, put({ ...setup, channelIds: [channel.id, secondary.id] }, owner));
+    assert.deepEqual(agent.channelIds, [channel.id, secondary.id]);
+    assert.equal(agent.id, agentId);
+    assert.deepEqual((await choices(requester.cookie)).agents, [{ id: agentId, name: "sales" }]);
+    assert.deepEqual((await choices(requester.cookie, secondary.id)).agents, [{ id: agentId, name: "sales" }]);
+    const otherPath = `/api/chat/messages?channelId=${secondary.id}`;
+    const { message: otherRoot } = await json(otherPath, post(draft("@sales run in the other assigned channel"), requester.cookie));
+    const otherRunPath = `${channelsPath}/${secondary.id}/threads/${otherRoot.id}/agent-runs`;
+    let otherRun;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      otherRun = (await json(otherRunPath, { cookie: requester.cookie })).runs[0];
+      if (otherRun?.status === "succeeded") break;
+      await wait(80);
+    }
+    assert.equal(otherRun?.status, "succeeded", logs());
+    const otherRoom = await json(`/api/chat?channelId=${secondary.id}`, { cookie: requester.cookie });
+    assert.equal(otherRoom.messages.find(({ id }) => id === otherRun.replyMessageId)?.author.kind, "agent");
+    assert.equal((await getThread(root.id)).length, 1, "the second channel's run replies only in that channel");
+    await json(agentPath, put(setup, owner));
+    assert.equal((await choices(requester.cookie, secondary.id)).agents?.length ?? 0, 0);
+    await write(otherPath, post(draft("@sales after removing the assignment"), requester.cookie), [400, 422]);
+  });
 
   const avatarSettingsPath = `${agentPath}/avatar`;
   const uploadAvatar = { method: "PUT", body: avatarImage, cookie: owner };
@@ -803,6 +877,9 @@ test("channel agents can run independently with separate MCP credentials", {
     await send(draft("Unrelated thread sentinel", null, false), owner);
     const parent = await send(draft("Discussion root from the owner", null, false), owner);
     const earlier = await send(draft("First chronological reply", parent.id, false));
+    const previousQuestion = await send(draft("@sales give an earlier answer", parent.id));
+    const previousRun = await status(parent.id, "succeeded", previousQuestion.id);
+    const previousAnswer = (await getThread(parent.id)).find(({ id }) => id === previousRun.replyMessageId);
     const later = await send(draft("Second chronological reply before editing", parent.id, false), owner);
     const { message: edited } = await json(`${channelPath}/messages/${later.id}`, { method: "PATCH", cookie: owner,
       body: { body: "Second chronological reply after editing", expectedVersion: 0, references: [] } });
@@ -814,7 +891,8 @@ test("channel agents can run independently with separate MCP credentials", {
     checkRunContext(second.context, parent.id, secondStarted);
     assert.notEqual(first.context.currentTime.timestamp, second.context.currentTime.timestamp);
     assert.deepEqual(second.context.thread, messageContext(parent, "Workspace owner"));
-    assert.deepEqual(second.context.precedingReplies, [messageContext(earlier, "Requester"), messageContext(edited, "Workspace owner")]);
+    assert.deepEqual(second.context.precedingReplies, [messageContext(earlier, "Requester"), messageContext(previousQuestion, "Requester"),
+      { ...messageContext(previousAnswer, "sales"), author: { name: "sales", kind: "agent" } }, messageContext(edited, "Workspace owner")]);
     assert.deepEqual(second.context.request, messageContext(trigger, "Requester"));
     assert.doesNotMatch(JSON.stringify(second.context), /Unrelated (?:thread|channel) sentinel/);
 

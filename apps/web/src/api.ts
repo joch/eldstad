@@ -186,6 +186,8 @@ export const api = {
   personalAgentConnectorOAuthStatus: (flowId: string, signal: AbortSignal) =>
     request<{ status: "pending" | "connected" | "failed" }>(`${personalAgentConnectorsPath}/oauth/${encodeURIComponent(flowId)}`, { signal }),
   personalAgentRun: (id: string, signal: AbortSignal) => request<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs/${encodeURIComponent(id)}`, { signal }),
+  updatePersonalAgentRun: (id: string, action: "cancel" | "retry", signal: AbortSignal) =>
+    request<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs/${encodeURIComponent(id)}/${action}`, { method: "POST", signal }),
   decidePersonalAgentApproval: (id: string, approvalId: string, decision: AgentApprovalDecision, signal: AbortSignal, edits?: AgentApprovalDraftEdits) =>
     post<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs/${encodeURIComponent(id)}/approval`,
       { approvalId, decision, edits: decision === "approve" ? edits : undefined }, signal),

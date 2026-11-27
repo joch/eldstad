@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ChatChannel, ManagedAgentConnection, ManagedAgentCredentials } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { AgentChannelPicker, type AgentChannelOption } from "./agent-channel-picker";
 
 type Editor =
   | { kind: "create"; channelIds: string[] }
@@ -12,53 +13,6 @@ type Change =
   | { kind: "create"; name: string; channelIds: string[] }
   | { kind: "channels"; agent: ManagedAgentConnection; channelIds: string[] }
   | { kind: "rotate" | "revoke"; agent: ManagedAgentConnection };
-
-type ChannelOption = { id: string; label: string; detail?: string };
-
-function AgentChannelPicker({ options, value, onChange, pending, focusSearch = false }: {
-  options: ChannelOption[];
-  value: string[];
-  onChange: (channelIds: string[]) => void;
-  pending: boolean;
-  focusSearch?: boolean;
-}) {
-  const id = useId();
-  const searchField = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
-  const search = query.trim().toLowerCase().replace(/^#/, "");
-  const matches = options.filter(({ label }) => label.toLowerCase().includes(search));
-
-  useEffect(() => {
-    if (focusSearch) searchField.current?.focus();
-  }, [focusSearch]);
-
-  return <fieldset className="agent-channel-picker" disabled={pending}>
-    <legend>Channel access</legend>
-    <div className="agent-channel-search">
-      <label htmlFor={id} className="sr-only">Search channels</label>
-      <input id={id} ref={searchField} autoComplete="off" type="search" placeholder="Search channels"
-        value={query} onChange={(event) => setQuery(event.currentTarget.value)} onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === "Enter") event.preventDefault();
-          if (event.key === "Escape" && query) {
-            event.preventDefault();
-            event.stopPropagation();
-            setQuery("");
-          }
-        }} />
-    </div>
-    {matches.length ? <div className="agent-channel-options">
-      {matches.map(({ id, label, detail }) => <label key={id} className="agent-channel-option">
-        <input type="checkbox" checked={value.includes(id)} onChange={(event) => {
-          onChange(event.currentTarget.checked ? [...value, id] : value.filter((selected) => selected !== id));
-        }} />
-        <span>{label}</span>
-        {detail && <small>{detail}</small>}
-      </label>)}
-    </div> : <p className="input-hint" role="status">{search ? "No channels match your search." : "No channels available."}</p>}
-    <p className="input-hint" role="status">{value.length} {value.length === 1 ? "channel" : "channels"} selected</p>
-  </fieldset>;
-}
 
 export function AgentsPreference({ channels, archivedChannels, onPendingChange, onSessionExpired }: {
   channels: ChatChannel[];
@@ -92,7 +46,7 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
   const activeOptions = new Map(channelOptions.map((option) => [option.id, option]));
   const archivedOptions = new Map(archivedChannels.map(({ id, name }) => [id, { id, label: `#${name}`, detail: "Archived" }]));
 
-  function existingOption(id: string): ChannelOption {
+  function existingOption(id: string): AgentChannelOption {
     return activeOptions.get(id) ?? archivedOptions.get(id) ?? { id, label: "Unavailable channel" };
   }
 

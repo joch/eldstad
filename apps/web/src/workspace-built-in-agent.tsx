@@ -1,6 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentSettings } from "@eldstad/protocol";
+import { maxBuiltInAgentChannels } from "@eldstad/protocol";
+import { AgentChannelPicker } from "./agent-channel-picker";
 import { api, ApiError, messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
@@ -12,13 +14,18 @@ import { aiProviderLabels } from "./workspace-ai-providers";
 
 type Provider = BuiltInAgentConfigInput["provider"];
 const agentName = /^[a-z0-9](?:[a-z0-9\x2d]{0,38}[a-z0-9])?$/;
-type AgentDraft = Omit<BuiltInAgentConfigInput, "connectors"> & { connectors: ConnectorDraft[] };
+type AgentDraft = Omit<BuiltInAgentConfigInput, "channelId" | "channelIds" | "connectors">
+  & { channelIds: string[]; connectors: ConnectorDraft[] };
+
+function assignedChannels(config: BuiltInAgentConfig | undefined): string[] {
+  return config?.channelIds ?? (config?.channelId ? [config.channelId] : []);
+}
 
 function draftFor(config: BuiltInAgentConfig | undefined, defaultProvider: AiProviderKind = "openai"): AgentDraft {
   return {
     name: config?.name ?? "",
     instructions: config?.instructions ?? "",
-    channelId: config?.channelId ?? "",
+    channelIds: assignedChannels(config),
     enabled: config?.enabled ?? false,
     web: config?.web ?? false,
     provider: { kind: config?.provider.kind ?? defaultProvider, model: config?.provider.model ?? "" },
@@ -60,19 +67,32 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
 
   const provider: Provider = { kind: draft.provider.kind, model: draft.provider.model.trim() };
   const providerConfigured = settings.providers.some(({ kind, configured }) => kind === provider.kind && configured);
-  const availableChannel = settings.channels.some(({ id }) => id === draft.channelId);
-  const currentChannel = saved?.channelId;
-  const canKeepUnavailableChannel = !draft.enabled && currentChannel === draft.channelId;
+  const availableChannels = new Set(settings.channels.map(({ id }) => id));
+  const currentChannels = assignedChannels(saved);
+  const connectorChannel = (channelIds: string[]) => channelIds.find((id) => availableChannels.has(id)) ?? "";
+  const connectorChannelId = connectorChannel(draft.channelIds);
+  const unavailableChannels = draft.channelIds.filter((id) => !availableChannels.has(id));
+  const canKeepUnavailableChannels = !draft.enabled && unavailableChannels.every((id) => currentChannels.includes(id));
   const connectors = connectorDraftState(draft.connectors, saved?.connectors ?? []);
   const input: BuiltInAgentConfigInput = {
-    name: draft.name, instructions: draft.instructions.trim(), channelId: draft.channelId, enabled: draft.enabled, provider, web: draft.web,
+    name: draft.name, instructions: draft.instructions.trim(), channelIds: draft.channelIds, enabled: draft.enabled, provider, web: draft.web,
     connectors: connectors.input,
   };
   const unchanged = saved && connectors.unchanged && input.name === saved.name && input.instructions === saved.instructions
-    && input.channelId === saved.channelId && input.enabled === saved.enabled && input.provider.kind === saved.provider.kind
+    && draft.channelIds.length === currentChannels.length && draft.channelIds[0] === currentChannels[0]
+    && draft.channelIds.every((id) => currentChannels.includes(id)) && input.enabled === saved.enabled && input.provider.kind === saved.provider.kind
     && input.provider.model === saved.provider.model && input.web === saved.web;
   const canSave = !unchanged && Boolean(provider.model) && (!draft.enabled || providerConfigured)
-    && (availableChannel || canKeepUnavailableChannel) && agentName.test(draft.name) && Boolean(input.instructions) && connectors.valid;
+    && draft.channelIds.length > 0 && draft.channelIds.length <= maxBuiltInAgentChannels
+    && (unavailableChannels.length === 0 || canKeepUnavailableChannels)
+    && agentName.test(draft.name) && Boolean(input.instructions) && connectors.valid;
+
+  function editChannels(channelIds: string[]) {
+    const settingsChannelChanged = connectorChannel(channelIds) !== connectorChannelId;
+    edit({ channelIds, ...(settingsChannelChanged && { connectors: draft.connectors.map((connector) => ({ ...connector,
+      catalog: undefined, discovering: false, oauthFlowId: undefined, oauthPending: false, oauthReconnect: false, error: undefined,
+    })) }) });
+  }
 
   async function runAction(change: NonNullable<typeof pending>, update: (signal: AbortSignal) => Promise<void>) {
     if (action.current) return;
@@ -121,10 +141,10 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
     });
   }
 
-  const channelOptions = settings.channels.map(({ id, name }) => ({ id, label: `#${name}` }));
-  if (currentChannel && !settings.channels.some(({ id }) => id === currentChannel)) {
-    channelOptions.unshift({ id: currentChannel, label: "Current channel (unavailable)" });
-  }
+  const channelOptions = [
+    ...settings.channels.map(({ id, name }) => ({ id, label: `#${name}` })),
+    ...currentChannels.filter((id) => !availableChannels.has(id)).map((id) => ({ id, label: "Unavailable channel" })),
+  ];
   const providerOptions = settings.providers.map(({ kind, configured }) => ({
     id: kind, label: configured ? aiProviderLabels[kind] : `${aiProviderLabels[kind]} (setup required)`,
   }));
@@ -160,11 +180,9 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       <input id={id + "-handle"} ref={handle} autoCapitalize="none" spellCheck={false} placeholder="sales" required maxLength={40}
         value={draft.name} pattern={agentName.source} title="Use lowercase letters, numbers, and hyphens."
         onChange={(event) => edit({ name: event.currentTarget.value })} />
-      <OptionPicker label="Channel" stacked options={channelOptions} value={draft.channelId} onChange={(channelId) => {
-        edit({ channelId, connectors: draft.connectors.map((connector) => ({ ...connector, catalog: undefined,
-          discovering: false, oauthFlowId: undefined, oauthPending: false, oauthReconnect: false, error: undefined })) });
-      }} />
-      {!availableChannel && draft.channelId && <p className="input-hint">Choose another channel or disable agent mentions.</p>}
+      <AgentChannelPicker legend="Channels" options={channelOptions} value={draft.channelIds} onChange={editChannels}
+        pending={Boolean(pending)} limit={maxBuiltInAgentChannels} />
+      {unavailableChannels.length > 0 && draft.enabled && <p className="input-hint">Deselect unavailable channels or disable agent mentions.</p>}
       {!channelOptions.length && <p className="input-hint">You need a local channel you can manage to set up an agent.</p>}
       <label htmlFor={id + "-instructions"}>Instructions</label>
       <textarea id={id + "-instructions"} rows={3} value={draft.instructions} maxLength={8000} required
@@ -172,7 +190,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       <label className="built-in-agent-toggle">
         <input type="checkbox" checked={draft.enabled} disabled={!providerConfigured && !draft.enabled}
           onChange={(event) => edit({ enabled: event.currentTarget.checked })} />
-        Enable agent mentions in this channel
+        Enable mentions in selected channels
       </label>
     </fieldset>
     <fieldset disabled={Boolean(pending)}>
@@ -194,11 +212,12 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       {draft.web && <p className="input-hint">Search and page reading use {aiProviderLabels[provider.kind]}.
         {provider.kind === "openai" && " Choose a model that supports web search."}</p>}
       {draft.connectors.length > 0 && <p className="input-hint">The agent discovers tools automatically. Changes require the requester’s approval.
-        Anyone who can read this channel, including guests, may see tool results in agent replies.</p>}
-      <AgentConnectorFields key={draft.channelId} scope={{ kind: "channel", channelId: draft.channelId, agentId: saved?.id }}
-        available={availableChannel} connectors={draft.connectors} draftState={connectors} onSessionExpired={onSessionExpired}
+        Anyone who can read a selected channel, including guests, may see tool results in agent replies posted there.</p>}
+      <AgentConnectorFields key={connectorChannelId} scope={{ kind: "channel", channelId: connectorChannelId, agentId: saved?.id }}
+        available={Boolean(connectorChannelId)} connectors={draft.connectors} draftState={connectors} onSessionExpired={onSessionExpired}
         onChange={(update) => {
-          setDraft((current) => current.channelId !== draft.channelId ? current : { ...current, connectors: update(current.connectors) });
+          setDraft((current) => connectorChannel(current.channelIds) !== connectorChannelId ? current
+            : { ...current, connectors: update(current.connectors) });
           setError("");
         }} />
     </fieldset>
@@ -267,13 +286,16 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
     </div>
     {agents.length > 0 ? <ul className="built-in-agent-directory" aria-label="Workspace agents">
       {agents.map((agent) => {
-        const channel = channels.get(agent.channelId);
+        const labels = assignedChannels(agent).map((id) => {
+          const name = channels.get(id);
+          return name ? `#${name}` : "Unavailable channel";
+        });
         return <li key={agent.id}>
           <button id={`${id}-${agent.id}`} type="button" onClick={() => openEditor(agent.id)}>
             <Avatar kind="agent" name={agent.name} avatarId={agent.avatarId} />
             <span className="built-in-agent-row-label">
               <strong>@{agent.name}</strong>
-              <small>{channel ? `#${channel}` : "Unavailable channel"}</small>
+              <small>{labels.length > 2 ? `${labels.slice(0, 2).join(", ")} and ${labels.length - 2} more` : labels.join(", ")}</small>
             </span>
             <small>{agent.enabled ? "Enabled" : "Disabled"}</small>
             <span className="built-in-agent-chevron"><ChatIcon name="chevronDown" /></span>

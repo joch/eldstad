@@ -4,13 +4,13 @@ Eldstad runs named agents inside the workspace. A channel agent answers in the t
 
 ## First pilot
 
-A workspace admin can set up multiple named agents, each in a local channel they own. A workspace member with access to that channel can invoke it by mentioning it in a new message or reply. For example, `@sales What does this prospect do, and what should we ask on the next call?` The agent can read the thread and consult public sources or its configured read-only MCP tools. Its answer stays in the thread, with links for the sources it used.
+A workspace admin can set up named agents and assign each to one or more local channels they own. A member can mention the agent in any of its assigned channels. For example, `@sales What does this prospect do, and what should we ask on the next call?` The agent gets the recent thread messages, including prior agent replies, and answers in the thread where it was invoked.
 
 ### Set up the agent
 
 1. The server operator supplies an API key and optional HTTPS base URL for Opper AI or OpenAI. In **Workspace settings → AI providers**, a workspace owner or admin can see which providers are configured and use **Test connection** to check a streamed tool call with synthetic data.
-2. In **Workspace settings → Agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channel where it is available. Public web search and page reading are optional. The admin can connect up to eight remote MCP servers and select up to 12 read-only tools per server.
-3. The admin saves and enables the agent. After saving, they can upload or replace its photo, which appears on its replies. The agent appears in the mention picker for eligible members of the selected channel. Disabling it removes it from the picker and stops pending runs while preserving attribution on earlier replies.
+2. In **Workspace settings → Agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channels where it is available. Public web search and page reading are optional. The admin can connect up to eight remote MCP servers. Choose credentials appropriate for every assigned channel's audience.
+3. The admin saves and enables the agent. After saving, they can upload or replace its photo, which appears on its replies. The agent appears in the mention picker for eligible members in each selected channel. Disabling it removes it from the pickers and stops pending runs while preserving attribution on earlier replies.
 
 ### Ask and follow the reply
 
@@ -62,7 +62,7 @@ The OAuth callback is `/api/workspace/built-in-agent/connector/oauth/callback` o
 ## What comes after the pilot
 
 - **Channel admins.** Keep one transferable owner per channel. Let the owner appoint multiple existing channel members to manage day-to-day settings, membership, and channel agents using workspace-approved connectors. Reserve ownership transfer and admin appointments for the channel owner.
-- **More channels and workspace availability.** Make the same agent available in multiple channels or offer it workspace-wide. Availability defines where members can invoke it. Each run still uses explicit access grants, connector data approved for the destination audience, and the destination conversation for its reply.
+- **Workspace availability.** Offer workspace-wide invocation while keeping explicit access grants and replies scoped to the destination conversation.
 - **Proactivity.** Add opt-in briefings or agent handoff triggers with a defined audience, schedule, and pause control.
 
 ## Personal agent
@@ -70,6 +70,8 @@ The OAuth callback is `/api/workspace/built-in-agent/connector/oauth/callback` o
 Set `ELDSTAD_PERSONAL_AGENT_PROVIDER` to `openai` or `opper` and `ELDSTAD_PERSONAL_AGENT_MODEL` to a Responses-compatible model that supports function calls. Use the provider key and optional base URL from the table above. Restart Eldstad after configuring the environment. The configured provider processes questions and relevant chat messages.
 
 Open **Agent** below **Activity** to start your private chat. Keep the default name or give it a name. You can rename it from the conversation menu. Ask about local discussions you can read, including private channels, threads, and direct messages. The agent cites retrieved messages with links. Your recent personal requests and answers stay in your Agent chat.
+
+Follow-up questions use up to four recent exchanges from the private Agent chat, including the agent's answers. Eldstad rechecks the sources it can identify before bringing an exchange into a new run. Use **Stop** on a manual run, or **Retry** after a recoverable failure when an approved write has yet to start.
 
 Ask the personal agent to write a draft and edit it directly in the chat. To revise it with the agent, send a follow-up in the regular composer. If the draft is a reply to a specific local thread, the agent can offer **Save as thread draft**. That opens the thread with the current text in its reply composer, where you can edit it again and send it yourself.
 

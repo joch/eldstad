@@ -14,6 +14,7 @@ import type {
 import { hashPassword } from "better-auth/crypto";
 import { type ColumnType, type Expression, type ExpressionBuilder, type Generated, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
+import { channelAgentHistoryLimit, recentAgentMessages } from "./agent-conversation.js";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
 import type { McpApprovalAction } from "./mcp-agent-approval.js";
 import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, invalidApprovalDraft, missingApprovalDraft, uncertainAction,
@@ -97,12 +98,12 @@ type BuiltInAgentOAuthFlow = {
 export type BuiltInAgentOAuthDraft = { flowId: string; userId: string; channelId: string; agentId?: string; url: string };
 export type BuiltInAgentOAuthBinding = BuiltInAgentOAuthDraft | { agentId: string; url: string };
 type OAuthChange<T> = { value: T; secret?: string; reconnect?: true };
-type BuiltInAgentDetails = BuiltInAgentRecord & { name: string; avatar_id: string | null };
+type BuiltInAgentDetails = BuiltInAgentRecord & { name: string; avatar_id: string | null; channel_ids: string[] };
 
 function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAgentConnectorRecord[]): BuiltInAgentConfig {
-  const { agent_id, name, channel_id, enabled, instructions, web, provider_kind, provider_model, avatar_id } = settings;
+  const { agent_id, name, channel_id, channel_ids, enabled, instructions, web, provider_kind, provider_model, avatar_id } = settings;
   return {
-    id: agent_id, name, channelId: channel_id, enabled, instructions, web,
+    id: agent_id, name, channelId: channel_id, channelIds: channel_ids, enabled, instructions, web,
     provider: { kind: provider_kind, model: provider_model },
     ...(avatar_id && { avatarId: avatar_id }),
     connectors: connectors.map(({ url, tools, token, oauth_state, oauth_needs_reconnect }) => ({
@@ -863,7 +864,7 @@ function savedAuthor(row: AttributedMessage): ChatAuthor {
   throw new Error("A message is missing its author.");
 }
 
-function builtInAgentMessageOf(row: AttributedMessage, limit: number): BuiltInAgentMessage {
+function builtInAgentMessageOf(row: AttributedMessage, limit?: number): BuiltInAgentMessage {
   const { name, kind } = savedAuthor(row);
   return {
     author: { name, kind: kind ?? "person", ...(row.is_guest && { guest: true as const }) },
@@ -2505,6 +2506,12 @@ export class ChatStore {
       ).execute();
       await transaction.deleteFrom("message_attachments").where("channel_id", "=", channelId).execute();
       await this.revokeChannelAgents(transaction, channelId);
+      // Keep the agent and its credentials when another assignment survives. A last-channel deletion still uses the existing cascade.
+      await transaction.updateTable("built_in_agent_settings as settings")
+        .set({ channel_id: sql<string>`coalesce((select grant_row.channel_id from agent_channel_grants as grant_row
+          where grant_row.agent_id = settings.agent_id and grant_row.channel_id != ${channelId}
+            and grant_row.revoked_at is null order by grant_row.channel_id limit 1), settings.channel_id)` })
+        .where("settings.channel_id", "=", channelId).execute();
       await transaction.deleteFrom("channels").where("id", "=", channelId).execute();
     });
   }
@@ -4020,9 +4027,9 @@ export class ChatStore {
   private builtInAgentChannel(database: Database, channelId: string) {
     return database.selectFrom("built_in_agent_settings as settings")
       .innerJoin("agents as agent", "agent.id", "settings.agent_id")
-      .innerJoin("channels as channel", "channel.id", "settings.channel_id")
-      .innerJoin("agent_channel_grants as grant", (join) => join
-        .onRef("grant.channel_id", "=", "channel.id").onRef("grant.agent_id", "=", "agent.id"))
+      .innerJoin("agent_channel_grants as grant", "grant.agent_id", "agent.id")
+      .innerJoin("channels as channel", (join) => join.onRef("channel.id", "=", "grant.channel_id")
+        .onRef("channel.workspace_id", "=", "settings.workspace_id"))
       .where("channel.id", "=", channelId).where("settings.enabled", "=", true)
       .where("channel.archived_at", "is", null).where("grant.revoked_at", "is", null)
       .where(this.unsharedChannel(sql<string>`channel.id`));
@@ -4036,14 +4043,30 @@ export class ChatStore {
     return database.selectFrom("built_in_agent_settings as settings")
       .innerJoin("agents as agent", "agent.id", "settings.agent_id")
       .leftJoin("built_in_agent_avatars as avatar", "avatar.agent_id", "settings.agent_id")
-      .where("settings.workspace_id", "=", workspaceId).selectAll("settings").select(["agent.name", "avatar.id as avatar_id"]);
+      .where("settings.workspace_id", "=", workspaceId).selectAll("settings").select(["agent.name", "avatar.id as avatar_id"])
+      .select(sql<string[]>`array(select grant_row.channel_id from agent_channel_grants as grant_row
+        where grant_row.agent_id = settings.agent_id
+          and (grant_row.revoked_at is null or grant_row.channel_id = settings.channel_id)
+        order by (grant_row.channel_id = settings.channel_id) desc, grant_row.channel_id)`.as("channel_ids"));
+  }
+
+  private ownedBuiltInAgentRooms(database: Database, workspaceId: string, userId: string) {
+    return this.visibleChannels(database, userId).clearSelect().where("channel.workspace_id", "=", workspaceId)
+      .where("membership.role", "=", "owner").where(isRoomChannel);
+  }
+
+  private manageableBuiltInAgents(database: Database, workspaceId: string, userId: string) {
+    const owned = this.ownedBuiltInAgentRooms(database, workspaceId, userId).select("channel.id");
+    return this.builtInAgentDetails(database, workspaceId).where("settings.channel_id", "in", owned)
+      .where((eb) => eb.not(eb.exists(eb.selectFrom("agent_channel_grants as assigned").select("assigned.channel_id")
+        .whereRef("assigned.agent_id", "=", "settings.agent_id").where("assigned.revoked_at", "is", null)
+        .where("assigned.channel_id", "not in", owned))));
   }
 
   private async managedBuiltInAgent(database: Database, workspaceId: string, userId: string, agentId: string) {
-    const settings = await this.builtInAgentDetails(database, workspaceId).where("settings.agent_id", "=", agentId).executeTakeFirst();
+    const settings = await this.manageableBuiltInAgents(database, workspaceId, userId)
+      .where("settings.agent_id", "=", agentId).executeTakeFirst();
     if (!settings) throw unavailable();
-    const room = await this.visibleChannels(database, userId).where("channel.id", "=", settings.channel_id).executeTakeFirst();
-    if (!room || !ownsRoom(room)) throw unavailable();
     return settings;
   }
 
@@ -4107,12 +4130,10 @@ export class ChatStore {
   async getBuiltInAgentSettings(userId: string): Promise<StoredBuiltInAgentSettings> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const workspace = await this.workspaceForRole(transaction, userId, "admin");
-      const ownedRooms = this.visibleChannels(transaction, userId).clearSelect()
-        .where("channel.workspace_id", "=", workspace.id).where("membership.role", "=", "owner").where(isRoomChannel);
+      const ownedRooms = this.ownedBuiltInAgentRooms(transaction, workspace.id, userId);
       const channels = await ownedRooms.select(["channel.id", "channel.name"]).where("channel.archived_at", "is", null)
         .where(this.unsharedChannel(sql<string>`channel.id`)).orderBy("channel.name").execute();
-      const settings = await this.builtInAgentDetails(transaction, workspace.id)
-        .where("settings.channel_id", "in", ownedRooms.select("channel.id")).orderBy("agent.name").execute();
+      const settings = await this.manageableBuiltInAgents(transaction, workspace.id, userId).orderBy("agent.name").execute();
       const connectors = settings.length ? await this.builtInAgentConnectors(transaction)
         .where("agent_id", "in", settings.map(({ agent_id }) => agent_id)).execute() : [];
       const byAgent = new Map<string, BuiltInAgentConnectorRecord[]>();
@@ -4158,9 +4179,30 @@ export class ChatStore {
   }
 
   private boundOAuthFlow(database: Database, binding: BuiltInAgentOAuthDraft) {
+    return this.boundSavedAgentOAuthFlow(database, binding, [binding.channelId]);
+  }
+
+  private boundSavedAgentOAuthFlow(database: Database, binding: Omit<BuiltInAgentOAuthDraft, "channelId">, channelIds: string[]) {
     const flow = this.oauthFlow(database, binding.userId).where("id", "=", binding.flowId)
-      .where("channel_id", "=", binding.channelId).where("url", "=", binding.url).where("status", "=", "connected");
+      .where("channel_id", "in", channelIds).where("url", "=", binding.url).where("status", "=", "connected");
     return binding.agentId ? flow.where("agent_id", "=", binding.agentId) : flow.where("agent_id", "is", null);
+  }
+
+  async builtInAgentConnectorPreviewChannel(userId: string, channelIds: string[], agentId: string | undefined,
+    connection: { url: string; oauthFlowId?: string }): Promise<string> {
+    if (connection.oauthFlowId) {
+      const flow = await this.boundSavedAgentOAuthFlow(this.db,
+        { flowId: connection.oauthFlowId, userId, agentId, url: connection.url }, channelIds).executeTakeFirst();
+      if (!flow) throw new RequestError(422, "Connect this MCP server with OAuth before saving it.");
+      return flow.channel_id;
+    }
+    const { id: workspaceId } = await this.workspaceForRole(this.db, userId, "admin");
+    const eligible = await this.ownedBuiltInAgentRooms(this.db, workspaceId, userId).select("channel.id")
+      .where("channel.id", "in", channelIds).where("channel.archived_at", "is", null)
+      .where(this.unsharedChannel(sql<string>`channel.id`)).execute();
+    const channelId = channelIds.find((id) => eligible.some((channel) => channel.id === id));
+    if (!channelId) throw new RequestError(409, "Choose an active, unshared channel.");
+    return channelId;
   }
 
   async createBuiltInAgentOAuthFlow(input: Omit<BuiltInAgentOAuthFlow, "id" | "status" | "expires_at">) {
@@ -4225,20 +4267,22 @@ export class ChatStore {
     });
   }
 
-  async setBuiltInAgent(userId: string, input: BuiltInAgentConfigInput, updateId?: string): Promise<BuiltInAgentConfig> {
+  async setBuiltInAgent(userId: string, input: BuiltInAgentConfigInput & { channelIds: string[] }, updateId?: string): Promise<BuiltInAgentConfig> {
     return this.db.transaction().execute(async (transaction) => {
       const { id: workspaceId } = await this.workspaceForRole(transaction, userId, "admin", { lock: true });
       const previous = updateId ? await this.managedBuiltInAgent(transaction, workspaceId, userId, updateId) : undefined;
-      const channel = await this.memberChannel(transaction, userId, input.channelId);
-      if (!ownsRoom(channel) || channel.workspace_id !== workspaceId) {
-        throw new RequestError(403, "Choose a channel you manage.");
-      }
-      const locked = await this.lockChannel(transaction, input.channelId);
-      if (input.enabled || previous?.channel_id !== input.channelId) {
-        requireWritableChannel(locked);
-        const unshared = await transaction.selectFrom("channels").select("id").where("id", "=", input.channelId)
-          .where(this.unsharedChannel(sql<string>`channels.id`)).executeTakeFirst();
-        if (!unshared) throw new RequestError(409, "Choose a channel that is not shared with another workspace.");
+      const [primary, ...additional] = input.channelIds;
+      const channelIds = [primary, ...additional.sort()];
+      const affected = [...new Set([...channelIds, ...previous?.channel_ids ?? []])];
+      await transaction.selectFrom("channels").select("id").where("id", "in", affected).orderBy("id").forUpdate().execute();
+      const selected = await this.ownedBuiltInAgentRooms(transaction, workspaceId, userId)
+        .where("channel.id", "in", channelIds).select(["channel.id", "channel.archived_at",
+          this.unsharedChannel(sql<string>`channel.id`).as("unshared")]).execute();
+      if (selected.length !== channelIds.length) throw new RequestError(403, "Choose channels you manage.");
+      for (const channel of selected) {
+        if (!input.enabled && previous?.channel_ids.includes(channel.id)) continue;
+        requireWritableChannel(channel);
+        if (!channel.unshared) throw new RequestError(409, "Choose channels that are not shared with another workspace.");
       }
       const duplicate = await this.builtInAgentDetails(transaction, workspaceId).where("agent.name", "=", input.name).executeTakeFirst();
       if (duplicate && duplicate.agent_id !== updateId) throw new RequestError(409, "That agent name is already in use.");
@@ -4255,8 +4299,8 @@ export class ChatStore {
         let oauthState = auth === "oauth" || (auth === undefined && !token) ? saved?.oauth_state ?? null : null;
         let needsReconnect = Boolean(oauthState && saved?.oauth_needs_reconnect);
         if (oauthFlowId) {
-          const flow = await this.boundOAuthFlow(transaction, { flowId: oauthFlowId, url, userId,
-            channelId: input.channelId, agentId: updateId }).forUpdate().executeTakeFirst();
+          const flow = await this.boundSavedAgentOAuthFlow(transaction, { flowId: oauthFlowId, url, userId, agentId: updateId },
+            channelIds).forUpdate().executeTakeFirst();
           if (!flow?.secret) throw new RequestError(422, "Connect this MCP server with OAuth before saving it.");
           oauthState = flow.secret;
           needsReconnect = false;
@@ -4268,7 +4312,7 @@ export class ChatStore {
         connectors.push({ agent_id: agentId, url, position, tools, token: bearer,
           oauth_state: oauthState, oauth_needs_reconnect: needsReconnect });
       }
-      if (previous?.name === input.name && previous.channel_id === input.channelId && previous.enabled === input.enabled
+      if (previous?.name === input.name && isDeepStrictEqual(previous.channel_ids, channelIds) && previous.enabled === input.enabled
         && previous.instructions === input.instructions && previous.web === input.web
         && previous.provider_kind === input.provider.kind && previous.provider_model === input.provider.model
         && isDeepStrictEqual(savedConnectors, connectors)) {
@@ -4277,14 +4321,15 @@ export class ChatStore {
       if (previous && previous.name !== input.name) {
         await transaction.updateTable("agents").set({ name: input.name }).where("id", "=", agentId).execute();
       }
-      if (previous && previous.channel_id !== input.channelId) {
+      const removed = previous?.channel_ids.filter((channelId) => !channelIds.includes(channelId)) ?? [];
+      if (removed.length) {
         await transaction.updateTable("agent_channel_grants").set({ revoked_at: new Date() })
-          .where("agent_id", "=", agentId).where("channel_id", "=", previous.channel_id).execute();
+          .where("agent_id", "=", agentId).where("channel_id", "in", removed).execute();
       }
-      await transaction.insertInto("agent_channel_grants").values({ agent_id: agentId, channel_id: input.channelId })
+      await transaction.insertInto("agent_channel_grants").values(channelIds.map((channel_id) => ({ agent_id: agentId, channel_id })))
         .onConflict((conflict) => conflict.columns(["channel_id", "agent_id"]).doUpdateSet({ revoked_at: null })).execute();
       const settings: BuiltInAgentRecord = {
-        workspace_id: workspaceId, agent_id: agentId, channel_id: input.channelId, revision: randomUUID(),
+        workspace_id: workspaceId, agent_id: agentId, channel_id: primary, revision: randomUUID(),
         enabled: input.enabled, instructions: input.instructions, web: input.web,
         provider_kind: input.provider.kind, provider_model: input.provider.model,
       };
@@ -4298,7 +4343,7 @@ export class ChatStore {
         status: "cancelled", error: "The agent settings changed.", claim_id: null, claim_until: null,
       }).where("agent_id", "=", agentId).where("status", "in", ["queued", "running", "waiting_approval"]).returning("id").execute();
       await this.closeBuiltInAgentApprovals(transaction, cancelled.map(({ id }) => id));
-      return builtInAgentConfig({ ...settings, name: input.name, avatar_id: previous?.avatar_id ?? null }, connectors);
+      return builtInAgentConfig({ ...settings, channel_ids: channelIds, name: input.name, avatar_id: previous?.avatar_id ?? null }, connectors);
     });
   }
 
@@ -4573,7 +4618,7 @@ export class ChatStore {
       if (!run || !agent) return undefined;
       const recentReplies = transaction.selectFrom("messages").select("id").where("channel_id", "=", run.channel_id)
         .where("thread_id", "=", run.thread_id).where("sequence", "<", agent.trigger_sequence)
-        .where("deleted_at", "is", null).orderBy("sequence", "desc").limit(20);
+        .where("deleted_at", "is", null).orderBy("sequence", "desc").limit(channelAgentHistoryLimit);
       const messages = await selectMessages(transaction, false).where("messages.channel_id", "=", run.channel_id)
         .where((eb) => eb.or([
           eb("messages.id", "in", [run.thread_id, run.trigger_message_id]), eb("messages.id", "in", recentReplies),
@@ -4582,8 +4627,8 @@ export class ChatStore {
       const root = messages.find(({ id }) => id === run.thread_id);
       if (!trigger || !root) return undefined;
       const thread = root.id === trigger.id ? undefined : builtInAgentMessageOf(root, 4_000);
-      const precedingReplies = messages.filter(({ id }) => id !== root.id && id !== trigger.id)
-        .map((reply) => builtInAgentMessageOf(reply, 2_000));
+      const precedingReplies = recentAgentMessages(messages.filter(({ id }) => id !== root.id && id !== trigger.id)
+        .map((reply) => builtInAgentMessageOf(reply)), channelAgentHistoryLimit);
       const request = builtInAgentMessageOf(trigger, 8_000);
       const connectors = await this.builtInAgentConnectors(transaction).where("agent_id", "=", run.agent_id).execute();
       return { agent, thread, precedingReplies, request, connectors, steeringVersion: run.steering_version };
@@ -4626,7 +4671,7 @@ export class ChatStore {
       if (!candidate) return;
       if (output !== "requeue" && "body" in output) {
         const settings = await transaction.selectFrom("built_in_agent_settings").select("agent_id")
-          .where("channel_id", "=", job.channel_id).where("agent_id", "=", candidate.agent_id).forShare().executeTakeFirst();
+          .where("agent_id", "=", candidate.agent_id).forShare().executeTakeFirst();
         if (settings) {
           await transaction.selectFrom("workspace_members").select("user_id")
             .where("user_id", "=", job.requester_id).forShare().execute();

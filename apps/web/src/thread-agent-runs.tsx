@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentApprovalDraftEdits, BuiltInAgentRun } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { AgentRunControl, isAgentRunActive, type AgentRunAction } from "./agent-run-controls";
 import { ReviewAgentAction } from "./agent-tool-approval";
 import { ChatIcon } from "./chat-icons";
 
@@ -9,13 +10,9 @@ const statusText = {
   running: "Running",
   waiting_approval: "Awaiting approval",
   failed: "Failed",
-  cancelled: "Cancelled",
+  cancelled: "Stopped",
   succeeded: "Replied",
 } satisfies Record<BuiltInAgentRun["status"], string>;
-
-function isActive(run: BuiltInAgentRun) {
-  return run.status === "queued" || run.status === "running" || run.status === "waiting_approval";
-}
 
 export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessionExpired }: {
   channelId: string;
@@ -43,7 +40,7 @@ export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessio
         const { runs } = await api.threadAgentRuns(channelId, threadId, controller.signal);
         if (controller.signal.aborted || action.current) return;
         setRuns(runs.filter(({ status }) => status !== "succeeded"));
-        delay = runs.some(isActive) ? (document.hidden ? 10_000 : 1_500) : 0;
+        delay = runs.some(({ status }) => isAgentRunActive(status)) ? (document.hidden ? 10_000 : 1_500) : 0;
       } catch (cause) {
         if (controller.signal.aborted) return;
         if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
@@ -93,12 +90,12 @@ export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessio
     }
   }
 
-  async function update(id: string, kind: "cancel" | "retry") {
+  async function update(id: string, kind: AgentRunAction) {
     try {
       await change(id, (signal) => api.updateThreadAgentRun(channelId, threadId, id, kind, signal));
     } catch (cause) {
       if (cause instanceof Error && (cause.name === "AbortError" || cause instanceof ApiError && cause.status === 401)) return;
-      setError(messageForError(cause, kind === "retry" ? "Could not retry this run." : "Could not cancel this run."));
+      setError(messageForError(cause, kind === "retry" ? "Could not retry this run." : "Could not stop this run."));
     }
   }
 
@@ -124,11 +121,8 @@ export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessio
           onDecision={(approvalId, decision, edits) => change(run.id, (signal) =>
             api.decideThreadAgentApproval(channelId, threadId, run.id, approvalId, decision, signal, edits))}
           onRevise={(approvalId, instructions, edits, signal) => revise(run.id, approvalId, instructions, edits, signal)} />}
-      {run.canManage && (isActive(run) || (run.status === "failed" && run.canRetry)) &&
-        <button type="button" className="secondary" disabled={pending !== undefined} onClick={() =>
-          void update(run.id, isActive(run) ? "cancel" : "retry")}>
-          {pending === run.id ? "Working…" : isActive(run) ? "Cancel" : "Retry"}
-        </button>}
+      {run.canManage && <AgentRunControl status={run.status} canRetry={run.canRetry} pending={pending === run.id}
+        disabled={pending !== undefined} onAction={(kind) => void update(run.id, kind)} />}
     </div>)}
     {error && <p className="form-error" role="alert">{error}</p>}
   </section>;

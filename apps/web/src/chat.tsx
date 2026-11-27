@@ -1782,7 +1782,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return <Fragment key={scope}>
       {preview && !privateOpen && <PersonalAgentPreview run={preview} name={personalAgentName}
         allowDraft={!draft.sending && !draft.attempt} draftError={feedback?.error} onUseDraft={useAsDraft}
-        onOpen={() => selectPersonalAgent(preview.id)} onDecision={personalAgent.decide} onRevise={personalAgent.revise} />}
+        onOpen={() => selectPersonalAgent(preview.id)} onDecision={personalAgent.decide} onRevise={personalAgent.revise}
+        onRunChange={personalAgent.changeRun} />}
       {privateOpen ? <PersonalAgentComposer label="Private question for your agent" placeholder="Help me write a reply…"
         context={`Asking ${personalAgentName} privately in ${conversationName}`} focus onCancel={closePrompt}
         onAsk={async (question, key) => { await personalAgent.ask(question, key, origin); closePrompt(); }}

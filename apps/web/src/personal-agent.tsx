@@ -3,8 +3,9 @@ import type { FormEvent, MouseEvent, ReactNode, RefObject } from "react";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
 import type { ChatUser, PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft } from "@eldstad/protocol";
 import { ActionMenu } from "./action-menu";
+import { AgentRunControl, type AgentRunAction } from "./agent-run-controls";
 import { ReviewAgentAction } from "./agent-tool-approval";
-import { messageForError } from "./api";
+import { ApiError, messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { MessageText } from "./message-text";
@@ -25,12 +26,13 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "
 const noRuns: PersonalAgentRun[] = [];
 
 type AgentData = ReturnType<typeof usePersonalAgent>;
-type RunApprovalActions = { onDecision: AgentData["decide"]; onRevise: AgentData["revise"] };
+type RunActions = { onDecision: AgentData["decide"]; onRevise: AgentData["revise"]; onRunChange: AgentData["changeRun"] };
 
 function runStatus(run: PersonalAgentRun) {
   if (run.status === "queued") return "Queued";
   if (run.status === "running") return run.scheduled ? "Working on the scheduled task…" : "Working on your question…";
   if (run.status === "waiting_approval") return "Awaiting approval";
+  if (run.status === "cancelled") return run.error || "Stopped";
   return run.error || (run.scheduled ? "Your agent couldn’t complete this task." : "Your agent couldn’t answer this question.");
 }
 
@@ -38,7 +40,31 @@ function AgentAvatar() {
   return <span className="avatar personal-agent-avatar" aria-hidden="true"><ChatIcon name="sparkles" /></span>;
 }
 
-function PersonalAgentReply({ run, onDecision, onRevise }: { run: PersonalAgentRun } & RunApprovalActions) {
+function PersonalAgentReply({ run, onDecision, onRevise, onRunChange }: { run: PersonalAgentRun } & RunActions) {
+  const changing = useRef(false);
+  const [pending, setPending] = useState<"approval" | AgentRunAction>();
+  const [error, setError] = useState("");
+
+  async function change(action: NonNullable<typeof pending>, send: () => Promise<unknown>) {
+    if (changing.current) throw new Error("Another change is in progress.");
+    changing.current = true;
+    setPending(action);
+    setError("");
+    try {
+      await send();
+    } finally {
+      changing.current = false;
+      setPending(undefined);
+    }
+  }
+
+  function update(action: AgentRunAction) {
+    void change(action, () => onRunChange(run.id, action)).catch((cause: unknown) => {
+      if (cause instanceof Error && (cause.name === "AbortError" || cause instanceof ApiError && cause.status === 401)) return;
+      setError(messageForError(cause, action === "retry" ? "Could not retry this run." : "Could not stop this run."));
+    });
+  }
+
   return run.status === "succeeded" && run.answer ? <>
     <MessageText body={run.answer} markdown />
     {Boolean(run.sources?.length) && <ul className="personal-agent-sources" aria-label="Sources">
@@ -46,10 +72,15 @@ function PersonalAgentReply({ run, onDecision, onRevise }: { run: PersonalAgentR
     </ul>}
   </> : <>
     <p className="personal-agent-status" role="status">{runStatus(run)}</p>
-    {run.status === "waiting_approval" && run.approval &&
-      <ReviewAgentAction key={run.approval.id} approval={run.approval}
-        onDecision={(approvalId, decision, edits) => onDecision(run.id, approvalId, decision, edits)}
-        onRevise={(approvalId, instructions, edits, signal) => onRevise(run.id, approvalId, instructions, edits, signal)} />}
+    <div className="personal-agent-buttons personal-agent-run-actions">
+      {run.status === "waiting_approval" && run.approval &&
+        <ReviewAgentAction key={run.approval.id} approval={run.approval} disabled={pending !== undefined}
+          onDecision={(approvalId, decision, edits) => change("approval", () => onDecision(run.id, approvalId, decision, edits))}
+          onRevise={(approvalId, instructions, edits, signal) => onRevise(run.id, approvalId, instructions, edits, signal)} />}
+      {!run.scheduled && <AgentRunControl status={run.status} canRetry={run.retryable} disabled={pending === "approval"}
+        pending={pending === "cancel" || pending === "retry"} onAction={update} />}
+    </div>
+    {error && <p className="form-error" role="alert">{error}</p>}
   </>;
 }
 
@@ -111,19 +142,19 @@ export function PersonalAgentComposer({ label, placeholder, context, onAsk, onSc
   </form>;
 }
 
-export function PersonalAgentPreview({ run, name, allowDraft, draftError, onUseDraft, onOpen, onDecision, onRevise }: {
+export function PersonalAgentPreview({ run, name, allowDraft, draftError, onUseDraft, onOpen, onDecision, onRevise, onRunChange }: {
   run: PersonalAgentRun;
   name: string;
   allowDraft: boolean;
   draftError?: string;
   onUseDraft: (answer: string) => void;
   onOpen: () => void;
-} & RunApprovalActions) {
+} & RunActions) {
   const text = run.writingDraft?.text ?? run.answer;
   return <aside className="personal-agent-preview" aria-label="Private agent answer">
     <p className="personal-agent-private"><ChatIcon name="lock" />Only visible to you</p>
     <strong>{name}</strong>
-    <PersonalAgentReply run={run} onDecision={onDecision} onRevise={onRevise} />
+    <PersonalAgentReply run={run} onDecision={onDecision} onRevise={onRevise} onRunChange={onRunChange} />
     {run.status === "succeeded" && run.writingDraft && <MessageText body={run.writingDraft.text} />}
     {draftError && <p className="form-error" role="alert">{draftError}</p>}
     <div className="personal-agent-buttons">
@@ -186,7 +217,7 @@ function date(value: string) {
   return dateFormat.format(new Date(value));
 }
 
-function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, onRevise, time, renderDraft }: {
+function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, onRevise, onRunChange, time, renderDraft }: {
   run: PersonalAgentRun;
   user: ChatUser;
   name: string;
@@ -194,7 +225,7 @@ function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, on
   onOpenTask: (taskId: string) => void;
   time: Intl.DateTimeFormat;
   renderDraft: (draft: PersonalAgentWritingDraft) => ReactNode;
-} & RunApprovalActions) {
+} & RunActions) {
   const origin = run.origin && originLink(run.origin);
   const task = run.scheduled;
   const createdAt = time.format(new Date(run.createdAt));
@@ -223,7 +254,7 @@ function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, on
         {task && <button type="button" className="text-button personal-task-run"
           aria-label={`Scheduled task · ${task.name}`}
           onClick={() => onOpenTask(task.taskId)}><ChatIcon name="clock" />{task.name}</button>}
-        <PersonalAgentReply run={run} onDecision={onDecision} onRevise={onRevise} />
+        <PersonalAgentReply run={run} onDecision={onDecision} onRevise={onRevise} onRunChange={onRunChange} />
         {run.writingDraft && renderDraft(run.writingDraft)}
       </div>
     </article>
@@ -374,7 +405,7 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
           {runs.map((run, index) => <Fragment key={run.id}>
             {(index === 0 || date(runs[index - 1].createdAt) !== date(run.createdAt)) && <div className="day-divider">{date(run.createdAt)}</div>}
             <AgentExchange run={run} user={user} name={name} originLink={originLink} onOpenTask={openTasks}
-              onDecision={agent.decide} onRevise={agent.revise} time={time} renderDraft={(draft) =>
+              onDecision={agent.decide} onRevise={agent.revise} onRunChange={agent.changeRun} time={time} renderDraft={(draft) =>
                 <PersonalAgentWritingDraftEditor draft={draft} drafts={agent.writingDrafts}
                   onActivate={() => setDraftSelection({ id: draft.id, latestId: latestDraft?.id })}
                   onSaveThread={onSaveThreadDraft} />} />

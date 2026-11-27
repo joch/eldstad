@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
-import type { ChatUser } from "@eldstad/protocol";
+import { maxBuiltInAgentChannels, type ChatUser } from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { monitorAgentRun } from "./agent-conversation.js";
 import { connectorConfigInput, connectorConnectionInput, connectorEndpoint, connectorUrl,
   oauthCallbackInput, oauthStateDigest, oauthStatusParams, validConnectorAuth } from "./agent-connector-input.js";
 import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } from "./ai-providers.js";
@@ -39,12 +40,16 @@ const oauthStartInput = z.strictObject({ ...connectorOwner, url: connectorUrl })
 const configInput = z.strictObject({
   name: z.string().trim().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/),
   instructions: z.string().trim().min(1).max(8_000),
-  channelId: uuid,
+  channelId: uuid.optional(),
+  channelIds: z.array(uuid).min(1).max(maxBuiltInAgentChannels).optional(),
   enabled: z.boolean(),
   provider: providerInput,
   web: z.boolean(),
   connectors: connectorConfigInput,
-});
+}).refine(({ channelId, channelIds }) => channelIds
+  ? new Set(channelIds).size === channelIds.length && (channelId === undefined || channelId === channelIds[0])
+  : channelId !== undefined)
+  .transform((input) => ({ ...input, channelIds: input.channelIds ?? [input.channelId!] }));
 
 function parse<T>(schema: z.ZodType<T>, input: unknown, message: string): T {
   const result = schema.safeParse(input);
@@ -181,7 +186,7 @@ export function registerBuiltInAgentRoutes(
   async function saveAgent(request: FastifyRequest, agentId?: string) {
     const user = await requireUser(request);
     await store.requireAiProviderAdmin(user.id);
-    const input = parse(configInput, request.body, "Check the agent name, instructions, provider, and channel.");
+    const input = parse(configInput, request.body, "Check the agent name, instructions, provider, and channels.");
     if (input.enabled && !providers[input.provider.kind].configured) {
       throw new RequestError(422, "Configure the selected provider’s API key on the server before enabling the agent.");
     }
@@ -190,10 +195,11 @@ export function registerBuiltInAgentRoutes(
       throw new RequestError(400, "Add each MCP server only once per agent.");
     }
     await Promise.all(connections.filter(({ tools }) => tools.length === 0).map(async ({ url, token, auth, oauthFlowId }) => {
-      const saved = await store.builtInAgentConnectorCredentials(user.id, input.channelId, url, agentId);
+      const saved = await store.builtInAgentConnectorCredentials(user.id, input.channelIds[0], url, agentId);
       if (saved && !saved.tools.length && !token && !oauthFlowId &&
           (auth === undefined || auth === (saved.oauth_state ? "oauth" : saved.token ? "bearer" : "none"))) return;
-      const { tools } = await connectorCatalog(user.id, { url, token, auth, oauthFlowId, agentId, channelId: input.channelId });
+      const channelId = await store.builtInAgentConnectorPreviewChannel(user.id, input.channelIds, agentId, { url, oauthFlowId });
+      const { tools } = await connectorCatalog(user.id, { url, token, auth, oauthFlowId, agentId, channelId });
       if (!tools.length) throw new RequestError(422, "This MCP server has no supported tools.");
     }));
     const connectors = await Promise.all(connections.map(async ({ url, tools, token, auth, oauthFlowId }) => ({
@@ -244,25 +250,13 @@ export function registerBuiltInAgentRoutes(
   }
 }
 
-async function monitorJob(store: ChatStore, job: BuiltInAgentJob, signal: AbortSignal, revoke: AbortController) {
-  while (!signal.aborted) {
-    await wait(1_000, undefined, { signal }).catch(() => {});
-    if (signal.aborted) return;
-    if (!await store.mayRunBuiltInAgent(job)) {
-      revoke.abort();
-      return;
-    }
-  }
-}
-
 async function handleJob(store: ChatStore, secret: string, origin: string, providers: AiProviderRegistry, job: BuiltInAgentJob, shutdown: AbortSignal) {
   const startedAt = new Date();
   const timeout = AbortSignal.timeout(75_000);
   const stopMonitor = new AbortController();
   const revoke = new AbortController();
   const signal = AbortSignal.any([shutdown, timeout, revoke.signal]);
-  const monitor = monitorJob(store, job, AbortSignal.any([signal, stopMonitor.signal]), revoke)
-    .catch(() => revoke.abort());
+  const monitor = monitorAgentRun(() => store.mayRunBuiltInAgent(job), AbortSignal.any([signal, stopMonitor.signal]), revoke);
   let output: { body: string } | { error: string; retryable: boolean };
   let steeringVersion: number | undefined;
   let contextDigest: string | undefined;

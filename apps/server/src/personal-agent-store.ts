@@ -12,8 +12,9 @@ type Profile = { name: string };
 type RunInput = { idempotencyKey: string; question: string; origin?: PersonalAgentOrigin; draftId?: string };
 type RunOutput = {
   answer: string; sources?: PersonalAgentRun["sources"]; connectorGrants?: readonly PersonalConnectorGrant[];
+  exchangeContext?: PersonalExchangeContext;
   writingDraft?: PersonalAgentWritingDraftContent; writingDraftStartsNew?: boolean;
-} | { error: string };
+} | { error: string; retryable?: boolean };
 type RunRow = {
   id: string;
   question: string;
@@ -21,6 +22,7 @@ type RunRow = {
   status: PersonalAgentRun["status"];
   answer: string | null;
   error: string | null;
+  retryable: boolean;
   sources: NonNullable<PersonalAgentRun["sources"]>;
   created_at: Date;
   task_id: string | null;
@@ -68,6 +70,11 @@ export type PersonalConnectorRecord = {
 };
 
 export type PersonalConnectorGrant = Pick<PersonalConnectorRecord, "url" | "revision">;
+export type PersonalExchangeContext = { messageIds: string[]; connectorGrants: PersonalConnectorGrant[] };
+type PreviousExchange = {
+  question: string; answer: string; created_at: Date;
+  sources: NonNullable<PersonalAgentRun["sources"]>; exchange_context: PersonalExchangeContext | null;
+};
 type PersonalOAuthStatus = "pending" | "connected" | "failed";
 type PersonalOAuthFlow = { id: string; url: string; secret: string | null; status: PersonalOAuthStatus | "exchanging" };
 export type PersonalAgentOAuthBinding = { userId: string; url: string } &
@@ -83,7 +90,7 @@ const activePersonalAgentRun = `
   and run.status = 'running' and run.claim_until > clock_timestamp()
   and member.revoked_at is null and member.role in ('owner', 'admin', 'member')`;
 
-const runFields = "id, question, origin, status, answer, error, sources, created_at, task_id, task_name, scheduled_for, writing_draft";
+const runFields = "id, question, origin, status, answer, error, retryable, sources, created_at, task_id, task_name, scheduled_for, writing_draft";
 const tasksWithLastRun = `select task.id, task.settings, task.paused, task.next_run_at, task.last_run_id,
     run.status as last_status, run.created_at as last_created_at
   from personal_agent_tasks task
@@ -106,6 +113,7 @@ function runOf(row: RunRow, approval?: AgentToolApproval): PersonalAgentRun {
     ...(row.origin && { origin: row.origin }),
     ...(row.answer !== null && { answer: row.answer }),
     ...(row.error !== null && { error: row.error }),
+    ...(row.retryable && { retryable: true }),
     ...(row.sources.length > 0 && { sources: row.sources }),
     ...(scheduled && { scheduled }),
     ...(row.writing_draft && { writingDraft: row.writing_draft }),
@@ -225,6 +233,37 @@ export class PersonalAgentStore {
       const approval = run.status === "waiting_approval"
         ? (await this.listPersonalApprovals(client, workspaceId, userId, [run.id])).get(run.id) : undefined;
       return runOf(run, approval);
+    });
+  }
+
+  async changeRun(userId: string, runId: string, action: "cancel" | "retry"): Promise<PersonalAgentRun> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.memberWorkspace(client, userId);
+      const notFound = () => new RequestError(404, "Personal agent run not found.");
+      if (!await this.lockAgent(client, workspaceId, userId)) throw notFound();
+      const { rows: [run] } = await client.query<RunRow>(
+        `select ${runFields} from personal_agent_runs
+         where workspace_id = $1 and user_id = $2 and id = $3 and task_id is null for update`, [workspaceId, userId, runId],
+      );
+      if (!run) throw notFound();
+      if (action === "cancel") {
+        if (run.status === "cancelled") return runOf(run);
+        if (run.status !== "queued" && run.status !== "running" && run.status !== "waiting_approval") {
+          throw new RequestError(409, "This agent run has already changed.");
+        }
+      } else {
+        if (run.status === "failed" && await this.hasStartedPersonalAction(client, runId)) throw new RequestError(409, uncertainAction);
+        if (run.status !== "failed" || !run.retryable) throw new RequestError(409, "This agent run cannot be retried.");
+        if (await this.pendingRuns(client, workspaceId, userId) >= pendingLimit) {
+          throw new RequestError(429, "Wait for one of your pending agent questions to finish.");
+        }
+      }
+      const { rows: [updated] } = await client.query<RunRow>(
+        `update personal_agent_runs set status = $2, error = null, retryable = false, claim_id = null, claim_until = null
+         where id = $1 returning ${runFields}`, [runId, action === "cancel" ? "cancelled" : "queued"],
+      );
+      await this.closePersonalApprovals(client, [runId]);
+      return runOf(updated);
     });
   }
 
@@ -805,6 +844,13 @@ export class PersonalAgentStore {
     );
   }
 
+  private async hasStartedPersonalAction(client: PoolClient, runId: string): Promise<boolean> {
+    const { rowCount } = await client.query(
+      "select 1 from agent_tool_approvals where personal_run_id = $1 and decision = 'started' limit 1", [runId],
+    );
+    return rowCount === 1;
+  }
+
   private async lockApprovalRun(client: PoolClient, job: PersonalAgentJob) {
     const { rowCount: member } = await client.query(
       `select 1 from workspace_members where workspace_id = $1 and user_id = $2
@@ -916,9 +962,10 @@ export class PersonalAgentStore {
     });
   }
 
-  async previousQuestions(job: PersonalAgentJob): Promise<string[]> {
-    const { rows } = await this.pool.query<{ question: string }>(
-      `select left(earlier.question, 2000) as question
+  async previousExchanges(job: PersonalAgentJob): Promise<PreviousExchange[]> {
+    const { rows } = await this.pool.query<PreviousExchange>(
+      `select left(earlier.question, 2000) as question, left(earlier.answer, 2000) as answer,
+              earlier.created_at, earlier.sources, earlier.exchange_context
        from personal_agent_runs run join workspace_members member using (workspace_id, user_id)
        join personal_agent_runs earlier using (workspace_id, user_id)
        where run.id = $1 and run.workspace_id = $2 and run.user_id = $3 and run.claim_id = $4
@@ -929,7 +976,7 @@ export class PersonalAgentStore {
        order by earlier.created_at desc, earlier.id desc limit 4`,
       [job.id, job.workspaceId, job.userId, job.lease],
     );
-    return rows.reverse().map(({ question }) => question);
+    return rows.reverse();
   }
 
   async finish(job: PersonalAgentJob, output: RunOutput): Promise<boolean> {
@@ -944,12 +991,7 @@ export class PersonalAgentStore {
         const revisions = new Map(rows.map(({ url, revision }) => [url, revision]));
         if (grants.some(({ url, revision }) => revisions.get(url) !== revision)) result = { error: connectorChangedMessage };
       }
-      if ("error" in result) {
-        const { rowCount } = await client.query(
-          "select 1 from agent_tool_approvals where personal_run_id = $1 and decision = 'started' limit 1", [job.id],
-        );
-        if (rowCount) result = { error: uncertainAction };
-      }
+      if ("error" in result && await this.hasStartedPersonalAction(client, job.id)) result = { error: uncertainAction };
       let revised: PersonalAgentWritingDraft | undefined;
       let created: PersonalAgentWritingDraft | undefined;
       const base = job.writingDraft;
@@ -982,12 +1024,14 @@ export class PersonalAgentStore {
          where workspace_id = $2 and user_id = $3 and revoked_at is null and role in ('owner', 'admin', 'member') for share
        )
        update personal_agent_runs run set status = $5, answer = $6, sources = $7, error = $8, writing_draft = $9,
+         retryable = $10 and run.task_id is null, exchange_context = $11,
          claim_id = null, claim_until = null, task_finished_at = case when run.task_id is not null then clock_timestamp() end
        from active_member member
        where run.id = $1 and run.workspace_id = member.workspace_id and run.user_id = member.user_id
          and run.claim_id = $4 and run.status = 'running' and run.claim_until > clock_timestamp()`,
       [job.id, job.workspaceId, job.userId, job.lease, success ? "succeeded" : "failed",
-        success ? output.answer : null, JSON.stringify(success ? output.sources ?? [] : []), success ? null : output.error, writingDraft ?? null],
+        success ? output.answer : null, JSON.stringify(success ? output.sources ?? [] : []), success ? null : output.error,
+        writingDraft ?? null, !success && Boolean(output.retryable), success ? output.exchangeContext ?? null : null],
     );
     return rowCount === 1;
   }

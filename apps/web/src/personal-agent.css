@@ -26,6 +26,7 @@
 .personal-agent-setup label { margin-top: 4px; }
 .personal-agent-setup input { min-width: 0; }
 .personal-agent-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.personal-agent-run-actions:empty { display: none; }
 
 .members-dialog.personal-agent-connectors { width: min(calc(100vw - 28px), 540px); }
 .personal-agent-connectors-retry { justify-self: start; }

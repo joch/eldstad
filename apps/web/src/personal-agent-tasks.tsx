@@ -169,7 +169,9 @@ function TaskEditor({ initial, task, proposal, channels, pending, onCancel, onSa
   </form>;
 }
 
-const stateLabels = { queued: "Queued", running: "Running", waiting_approval: "Awaiting approval", succeeded: "Completed", failed: "Failed" };
+const stateLabels = {
+  queued: "Queued", running: "Running", waiting_approval: "Awaiting approval", succeeded: "Completed", failed: "Failed", cancelled: "Stopped",
+};
 
 export function PersonalAgentTasks({ entry, channels, available, onClose, onSaved, onOpenRun, onSessionExpired }: {
   entry: TaskPaneEntry;

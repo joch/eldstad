@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentApprovalDraftEdits, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentWritingDraft } from "@eldstad/protocol";
 import { api, ApiError, type AgentApprovalDecision } from "./api";
+import type { AgentRunAction } from "./agent-run-controls";
 import { usePersonalAgentWritingDrafts } from "./personal-agent-writing-draft";
 
 export const defaultPersonalAgentName = "Agent";
@@ -17,6 +18,10 @@ function sortRuns(runs: PersonalAgentRun[]) {
   return [...runs].sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
 }
 
+function updateRun(current: PersonalAgentResponse, { run }: { run: PersonalAgentRun }) {
+  return { ...current, runs: sortRuns([...current.runs.filter(({ id }) => id !== run.id), run]) };
+}
+
 function keepNewerDrafts(runs: PersonalAgentRun[], previous: PersonalAgentRun[] | undefined) {
   const drafts = new Map(previous?.flatMap(({ writingDraft }) => writingDraft ? [[writingDraft.id, writingDraft] as const] : []));
   return sortRuns(runs.map((run) => {
@@ -30,6 +35,7 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const requests = useRef(new Set<AbortController>());
+  const mutation = useRef(0);
   const refresh = useCallback(() => setRevision((current) => current + 1), []);
 
   useEffect(() => {
@@ -42,6 +48,7 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
       if (controller.signal.aborted || reading) return;
       window.clearTimeout(timer);
       reading = true;
+      const startedAt = mutation.current;
       let delay = open ? 12_000 : 0;
       try {
         const result = await api.personalAgent(controller.signal);
@@ -53,7 +60,7 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
             if (!(error instanceof ApiError && error.status === 404)) throw error;
           }
         }
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || startedAt !== mutation.current) return;
         setData((current) => ({ ...result, runs: keepNewerDrafts(result.runs, current?.runs) }));
         setFailed(false);
         if (result.runs.some(agentRunPending)) delay = 1_500;
@@ -100,6 +107,7 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
     try {
       const result = await execute(controller.signal);
       controller.signal.throwIfAborted();
+      mutation.current += 1;
       setData((current) => current && update(current, result));
       return result;
     } catch (error) {
@@ -120,11 +128,14 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
       draftId,
       ...(origin && { origin: { kind: origin.kind, channelId: origin.channelId, threadId: origin.threadId } }),
     }, signal),
-    (current, { run }) => ({ ...current, runs: sortRuns([...current.runs.filter(({ id }) => id !== run.id), run]) }),
+    updateRun,
   );
   const decide = (runId: string, approvalId: string, decision: AgentApprovalDecision, edits?: AgentApprovalDraftEdits) => mutate(
     (signal) => api.decidePersonalAgentApproval(runId, approvalId, decision, signal, edits),
-    (current, { run }) => ({ ...current, runs: sortRuns([...current.runs.filter(({ id }) => id !== run.id), run]) }),
+    updateRun,
+  );
+  const changeRun = (runId: string, action: AgentRunAction) => mutate(
+    (signal) => api.updatePersonalAgentRun(runId, action, signal), updateRun,
   );
   async function revise(runId: string, approvalId: string, instructions: string, edits: AgentApprovalDraftEdits, signal: AbortSignal) {
     try {
@@ -153,5 +164,5 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
     mutate((signal) => api.savePersonalAgentThreadDraft(id, revision, signal), (current) => current);
   const writingDrafts = usePersonalAgentWritingDrafts(editWritingDraft);
 
-  return { data, failed, refresh, saveName, ask, decide, revise, writingDrafts, saveWritingThreadDraft };
+  return { data, failed, refresh, saveName, ask, decide, revise, changeRun, writingDrafts, saveWritingThreadDraft };
 }
