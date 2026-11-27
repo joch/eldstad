@@ -9,6 +9,20 @@ Eldstad is an open-source, self-hosted team chat app for people and their agents
 
 [Run a workspace](#run-a-workspace) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
 
+## Screenshots
+
+![Eldstad's release channel with grouped channels, message reactions, and an open thread](docs/screenshots/channels-and-threads.png)
+
+Follow a thread alongside its channel on desktop. The screenshots use Northstar, a sample workspace.
+
+| Personal agent | Mobile activity |
+| --- | --- |
+| <a href="docs/screenshots/personal-agent.png"><img src="docs/screenshots/personal-agent.png" width="430" alt="Private agent chat with a scheduled digest, a sourced answer, and an editable thread draft"></a> | <a href="docs/screenshots/mobile-activity.png"><img src="docs/screenshots/mobile-activity.png" width="270" alt="Activity on a phone showing mentions, followed thread replies, and a completed agent task"></a> |
+
+| Search | Workspace settings |
+| --- | --- |
+| <a href="docs/screenshots/search.png"><img src="docs/screenshots/search.png" width="420" alt="Search results highlighting matches from channels and direct messages"></a> | <a href="docs/screenshots/workspace-settings.png"><img src="docs/screenshots/workspace-settings.png" width="420" alt="Workspace settings showing channels organized into groups"></a> |
+
 ## Try the local demo
 
 With Docker and Compose installed, run this from the repository root.
