@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, ApiError, messageForError } from "./api";
 import type { SecuritySession } from "./api";
+import { useTimeFormatters } from "./time-format";
 
 const browsers = [
   [/\b(?:Edg|EdgA|EdgiOS)\//, "Edge"], [/\b(?:OPR|OPiOS)\//, "Opera"],
@@ -10,8 +11,6 @@ const devices = [
   [/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"], [/Windows/, "Windows"],
   [/Macintosh/, "Mac"], [/CrOS/, "Chromebook"], [/Linux/, "Linux"],
 ] as const;
-const sessionDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
 function sessionLabel(userAgent: string | null) {
   if (!userAgent) return "Unknown device";
   const browser = browsers.find(([pattern]) => pattern.test(userAgent))?.[1];
@@ -27,6 +26,7 @@ export function SessionSettings({ active, disabled, onPendingChange, onSessionEx
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 }) {
+  const { dateTime } = useTimeFormatters();
   const heading = useId();
   const request = useRef<AbortController>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
@@ -104,7 +104,7 @@ export function SessionSettings({ active, disabled, onPendingChange, onSessionEx
         return <li key={session.id} className="security-row">
           <div className="security-row-details">
             <strong>{name}{session.current && <span className="security-current">This device</span>}</strong>
-            <p className="input-hint">Signed in <time dateTime={session.createdAt}>{sessionDate.format(new Date(session.createdAt))}</time></p>
+            <p className="input-hint">Signed in <time dateTime={session.createdAt}>{dateTime.format(new Date(session.createdAt))}</time></p>
           </div>
           {!session.current && <button type="button" className="secondary" aria-label={`Sign out ${name}`} disabled={blocked || confirmOthers}
             onClick={() => void signOut({ id: session.id, name })}>{isPending ? "Signing out…" : "Sign out"}</button>}

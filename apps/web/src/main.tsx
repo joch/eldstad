@@ -14,6 +14,7 @@ import { GuestInvitation } from "./guest-invites";
 import { browserSupportsPasskeys, loadPasskeyAuth, requirePasskeyResult } from "./passkey-auth";
 import { PasswordRecovery } from "./password-recovery";
 import { PasswordSecondFactor } from "./password-second-factor";
+import { initializeTimeFormat } from "./time-format";
 import { InvitationGate, WorkspaceOnboarding, WorkspaceSignupRequest } from "./workspace-onboarding";
 import "./styles.css";
 
@@ -353,6 +354,7 @@ function App() {
 }
 
 initializeAppearance();
+initializeTimeFormat();
 const root = createRoot(document.getElementById("root")!);
 const path = window.location.pathname;
 if (/^\/reset-password\/?$/.test(path)) {

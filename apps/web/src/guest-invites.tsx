@@ -8,6 +8,7 @@ import { Brand } from "./chat";
 import { CompanySsoAction } from "./company-sso";
 import { GoogleAction } from "./google-auth";
 import { OptionPicker } from "./search-channel-picker";
+import { useTimeFormatters } from "./time-format";
 import "./guest-invites.css";
 
 type Invitation = { id: string; email: string; expiresAt: string };
@@ -16,8 +17,6 @@ type GuestAccess = { invitations: Invitation[]; guests: Guest[] };
 type InvitationInfo = { channel: { id: string; name: string }; email: string; verificationByEmail: boolean };
 type IssuedInvitation = { invitation: Invitation; url: string };
 type GuestChange = { kind: "invitations"; entry: Invitation } | { kind: "members"; entry: Guest };
-
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 type GuestAccessControls = {
   active: boolean;
@@ -57,6 +56,7 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
   shared: boolean;
   embedded?: boolean;
 }) {
+  const { dateTime } = useTimeFormatters();
   const inputId = useId();
   const headingId = useId();
   const path = `/api/chat/channels/${encodeURIComponent(channelId)}/guest-access`;
@@ -265,7 +265,7 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
               <div className="members-row">
                 <div>
                   <div className="guest-access-name"><strong>{entry.name}</strong><span className="guest-access-label">Guest</span></div>
-                  <p>{entry.email} · Joined <time dateTime={entry.joinedAt}>{dateFormat.format(new Date(entry.joinedAt))}</time></p>
+                  <p>{entry.email} · Joined <time dateTime={entry.joinedAt}>{dateTime.format(new Date(entry.joinedAt))}</time></p>
                 </div>
                 <button type="button" className="secondary" disabled={busy || Boolean(confirmation)}
                   aria-label={`Remove guest access for ${entry.name}`}
@@ -277,7 +277,7 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
           {access.invitations.length > 0 && <ul className="members-list" aria-label="Pending guest invitations">
             {access.invitations.map((entry) => <li key={entry.id}>
               <div className="members-row">
-                <div><strong>{entry.email}</strong><p>Invited · Expires <time dateTime={entry.expiresAt}>{dateFormat.format(new Date(entry.expiresAt))}</time></p></div>
+                <div><strong>{entry.email}</strong><p>Invited · Expires <time dateTime={entry.expiresAt}>{dateTime.format(new Date(entry.expiresAt))}</time></p></div>
                 <button type="button" className="secondary" disabled={busy || Boolean(confirmation)}
                   aria-label={`Cancel guest invitation for ${entry.email}`}
                   onClick={(event) => confirm({ kind: "invitations", entry }, event.currentTarget)}>Cancel invitation</button>

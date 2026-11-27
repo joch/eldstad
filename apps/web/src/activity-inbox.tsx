@@ -3,6 +3,7 @@ import type { ChatAuthor, HandoffActivityEntry, MentionActivityEntry, PersonalAg
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { HANDOFF_LABELS } from "./handoff-card";
+import { useTimeFormatters } from "./time-format";
 import "./activity-inbox.css";
 
 export type ActivityDestination = { kind: "messages" | "threads" | "handoffs"; id: string; channelId: string }
@@ -34,7 +35,6 @@ type Entry = {
   unread: boolean;
 };
 
-const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const olderDateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
 
@@ -43,14 +43,15 @@ function conversationLabel(channelName: string, direct: boolean | undefined, aut
   return channelName === author.name ? "a DM" : channelName;
 }
 
-function activityTime(value: string, now: Date, yesterday: Date) {
+function activityTime(value: string, now: Date, yesterday: Date, time: Intl.DateTimeFormat) {
   const date = new Date(value);
-  if (date.toDateString() === now.toDateString()) return timeFormat.format(date);
+  if (date.toDateString() === now.toDateString()) return time.format(date);
   if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
   return (date.getFullYear() === now.getFullYear() ? dateFormat : olderDateFormat).format(date);
 }
 
 export function ActivityInbox({ threads, mentions, handoffs, scheduledTasks, agentName, failed, onRetry, onOpen, ownId, restore }: ActivityInboxProps) {
+  const { time } = useTimeFormatters();
   const list = useRef<HTMLDivElement>(null);
   const restored = useRef<ActivityReturn | undefined>(undefined);
   const now = new Date();
@@ -112,7 +113,7 @@ export function ActivityInbox({ threads, mentions, handoffs, scheduledTasks, age
             {status && <span className="activity-feed-status">{status}</span>}
           </span>
           <span className="activity-feed-meta">
-            <time dateTime={createdAt}>{activityTime(createdAt, now, yesterday)}</time>
+            <time dateTime={createdAt}>{activityTime(createdAt, now, yesterday, time)}</time>
             {unread && <span className="activity-feed-dot" aria-hidden="true" />}
           </span>
         </button>

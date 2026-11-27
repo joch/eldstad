@@ -16,9 +16,11 @@ import { PasskeySettings } from "./passkey-settings";
 import { TwoFactorSettings } from "./two-factor-settings";
 import { SessionSettings } from "./session-settings";
 import type { SettingsSection } from "./settings-dialog";
+import { setTimeFormat, useTimeFormat, useTimeFormatters } from "./time-format";
 import "./profile-settings.css";
 
 const appearanceOptions = { system: "System", light: "Light", dark: "Dark" } as const;
+const timeFormatOptions = { system: "System", "12-hour": "12-hour", "24-hour": "24-hour" } as const;
 
 type Change = "name" | "upload" | "remove";
 export type ProfileSection = "profile" | "security" | "appearance" | "notifications" | "agents";
@@ -150,6 +152,10 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
   const appearanceName = useId();
   const appearanceHint = useId();
   const appearance = useAppearance();
+  const timeFormatName = useId();
+  const timeZoneHint = useId();
+  const timeFormat = useTimeFormat();
+  const { time } = useTimeFormatters();
   const [visited, setVisited] = useState<ReadonlySet<ProfileSection>>(() => new Set());
   const [agentPending, setAgentPending] = useState(false);
   const [securityPending, setSecurityPending] = useState(false);
@@ -277,19 +283,34 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
         onPendingChange={setDetailsPending} onSessionExpired={onSignedOut} />}
   </>;
 
-  const appearancePanel = <fieldset className="profile-appearance" aria-describedby={appearanceHint}>
-    <legend>Color theme</legend>
-    <div className="appearance-options">
-      {(Object.keys(appearanceOptions) as Array<keyof typeof appearanceOptions>).map((option) => (
-        <label key={option}>
-          <input className="sr-only" type="radio" name={appearanceName} value={option}
-            checked={appearance === option} onChange={() => setAppearance(option)} />
-          <span>{appearanceOptions[option]}</span>
-        </label>
-      ))}
-    </div>
-    <p id={appearanceHint} className="input-hint">Saved in this browser.</p>
-  </fieldset>;
+  const appearancePanel = <div className="settings-panel-stack" aria-describedby={appearanceHint}>
+    <fieldset className="profile-appearance">
+      <legend>Color theme</legend>
+      <div className="appearance-options">
+        {(Object.keys(appearanceOptions) as Array<keyof typeof appearanceOptions>).map((option) => (
+          <label key={option}>
+            <input className="sr-only" type="radio" name={appearanceName} value={option}
+              checked={appearance === option} onChange={() => setAppearance(option)} />
+            <span>{appearanceOptions[option]}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+    <fieldset className="profile-appearance" aria-describedby={timeZoneHint}>
+      <legend>Time format</legend>
+      <div className="appearance-options">
+        {(Object.keys(timeFormatOptions) as Array<keyof typeof timeFormatOptions>).map((option) => (
+          <label key={option}>
+            <input className="sr-only" type="radio" name={timeFormatName} value={option}
+              checked={timeFormat === option} onChange={() => setTimeFormat(option)} />
+            <span>{timeFormatOptions[option]}</span>
+          </label>
+        ))}
+      </div>
+      <p id={timeZoneHint} className="input-hint">Time zone follows this device ({time.resolvedOptions().timeZone}).</p>
+    </fieldset>
+    <p id={appearanceHint} className="input-hint">Appearance preferences are saved in this browser.</p>
+  </div>;
 
   const sections: SettingsSection<ProfileSection>[] = [
     { id: "profile", label: "Profile", icon: "edit", panel: profilePanel },

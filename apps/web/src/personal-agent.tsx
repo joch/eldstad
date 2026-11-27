@@ -15,9 +15,9 @@ import { defaultTaskTimeZone, PersonalAgentTasks } from "./personal-agent-tasks"
 import type { TaskPaneEntry } from "./personal-agent-tasks";
 import { ReferenceTextarea } from "./reference-textarea";
 import { SafeLink } from "./safe-link";
+import { useTimeFormatters } from "./time-format";
 import "./personal-agent.css";
 
-const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 const noRuns: PersonalAgentRun[] = [];
 
@@ -173,15 +173,17 @@ function date(value: string) {
   return dateFormat.format(new Date(value));
 }
 
-function AgentExchange({ run, user, name, originLink, onOpenTask }: {
+function AgentExchange({ run, user, name, originLink, onOpenTask, time }: {
   run: PersonalAgentRun;
   user: ChatUser;
   name: string;
   originLink: (origin: PersonalAgentOrigin) => { href: string; label: string; open: () => void };
   onOpenTask: (taskId: string) => void;
+  time: Intl.DateTimeFormat;
 }) {
   const origin = run.origin && originLink(run.origin);
   const task = run.scheduled;
+  const createdAt = time.format(new Date(run.createdAt));
   function openOrigin(event: MouseEvent<HTMLAnchorElement>) {
     if (!origin || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
     event.preventDefault();
@@ -193,7 +195,7 @@ function AgentExchange({ run, user, name, originLink, onOpenTask }: {
       <Avatar name={user.name} avatarId={user.avatarId} own />
       <div className="message-content">
         <div className="message-byline"><strong>{user.name}</strong>
-          <time dateTime={run.createdAt}>{timeFormat.format(new Date(run.createdAt))}</time></div>
+          <time dateTime={run.createdAt}>{createdAt}</time></div>
         {origin && <p className="personal-agent-origin">From <a href={origin.href} onClick={openOrigin}>{origin.label}</a></p>}
         <MessageText body={run.question} />
       </div>
@@ -202,7 +204,7 @@ function AgentExchange({ run, user, name, originLink, onOpenTask }: {
       <AgentAvatar />
       <div className="message-content">
         <div className="message-byline"><strong>{name}</strong>
-          {task && <time dateTime={run.createdAt}>{timeFormat.format(new Date(run.createdAt))}</time>}
+          {task && <time dateTime={run.createdAt}>{createdAt}</time>}
         </div>
         {task && <button type="button" className="text-button personal-task-run"
           aria-label={`Scheduled task · ${task.name}`}
@@ -228,6 +230,7 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
   onStarted: () => void;
   onSessionExpired: () => void;
 }) {
+  const { time } = useTimeFormatters();
   const { data, failed } = agent;
   const name = data?.agent?.name ?? defaultPersonalAgentName;
   const runs = data?.runs ?? noRuns;
@@ -341,7 +344,7 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
           {!runs.length && <p className="empty">Start with a question about your workspace.</p>}
           {runs.map((run, index) => <Fragment key={run.id}>
             {(index === 0 || date(runs[index - 1].createdAt) !== date(run.createdAt)) && <div className="day-divider">{date(run.createdAt)}</div>}
-            <AgentExchange run={run} user={user} name={name} originLink={originLink} onOpenTask={openTasks} />
+            <AgentExchange run={run} user={user} name={name} originLink={originLink} onOpenTask={openTasks} time={time} />
           </Fragment>)}
         </div>
         {saved && <p className="personal-task-saved" role="status">{saved}</p>}

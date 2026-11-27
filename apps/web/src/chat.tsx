@@ -45,11 +45,8 @@ import { ChannelGroupRows, DismissibleDirectMessage, useCollapsedChannelGroups }
 import { phoneLayoutQuery, useSidebarSwipe } from "./sidebar-swipe";
 import { SlackMessage } from "./slack-message";
 import { ThreadAgentRuns } from "./thread-agent-runs";
+import { useTimeFormatters } from "./time-format";
 
-const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-const COMPACT_TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
-const EDITED_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 type SaveMessageEdit = (messageId: string, edit: EditMessageInput) => Promise<ChatMessage>;
 type ChatLink = { kind: "activity" }
   | { kind: "saved" }
@@ -182,6 +179,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
   onSessionExpired: () => void;
 }) {
   const article = useRef<HTMLElement>(null);
+  const { time, dateTime } = useTimeFormatters();
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState<ChatMessage>();
   const content = saved && (saved.editVersion ?? 0) > (message.editVersion ?? 0) ? saved : message;
@@ -190,8 +188,8 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
   const owner = message.author.owner;
   const own = agent ? owner?.id === ownId : message.author.id === ownId;
   const canEdit = onSaveEdit && canChangeMessage(message, ownId);
-  const editedLabel = content.editedAt && EDITED_FORMAT.format(new Date(content.editedAt));
-  const sentAt = new Date(message.createdAt);
+  const editedLabel = content.editedAt && dateTime.format(new Date(content.editedAt));
+  const sentTime = time.format(new Date(message.createdAt));
   const compact = continuation && !editing;
   const avatar = <Avatar name={message.author.name} avatarId={message.author.avatarId} own={own} kind={message.author.kind} />;
 
@@ -209,7 +207,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
   return (
     <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined} ref={article}
       data-continuation={compact || undefined} data-thread-open={threadOpen || undefined}>
-      {compact ? <time className="message-continuation-time" dateTime={message.createdAt} aria-hidden="true">{COMPACT_TIME_FORMAT.format(sentAt)}</time>
+      {compact ? <time className="message-continuation-time" dateTime={message.createdAt} aria-hidden="true">{sentTime}</time>
         : integration ? avatar : <button type="button" className="profile-avatar-trigger" aria-haspopup="dialog"
           aria-label={`View profile for ${message.author.name}`} onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}>
           {avatar}
@@ -224,7 +222,7 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
             {agent && <span className="integration-label agent-label">Agent</span>}
             <GuestAuthorLabels author={message.author} />
             {content.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
-            <time dateTime={message.createdAt}>{TIME_FORMAT.format(sentAt)}</time>
+            <time dateTime={message.createdAt}>{sentTime}</time>
             {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
               Edited<span className="sr-only"> {editedLabel}</span>
             </time>}
@@ -333,6 +331,7 @@ function Timeline({
   onRetryDelivery?: (id: string, signal: AbortSignal) => Promise<void>;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  const { date: formatDate } = useTimeFormatters();
   const jumpButton = useRef<HTMLButtonElement>(null);
   const [showJump, setShowJump] = useState(false);
   const lastMessage = pending.at(-1)?.idempotencyKey ?? messages.at(-1)?.id;
@@ -466,7 +465,7 @@ function Timeline({
           const date = new Date(message.createdAt);
           const previous = messages[index - 1];
           const newDay = scope === "channel" && date.toDateString() !== (previous && new Date(previous.createdAt).toDateString());
-          const dayLabel = newDay ? date.toDateString() === new Date().toDateString() ? "Today" : DATE_FORMAT.format(date) : undefined;
+          const dayLabel = newDay ? date.toDateString() === new Date().toDateString() ? "Today" : formatDate.format(date) : undefined;
           const unread = message.id === firstUnread;
           const threadOpen = message.id === activeThreadId;
           const continuation = !unread && !threadOpen && previous?.id !== activeThreadId && continuesMessageGroup(previous, message);
@@ -576,6 +575,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   demo: boolean; companySsoResult?: CompanySsoResult;
   onSignInOptionsChanged: (session: BrowserSession) => void;
 }) {
+  const { time, dateTime } = useTimeFormatters();
   const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
   const [route, setRoute] = useState(currentRoute);
@@ -1925,7 +1925,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             const { people, latest } = threadReplyPreview(entries);
             const lastReply = latest && new Date(latest);
             const lastReplyLabel = lastReply && (lastReply.toDateString() === new Date().toDateString()
-              ? TIME_FORMAT.format(lastReply) : EDITED_FORMAT.format(lastReply));
+              ? time.format(lastReply) : dateTime.format(lastReply));
             return <div className="message-thread-details">
               {renderReactions(message)}
               {(count > 0 || threadDraft || (!archived && queuedReplies?.length)) ? <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"

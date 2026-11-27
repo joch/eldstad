@@ -4,6 +4,7 @@ import { maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDoma
 import type { WorkspaceInviteLink, WorkspaceSignupMode } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ShareInviteLink } from "./channel-sharing";
+import { useTimeFormatters } from "./time-format";
 import "./workspace-joining.css";
 
 type JoiningSettings = Awaited<ReturnType<typeof api.workspaceJoining>>;
@@ -14,8 +15,6 @@ const modes = [
   { id: "domains", label: "Approved email domains", detail: "People with a verified email address on an approved domain can join." },
   { id: "open", label: "Open sign-up", detail: "Anyone with the workspace address can join after verifying their email." },
 ] as const;
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
 function linkStatus(link: WorkspaceInviteLink) {
   if (link.revokedAt) return "Revoked";
   if (Date.parse(link.expiresAt) <= Date.now()) return "Expired";
@@ -189,6 +188,7 @@ export function WorkspaceJoiningPolicy({ revision, ...props }: JoiningProps & { 
 }
 
 export function WorkspaceInviteLinks(props: JoiningProps) {
+  const { dateTime } = useTimeFormatters();
   const id = useId();
   const linksHeading = useRef<HTMLHeadingElement>(null);
   const startLink = useRef<HTMLButtonElement>(null);
@@ -302,13 +302,13 @@ export function WorkspaceInviteLinks(props: JoiningProps) {
       {settings.links.map((link) => {
         const status = linkStatus(link);
         const remaining = link.maxJoins - link.joinCount;
-        const createdAt = dateFormat.format(new Date(link.createdAt));
+        const createdAt = dateTime.format(new Date(link.createdAt));
         return <li key={link.id}>
           <div className="members-row">
             <div>
               <strong>{status}</strong><p>Created <time dateTime={link.createdAt}>{createdAt}</time></p>
               <p>{link.joinCount} of {link.maxJoins} joins used{status === "Active" && ` · ${remaining} ${remaining === 1 ? "join" : "joins"} left`}</p>
-              {status === "Active" && <p>Expires <time dateTime={link.expiresAt}>{dateFormat.format(new Date(link.expiresAt))}</time></p>}
+              {status === "Active" && <p>Expires <time dateTime={link.expiresAt}>{dateTime.format(new Date(link.expiresAt))}</time></p>}
             </div>
             {status === "Active" && <button type="button" className="secondary member-revoke" disabled={busy || showCreate || Boolean(revokeId)}
               aria-label={`Revoke link created ${createdAt}`} onClick={(event) => {

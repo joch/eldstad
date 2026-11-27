@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode, RefObject } from "react";
 import type { ChatChannel, FederationChannel, FederationShare } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { hourCycleOptions } from "./clock-format";
+import { useTimeFormat } from "./time-format";
 
 type DialogCallbacks = { onClose: () => void; onSessionExpired: () => void };
 
@@ -77,6 +79,7 @@ export function ChannelSharing({ channel, active, onSessionExpired, onPendingCha
   onSessionExpired: () => void;
   onPendingChange: (pending: boolean) => void;
 }) {
+  const timeFormat = useTimeFormat();
   const lifetime = useRef<AbortController>(null);
   const [share, setShare] = useState<FederationShare | null>();
   const [issuedInvite, setIssuedInvite] = useState<{ id: string; url: string }>();
@@ -179,7 +182,7 @@ export function ChannelSharing({ channel, active, onSessionExpired, onPendingCha
               <p role="status">Waiting for the other workspace to join.</p>
               <p className="input-hint">Send the link to the workspace owner. They can paste it using the <strong>+</strong> beside <strong>Shared channels</strong>.</p>
               {issuedInvite?.id === share.id && <ShareInviteLink url={issuedInvite.url} />}
-              <p className="input-hint">This invite expires {new Date(share.expiresAt).toLocaleString()}.</p>
+              <p className="input-hint">This invite expires {new Date(share.expiresAt).toLocaleString(undefined, hourCycleOptions(timeFormat))}.</p>
             </div>}
           {confirmRevoke ? <div className="member-confirmation" role="group" aria-label="Confirm ending channel sharing">
             {share.state === "active" && <p>The other workspace will lose access to this channel.</p>}

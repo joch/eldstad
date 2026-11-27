@@ -8,6 +8,7 @@ import { ChatIcon } from "./chat-icons";
 import { MemberProfileCard } from "./member-profile-card";
 import { MessageText } from "./message-text";
 import { SlackMessage } from "./slack-message";
+import { useTimeFormatters } from "./time-format";
 import "./guest-chat.css";
 
 interface GuestSnapshot {
@@ -21,7 +22,6 @@ type GuestRoute = { kind: "channel" | "thread" | "message"; id: string }
   | { kind: "activity" | "unavailable" };
 type GuestDraft = { body: string; idempotencyKey?: string };
 
-const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const pollInterval = 5_000;
 const anchorOf = (messageId: string) => "guest-message-" + messageId;
 const channelPath = (id: string) => "/channels/" + encodeURIComponent(id);
@@ -48,9 +48,10 @@ export function GuestAuthorLabels({ author }: { author: ChatAuthor }) {
   </>;
 }
 
-function GuestMessage({ message, replyCount, onOpenLink, onOpenProfile }: {
+function GuestMessage({ message, replyCount, onOpenLink, onOpenProfile, time }: {
   message: ChatMessage; replyCount?: number; onOpenLink: (event: MouseEvent<HTMLAnchorElement>) => void;
   onOpenProfile: (person: ChatAuthor, opener: HTMLElement) => void;
+  time: Intl.DateTimeFormat;
 }) {
   const threadLink = replyCount !== undefined && (!message.deleted || replyCount > 0) &&
     <a className="guest-message-thread" href={threadPath(message.id)} onClick={onOpenLink}>
@@ -63,6 +64,7 @@ function GuestMessage({ message, replyCount, onOpenLink, onOpenProfile }: {
   const author = message.author.kind === "agent" ? message.author : { ...message.author, avatarId: undefined };
   const integration = author.kind === "integration";
   const avatar = <Avatar name={author.name} kind={author.kind} avatarId={author.avatarId} />;
+  const sentAt = time.format(new Date(message.createdAt));
 
   return <article className="guest-message" id={anchorOf(message.id)} tabIndex={-1}>
     {integration ? avatar : <button type="button" className="profile-avatar-trigger" aria-haspopup="dialog"
@@ -76,8 +78,8 @@ function GuestMessage({ message, replyCount, onOpenLink, onOpenProfile }: {
         {message.author.kind === "agent" && <span className="integration-label agent-label">Agent</span>}
         {message.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
         <a className="guest-message-date" href={messagePath(message.id)} onClick={onOpenLink}
-          aria-label={`Open message from ${message.author.name} at ${timeFormat.format(new Date(message.createdAt))}`}>
-          <time dateTime={message.createdAt}>{timeFormat.format(new Date(message.createdAt))}</time>
+          aria-label={`Open message from ${message.author.name} at ${sentAt}`}>
+          <time dateTime={message.createdAt}>{sentAt}</time>
         </a>
       </div>
       {message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
@@ -211,6 +213,7 @@ function GuestSearch({ onOpenLink, onAccessCheck }: {
 function GuestConversation({ snapshot, user, refresh, onSent }: {
   snapshot: GuestSnapshot; user: ChatUser; refresh: () => void; onSent: (message: ChatMessage) => void;
 }) {
+  const { time } = useTimeFormatters();
   const { channel, messages } = snapshot;
   const [route, setRoute] = useState(currentGuestRoute);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -341,8 +344,8 @@ function GuestConversation({ snapshot, user, refresh, onSent }: {
             <h2>Thread</h2>
             <a href={channelPath(channel.id)} onClick={openLink}>Back to {channel.name}</a>
           </div>
-          <GuestMessage message={root} onOpenLink={openLink} onOpenProfile={openProfile} />
-          {thread.map((message) => <GuestMessage key={message.id} message={message} onOpenLink={openLink} onOpenProfile={openProfile} />)}
+          <GuestMessage message={root} onOpenLink={openLink} onOpenProfile={openProfile} time={time} />
+          {thread.map((message) => <GuestMessage key={message.id} message={message} onOpenLink={openLink} onOpenProfile={openProfile} time={time} />)}
         </> : <>
           {activity.length > 0 && <div className="guest-subheading guest-read-heading">
             <span className="guest-muted">Unread messages</span>
@@ -352,7 +355,7 @@ function GuestConversation({ snapshot, user, refresh, onSent }: {
           {roots.map((message) => <Fragment key={message.id}>
             {message.id === firstUnreadRoot && <div className="guest-unread-divider"><span>New messages</span></div>}
             <GuestMessage message={message} replyCount={byThread.get(message.id)?.length ?? 0}
-              onOpenLink={openLink} onOpenProfile={openProfile} />
+              onOpenLink={openLink} onOpenProfile={openProfile} time={time} />
           </Fragment>)}
           {!roots.length && <p className="guest-muted">Messages shared after you joined will appear here.</p>}
         </>}

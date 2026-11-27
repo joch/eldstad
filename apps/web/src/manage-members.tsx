@@ -4,6 +4,7 @@ import type { ChatChannel, WorkspaceInvite, WorkspaceMember, WorkspaceRole, Work
 import { api, ApiError, messageForError } from "./api";
 import { WorkspaceGuestAccess } from "./guest-invites";
 import { OptionPicker } from "./search-channel-picker";
+import { useTimeFormatters } from "./time-format";
 import { WorkspaceInviteLinks } from "./workspace-joining";
 import { RoleAssignmentList } from "./workspace-roles";
 import type { WorkspaceRoleCatalog } from "./workspace-roles";
@@ -18,7 +19,6 @@ type Change =
   | { kind: "assignment"; member: WorkspaceMember; roleId: string; assigned: boolean }
   | MemberChange;
 
-const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const roleLabels = { owner: "Owner", admin: "Admin", member: "Member" } as const;
 const workspaceRoleOptions = (["owner", "admin", "member"] as const).map((id) => ({ id, label: roleLabels[id] }));
 const roleDescriptions = {
@@ -37,6 +37,7 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 }) {
+  const { dateTime } = useTimeFormatters();
   const id = useId();
   const lifetime = useRef<AbortController | null>(null);
   const changing = useRef(false);
@@ -272,7 +273,7 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
             {data.invites.length > 0 ? <ul className="members-list" aria-label="Pending workspace invitations">
               {data.invites.map((invite) => <li key={invite.id}>
                 <div className="members-row">
-                  <div><strong>{invite.email}</strong><p>Expires <time dateTime={invite.expiresAt}>{DATE_FORMAT.format(new Date(invite.expiresAt))}</time></p></div>
+                  <div><strong>{invite.email}</strong><p>Expires <time dateTime={invite.expiresAt}>{dateTime.format(new Date(invite.expiresAt))}</time></p></div>
                   <button type="button" className="secondary" aria-label={`Cancel invite for ${invite.email}`} disabled={pending || Boolean(confirmation)}
                     onClick={() => void changeAccess({ kind: "cancel", invite })}>Cancel invite</button>
                 </div>

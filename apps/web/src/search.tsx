@@ -10,8 +10,7 @@ import { emptySearchFilters, searchDateOptions, searchRequestFilters } from "./s
 import type { SearchFilters } from "./search-filters";
 import { destinationKey, findDestinations, normalizeSearchText } from "./search-destinations";
 import type { SearchDestination } from "./search-destinations";
-
-const RESULT_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+import { useTimeFormatters } from "./time-format";
 
 type SearchState = { key: string } & (
   { response: ChatSearchResponse; error?: never } | { response?: never; error: string }
@@ -42,6 +41,7 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
   onOpenDraft?: (draft: SearchDraft) => void;
   onSessionExpired: () => void;
 }) {
+  const { dateTime } = useTimeFormatters();
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -334,7 +334,7 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
             <p className="search-group-label" aria-hidden="true">{label}</p>
             {entries.map((option) => {
               if (option.message) return <SearchResult key={option.key} id={optionId(option)} result={option.message}
-                query={query} active={option === active} onOpen={() => void open(option)} />;
+                query={query} active={option === active} dateTime={dateTime} onOpen={() => void open(option)} />;
               const selectedRecipient = Boolean(option.destination && selectedRecipients.includes(option.destination.id));
               return <button key={option.key} type="button" className="search-destination" id={optionId(option)} role="option"
                 aria-selected={directMode ? selectedRecipient : option === active}
@@ -414,8 +414,8 @@ function filenameHighlights(filename: string, query: string) {
     terms.has(word.toLowerCase()) ? [{ start: index, end: index + word.length }] : []);
 }
 
-function SearchResult({ id, result, query, active, onOpen }: {
-  id: string; result: ChatSearchResult; query: string; active: boolean; onOpen: () => void;
+function SearchResult({ id, result, query, active, dateTime, onOpen }: {
+  id: string; result: ChatSearchResult; query: string; active: boolean; dateTime: Intl.DateTimeFormat; onOpen: () => void;
 }) {
   const filenames = result.attachmentFilenames ?? result.matchedFilenames ?? [];
   return (
@@ -431,7 +431,7 @@ function SearchResult({ id, result, query, active, onOpen }: {
           <strong>{result.authorName}</strong>
           <span>{result.direct ? result.channelName : "#" + result.channelName}</span>
           {result.threadId && <span>Thread reply</span>}
-          <time dateTime={result.createdAt}>{RESULT_TIME.format(new Date(result.createdAt))}</time>
+          <time dateTime={result.createdAt}>{dateTime.format(new Date(result.createdAt))}</time>
         </span>
         {result.snippet && <span className="search-result-snippet">{highlightedText(result.snippet, result.snippetMatches)}</span>}
         {filenames.length > 0 && <span className="search-result-files"><ChatIcon name="file" />

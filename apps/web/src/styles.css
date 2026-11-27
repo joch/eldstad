@@ -827,11 +827,13 @@ button:disabled { cursor: default; opacity: .6; }
 .message-continuation-time {
   align-self: start;
   justify-self: end;
+  max-width: 100%;
   padding-block-start: 4px;
   color: var(--quiet);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  text-align: end;
+  overflow-wrap: anywhere;
   opacity: 0;
 }
 .message:is(:hover, :focus-within) .message-continuation-time { opacity: 1; }

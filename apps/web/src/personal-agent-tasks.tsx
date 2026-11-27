@@ -1,11 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
 import type { PersonalAgentTask, PersonalAgentTaskInput } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ChatIcon } from "./chat-icons";
+import { hourCycleOptions, type TimeFormat } from "./clock-format";
 import { choosePersonalTaskSource, type PersonalAgentTaskChannel } from "./personal-agent-task-draft";
 import { OptionPicker } from "./search-channel-picker";
+import { useTimeFormat } from "./time-format";
 import "./personal-agent-tasks.css";
 
 export type TaskPaneEntry = { view: "list"; taskId?: string } | { view: "proposal"; proposal: PersonalAgentTaskInput };
@@ -24,16 +26,18 @@ export function defaultTaskTimeZone() {
   return new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 }
 
-function when(instant: string, timeZone: string) {
+function when(instant: string, timeZone: string, timeFormat: TimeFormat) {
   return new Intl.DateTimeFormat(undefined, { timeZone, weekday: "short", month: "short", day: "numeric",
-    hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(instant));
+    hour: "numeric", minute: "2-digit", timeZoneName: "short", ...hourCycleOptions(timeFormat) }).format(new Date(instant));
 }
 
-function cadence(task: PersonalAgentTask) {
+function cadence(task: PersonalAgentTask, wallClockTime: Intl.DateTimeFormat) {
   if (task.recurrence === "once") return "One time";
   const label = task.recurrence === "weekly" ? `Every ${days[task.weekday ?? 1]}`
     : recurrences.find(({ id }) => id === task.recurrence)?.label;
-  return `${label} at ${task.time} · ${task.timeZone}`;
+  // A recurring task stores its wall-clock time already. Format those hours without a zone conversion.
+  const time = wallClockTime.format(new Date(`1970-01-01T${task.time}:00Z`));
+  return `${label} at ${time} · ${task.timeZone}`;
 }
 
 function isSessionExpired(error: unknown, onSessionExpired: () => void) {
@@ -52,6 +56,7 @@ function TaskEditor({ initial, task, proposal, channels, pending, onCancel, onSa
   onSave: (value: PersonalAgentTaskInput, idempotencyKey: string) => void;
   onSessionExpired: () => void;
 }) {
+  const timeFormat = useTimeFormat();
   const id = useId();
   const [value, setValue] = useState(initial);
   const [next, setNext] = useState<{ key: string; instant: string | null; error?: string }>();
@@ -149,7 +154,7 @@ function TaskEditor({ initial, task, proposal, channels, pending, onCancel, onSa
       <ChatIcon name="clock" />
       <div>
         <p role="status">{preview?.instant ? <><strong>{task?.paused ? "Next run after resuming" : "Next run"}</strong>
-          {" · "}<time dateTime={preview.instant}>{when(preview.instant, timeZone.trim())}</time></>
+          {" · "}<time dateTime={preview.instant}>{when(preview.instant, timeZone.trim(), timeFormat)}</time></>
           : preview?.error ?? (!canPreview || preview ? "Choose a future date and time." : "Checking next run…")}</p>
         {preview?.error && <button type="button" className="text-button" onClick={() => setRetry((current) => current + 1)}>Try again</button>}
         <p className="personal-agent-status">Delivers to your Agent chat.</p>
@@ -175,6 +180,10 @@ export function PersonalAgentTasks({ entry, channels, available, onClose, onSave
   onOpenRun: (runId: string) => void;
   onSessionExpired: () => void;
 }) {
+  const timeFormat = useTimeFormat();
+  const wallClockTime = useMemo(() => new Intl.DateTimeFormat(undefined, {
+    timeZone: "UTC", hour: "2-digit", minute: "2-digit", ...hourCycleOptions(timeFormat),
+  }), [timeFormat]);
   const [tasks, setTasks] = useState<PersonalAgentTask[]>();
   const [revision, setRevision] = useState(0);
   const [editor, setEditor] = useState<PersonalAgentTask | "new" | "proposal" | undefined>(
@@ -299,8 +308,8 @@ export function PersonalAgentTasks({ entry, channels, available, onClose, onSave
           return <article className="personal-task-row" key={task.id}>
             <div className="personal-task-description">
               <h3 tabIndex={task.id === targetId ? -1 : undefined} ref={task.id === targetId ? target : undefined}>{task.name}</h3>
-              <p className="personal-agent-status">{cadence(task)} · {source}</p>
-              <p>{task.paused ? "Paused" : task.nextRunAt ? <>Next run · <time dateTime={task.nextRunAt}>{when(task.nextRunAt, task.timeZone)}</time></>
+              <p className="personal-agent-status">{cadence(task, wallClockTime)} · {source}</p>
+              <p>{task.paused ? "Paused" : task.nextRunAt ? <>Next run · <time dateTime={task.nextRunAt}>{when(task.nextRunAt, task.timeZone, timeFormat)}</time></>
                 : "No upcoming runs"}</p>
               {last && <div className="personal-task-result">
                 <span className="personal-agent-status">Last run · {stateLabels[last.status]}</span>
