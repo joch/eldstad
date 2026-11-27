@@ -1,13 +1,13 @@
 # Eldstad
 
-Eldstad is an open-source, self-hosted team chat app for people and their agents. Each installation serves one workspace and can share channels with other Eldstad installations.
+Eldstad is a self-hosted team chat app for people and their agents. Each installation serves one workspace and can share channels with other Eldstad installations.
 
 - Channels, direct messages, threads, reactions, files, and searchable history
 - Cross-device drafts, activity, and push notifications in the installable web app
 - Channel and personal agents, plus MCP connections for agents you already use
 - Slack- and Discord-compatible incoming webhooks
 
-[Run a workspace](#run-a-workspace) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
+[Try the local demo](#try-the-local-demo) · [Run a workspace](#run-a-workspace) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md)
 
 ## Screenshots
 
@@ -25,15 +25,17 @@ Follow a thread alongside its channel on desktop. The screenshots use Northstar,
 
 ## Try the local demo
 
-With Docker and Compose installed, run this from the repository root.
+Clone the repository with an account that has access. With Docker and Compose installed, run this from the repository root.
 
 ```sh
-docker compose up --build
+docker compose up --build --wait
 ```
 
 Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` or `nora@example.test` with `eldstad-demo-password`. Use a second browser profile or a private window to try both accounts. The `#releases` channel is seeded on startup. Set `ELDSTAD_PORT` if port 4178 is in use.
 
-The supplied Compose configuration is a loopback-only development demo with known credentials. Start a thread from a channel message's reply button. Desktop opens a side thread. On a phone, the channel list opens from the menu and a thread uses the conversation area. The open channel or thread marks itself read when you reach the bottom. Each view also keeps a separate Mark read action.
+The demo runs on loopback with known credentials. [Run a workspace](#run-a-workspace) to try built-in agents, email recovery, Google sign-in, or passkeys.
+
+Start a thread from a channel message's reply button. Desktop opens a side thread. On a phone, the channel list opens from the menu and a thread uses the conversation area. The open channel or thread marks itself read when you reach the bottom. Each view also keeps a separate Mark read action.
 
 Stop the demo with `docker compose down`. The database volume retains messages and sessions for the next startup.
 
@@ -53,19 +55,17 @@ The workspace configuration starts a separate Compose project with its own datab
 | `ELDSTAD_DB_PASSWORD` | A random URL-safe database password |
 | `ELDSTAD_SETUP_TOKEN` | A random owner setup token of 32 to 256 characters |
 
-Generate distinct values for the three secrets with `openssl rand -hex 32`. If you have access to the published container image, pull it and start the workspace.
+Generate distinct values for the three secrets with `openssl rand -hex 32`. Build the workspace from your checkout during the preview.
+
+```sh
+docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml up --build -d --wait
+```
+
+Once a [tagged release](https://github.com/joch/eldstad/releases) publishes a container image, you can start a workspace from that image instead. The image stack defaults to `ghcr.io/joch/eldstad:stable`. For repeatable deployments, set `ELDSTAD_IMAGE` in `.env.workspace` to the verified digest from the release notes. Authenticate to GHCR with package read access if the image is private.
 
 ```sh
 docker compose --env-file .env.workspace -f compose.production.yaml pull
 docker compose --env-file .env.workspace -f compose.production.yaml up -d --wait
-```
-
-The image stack defaults to `ghcr.io/joch/eldstad:stable`. For repeatable deployments, set `ELDSTAD_IMAGE` in `.env.workspace` to a verified image digest. Authenticate to GHCR with package read access while the image is private.
-
-To build a workspace from your local checkout, use the source-build stack.
-
-```sh
-docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml up --build -d --wait
 ```
 
 Use the same Compose project for later operations so it keeps using the workspace's database and uploads volumes.
@@ -76,13 +76,15 @@ Open the configured origin and create the owner account using the setup token. E
 
 Back up PostgreSQL, uploads, and the private environment file before upgrading. Keep the authentication secret with the backup because Eldstad also uses it to encrypt credentials stored in PostgreSQL. See [Backups and upgrades](docs/operations.md).
 
-In **General**, workspace owners can rename the workspace, select a default channel, and decide who can create channels. In **People**, owners and admins can manage invitations and revoke access for regular members. Owners can assign Owner, Admin, or Member. At least one active owner must remain. Private channels and direct messages require conversation membership.
+In **General**, workspace owners can rename the workspace, upload a logo, select a default channel, and decide who can create channels. In **People**, owners and admins can manage invitations and revoke access for regular members. Owners can assign Owner, Admin, or Member. At least one active owner must remain. Private channels and direct messages require conversation membership.
 
 In **Roles**, owners and admins can create a custom role such as Engineering, choose its `@engineering` handle, and assign workspace members. They can also edit a teammate’s custom roles in **People**. Custom roles choose the audience for a mention. Owner, Admin, and Member govern workspace permissions.
 
 ### Control who can join
 
-New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People**, owners and admins can create a one-use invitation tied to an email address. With [email delivery](#reset-a-password), [Google sign-in](#enable-google-sign-in), or [company sign-in](#enable-company-sign-in-oidc) configured, they can also create and revoke shareable invite links. Each link has its own expiry and maximum successful joins. The defaults are 7 days and 10 joins. Copy the link when you create it. Visitors verify their email before creating an account through a shareable link or open sign-up.
+New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People**, owners and admins can create a one-use invitation tied to an email address.
+
+Shareable invite links, **Open sign-up**, and **Approved email domains** all require email verification. Enable [email delivery](#reset-a-password) with password sign-in allowed, [Google sign-in](#enable-google-sign-in), or [company sign-in](#enable-company-sign-in-oidc). Each shareable link has its own expiry and maximum successful joins. The defaults are 7 days and 10 joins. Copy the link when you create it.
 
 Workspace owners can enable **Open sign-up** under **Settings → Workspace → Sign-in → Who can join?**. New visitors can then create an account from the sign-in page after verifying their email. New members land in the default channel and get access to workspace channels and their existing history. Private channels still require an invitation from the channel owner. Switching back to **Invite only** invalidates pending open sign-ups and leaves existing invitations available until they expire or are revoked.
 
@@ -101,7 +103,7 @@ Existing members can sign in as usual and choose **Settings → Security → Con
 
 ### Choose which sign-in methods members can use
 
-Workspace owners can allow passwords, passkeys, Google, and company SSO under **Settings → Workspace → Sign-in**. Google and company SSO are available after provider setup. Every active member needs a credential for at least one enabled method before you can save. Turning off a method blocks new sign-ins through that method and leaves existing sessions active.
+Workspace owners can allow passwords, passkeys, Google, and company SSO under **Settings → Workspace → Sign-in**. Google and company SSO are available after provider setup. Every active member and guest needs a credential for at least one enabled method before you can save. Turning off a method blocks new sign-ins through that method and leaves existing sessions active.
 
 New members can accept invitations with an allowed password or a configured external provider. Members set up passkeys after joining. In required company SSO mode, the designated emergency owner can still sign in with a password or passkey.
 
@@ -111,7 +113,7 @@ Select **Set up company SSO** under **Settings → Workspace → Sign-in** to fi
 
 Existing members connect their company account under **Settings → Security** while signed in. New members can use company sign-in to accept an invitation or join a workspace with open sign-up. Email-bound invitations require the matching email address. Shareable links and open sign-up require the provider to mark the email as verified.
 
-Owners can require company sign-in once existing members have connected their accounts and a separate owner has been selected for emergency access with a password or passkey. Enabling this policy ends other members’ sessions created with another sign-in method. The emergency owner can use **Emergency owner sign-in** from the sign-in page.
+Owners can require company sign-in once existing members and guests have connected their accounts and a separate owner has been selected for emergency access with a password or passkey. Enabling this policy ends other users’ sessions created with another sign-in method. The emergency owner can use **Emergency sign-in** from the sign-in page.
 
 ### Passkeys and signed-in devices
 
@@ -129,7 +131,7 @@ After setup, Eldstad asks for a second factor on every password sign-in, includi
 
 ### Reset a password
 
-With email configured, choose **Forgot password?** on the sign-in screen and enter the email address for your account. Eldstad sends a private reset link to active members. The link expires after 30 minutes and works once. A successful reset signs the account out of existing Eldstad sessions.
+With email configured, choose **Forgot password?** on the sign-in screen and enter the email address for your account. Eldstad sends a private reset link to active members and guests who have a password. The link expires after 30 minutes and works once. A successful reset signs the account out of existing Eldstad sessions.
 
 To enable self-service recovery, add these settings to the workspace's `.env.workspace` and recreate the app container. Use a sender address your SMTP provider allows. Percent-encode special characters in the SMTP username and password.
 
@@ -138,14 +140,14 @@ To enable self-service recovery, add these settings to the workspace's `.env.wor
 | `ELDSTAD_SMTP_URL` | SMTP connection URL. Use `smtp://username:password@smtp.example.com:587` for STARTTLS or `smtps://username:password@smtp.example.com:465` for TLS from connection start. |
 | `ELDSTAD_EMAIL_FROM` | Sender email address, such as `eldstad@example.com` |
 
-For recovery without email, run this from the workspace’s Compose directory using its project name and environment file.
+For recovery without email, run this from the workspace’s Compose directory using its project name and environment file. This example uses the source-build stack.
 
 ```sh
 docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml \
   exec -T app node apps/server/dist/reset-password.js member@example.com
 ```
 
-For an installation without Compose, run the same Node command with the app’s `DATABASE_URL` and `BETTER_AUTH_URL` after the updated app has started.
+For an image-based workspace, use `-f compose.production.yaml` in place of `-f compose.yaml -f compose.pilot.yaml`. For an installation without Compose, run the same Node command with the app’s `DATABASE_URL` and `BETTER_AUTH_URL` after the updated app has started.
 
 Send the link privately to the verified account owner. They choose a new password in Eldstad. Creating another operator link replaces the previous operator link.
 
@@ -155,7 +157,7 @@ In **Settings → Workspace → General**, choose whether everyone, owners and a
 
 Open the **…** menu in the channel header to copy a link that works for people who already have access. Channel creators own their channels. Channel owners can edit channel details, manage webhooks, and transfer ownership to a current channel member in **Channel settings**. In private channels, use **Members** to add or remove a teammate. Workspace owners can manage external sharing in channels they already belong to.
 
-You can manage guest access for a private, unshared channel you own in **Channel settings → Members**. Workspace owners and admins can also use **Settings → Workspace → People → Guests** and select a channel they own. Send the one-time invitation link privately to the invited person, who verifies that email address using email delivery or an enabled identity provider. Guests see their channel from the moment they join, including its new messages, threads, and published files. Channel activity reports unread messages within that history. Guest posts keep their **Guest** label, and posts from shared workspaces show **External** with the source workspace.
+You can manage guest access for a private, unshared channel you own in **Channel settings → Members**. Workspace owners and admins can also use **Settings → Workspace → People → Guests** and select a channel they own. Use an email address without an existing account on this instance. Send the one-time invitation link privately to the invited person, who verifies that email address using email delivery or an enabled identity provider. Guests see their channel from the moment they join, including its new messages, threads, and published files. Channel activity reports unread messages within that history. Guest posts keep their **Guest** label, and posts from shared workspaces show **External** with the source workspace.
 
 Open **Settings → Workspace → Channels**, or use **Organize channels** next to the channel list heading. Select **New channel** to create a channel, or use the sidebar **+** to open the form directly. Select an existing channel to open its settings, or use **Move** to put it in a different sidebar group. The workspace’s channel-creation policy also controls who can create groups. Group creators and workspace owners can change the groups they manage. Members see only the channels they can access. Each browser remembers which groups you collapsed, and unread local channels stay visible in collapsed groups.
 
@@ -174,6 +176,8 @@ Group DMs support up to eight people, including you. To include a new teammate, 
 **Activity** shows unread replies in followed threads and keeps read threads under **Earlier**. You follow threads you start or reply to by default. Use **Follow** or **Following** in a thread to change that. In a message’s menu, use **Copy link** to jump back to it or **Mark unread** to return to a received message later. Reactions, follows, and read positions are available when you open a channel on its home workspace.
 
 Choose **Save for later** in a post or reply’s menu to keep it in **Saved**. The list is private to your account and syncs across devices. Select a saved entry to open the original message. You can remove it from **Saved** or from the message menu.
+
+In an unshared channel, choose **Pin to channel** from a post or reply’s menu to put it under **Channel details → Pins** for channel members.
 
 Use **Edit message** in the menu of a post or reply you sent from this workspace. Readers see **Edited** next to the original time after you save.
 
@@ -213,7 +217,14 @@ Enable **Replies in followed threads** to also receive push for new replies in l
 
 In **Channel details → Overview**, change **Notifications** for a channel on its home workspace. **Use my defaults** follows your account settings. **All messages** includes new posts and replies, **Mentions only** includes personal and role mentions, and **Muted** turns off push for the channel. The choice applies to all your devices with push enabled. Activity and unread indicators still work as usual.
 
-To enable push on a self-hosted HTTPS workspace, generate a VAPID key pair once with `pnpm --filter @eldstad/server exec web-push generate-vapid-keys`. Add these settings to the workspace's Compose environment file.
+To enable push on a self-hosted HTTPS workspace, generate a VAPID key pair once. If you've installed the source checkout's dependencies, run `pnpm --filter @eldstad/server exec web-push generate-vapid-keys`. For a running image-based workspace, use its Compose project and environment file.
+
+```sh
+docker compose --env-file .env.workspace -f compose.production.yaml \
+  exec -T app node apps/server/node_modules/web-push/src/cli.js generate-vapid-keys
+```
+
+Add these settings to the workspace's Compose environment file and recreate the app container.
 
 | Setting | Use |
 | --- | --- |
@@ -227,11 +238,11 @@ Keep the keys with the workspace's configuration backup so existing devices can 
 
 Open **Search** in the sidebar, or press **Cmd+K** on macOS or **Ctrl+K**. Search starts with recent conversations and matches people, channels, posts, thread replies, and filenames as you type. Use the arrow keys and Enter to open a result. Choosing a teammate opens their DM or starts a draft.
 
-Use **Messages in** to narrow message and file matches to a local conversation. Select a message or file result to open the original post or reply.
+Open **Filters** to narrow results by conversation (**In**), author (**From**), date, or whether a message **Has file**. Select a message or file result to open the original post or reply.
 
 ## Images and files
 
-Use **+** in a local workspace or private channel to add a photo or file to a message or thread reply. A message can include up to five files of 20 MiB each. Eldstad checks channel membership on every preview and download. While a channel share is active, both workspaces can send text and replies.
+Use **+** in a local channel or direct message to add a photo or file to a message or thread reply. A message can include up to five files of 20 MiB each. Eldstad checks conversation access on every preview and download. An active channel share supports text posts and replies only.
 
 Compose stores files in the `uploads` volume. Back it up alongside PostgreSQL. For direct runs, set `ELDSTAD_UPLOAD_DIR` to a writable persistent directory. The default for direct runs is `./data/uploads`. Set `ELDSTAD_UPLOAD_QUOTA_BYTES` to change the 1 GiB workspace quota. Eldstad clears abandoned uploads after 24 hours.
 
@@ -250,11 +261,11 @@ The AWS SDK uses its [standard credential chain](https://docs.aws.amazon.com/sdk
 
 The receiving operator sets `ELDSTAD_FEDERATION_PEERS` to a comma-separated list of Eldstad HTTPS origins the instance can contact. Loopback HTTP is available when both instances run locally. Keep the receiving instance's session secret stable across restarts because it also derives the credentials used to contact the channel's home.
 
-1. On the home instance, open **Channel settings → Sharing** as the channel owner. Create the invite and send it to the other workspace's owner. The invite expires after 48 hours and grants access to one workspace.
+1. On the home instance, open **Channel settings → Sharing** as a workspace owner who belongs to the channel. Remove any guests and pending guest invitations before sharing. Create the invite and send it to an owner of the other workspace. The invite expires after 48 hours and can be accepted once.
 2. In their own workspace, the recipient uses the **+** beside **Shared channels** and pastes the link. The same conversation opens in their sidebar.
 3. Post or reply from either workspace. The home instance orders and stores the conversation. If delivery is delayed, the message shows a warning with **Retry**. Eldstad also retries queued sends automatically.
 
-The receiving workspace's owner can read and reply to human posts created after joining, including threads started after joining. The home owner can disconnect the share to stop reads and delivery. This first version reads the shared conversation from its home instance and is intended for small channels.
+On the receiving workspace, only the owner account that accepted the invite can open the share. That owner can read and reply to human posts created after joining, including threads started after joining. A workspace owner who belongs to the home channel can disconnect the share to stop reads and delivery. This first version reads the shared conversation from its home instance and is intended for small channels.
 
 ## Incoming webhooks
 
@@ -270,6 +281,7 @@ Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad support
 | `400 invalid_payload` | The payload is malformed, too complex, or contains `thread_ts`. |
 | `400 no_text` | The payload contains no supported visible content or fallback text. |
 | `403 invalid_token` | The URL is invalid, was rotated, or belongs to a deleted webhook. |
+| `409 channel_archived` | The channel is archived and cannot receive posts. |
 | `409 idempotency_conflict` | The same delivery key was used with different content. |
 | `413 msg_too_long` | The request exceeds the body limit. |
 
