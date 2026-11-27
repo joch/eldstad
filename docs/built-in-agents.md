@@ -49,6 +49,8 @@ Eldstad discovers the tools automatically. **Preview tools** shows which tools t
 
 When the agent proposes a write or a tool call without a clear read-only annotation, the person who requested the run can open **Review action**. The review shows the server, tool, exact arguments, and expiry. **Approve once** authorizes that call. **Decline** lets the agent continue without it. If the outcome of a write is uncertain, check the connected service before asking the agent to do it again.
 
+Supported message and email tools show an editable draft in **Review action**. Edit the message, subject, or recipients when those fields are available. **Ask agent to revise** uses the current message and subject and keeps the recipients you chose. You can review and edit the result again. **Approve and send** authorizes the exact reviewed draft and the other arguments shown in the review.
+
 The OAuth callback is `/api/workspace/built-in-agent/connector/oauth/callback` on your Eldstad instance. For HTTPS deployments, the client metadata document is `/.well-known/eldstad-mcp-client`. The authorization server must support PKCE S256 and either Client ID Metadata Documents for public clients or dynamic client registration.
 
 ## Execution and provider profiles

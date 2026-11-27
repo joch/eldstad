@@ -9,7 +9,8 @@ import {
   type BuiltInAgentConnector, type BuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
 import { opperWebTools } from "./built-in-agent-tools.js";
-import { AgentToolApprovalRequired, type McpApprovalAction, type McpApprovalControl } from "./mcp-agent-approval.js";
+import { AgentToolApprovalRequired, applyMcpApprovalDraft, discoverMcpApprovalDraft, mcpApprovalAction, sameMcpApprovalAction,
+  type McpApprovalAction, type McpApprovalControl } from "./mcp-agent-approval.js";
 
 function streamResponse(...output: object[]): Response {
   const response = {
@@ -71,8 +72,12 @@ for (const provider of profiles) {
   });
 }
 
-function mcpFixture(label: string, annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } = { readOnlyHint: true }) {
-  const config = { url: `https://mcp.example.com/${label}`, token: `token-${label}`, tools: ["lookup"] };
+function mcpFixture(
+  label: string,
+  annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } = { readOnlyHint: true },
+  tool = { name: "lookup", inputSchema: { type: "object" } as Record<string, unknown> },
+) {
+  const config = { url: `https://mcp.example.com/${label}`, token: `token-${label}`, tools: [tool.name] };
   const calls: unknown[] = [];
   let closed = false;
   return {
@@ -101,7 +106,7 @@ function mcpFixture(label: string, annotations: { readOnlyHint?: boolean; destru
         case "notifications/initialized":
           return new Response(null, { status: 202 });
         case "tools/list":
-          return reply({ tools: [{ name: "lookup", inputSchema: { type: "object" }, annotations }] });
+          return reply({ tools: [{ ...tool, annotations }] });
         case "tools/call":
           calls.push(message.params);
           return reply({ content: [{ type: "text", text: `${label} result` }] });
@@ -185,10 +190,10 @@ for (const kind of ["channel", "personal"] as const) {
       result = output.output;
       return streamResponse(modelText("Finished the request."));
     };
-    const consume = async (action: McpApprovalAction) => {
-      if (consumed.length) return false;
+    const consume: McpApprovalControl["consume"] = async (action) => {
+      if (consumed.length) return null;
       consumed.push(action);
-      return true;
+      return {};
     };
     const invoke = (approval: McpApprovalControl, config = connector) => {
       const request = { ...connectorRun(config), approval };
@@ -207,9 +212,11 @@ for (const kind of ["channel", "personal"] as const) {
     assert.equal(pending.action.serverUrl, crm.config.url);
     assert.equal(pending.action.callId, "call_fixture");
     assert.deepEqual(pending.action.arguments, args);
+    assert.equal(pending.action.draft, undefined);
     assert.ok(!pending.state.includes(crm.config.token));
 
     const allowed = { state: pending.state, action: pending.action, decision: "approved" } as const;
+    assert.throws(() => applyMcpApprovalDraft(allowed.action, { customer: "Pine" }), /displayed draft fields/);
     await assert.rejects(invoke({ consume, resume: { ...allowed, action: {
       ...allowed.action, arguments: { ...args, customer: "Pine" },
     } } }), /changed before the agent could resume/);
@@ -230,6 +237,94 @@ for (const kind of ["channel", "personal"] as const) {
     assert.deepEqual(crm.calls, [{ name: "lookup", arguments: args }], "replaying an approved snapshot sends no second write");
   });
 }
+
+test("an edited draft sends revised fields once and keeps the original tool call and locked arguments", async () => {
+  const mail = mcpFixture("mail", {}, {
+    name: "gmail_send_email",
+    inputSchema: {
+      type: "object",
+      properties: {
+        recipients: { type: "array", items: { type: "string", format: "email" }, minItems: 1, maxItems: 2 },
+        subject: { type: "string", maxLength: 40 },
+        body: { type: "string", minLength: 1, maxLength: 120 },
+        threadId: { type: "string" },
+      },
+    },
+  });
+  const connector = { ...mail.config, tools: [], approvalBinding: "v1" };
+  const original = { recipients: ["proposed@example.com"], subject: "Status", body: "Old wording.", threadId: "mail-123" };
+  const edits = { recipients: ["reviewed@example.com"], body: "New wording.\nThank you." };
+  const request = connectorRun(connector);
+  const consumed: McpApprovalAction[] = [];
+  let toolResult: string | undefined;
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url === mail.config.url) return mail.respond(request);
+    const payload = await request.json();
+    const output = payload.input.find(({ type }: { type: string }) => type === "function_call_output");
+    if (!output) return streamResponse(modelTool("connector_1", original));
+    const call = payload.input.find(({ type }: { type: string }) => type === "function_call");
+    assert.deepEqual(JSON.parse(call.arguments), original);
+    toolResult = output.output;
+    return streamResponse(modelText("Finished the request."));
+  };
+  const consume: McpApprovalControl["consume"] = async (action) => {
+    if (consumed.length) return null;
+    consumed.push(action);
+    return edits;
+  };
+  let pending: AgentToolApprovalRequired | undefined;
+  await assert.rejects(runBuiltInAgent({ ...request, approval: { consume } }, transport), (error) => {
+    if (!(error instanceof AgentToolApprovalRequired)) return false;
+    pending = error;
+    return true;
+  });
+  assert.ok(pending);
+  const { state, action } = pending;
+  assert.deepEqual(action.draft?.fields.map(({ key, kind }) => [key, kind]), [
+    ["recipients", "recipients"], ["subject", "text"], ["body", "multiline"],
+  ]);
+  assert.throws(() => applyMcpApprovalDraft(action, { threadId: "other" }), /displayed draft fields/);
+  assert.throws(() => applyMcpApprovalDraft(action, { subject: "Status\nBcc: someone@example.com" }), /subject field/);
+  assert.throws(() => applyMcpApprovalDraft(action, { body: "😀".repeat(121) }), /message field/);
+  assert.throws(() => applyMcpApprovalDraft(action, { recipients: "reviewed@example.com" }), /to field/);
+  assert.throws(() => applyMcpApprovalDraft(action, { recipients: ["invalid"] }), /to field/);
+  assert.throws(() => applyMcpApprovalDraft(action, { recipients: [] }), /to field/);
+  assert.deepEqual(mail.calls, []);
+
+  const approval = { consume, resume: { state, action, decision: "approved" } as const };
+  assert.equal(await runBuiltInAgent({ ...request, approval }, transport), "Finished the request.");
+  assert.deepEqual(consumed, [action]);
+  assert.deepEqual(action.arguments, original);
+  const expected = [{ name: "gmail_send_email", arguments: { ...original, ...edits } }];
+  assert.deepEqual(mail.calls, expected);
+  assert.match(toolResult ?? "", /edited these arguments before approval: recipients, body/);
+  assert.match(toolResult ?? "", /mail result/);
+  assert.doesNotMatch(toolResult ?? "", /reviewed@example\.com|New wording/);
+  assert.equal(await runBuiltInAgent({ ...request, approval }, transport), "Finished the request.");
+  assert.deepEqual(mail.calls, expected);
+});
+
+test("a rich or ambiguous message retains argument-only approval", () => {
+  const target = {
+    alias: "connector_1", toolName: "send_email", serverUrl: "https://mcp.example.com", binding: "v1",
+    draft: discoverMcpApprovalDraft("send_email", {
+      type: "object", properties: {
+        to: { type: "string" }, recipient: { type: "string" }, body: { type: "string" }, html: { type: "string" },
+      },
+    }),
+  };
+  const review = (args: Record<string, unknown>) => mcpApprovalAction(target, "call_fixture", JSON.stringify(args));
+  const current = review({ to: "one@example.com", body: "Plain." });
+  assert.ok(current.draft);
+  const { draft, ...legacy } = current;
+  assert.ok(sameMcpApprovalAction(current, legacy));
+  assert.equal(sameMcpApprovalAction(legacy, current), false);
+  assert.throws(() => applyMcpApprovalDraft(legacy, { body: "Edited." }), /displayed draft fields/);
+  assert.equal(review({ body: "Fallback.", html: "<b>Rich.</b>" }).draft, undefined);
+  assert.equal(review({ body: "First draft.", text: "Other draft." }).draft, undefined);
+  assert.equal(review({ body: "Plain.", to: "one@example.com", recipient: "two@example.com" }).draft, undefined);
+});
 
 test("an OAuth 401 response does not replay an approved write", async () => {
   const crm = mcpFixture("crm", {});
@@ -256,7 +351,7 @@ test("an OAuth 401 response does not replay an approved write", async () => {
     return payload.input.some(({ type }: { type: string }) => type === "function_call_output")
       ? streamResponse(modelText("The action could not be confirmed.")) : streamResponse(modelTool("connector_1", {}));
   };
-  const consume = async () => true;
+  const consume = async () => ({});
   let interrupted: AgentToolApprovalRequired | undefined;
   await assert.rejects(runBuiltInAgent({ ...req, approval: { consume } }, transport), (error) => {
     if (!(error instanceof AgentToolApprovalRequired)) return false;

@@ -357,12 +357,30 @@ export interface BuiltInAgentSettings {
   providers: AiProvider[];
 }
 
+export interface AgentApprovalDraftField {
+  key: string;
+  label: string;
+  kind: "text" | "multiline" | "recipients";
+  format?: "email";
+  maxLength?: number;
+  minLength?: number;
+  minItems?: number;
+  maxItems?: number;
+}
+
+export interface AgentApprovalDraft {
+  fields: AgentApprovalDraftField[];
+}
+
+export type AgentApprovalDraftEdits = Record<string, string | string[]>;
+
 export interface AgentToolApproval {
   id: string;
   server: string;
   tool: string;
   arguments: Record<string, unknown>;
   expiresAt: string;
+  draft?: AgentApprovalDraft;
 }
 
 export interface BuiltInAgentRun {

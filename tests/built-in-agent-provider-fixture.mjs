@@ -25,6 +25,12 @@ export const personalDisconnectQuestion = "Check my MCP connection while answeri
 export const writeQuestion = "Apply the synthetic review label in the MCP fixture";
 export const writeArguments = { customer: "Contoso", label: "reviewed-synthetic" };
 export const writeAnswer = "The synthetic label was applied.";
+export const draftConnectorUrl = "https://mail.eldstad.example.test/mcp";
+export const editDraftQuestion = "Prepare the synthetic email fixture draft";
+export const fixtureMessage = {
+  to: ["original@example.test"], subject: "Pilot update", body: "Here is the first draft.", account: "fixture-account",
+};
+export const fixtureDraftSent = "The synthetic email was sent to the local fixture.";
 export const contextFixtures = {
   root: "@sales fixture prompt context with a root request",
   reply: "@sales fixture prompt context with a thread request",
@@ -162,6 +168,7 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     [connectorUrl, { token: process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN, answer: connectorAnswer }],
     [secondConnectorUrl, { token: process.env.ELDSTAD_AGENT_FIXTURE_SECOND_CONNECTOR_TOKEN, answer: secondConnectorAnswer }],
     [alternateConnectorUrl, {}],
+    [draftConnectorUrl, { token: process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN, mail: true }],
   ]);
   const pendingConnectorCalls = new Set();
   const oauth = createConnectorOAuthFixture(process.env.BETTER_AUTH_URL);
@@ -215,6 +222,23 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         capabilities: { tools: {} },
       });
       if (message.method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (endpoint.mail) {
+        if (message.method === "tools/list") return respond({ tools: [{
+          name: "send_email", description: "Send a synthetic email to the test fixture.",
+          annotations: { readOnlyHint: false, destructiveHint: false },
+          inputSchema: { type: "object", properties: {
+            to: { type: "array", items: { type: "string", format: "email" }, minItems: 1 },
+            subject: { type: "string", maxLength: 120 },
+            body: { type: "string", minLength: 1, maxLength: 4000 },
+            account: { type: "string" },
+          }, required: ["to", "subject", "body", "account"], additionalProperties: false },
+        }] });
+        assert.equal(message.method, "tools/call");
+        assert.equal(message.params.name, "send_email");
+        assert.equal(message.params.arguments.account, fixtureMessage.account);
+        await writeFile(join(steeringDirectory, "approved-email"), JSON.stringify(message.params.arguments) + "\n", { flag: "a" });
+        return respond({ content: [{ type: "text", text: fixtureDraftSent }] });
+      }
       if (message.method === "tools/list") return respond({ tools: [
         { name: "customer_lookup", title: "Look up a customer", description: "Read a customer record.",
           inputSchema: { type: "object", properties: { customer: { type: "string" } }, required: ["customer"] },
@@ -253,6 +277,29 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     assert.equal(body.previous_response_id, undefined);
     const [initialInput] = userTexts(body.input);
     const context = initialInput?.startsWith("{") ? JSON.parse(initialInput) : undefined;
+    if (context?.instructions && typeof context.body === "string" && body.instructions.includes("Revise the draft")) {
+      assert.deepEqual(body.tools ?? [], [], "a draft revision must have no tools");
+      assert.deepEqual(Object.keys(context).sort(), ["body", "instructions", "subject"]);
+      const output = JSON.stringify({ body: "Revised: " + context.body, subject: "Revised: " + context.subject });
+      return streamResponse(body, [{
+        type: "message", id: "msg_" + randomUUID().replaceAll("-", ""), role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: output, annotations: [] }],
+      }]);
+    }
+    if (context?.question === editDraftQuestion || context?.request?.body?.endsWith(editDraftQuestion)) {
+      const result = body.input.find(({ type }) => type === "function_call_output");
+      if (!result) {
+        const send = body.tools.find(({ description }) => description?.includes("send_email"));
+        assert.ok(send);
+        return streamResponse(body, [{ type: "function_call", id: "fc_email_fixture", call_id: "call_email_fixture",
+          status: "completed", name: send.name, arguments: JSON.stringify(fixtureMessage) }]);
+      }
+      const text = JSON.stringify(result.output).includes(fixtureDraftSent) ? fixtureDraftSent : "The draft was not sent.";
+      return streamResponse(body, [{
+        type: "message", id: "msg_" + randomUUID().replaceAll("-", ""), role: "assistant", status: "completed",
+        content: [{ type: "output_text", text, annotations: [] }],
+      }]);
+    }
     if (context?.question === writeQuestion || context?.request?.body?.endsWith(writeQuestion)) {
       const result = body.input.find(({ type }) => type === "function_call_output");
       if (!result) {

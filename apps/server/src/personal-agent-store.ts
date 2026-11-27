@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { AgentToolApproval, BuiltInAgentConfig, BuiltInAgentConnectorInput, PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask,
+import type { AgentApprovalDraftEdits, AgentToolApproval, BuiltInAgentConfig, BuiltInAgentConnectorInput, PersonalAgentOrigin, PersonalAgentRun, PersonalAgentTask,
   PersonalAgentTaskActivity, PersonalAgentTaskInput } from "@eldstad/protocol";
 import type { Pool, PoolClient } from "pg";
 import type { McpApprovalAction } from "./mcp-agent-approval.js";
-import { approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, uncertainAction,
+import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, invalidApprovalDraft, missingApprovalDraft, uncertainAction,
   type ApprovalCheckpoint, type ApprovalDecision, type ApprovalRecord } from "./mcp-agent-approval-store.js";
 import { activityPreview, RequestError } from "./store.js";
 
@@ -649,7 +649,7 @@ export class PersonalAgentStore {
              and approval.decision = 'pending' and approval.expires_at <= clock_timestamp())
          returning id
        )
-       update agent_tool_approvals approval set decision = 'closed', action = null, checkpoint = null
+       update agent_tool_approvals approval set decision = 'closed', action = null, checkpoint = null, draft_edits = null
        from expired where approval.personal_run_id = expired.id and approval.decision in ('pending', 'approved', 'declined')`,
       [expiredApproval],
     );
@@ -734,9 +734,10 @@ export class PersonalAgentStore {
     return result;
   }
 
-  private async latestPersonalApproval(database: Pool | PoolClient, runId: string): Promise<ApprovalRecord | undefined> {
-    const { rows: [approval] } = await database.query<ApprovalRecord>(
-      `select id, action, checkpoint, decision, expires_at, connector_revision, steering_version
+  private async latestPersonalApproval(database: Pool | PoolClient, runId: string) {
+    const { rows: [approval] } = await database.query<ApprovalRecord & { unexpired: boolean }>(
+      `select id, action, draft_edits, checkpoint, decision, expires_at, connector_revision, steering_version,
+         expires_at > clock_timestamp() as unexpired
        from agent_tool_approvals where personal_run_id = $1 order by ordinal desc limit 1`, [runId],
     );
     return approval;
@@ -745,7 +746,7 @@ export class PersonalAgentStore {
   private async closePersonalApprovals(client: PoolClient, ids: string[]) {
     if (!ids.length) return;
     await client.query(
-      `update agent_tool_approvals set decision = 'closed', action = null, checkpoint = null
+      `update agent_tool_approvals set decision = 'closed', action = null, checkpoint = null, draft_edits = null
        where personal_run_id = any($1::uuid[]) and decision in ('pending', 'approved', 'declined')`, [ids],
     );
   }
@@ -800,25 +801,42 @@ export class PersonalAgentStore {
     return checkpoint;
   }
 
-  async decideApproval(userId: string, runId: string, approvalId: string, decision: ApprovalDecision): Promise<PersonalAgentRun> {
+  private async requirePendingPersonalApproval(client: PoolClient, userId: string, runId: string, approvalId: string) {
+    const workspaceId = await this.memberWorkspace(client, userId);
+    if (!await this.lockAgent(client, workspaceId, userId)) throw new RequestError(404, "Personal agent run not found.");
+    const { rows: [run] } = await client.query<Pick<RunRow, "id" | "status">>(
+      `select id, status from personal_agent_runs where workspace_id = $1 and user_id = $2 and id = $3 for update`,
+      [workspaceId, userId, runId],
+    );
+    if (!run) throw new RequestError(404, "Personal agent run not found.");
+    if (run.status !== "waiting_approval") throw new RequestError(409, changedApproval);
+    const latest = await this.latestPersonalApproval(client, runId);
+    if (latest?.id !== approvalId || !latest.action || latest.decision !== "pending" || !latest.connector_revision
+      || !await this.personalApprovalGrantIsCurrent(client, workspaceId, userId,
+        { url: latest.action.serverUrl, revision: latest.connector_revision })) {
+      throw new RequestError(409, changedApproval);
+    }
+    if (!latest.unexpired) throw new RequestError(409, expiredApproval);
+    return latest.action;
+  }
+
+  async personalApprovalDraft(userId: string, runId: string, approvalId: string) {
     return this.transaction(async (client) => {
-      const workspaceId = await this.memberWorkspace(client, userId);
-      if (!await this.lockAgent(client, workspaceId, userId)) throw new RequestError(404, "Personal agent run not found.");
-      const { rows: [run] } = await client.query<Pick<RunRow, "id" | "status">>(
-        `select id, status from personal_agent_runs where workspace_id = $1 and user_id = $2 and id = $3 for update`,
-        [workspaceId, userId, runId],
-      );
-      if (!run) throw new RequestError(404, "Personal agent run not found.");
-      if (run.status !== "waiting_approval") throw new RequestError(409, changedApproval);
-      const latest = await this.latestPersonalApproval(client, runId);
-      if (latest?.id !== approvalId || !latest.action || !latest.connector_revision
-        || !await this.personalApprovalGrantIsCurrent(client, workspaceId, userId,
-          { url: latest.action.serverUrl, revision: latest.connector_revision })) {
-        throw new RequestError(409, changedApproval);
-      }
+      const action = await this.requirePendingPersonalApproval(client, userId, runId, approvalId);
+      if (!action.draft) throw new RequestError(409, missingApprovalDraft);
+      return action;
+    });
+  }
+
+  async decideApproval(userId: string, runId: string, approvalId: string, decision: ApprovalDecision,
+    edits?: AgentApprovalDraftEdits): Promise<PersonalAgentRun> {
+    return this.transaction(async (client) => {
+      const action = await this.requirePendingPersonalApproval(client, userId, runId, approvalId);
+      if (!approvalDraftEditsAreValid(action, decision, edits)) throw new RequestError(422, invalidApprovalDraft);
       const { rowCount } = await client.query(
-        "update agent_tool_approvals set decision = $2 where id = $1 and decision = 'pending' and expires_at > clock_timestamp()",
-        [approvalId, decision === "approve" ? "approved" : "declined"],
+        `update agent_tool_approvals set decision = $2, draft_edits = $3
+         where id = $1 and decision = 'pending' and expires_at > clock_timestamp()`,
+        [approvalId, decision === "approve" ? "approved" : "declined", edits ?? null],
       );
       if (rowCount !== 1) throw new RequestError(409, expiredApproval);
       const { rows: [updated] } = await client.query<RunRow>(
@@ -829,18 +847,18 @@ export class PersonalAgentStore {
   }
 
   async consumeApproval(job: PersonalAgentJob, approvalId: string, action: McpApprovalAction,
-    grant: PersonalConnectorGrant): Promise<boolean> {
+    grant: PersonalConnectorGrant): Promise<AgentApprovalDraftEdits | null> {
     return this.transaction(async (client) => {
       if (grant.url !== action.serverUrl || !await this.lockApprovalRun(client, job)
-        || !await this.personalApprovalGrantIsCurrent(client, job.workspaceId, job.userId, grant)) return false;
+        || !await this.personalApprovalGrantIsCurrent(client, job.workspaceId, job.userId, grant)) return null;
       const latest = await this.latestPersonalApproval(client, job.id);
       if (latest?.id !== approvalId || latest.connector_revision !== grant.revision
-        || !isDeepStrictEqual(latest.action, action)) return false;
+        || !isDeepStrictEqual(latest.action, action)) return null;
       const { rowCount } = await client.query(
-        `update agent_tool_approvals set decision = 'started', action = null, checkpoint = null
+        `update agent_tool_approvals set decision = 'started', action = null, checkpoint = null, draft_edits = null
          where id = $1 and decision = 'approved' and expires_at > clock_timestamp()`, [approvalId],
       );
-      return rowCount === 1;
+      return rowCount === 1 ? latest.draft_edits ?? {} : null;
     });
   }
 

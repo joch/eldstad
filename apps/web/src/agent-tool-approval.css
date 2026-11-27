@@ -21,8 +21,39 @@
   overflow-wrap: anywhere;
 }
 .agent-approval-dialog .input-hint { margin: 0; }
+.members-dialog.agent-approval-draft-dialog { width: min(calc(100vw - 28px), 600px); }
+.agent-draft-fields {
+  display: grid;
+  gap: 10px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.agent-draft-field {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+}
+.agent-draft-field textarea { display: block; }
+.agent-draft-revision {
+  padding: 12px;
+  border: 1px solid var(--hair);
+  border-radius: 9px;
+  background: var(--panel);
+}
+.agent-draft-revision-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.agent-draft-revision-row .secondary { margin: 0; }
 .agent-approval-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
 .agent-approval-actions :is(.primary, .secondary) { margin: 0; }
 @media (pointer: coarse) {
   .agent-approval-actions :is(.primary, .secondary) { min-height: 44px; }
+}
+@media (max-width: 420px) {
+  .agent-draft-revision-row { grid-template-columns: 1fr; }
+  .agent-draft-revision-row .secondary { justify-self: end; }
 }

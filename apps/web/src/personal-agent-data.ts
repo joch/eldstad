@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun } from "@eldstad/protocol";
+import type { AgentApprovalDraftEdits, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun } from "@eldstad/protocol";
 import { api, ApiError, type AgentApprovalDecision } from "./api";
 
 export const defaultPersonalAgentName = "Agent";
@@ -112,10 +112,18 @@ export function usePersonalAgent(open: boolean, onSessionExpired: () => void, fo
     }, signal),
     (current, { run }) => ({ ...current, runs: sortRuns([...current.runs.filter(({ id }) => id !== run.id), run]) }),
   );
-  const decide = (runId: string, approvalId: string, decision: AgentApprovalDecision) => mutate(
-    (signal) => api.decidePersonalAgentApproval(runId, approvalId, decision, signal),
+  const decide = (runId: string, approvalId: string, decision: AgentApprovalDecision, edits?: AgentApprovalDraftEdits) => mutate(
+    (signal) => api.decidePersonalAgentApproval(runId, approvalId, decision, signal, edits),
     (current, { run }) => ({ ...current, runs: sortRuns([...current.runs.filter(({ id }) => id !== run.id), run]) }),
   );
+  async function revise(runId: string, approvalId: string, instructions: string, edits: AgentApprovalDraftEdits, signal: AbortSignal) {
+    try {
+      return await api.revisePersonalAgentApproval(runId, approvalId, instructions, edits, signal);
+    } catch (error) {
+      if (!signal.aborted && error instanceof ApiError && error.status === 401) onSessionExpired();
+      throw error;
+    }
+  }
 
-  return { data, failed, refresh, saveName, ask, decide };
+  return { data, failed, refresh, saveName, ask, decide, revise };
 }

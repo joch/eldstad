@@ -24,6 +24,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "
 const noRuns: PersonalAgentRun[] = [];
 
 type AgentData = ReturnType<typeof usePersonalAgent>;
+type RunApprovalActions = { onDecision: AgentData["decide"]; onRevise: AgentData["revise"] };
 
 function runStatus(run: PersonalAgentRun) {
   if (run.status === "queued") return "Queued";
@@ -36,7 +37,7 @@ function AgentAvatar() {
   return <span className="avatar personal-agent-avatar" aria-hidden="true"><ChatIcon name="sparkles" /></span>;
 }
 
-function PersonalAgentReply({ run, onDecision }: { run: PersonalAgentRun; onDecision: AgentData["decide"] }) {
+function PersonalAgentReply({ run, onDecision, onRevise }: { run: PersonalAgentRun } & RunApprovalActions) {
   return run.status === "succeeded" && run.answer ? <>
     <MessageText body={run.answer} markdown />
     {Boolean(run.sources?.length) && <ul className="personal-agent-sources" aria-label="Sources">
@@ -46,7 +47,8 @@ function PersonalAgentReply({ run, onDecision }: { run: PersonalAgentRun; onDeci
     <p className="personal-agent-status" role="status">{runStatus(run)}</p>
     {run.status === "waiting_approval" && run.approval &&
       <ReviewAgentAction key={run.approval.id} approval={run.approval}
-        onDecision={(approvalId, decision) => onDecision(run.id, approvalId, decision)} />}
+        onDecision={(approvalId, decision, edits) => onDecision(run.id, approvalId, decision, edits)}
+        onRevise={(approvalId, instructions, edits, signal) => onRevise(run.id, approvalId, instructions, edits, signal)} />}
   </>;
 }
 
@@ -108,19 +110,18 @@ export function PersonalAgentComposer({ label, placeholder, context, onAsk, onSc
   </form>;
 }
 
-export function PersonalAgentPreview({ run, name, allowDraft, draftError, onUseDraft, onOpen, onDecision }: {
+export function PersonalAgentPreview({ run, name, allowDraft, draftError, onUseDraft, onOpen, onDecision, onRevise }: {
   run: PersonalAgentRun;
   name: string;
   allowDraft: boolean;
   draftError?: string;
   onUseDraft: (answer: string) => void;
   onOpen: () => void;
-  onDecision: AgentData["decide"];
-}) {
+} & RunApprovalActions) {
   return <aside className="personal-agent-preview" aria-label="Private agent answer">
     <p className="personal-agent-private"><ChatIcon name="lock" />Only visible to you</p>
     <strong>{name}</strong>
-    <PersonalAgentReply run={run} onDecision={onDecision} />
+    <PersonalAgentReply run={run} onDecision={onDecision} onRevise={onRevise} />
     {draftError && <p className="form-error" role="alert">{draftError}</p>}
     <div className="personal-agent-buttons">
       {run.status === "succeeded" && run.answer && <button type="button" className="primary"
@@ -182,15 +183,14 @@ function date(value: string) {
   return dateFormat.format(new Date(value));
 }
 
-function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, time }: {
+function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, onRevise, time }: {
   run: PersonalAgentRun;
   user: ChatUser;
   name: string;
   originLink: (origin: PersonalAgentOrigin) => { href: string; label: string; open: () => void };
   onOpenTask: (taskId: string) => void;
-  onDecision: AgentData["decide"];
   time: Intl.DateTimeFormat;
-}) {
+} & RunApprovalActions) {
   const origin = run.origin && originLink(run.origin);
   const task = run.scheduled;
   const createdAt = time.format(new Date(run.createdAt));
@@ -219,7 +219,7 @@ function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, ti
         {task && <button type="button" className="text-button personal-task-run"
           aria-label={`Scheduled task · ${task.name}`}
           onClick={() => onOpenTask(task.taskId)}><ChatIcon name="clock" />{task.name}</button>}
-        <PersonalAgentReply run={run} onDecision={onDecision} />
+        <PersonalAgentReply run={run} onDecision={onDecision} onRevise={onRevise} />
       </div>
     </article>
   </div>;
@@ -364,7 +364,7 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
           {runs.map((run, index) => <Fragment key={run.id}>
             {(index === 0 || date(runs[index - 1].createdAt) !== date(run.createdAt)) && <div className="day-divider">{date(run.createdAt)}</div>}
             <AgentExchange run={run} user={user} name={name} originLink={originLink} onOpenTask={openTasks}
-              onDecision={agent.decide} time={time} />
+              onDecision={agent.decide} onRevise={agent.revise} time={time} />
           </Fragment>)}
         </div>
         {saved && <p className="personal-task-saved" role="status">{saved}</p>}

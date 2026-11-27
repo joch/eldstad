@@ -4,7 +4,7 @@ import type {
   FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
-import type { AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
+import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask,
   PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 
@@ -182,8 +182,11 @@ export const api = {
   personalAgentConnectorOAuthStatus: (flowId: string, signal: AbortSignal) =>
     request<{ status: "pending" | "connected" | "failed" }>(`${personalAgentConnectorsPath}/oauth/${encodeURIComponent(flowId)}`, { signal }),
   personalAgentRun: (id: string, signal: AbortSignal) => request<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs/${encodeURIComponent(id)}`, { signal }),
-  decidePersonalAgentApproval: (id: string, approvalId: string, decision: AgentApprovalDecision, signal: AbortSignal) =>
-    post<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs/${encodeURIComponent(id)}/approval`, { approvalId, decision }, signal),
+  decidePersonalAgentApproval: (id: string, approvalId: string, decision: AgentApprovalDecision, signal: AbortSignal, edits?: AgentApprovalDraftEdits) =>
+    post<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs/${encodeURIComponent(id)}/approval`,
+      { approvalId, decision, edits: decision === "approve" ? edits : undefined }, signal),
+  revisePersonalAgentApproval: (id: string, approvalId: string, instructions: string, edits: AgentApprovalDraftEdits, signal: AbortSignal) =>
+    post<{ edits: AgentApprovalDraftEdits }>(`${personalAgentPath}/runs/${encodeURIComponent(id)}/approval/draft`, { approvalId, instructions, edits }, signal),
   personalAgentTasks: (signal: AbortSignal) => request<{ tasks: PersonalAgentTask[] }>(personalAgentTasksPath, { signal }),
   previewPersonalAgentTask: (input: Pick<PersonalAgentTaskInput, "recurrence" | "time" | "timeZone" | "date" | "weekday">, signal: AbortSignal) =>
     post<{ nextRunAt: string | null }>(`${personalAgentTasksPath}/preview`, input, signal),
@@ -478,9 +481,13 @@ export const api = {
   updateThreadAgentRun: (channelId: string, threadId: string, runId: string, action: "cancel" | "retry", signal: AbortSignal) =>
     post<{ run: BuiltInAgentRun }>(`${agentRunsPath(channelId, threadId)}/${encodeURIComponent(runId)}/${action}`, {}, signal),
   decideThreadAgentApproval: (channelId: string, threadId: string, runId: string, approvalId: string,
-    decision: AgentApprovalDecision, signal: AbortSignal) =>
+    decision: AgentApprovalDecision, signal: AbortSignal, edits?: AgentApprovalDraftEdits) =>
     post<{ run: BuiltInAgentRun }>(`${agentRunsPath(channelId, threadId)}/${encodeURIComponent(runId)}/approval`,
-      { approvalId, decision }, signal),
+      { approvalId, decision, edits: decision === "approve" ? edits : undefined }, signal),
+  reviseThreadAgentApproval: (channelId: string, threadId: string, runId: string, approvalId: string,
+    instructions: string, edits: AgentApprovalDraftEdits, signal: AbortSignal) =>
+    post<{ edits: AgentApprovalDraftEdits }>(`${agentRunsPath(channelId, threadId)}/${encodeURIComponent(runId)}/approval/draft`,
+      { approvalId, instructions, edits }, signal),
   react: (channelId: string, messageId: string, emoji: MessageReactionEmoji, reacted: boolean) =>
     post<{ reactions: MessageReaction[] }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`, { emoji, reacted }),
   reactionPeople: (channelId: string, messageId: string, signal?: AbortSignal) =>

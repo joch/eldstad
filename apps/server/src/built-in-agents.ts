@@ -7,7 +7,8 @@ import { z } from "zod";
 import { connectorConfigInput, connectorConnectionInput, connectorEndpoint, connectorUrl,
   oauthCallbackInput, oauthStateDigest, oauthStatusParams, validConnectorAuth } from "./agent-connector-input.js";
 import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } from "./ai-providers.js";
-import { approvalDecisionInput, readAgentCheckpoint, sealAgentCheckpoint } from "./agent-approval-checkpoint.js";
+import { approvalDecisionInput, approvalDraftRevisionInput, readAgentCheckpoint, sealAgentCheckpoint } from "./agent-approval-checkpoint.js";
+import { reviseMcpApprovalDraft } from "./agent-approval-draft.js";
 import {
   BuiltInAgentRuntimeError, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
@@ -219,8 +220,20 @@ export function registerBuiltInAgentRoutes(
   app.post(`${runPath}/:runId/approval`, async (request) => {
     const { id } = await requireUser(request);
     const { channelId, threadId, runId } = parse(runParams, request.params, "Choose an agent run.");
-    const { approvalId, decision } = parse(approvalDecisionInput, request.body, "Choose whether to approve or decline this action.");
-    return { run: await store.decideBuiltInAgentApproval(id, channelId, threadId, runId, approvalId, decision) };
+    const { approvalId, decision, edits } = parse(approvalDecisionInput, request.body, "Check the edited draft and approve or decline the action.");
+    return { run: await store.decideBuiltInAgentApproval(id, channelId, threadId, runId, approvalId, decision, edits) };
+  });
+  app.post(`${runPath}/:runId/approval/draft`, async (request) => {
+    const { id } = await requireUser(request);
+    const { channelId, threadId, runId } = parse(runParams, request.params, "Choose an agent run.");
+    const input = parse(approvalDraftRevisionInput, request.body, "Enter revision instructions and check the edited draft.");
+    const load = () => store.builtInAgentApprovalDraft(id, channelId, threadId, runId, input.approvalId);
+    const { action, providerKind, providerModel } = await load();
+    const provider = providers[providerKind];
+    if (!provider.apiKey) throw new RequestError(503, "The agent’s model provider needs an API key on the server.");
+    return reviseMcpApprovalDraft(action, {
+      kind: providerKind, model: providerModel, baseUrl: provider.baseUrl, apiKey: provider.apiKey,
+    }, input, async () => { await load(); });
   });
   for (const action of ["cancel", "retry"] as const) {
     app.post(`${runPath}/:runId/${action}`, async (request) => {
@@ -297,11 +310,11 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
       approval: {
         ...(pending && previous && { resume: { state: previous.state, action: pending.action, decision: pending.decision } }),
         consume: async (action) => {
-          if (!pending) return false;
+          if (!pending) return null;
           const current = await store.readBuiltInAgentJob(job);
           if (!current || contextDigest !== createHash("sha256").update(JSON.stringify(
             [current.agent.revision, current.thread, current.precedingReplies, current.request],
-          )).digest("hex")) return false;
+          )).digest("hex")) return null;
           return store.consumeBuiltInAgentApproval(job, pending.id, action);
         },
       },

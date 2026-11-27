@@ -5,7 +5,8 @@ import { symmetricDecrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AiProviderRegistry } from "./ai-providers.js";
-import { approvalDecisionInput, readAgentCheckpoint, sealAgentCheckpoint } from "./agent-approval-checkpoint.js";
+import { approvalDecisionInput, approvalDraftRevisionInput, readAgentCheckpoint, sealAgentCheckpoint } from "./agent-approval-checkpoint.js";
+import { reviseMcpApprovalDraft } from "./agent-approval-draft.js";
 import { boundMcpOAuthCredentials } from "./built-in-agent-oauth-credentials.js";
 import { personalMcpOAuthCallbackPath } from "./built-in-agent-oauth.js";
 import { BuiltInAgentRuntimeError, runPersonalAgentModel, type BuiltInAgentProvider } from "./built-in-agent-runtime.js";
@@ -66,8 +67,19 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
     const { id } = await requireUser(request);
     if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
     const input = approvalDecisionInput.safeParse(request.body);
-    if (!input.success) throw new RequestError(400, "Choose whether to approve or decline this action.");
-    return { run: await store.decideApproval(id, checked(uuid, request.params.runId), input.data.approvalId, input.data.decision) };
+    if (!input.success) throw new RequestError(400, "Check the edited draft and approve or decline the action.");
+    const { approvalId, decision, edits } = input.data;
+    return { run: await store.decideApproval(id, checked(uuid, request.params.runId), approvalId, decision, edits) };
+  });
+  app.post<{ Params: { runId: string } }>(`${route}/runs/:runId/approval/draft`, async (request) => {
+    const { id } = await requireUser(request);
+    if (!provider) throw new RequestError(503, "Personal agents need a configured AI provider and model.");
+    const input = approvalDraftRevisionInput.safeParse(request.body);
+    if (!input.success) throw new RequestError(400, "Enter revision instructions and check the edited draft.");
+    const runId = checked(uuid, request.params.runId);
+    const load = () => store.personalApprovalDraft(id, runId, input.data.approvalId);
+    const action = await load();
+    return reviseMcpApprovalDraft(action, provider, input.data, async () => { await load(); });
   });
   app.put(route, async (request) => {
     const user = await requireUser(request);
@@ -219,7 +231,7 @@ async function answerPersonalQuestion(job: PersonalAgentJob, store: PersonalAgen
         ...(previous && pending && { resume: { state: previous.state, action: pending.action, decision: pending.decision } }),
         consume: async (action) => {
           const grant = grantRevisions.find(({ url }) => url === action.serverUrl);
-          if (!pending || !grant) return false;
+          if (!pending || !grant) return null;
           await authorizeModel();
           return store.consumeApproval(job, pending.id, action, grant);
         },

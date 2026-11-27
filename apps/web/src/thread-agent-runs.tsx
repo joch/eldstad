@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { BuiltInAgentRun } from "@eldstad/protocol";
+import type { AgentApprovalDraftEdits, BuiltInAgentRun } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ReviewAgentAction } from "./agent-tool-approval";
 import { ChatIcon } from "./chat-icons";
@@ -102,6 +102,15 @@ export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessio
     }
   }
 
+  async function revise(runId: string, approvalId: string, instructions: string, edits: AgentApprovalDraftEdits, signal: AbortSignal) {
+    try {
+      return await api.reviseThreadAgentApproval(channelId, threadId, runId, approvalId, instructions, edits, signal);
+    } catch (cause) {
+      if (!signal.aborted && cause instanceof ApiError && cause.status === 401) onSessionExpired();
+      throw cause;
+    }
+  }
+
   if (!runs.length && !error) return null;
   return <section className="thread-agent-runs" aria-label="Agent runs">
     {runs.map((run) => <div className="thread-agent-run" key={run.id}>
@@ -112,8 +121,9 @@ export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessio
       </div>
       {run.canManage && run.status === "waiting_approval" && run.approval &&
         <ReviewAgentAction key={run.approval.id} approval={run.approval} disabled={pending !== undefined}
-          onDecision={(approvalId, decision) => change(run.id, (signal) =>
-            api.decideThreadAgentApproval(channelId, threadId, run.id, approvalId, decision, signal))} />}
+          onDecision={(approvalId, decision, edits) => change(run.id, (signal) =>
+            api.decideThreadAgentApproval(channelId, threadId, run.id, approvalId, decision, signal, edits))}
+          onRevise={(approvalId, instructions, edits, signal) => revise(run.id, approvalId, instructions, edits, signal)} />}
       {run.canManage && (isActive(run) || (run.status === "failed" && run.canRetry)) &&
         <button type="button" className="secondary" disabled={pending !== undefined} onClick={() =>
           void update(run.id, isActive(run) ? "cancel" : "retry")}>

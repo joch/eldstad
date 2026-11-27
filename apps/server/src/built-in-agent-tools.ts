@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { BuiltInAgentConnectorTool } from "@eldstad/protocol";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { tool, type Tool } from "@openai/agents";
 import { z } from "zod";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import { McpOAuthReconnectError } from "./built-in-agent-oauth.js";
-import { mcpApprovalAction, sameMcpApprovalAction, type McpApprovalControl, type McpApprovalTarget } from "./mcp-agent-approval.js";
+import { applyMcpApprovalDraft, discoverMcpApprovalDraft, mcpApprovalAction, sameMcpApprovalAction,
+  type McpApprovalControl, type McpApprovalTarget } from "./mcp-agent-approval.js";
 
 type ConnectorConnection = { url: string; token?: string; oauth?: {
   token: (rejected?: string) => Promise<string>;
@@ -215,9 +217,11 @@ export async function openBuiltInAgentConnector(
         additionalProperties: true as const,
       };
       const alias = `${toolPrefix}_${index + 1}`;
+      const draft = !readOnly && discoverMcpApprovalDraft(name, entry.inputSchema);
       const target: McpApprovalTarget | undefined = readOnly ? undefined : {
         alias, toolName: name, serverUrl: config.url,
         binding: createHash("sha256").update(JSON.stringify([config.approvalBinding, entry])).digest("hex"),
+        ...(draft && { draft }),
       };
       if (target) approvalTargets.push(target);
       return [tool<typeof parameters>({
@@ -228,6 +232,7 @@ export async function openBuiltInAgentConnector(
         needsApproval: !readOnly,
         execute: async (args, _context, details) => {
           let approvedArguments: Record<string, unknown> | undefined;
+          let editedFields: string[] = [];
           if (target) {
             const resumed = approval?.resume;
             const call = details?.toolCall;
@@ -236,18 +241,26 @@ export async function openBuiltInAgentConnector(
             }
             const action = mcpApprovalAction(target, call.callId, call.arguments);
             await access.authorize();
-            if (!sameMcpApprovalAction(resumed.action, action) || !await approval.consume(action)) {
+            if (!sameMcpApprovalAction(action, resumed.action)) {
               return "This tool call has no matching approval.";
             }
-            approvedArguments = action.arguments;
+            const edits = await approval.consume(resumed.action);
+            if (edits === null) return "This tool call has no matching approval.";
+            approvedArguments = applyMcpApprovalDraft(resumed.action, edits);
+            editedFields = Object.keys(edits).filter((key) => !isDeepStrictEqual(resumed.action.arguments[key], edits[key]));
             access.signal.throwIfAborted();
           }
           const result = approvedArguments ? await callApprovedTool(name, approvedArguments)
             : await client.callTool({ name, arguments: z.record(z.string(), z.unknown()).parse(args) },
               { timeout: toolTimeout, signal: access.signal });
-          if (result.isError) return readOnly ? "The connector could not complete that lookup." : "The connector returned an error for this action.";
+          const editNotice = editedFields.length
+            ? `The requester edited these arguments before approval: ${editedFields.join(", ")}. Do not report the original values as sent.\nConnector result: `
+            : "";
+          if (result.isError) {
+            return editNotice + (readOnly ? "The connector could not complete that lookup." : "The connector returned an error for this action.");
+          }
           const resultData = result.structuredContent ?? result.content.flatMap((item) => item.type === "text" ? [item.text] : []);
-          return JSON.stringify(resultData).slice(0, outputLimit);
+          return (editNotice + JSON.stringify(resultData)).slice(0, outputLimit);
         },
       })];
     });

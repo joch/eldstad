@@ -16,6 +16,7 @@ import {
   contextFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
   personalOAuthQuestion, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
   secondConnectorUrl, steeringFixtures, waitForSteeringSignal, writeAnswer, writeArguments, writeQuestion,
+  draftConnectorUrl, editDraftQuestion, fixtureDraftSent, fixtureMessage,
 } from "./built-in-agent-provider-fixture.mjs";
 import {
   oauthAnswer, oauthAuthorizationPath, oauthCallbackPath, oauthIssuer, oauthRefreshedAnswer, oauthScope, oauthServer, personalOAuthCallbackPath,
@@ -82,6 +83,9 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
       waitForSteeringRequest: (kind) => waitForSteeringSignal(steeringDirectory, `${kind}-arrived`),
       releaseSteeringRequest: (kind) => writeFile(join(steeringDirectory, `${kind}-released`), ""),
       observedWrites: () => readFile(join(steeringDirectory, "approved-write"), "utf8")
+        .then((body) => body.trimEnd().split("\n").map((line) => JSON.parse(line)))
+        .catch((error) => { if (error.code === "ENOENT") return []; throw error; }),
+      observedEmail: () => readFile(join(steeringDirectory, "approved-email"), "utf8")
         .then((body) => body.trimEnd().split("\n").map((line) => JSON.parse(line)))
         .catch((error) => { if (error.code === "ENOENT") return []; throw error; }),
     };
@@ -978,5 +982,59 @@ test("channel agents can run independently with separate MCP credentials", {
     const chat = await json(`/api/chat?channelId=${channel.id}`, { cookie: administrator });
     assert.equal(chat.messages.find(({ id }) => id === finished.replyMessageId)?.body, writeAnswer);
     assert.deepEqual(await app.observedWrites(), [writeArguments]);
+  });
+  await t.test("manual edits and agent revisions produce the exact approved send", async () => {
+    const mailbox = { url: draftConnectorUrl, auth: "bearer", token: connectorToken };
+    await json(personalConnectorsPath, put({ connectors: [mailbox] }, restartedOwner));
+    const { run: queued } = await json("/api/personal-agent/runs", post({
+      question: editDraftQuestion, idempotencyKey: randomUUID(),
+    }, restartedOwner), 202);
+    const personalPath = `/api/personal-agent/runs/${queued.id}`;
+    async function personalStatus(wanted) {
+      for (let attempt = 0; attempt < 80; attempt++) {
+        const { run } = await json(personalPath, { cookie: restartedOwner });
+        if (run.status === wanted) return run;
+        assert.notEqual(run.status, "failed", JSON.stringify(run));
+        await wait(100);
+      }
+      assert.fail(`The draft did not enter ${wanted}.\n${logs()}`);
+    }
+    const { approval } = await personalStatus("waiting_approval");
+    assert.deepEqual(approval.arguments, fixtureMessage);
+    assert.deepEqual(approval.draft.fields.map(({ key }) => key).sort(), ["body", "subject", "to"]);
+    const edits = { to: ["edited@example.test"], subject: "My subject", body: "My draft." };
+    const revision = { approvalId: approval.id, instructions: "Make the wording clearer.", edits };
+    const decision = { approvalId: approval.id, decision: "approve" };
+    await write(`${personalPath}/approval/draft`, post(revision, administrator), 404);
+    await write(`${personalPath}/approval`, post({ ...decision, edits: { account: "other-account" } }, restartedOwner), 422);
+    await write(`${personalPath}/approval`, post({ ...decision, edits: { to: ["not an address"] } }, restartedOwner), 422);
+    const proposed = await json(`${personalPath}/approval/draft`, post(revision, restartedOwner));
+    assert.deepEqual(proposed.edits, { ...edits, body: "Revised: My draft.", subject: "Revised: My subject" });
+    assert.deepEqual((await personalStatus("waiting_approval")).approval, approval, "a revision remains a proposal");
+    assert.deepEqual(await app.observedEmail(), []);
+    const final = { ...proposed.edits, body: proposed.edits.body + " My final edit." };
+    await json(`${personalPath}/approval`, post({ ...decision, edits: final }, restartedOwner));
+    assert.equal((await personalStatus("succeeded")).answer, fixtureDraftSent);
+    assert.deepEqual(await app.observedEmail(), [{ ...fixtureMessage, ...final }]);
+    await write(`${personalPath}/approval/draft`, post(revision, restartedOwner), 409);
+
+    const { agent: sender } = await json(settingsPath, post({
+      ...setup, name: "review-drafts", connectors: [mailbox],
+    }, restartedOwner), 201);
+    const mention = "@review-drafts";
+    const input = draft(`${mention} ${editDraftQuestion}`, null, false);
+    input.references = [{ kind: "agent", id: sender.id, start: 0, end: mention.length }];
+    const root = await send(input, administrator);
+    const pending = await status(root.id, "waiting_approval", root.id, administrator);
+    const approvalPath = action(root.id, pending.id, "approval");
+    const channelRevision = { ...revision, approvalId: pending.approval.id };
+    await write(`${approvalPath}/draft`, post(channelRevision, restartedOwner), 404);
+    const channelDraft = await json(`${approvalPath}/draft`, post(channelRevision, administrator));
+    assert.deepEqual(channelDraft, proposed);
+    await json(approvalPath, post({ approvalId: pending.approval.id, decision: "approve", edits: channelDraft.edits }, administrator));
+    const reply = await status(root.id, "succeeded", root.id, administrator);
+    const channelChat = await json(`/api/chat?channelId=${channel.id}`, { cookie: administrator });
+    assert.equal(channelChat.messages.find(({ id }) => id === reply.replyMessageId)?.body, fixtureDraftSent);
+    assert.deepEqual(await app.observedEmail(), [{ ...fixtureMessage, ...final }, { ...fixtureMessage, ...channelDraft.edits }]);
   });
 });

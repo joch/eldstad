@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences, maxDirectMessageRecipients, maxWorkspaceInviteDays, maxWorkspaceInviteJoins } from "@eldstad/protocol";
 import type {
-  AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
+  AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, ChatSearchResponse, ChatSnapshot, ChatUser, ComposerDraftContent, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
@@ -16,7 +16,7 @@ import { type ColumnType, type Expression, type ExpressionBuilder, type Generate
 import { DatabaseError, Pool } from "pg";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
 import type { McpApprovalAction } from "./mcp-agent-approval.js";
-import { approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, uncertainAction,
+import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, invalidApprovalDraft, missingApprovalDraft, uncertainAction,
   type ApprovalCheckpoint, type ApprovalDecision, type ApprovalRecord } from "./mcp-agent-approval-store.js";
 import { signInMethodFlags, signInMethods, type SignInCapabilities, type SignInMethod, type SignInMethods } from "./sign-in-methods.js";
 import { admitsSignupEmail } from "./signup-domains.js";
@@ -259,8 +259,9 @@ interface Tables {
     steering_version: Generated<number>;
   };
   built_in_agent_steering: { channel_id: string; message_id: string; run_id: string };
-  agent_tool_approvals: Omit<ApprovalRecord, "id" | "decision" | "expires_at"> & {
+  agent_tool_approvals: Omit<ApprovalRecord, "id" | "decision" | "expires_at" | "draft_edits"> & {
     id: Generated<string>; ordinal: Generated<string>; decision: Generated<ApprovalRecord["decision"]>;
+    draft_edits: Generated<AgentApprovalDraftEdits | null>;
     expires_at: Generated<Date>; built_in_run_id: string | null; personal_run_id: string | null;
   };
   agent_handoffs: {
@@ -4365,7 +4366,7 @@ export class ChatStore {
 
   private async closeBuiltInAgentApprovals(database: Database, ids: string[]) {
     if (!ids.length) return;
-    await database.updateTable("agent_tool_approvals").set({ decision: "closed", action: null, checkpoint: null })
+    await database.updateTable("agent_tool_approvals").set({ decision: "closed", action: null, checkpoint: null, draft_edits: null })
       .where("built_in_run_id", "in", ids).where("decision", "in", ["pending", "approved", "declined"]).execute();
   }
 
@@ -4493,20 +4494,38 @@ export class ChatStore {
     return checkpoint;
   }
 
-  async decideBuiltInAgentApproval(userId: string, channelId: string, threadId: string, runId: string,
-    approvalId: string, decision: ApprovalDecision) {
+  private async requirePendingBuiltInAgentApproval(database: Database, userId: string, channelId: string,
+    threadId: string, runId: string, approvalId: string) {
+    await this.lockMemberChannel(database, userId, channelId);
+    const run = await this.builtInAgentRuns(database).where("run.id", "=", runId).where("run.channel_id", "=", channelId)
+      .where("run.thread_id", "=", threadId).where("run.requester_id", "=", userId).forUpdate("run").executeTakeFirst();
+    if (!run) throw unavailable();
+    if (run.status !== "waiting_approval") throw new RequestError(409, changedApproval);
+    const agent = await this.authorizedBuiltInAgentRun(database, run);
+    if (!agent) throw new RequestError(409, changedApproval);
+    const latest = await this.builtInAgentApprovals(database, run.id)
+      .select(sql<boolean>`expires_at > clock_timestamp()`.as("unexpired")).executeTakeFirst();
+    if (latest?.id !== approvalId || !latest.action || latest.decision !== "pending"
+      || latest.steering_version !== run.steering_version) throw new RequestError(409, changedApproval);
+    if (!latest.unexpired) throw new RequestError(409, expiredApproval);
+    return { run, agent, action: latest.action };
+  }
+
+  async builtInAgentApprovalDraft(userId: string, channelId: string, threadId: string, runId: string, approvalId: string) {
     return this.db.transaction().execute(async (transaction) => {
-      await this.lockMemberChannel(transaction, userId, channelId);
-      const run = await this.builtInAgentRuns(transaction).where("run.id", "=", runId).where("run.channel_id", "=", channelId)
-        .where("run.thread_id", "=", threadId).where("run.requester_id", "=", userId).forUpdate("run").executeTakeFirst();
-      if (!run) throw unavailable();
-      if (run.status !== "waiting_approval" || !await this.authorizedBuiltInAgentRun(transaction, run)) {
-        throw new RequestError(409, changedApproval);
-      }
-      const latest = await this.builtInAgentApprovals(transaction, run.id).executeTakeFirst();
-      if (latest?.id !== approvalId || latest.steering_version !== run.steering_version) throw new RequestError(409, changedApproval);
+      const { action, agent } = await this.requirePendingBuiltInAgentApproval(transaction, userId, channelId, threadId, runId, approvalId);
+      if (!action.draft) throw new RequestError(409, missingApprovalDraft);
+      return { action, providerKind: agent.provider_kind, providerModel: agent.provider_model };
+    });
+  }
+
+  async decideBuiltInAgentApproval(userId: string, channelId: string, threadId: string, runId: string,
+    approvalId: string, decision: ApprovalDecision, edits?: AgentApprovalDraftEdits) {
+    return this.db.transaction().execute(async (transaction) => {
+      const { run, action } = await this.requirePendingBuiltInAgentApproval(transaction, userId, channelId, threadId, runId, approvalId);
+      if (!approvalDraftEditsAreValid(action, decision, edits)) throw new RequestError(422, invalidApprovalDraft);
       const decided = await transaction.updateTable("agent_tool_approvals")
-        .set({ decision: decision === "approve" ? "approved" : "declined" }).where("id", "=", approvalId)
+        .set({ decision: decision === "approve" ? "approved" : "declined", draft_edits: edits ?? null }).where("id", "=", approvalId)
         .where("decision", "=", "pending").where("expires_at", ">", sql<Date>`clock_timestamp()`).returning("id").executeTakeFirst();
       if (!decided) throw new RequestError(409, expiredApproval);
       const updated = await transaction.updateTable("built_in_agent_runs").set({ status: "queued" })
@@ -4515,18 +4534,18 @@ export class ChatStore {
     });
   }
 
-  async consumeBuiltInAgentApproval(job: BuiltInAgentJob, approvalId: string, action: McpApprovalAction): Promise<boolean> {
+  async consumeBuiltInAgentApproval(job: BuiltInAgentJob, approvalId: string, action: McpApprovalAction): Promise<AgentApprovalDraftEdits | null> {
     return this.db.transaction().execute(async (transaction) => {
       await this.lockChannel(transaction, job.channel_id);
       const run = await this.currentBuiltInAgentJob(transaction, job, true);
-      if (!run || !await this.authorizedBuiltInAgentRun(transaction, run)) return false;
+      if (!run || !await this.authorizedBuiltInAgentRun(transaction, run)) return null;
       const latest = await this.builtInAgentApprovals(transaction, job.id).executeTakeFirst();
       if (latest?.id !== approvalId || latest.steering_version !== run.steering_version
-        || !isDeepStrictEqual(latest.action, action)) return false;
+        || !isDeepStrictEqual(latest.action, action)) return null;
       const started = await transaction.updateTable("agent_tool_approvals")
-        .set({ decision: "started", checkpoint: null, action: null }).where("id", "=", approvalId)
+        .set({ decision: "started", checkpoint: null, action: null, draft_edits: null }).where("id", "=", approvalId)
         .where("decision", "=", "approved").where("expires_at", ">", sql<Date>`clock_timestamp()`).returning("id").executeTakeFirst();
-      return Boolean(started);
+      return started ? latest.draft_edits ?? {} : null;
     });
   }
 
