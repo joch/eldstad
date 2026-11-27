@@ -1,6 +1,6 @@
 # Backups and upgrades
 
-These instructions use the [workspace Compose installation](../README.md#run-a-workspace). Use the same Compose project and environment file for setup, maintenance, and upgrades.
+These instructions use the [workspace Compose installation](../README.md#run-a-workspace). Use the same Compose project and environment file for setup, maintenance, and upgrades. The commands below show the source-build stack. For the image stack, replace `-f compose.yaml -f compose.pilot.yaml` with `-f compose.production.yaml`.
 
 ## Back up
 
@@ -24,6 +24,8 @@ Put the workspace in a maintenance window and stop the app before taking the dat
 ```
 
 The tar command covers the default uploads volume. For [S3-compatible storage](../README.md#images-and-files), back up the attachment objects using the storage provider during the same maintenance window. Move the backups to protected storage. Protect `ELDSTAD_AUTH_SECRET` with the backup so stored credentials stay decryptable. If a backup command fails after the app stops, resolve the failure and check the app is running before ending maintenance.
+
+For an image deployment, record the running image digest and the revision from the workspace's `/version` endpoint with the backup. Use the recorded digest as `ELDSTAD_IMAGE` on restore. Pull the recorded image instead of running the build command.
 
 ## Rehearse a restore
 
@@ -53,3 +55,25 @@ docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml u
 ```
 
 Confirm that `/healthz` returns HTTP 200 from the public origin and that you can sign in, read an existing conversation, and open an existing attachment. Check any optional services you use. If an upgrade fails after a migration runs, recover the previous revision with its matching database, uploads, and environment backup.
+
+## Release and deploy an image
+
+Run the CI workflow manually from `main` when a revision is ready to release. After CI passes, the workflow builds and smoke-tests the Linux amd64 and arm64 images. It publishes the release index to GHCR under a unique commit and run tag, then advances `stable` to the verified digest.
+
+```sh
+gh workflow run ci.yml --ref main
+```
+
+Check the GHCR package visibility after its first publish. Keep it private while the source repository is private.
+
+Deploy the verified digest as `ELDSTAD_IMAGE=ghcr.io/joch/eldstad@sha256:…`. Keep database credentials, the authentication secret, and provider keys in the deployment environment. Maintain one app container per workspace. On a managed host such as Dokploy, preserve the app and database volumes and route HTTPS to port 3000 through a private ingress network attached to the app. Keep PostgreSQL on the internal Compose network.
+
+For each upgrade, restore the backup to a disposable stack and verify that the candidate image starts with the restored state. Keep the previous verified digest and backup available. When deploying to the live stack, stop the app before recreating it with the new image so there is one active writer during the upgrade.
+
+```sh
+docker compose --env-file .env.workspace -f compose.production.yaml pull app
+docker compose --env-file .env.workspace -f compose.production.yaml stop app
+docker compose --env-file .env.workspace -f compose.production.yaml up -d --no-deps --wait app
+```
+
+Check `/healthz` and `/version` over public HTTPS and verify that a signed-in user can open a conversation and an attachment. The version response contains the Git commit baked into the image. If recovery requires undoing migrations, restore the matching backup alongside the previous image.

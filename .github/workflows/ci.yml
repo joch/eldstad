@@ -4,6 +4,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'container-release' || format('ci-{0}', github.run_id) }}
 
 permissions:
   contents: read
@@ -52,3 +56,98 @@ jobs:
       - name: Stop the Compose demo
         if: always()
         run: docker compose down --volumes
+
+  release-image:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: checks
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    outputs:
+      amd64: ${{ steps.publish.outputs.amd64 }}
+      arm64: ${{ steps.publish.outputs.arm64 }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test the runtime image
+        shell: bash
+        run: |
+          local_image="eldstad-release:$GITHUB_SHA"
+          docker buildx build --platform "linux/$ARCH" --load \
+            --build-arg "ELDSTAD_REVISION=$GITHUB_SHA" \
+            --build-arg "ELDSTAD_SOURCE=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$local_image" .
+          bash scripts/smoke-image.sh "$local_image" "$GITHUB_SHA"
+      - name: Publish the tested platform image
+        id: publish
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          local_image="eldstad-release:$GITHUB_SHA"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          platform_tag="$image:sha-$GITHUB_SHA-$ARCH-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$local_image")" = "$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag "$local_image" "$platform_tag"
+          docker push --platform "linux/$ARCH" "$platform_tag"
+
+          digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$platform_tag" | jq -er '.digest')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          published_config=$(docker buildx imagetools inspect --raw "$image@$digest" | jq -er '.config.digest')
+          test "$published_config" = "$(docker image inspect --format '{{.Id}}' "$local_image")"
+          printf '%s=%s\n' "$ARCH" "$digest" >> "$GITHUB_OUTPUT"
+
+  publish-stable:
+    needs: release-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Verify and promote the release manifest
+        shell: bash
+        env:
+          AMD64_DIGEST: ${{ needs.release-image.outputs.amd64 }}
+          ARM64_DIGEST: ${{ needs.release-image.outputs.arm64 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          release_tag="$image:sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          [[ "$AMD64_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$ARM64_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "$release_tag" "$image@$AMD64_DIGEST" "$image@$ARM64_DIGEST"
+          digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$release_tag" | jq -er '.digest')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect --raw "$image@$digest" |
+            jq --exit-status --arg amd64 "$AMD64_DIGEST" --arg arm64 "$ARM64_DIGEST" '
+              (.manifests | length) == 2 and
+              any(.manifests[]; .digest == $amd64 and .platform.os == "linux" and .platform.architecture == "amd64") and
+              any(.manifests[]; .digest == $arm64 and .platform.os == "linux" and .platform.architecture == "arm64")'
+
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$GITHUB_SHA" != "$main_sha" ]]; then
+            echo "main advanced during the release. Run the workflow again for its current revision." >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create --tag "$image:stable" "$image@$digest"
+          stable_digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$image:stable" | jq -er '.digest')
+          test "$stable_digest" = "$digest"
+          printf 'Published `%s` and `%s:stable` at `%s@%s`.\n' "$release_tag" "$image" "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"

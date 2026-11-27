@@ -73,6 +73,7 @@ function getConfig() {
   }
   return {
     connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
+    revision: process.env.ELDSTAD_REVISION || null,
     aiProviders: demo ? undefined : readAiProviders(process.env),
     secure: base.protocol === "https:", demo, host, port, uploadQuota, setupToken: ELDSTAD_SETUP_TOKEN,
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, isLoopback(base.hostname)),
@@ -348,6 +349,9 @@ async function serve(config: Config): Promise<void> {
     } catch {
       return reply.code(503).send({ ready: false });
     }
+  });
+  app.get("/version", async (_request, reply) => {
+    return reply.header("Cache-Control", "no-store").send({ revision: config.revision });
   });
 
   app.get<{ Querystring: ChannelQuery }>("/api/chat", { schema: { querystring: channelQuerySchema } }, async (request) => ({

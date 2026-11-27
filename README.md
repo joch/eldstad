@@ -39,11 +39,22 @@ The workspace configuration starts a separate Compose project with its own datab
 | `ELDSTAD_DB_PASSWORD` | A random URL-safe database password |
 | `ELDSTAD_SETUP_TOKEN` | A random owner setup token of 32 to 256 characters |
 
-Generate distinct values for the three secrets with `openssl rand -hex 32`, then start the workspace.
+Generate distinct values for the three secrets with `openssl rand -hex 32`. If you have access to the published container image, pull it and start the workspace.
+
+```sh
+docker compose --env-file .env.workspace -f compose.production.yaml pull
+docker compose --env-file .env.workspace -f compose.production.yaml up -d --wait
+```
+
+The image stack defaults to `ghcr.io/joch/eldstad:stable`. For repeatable deployments, set `ELDSTAD_IMAGE` in `.env.workspace` to a verified image digest. Authenticate to GHCR with package read access while the image is private.
+
+To build a workspace from your local checkout, use the source-build stack.
 
 ```sh
 docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml up --build -d --wait
 ```
+
+Use the same Compose project for later operations so it keeps using the workspace's database and uploads volumes.
 
 The app binds to loopback and PostgreSQL stays on the Compose network. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and forward `text/event-stream` responses without buffering. Avoid recording secret webhook URLs in reverse proxy access logs.
 
