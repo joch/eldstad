@@ -128,45 +128,8 @@
 
 .guest-message-thread { display: inline-block; margin-block-start: 5px; }
 
-.guest-files {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 0;
-  margin: 7px 0 0;
-  list-style: none;
-}
-
-.guest-files li {
-  display: grid;
-  align-content: start;
-  max-width: min(100%, 300px);
-  min-width: 0;
-}
-
-.guest-files img {
-  max-width: 100%;
-  max-height: 205px;
-  object-fit: contain;
-  object-position: left;
-  border-radius: 7px;
-  background: var(--panel);
-}
-
-.guest-file {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 7px;
-  color: var(--ink);
-  background: var(--panel);
-  border: 1px solid var(--hair);
-  border-radius: 7px;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-
-.guest-file .chat-icon { flex: none; }
+.guest-message .message-attachments li { max-width: min(100%, 300px); }
+.guest-message .message-attachment-preview img { max-height: 205px; }
 
 .guest-composer {
   padding: 11px max(12px, calc((100% - 880px) / 2));

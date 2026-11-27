@@ -1,11 +1,11 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { ClipboardEvent, FormEvent, ReactNode } from "react";
 import type {
   ChatChannel, ChatMessage, ChatPerson, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending, MessageReactionEmoji,
   MessageReference, PersonalAgentOrigin, SendMessageInput,
 } from "@eldstad/protocol";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
-import { api, ApiError, messageForError } from "./api";
+import { api, ApiError, attachmentUrl, messageForError } from "./api";
 import type { BrowserSession, CompanySsoResult, ConversationLinkKind } from "./api";
 import { AccountSettings } from "./account-settings";
 import type { SettingsEntry } from "./account-settings";
@@ -231,7 +231,8 @@ function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, co
             markdown={agent} /> : null}
         {compact && editedLabel && <time className="message-edited continuation-edited" dateTime={content.editedAt}
           title={`Edited ${editedLabel}`} aria-hidden="true">Edited</time>}
-        {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments} channelId={attachmentChannelId} />}
+        {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments}
+          getUrl={(id, preview) => attachmentUrl(attachmentChannelId, id, preview)} />}
         {children}
       </div>
     </article>
@@ -511,8 +512,16 @@ function Composer({ label, placeholder, draft, allowAttachments, channelId, onCh
     if (ready) onSend();
   }
 
+  function paste(event: ClipboardEvent<HTMLFormElement>) {
+    if (locked || !allowAttachments || !(event.target instanceof HTMLTextAreaElement)) return;
+    const images = Array.from(event.clipboardData.files).filter(({ type }) => type.startsWith("image/"));
+    if (!images.length) return;
+    event.preventDefault();
+    onAdd(images);
+  }
+
   return (
-    <form className="composer" ref={form} onSubmit={submit}>
+    <form className="composer" ref={form} onSubmit={submit} onPaste={paste}>
       {error && <p className="composer-error" role="alert">{error}</p>}
       {draftNotice && <p className="personal-agent-draft-status" role="status">{draftNotice}</p>}
       {saved && !error && !draftNotice && !draft.sending && <p className="composer-saved">Saved on this device</p>}

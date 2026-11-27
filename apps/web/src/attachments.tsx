@@ -1,9 +1,9 @@
 import type { ChatAttachment } from "@eldstad/protocol";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
-import { attachmentUrl } from "./api";
 import { ChatIcon } from "./chat-icons";
 import type { DraftAttachment } from "./composer-attachments";
+import { ImageViewer } from "./image-viewer";
 
 function fileSize(bytes: number) {
   if (bytes < 1024) return bytes + " B";
@@ -123,20 +123,42 @@ export function DraftAttachments({ attachments, disabled, allowRetry, onRetry, o
   </ul>;
 }
 
-export function MessageAttachments({ attachments, channelId }: { attachments: ChatAttachment[]; channelId: string }) {
+export function MessageAttachments({ attachments, getUrl }: {
+  attachments: ChatAttachment[];
+  getUrl: (id: string, preview?: boolean) => string;
+}) {
+  const [openId, setOpenId] = useState<string>();
+  const openImage = attachments.find(({ id, preview }) => id === openId && preview);
   if (!attachments.length) return null;
-  return <ul className="message-attachments" role="list" aria-label="Attachments">
-    {attachments.map(({ id, name, size, preview }) => (
-      <li className={preview ? "message-attachment-image" : "message-attachment-file"} key={id}>
-        <a href={attachmentUrl(channelId, id)} download={name} aria-label={`Download ${name}`}>
-          {preview && <img src={attachmentUrl(channelId, id, true)} alt={name} loading="lazy" decoding="async" />}
-          <span className="attachment-download">
-            {!preview && <ChatIcon name="file" />}
-            <span className="attachment-download-details"><strong title={name}>{name}</strong><span className="attachment-size">{fileSize(size)}</span></span>
-            <ChatIcon name="download" />
-          </span>
-        </a>
-      </li>
-    ))}
-  </ul>;
+
+  return <>
+    <ul className="message-attachments" role="list" aria-label="Attachments">
+      {attachments.map(({ id, name, size, preview }) => {
+        const details = <span className="attachment-download-details">
+          <strong title={name}>{name}</strong><span className="attachment-size">{fileSize(size)}</span>
+        </span>;
+        return preview ? <li className="message-attachment-image" key={id}>
+          <button type="button" className="message-attachment-preview" aria-label={`Open ${name}`} aria-haspopup="dialog"
+            onClick={({ currentTarget }) => {
+              currentTarget.focus({ preventScroll: true });
+              setOpenId(id);
+            }}>
+            <img src={getUrl(id, true)} alt="" loading="lazy" decoding="async" />
+          </button>
+          <div className="attachment-image-details">
+            {details}
+            <a className="attachment-image-download" href={getUrl(id)} download={name} aria-label={`Download ${name}`} title="Download image">
+              <ChatIcon name="download" />
+            </a>
+          </div>
+        </li> : <li className="message-attachment-file" key={id}>
+          <a className="attachment-download" href={getUrl(id)} download={name} aria-label={`Download ${name}`}>
+            <ChatIcon name="file" />{details}<ChatIcon name="download" />
+          </a>
+        </li>;
+      })}
+    </ul>
+    {openImage && <ImageViewer key={openImage.id} name={openImage.name} src={getUrl(openImage.id, true)}
+      downloadUrl={getUrl(openImage.id)} onClose={() => setOpenId(undefined)} />}
+  </>;
 }

@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import type { FormEvent, MouseEvent } from "react";
 import type { ChatAuthor, ChatMessage, ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError, post, request, requestResponse } from "./api";
+import { MessageAttachments } from "./attachments";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { MessageText } from "./message-text";
@@ -25,6 +26,7 @@ const anchorOf = (messageId: string) => "guest-message-" + messageId;
 const channelPath = (id: string) => "/channels/" + encodeURIComponent(id);
 const threadPath = (id: string) => "/threads/" + encodeURIComponent(id);
 const messagePath = (id: string) => "/messages/" + encodeURIComponent(id);
+const guestFileUrl = (id: string, preview?: boolean) => `/api/guest/files/${encodeURIComponent(id)}${preview ? "/preview" : ""}`;
 
 function currentGuestRoute(): GuestRoute | null {
   const path = window.location.pathname;
@@ -74,18 +76,7 @@ function GuestMessage({ message, replyCount, onOpenLink }: {
       </div>
       {message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
         : <MessageText body={message.body} markdown={message.author.kind === "agent"} />}
-      {Boolean(message.attachments?.length) && <ul className="guest-files" aria-label="Attachments">
-        {message.attachments?.map((attachment) => {
-          const path = "/api/guest/files/" + encodeURIComponent(attachment.id);
-          return <li key={attachment.id}>
-            {attachment.preview &&
-              <img src={path + "/preview"} alt={attachment.name} loading="lazy" decoding="async" />}
-            <a className="guest-file" href={path} download={attachment.name}>
-              <ChatIcon name="download" /> <span>{attachment.name}</span>
-            </a>
-          </li>;
-        })}
-      </ul>}
+      {message.attachments && <MessageAttachments attachments={message.attachments} getUrl={guestFileUrl} />}
       {threadLink}
     </div>
   </article>;

@@ -1162,8 +1162,7 @@ a.message-reference:hover { background: var(--panel); }
 }
 
 .message-attachments li { min-width: 0; max-width: 100%; }
-.message-attachments a {
-  display: block;
+.message-attachment-image, .message-attachment-file > a {
   overflow: hidden;
   border: 1px solid var(--hair);
   border-radius: 8px;
@@ -1171,8 +1170,16 @@ a.message-reference:hover { background: var(--panel); }
   color: var(--ink);
   text-decoration: none;
 }
-.message-attachments a:hover { border-color: var(--accent); }
-.message-attachment-image img {
+.message-attachment-image:hover, .message-attachment-image:focus-within, .message-attachment-file > a:hover { border-color: var(--accent); }
+.message-attachment-preview {
+  display: block;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+.message-attachment-preview img {
   display: block;
   width: auto;
   max-width: 100%;
@@ -1180,9 +1187,12 @@ a.message-reference:hover { background: var(--panel); }
   margin-inline: auto;
   object-fit: contain;
 }
-.attachment-download { display: flex; min-height: 44px; align-items: center; gap: 8px; padding: 5px 9px; }
-.message-attachment-image .attachment-download { border-block-start: 1px solid var(--hair); }
-.attachment-download > .chat-icon { color: var(--quiet); }
+.message-attachment-preview:focus-visible, .attachment-image-download:focus-visible { outline-offset: -2px; }
+.attachment-download, .attachment-image-details { display: flex; min-height: 44px; align-items: center; gap: 8px; padding: 5px 9px; }
+.attachment-image-details { padding: 0 0 0 9px; border-block-start: 1px solid var(--hair); }
+.attachment-image-download { display: grid; place-items: center; flex: none; width: 44px; height: 44px; color: var(--quiet); }
+.attachment-image-download:hover { background: var(--heat-wash); color: var(--ink); }
+.attachment-download > .chat-icon { flex: none; color: var(--quiet); }
 .attachment-download-details { display: grid; flex: 1; min-width: 0; font-size: 13px; }
 .attachment-download-details strong, .draft-attachment-details strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attachment-size { color: var(--quiet); font-size: 11px; }
