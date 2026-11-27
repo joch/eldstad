@@ -138,10 +138,11 @@ jobs:
           local_image="eldstad-release:$REVISION"
           docker buildx build --platform "linux/$ARCH" --load \
             --build-arg "ELDSTAD_REVISION=$REVISION" \
+            --build-arg "ELDSTAD_VERSION=$VERSION" \
             --build-arg "ELDSTAD_SOURCE=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.version=$VERSION" \
             --tag "$local_image" .
-          bash scripts/smoke-image.sh "$local_image" "$REVISION"
+          bash scripts/smoke-image.sh "$local_image" "$REVISION" "$VERSION"
       - name: Publish the tested platform image
         id: publish
         shell: bash

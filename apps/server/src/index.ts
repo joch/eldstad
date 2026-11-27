@@ -38,6 +38,7 @@ import { registerPersonalAgentConnectorRoutes } from "./personal-agent-connector
 import { PersonalAgentStore } from "./personal-agent-store.js";
 import { registerProfileRoutes } from "./profile.js";
 import { isLoopback, readPublicOrigin } from "./public-origin.js";
+import { createReleaseUpdateCheck, releaseVersion } from "./release-updates.js";
 import { registerSearchRoutes } from "./search.js";
 import { connect, migrate, RequestError, type ChatStore } from "./store.js";
 import { readPushConfig, registerPushRoutes, runPushWorker } from "./web-push.js";
@@ -74,6 +75,7 @@ function getConfig() {
   return {
     connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
     revision: process.env.ELDSTAD_REVISION || null,
+    version: releaseVersion(process.env.ELDSTAD_VERSION),
     aiProviders: demo ? undefined : readAiProviders(process.env),
     secure: base.protocol === "https:", demo, host, port, uploadQuota, setupToken: ELDSTAD_SETUP_TOKEN,
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, isLoopback(base.hostname)),
@@ -183,6 +185,7 @@ function parseCursor(value: unknown): number {
 async function serve(config: Config): Promise<void> {
   const attachmentStorage = createAttachmentStorage(process.env);
   const { pool, store } = connect(config.connection, config.uploadQuota, Boolean(config.push));
+  const checkForUpdates = createReleaseUpdateCheck(config.version);
   const app = Fastify({
     // Bearer webhook URLs must never be serialized into request logs, even for unmatched routes.
     logger: { serializers: { req: (request: { method: string }) => ({ method: request.method }) } },
@@ -351,7 +354,11 @@ async function serve(config: Config): Promise<void> {
     }
   });
   app.get("/version", async (_request, reply) => {
-    return reply.header("Cache-Control", "no-store").send({ revision: config.revision });
+    return reply.header("Cache-Control", "no-store").send({ revision: config.revision, ...(config.version && { version: config.version }) });
+  });
+  app.get("/api/updates", async (request, reply) => {
+    await requireUser(request);
+    return reply.header("Cache-Control", "no-store").send(await checkForUpdates());
   });
 
   app.get<{ Querystring: ChannelQuery }>("/api/chat", { schema: { querystring: channelQuerySchema } }, async (request) => ({

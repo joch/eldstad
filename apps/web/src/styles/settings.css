@@ -220,6 +220,9 @@
 .ai-provider-card .secondary { justify-self: start; }
 .settings-panel-stack { display: grid; gap: 16px; min-width: 0; }
 .settings-about { justify-items: start; max-width: 46ch; }
+.settings-about-release { display: grid; gap: 4px; min-width: 0; color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
+.settings-about-release p { margin: 0; }
+.settings-about-release strong { color: var(--ink); }
 .settings-about-license { color: var(--quiet); font-size: 13px; }
 .settings-about a { color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
 .channel-lifecycle { padding-block-start: 18px; border-block-start: 1px solid var(--hair); }

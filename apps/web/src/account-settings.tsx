@@ -1,5 +1,6 @@
-import { useLayoutEffect, useState } from "react";
-import type { ChatChannel, ChatChannelDirectory, ChatPerson, ChatUser, FederationChannel } from "@eldstad/protocol";
+import { useEffect, useLayoutEffect, useState } from "react";
+import type { ChatChannel, ChatChannelDirectory, ChatPerson, ChatUser, FederationChannel, ReleaseUpdateStatus } from "@eldstad/protocol";
+import { api } from "./api";
 import type { BrowserSession, CompanySsoResult } from "./api";
 import { ChannelSettings, CreateChannel } from "./channel-management";
 import { useProfileSettings } from "./profile-settings";
@@ -105,11 +106,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
       </> },
     ...workspaceSettings.sections.filter(({ id }) => id !== "general").map((item) => ({ ...item, group: "Workspace" })),
     { id: "about", label: "About Eldstad", icon: "info", group: "Application",
-      panel: <div className="settings-about settings-panel-stack">
-        <p>Eldstad is self-hosted team chat for people and their agents. Teams can connect channels across independently hosted workspaces.</p>
-        <p className="settings-about-license">Licensed under AGPL-3.0-only.</p>
-        <SafeLink href="https://github.com/joch/eldstad" text="GitHub" />
-      </div> },
+      panel: active === "about" ? <AboutEldstad /> : null },
   ];
 
   return <SettingsDialog title="Settings" subtitle={workspace?.name} closeLabel="Close settings"
@@ -128,4 +125,33 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
         finishChannelChange(`${owner.name} now owns #${updated.name}.`);
         onOwnershipTransferred(channel, updated, owner);
       }} /> : undefined} />;
+}
+
+function AboutEldstad() {
+  const [release, setRelease] = useState<ReleaseUpdateStatus>();
+
+  useEffect(() => {
+    const request = new AbortController();
+    void api.releaseUpdate(request.signal).then((result) => {
+      if (!request.signal.aborted) setRelease(result);
+    }).catch(() => {
+      if (!request.signal.aborted) setRelease({ currentVersion: null, latestVersion: null, status: "unavailable" });
+    });
+    return () => request.abort();
+  }, []);
+
+  const update = release?.status === "available" ? release.latestVersion : null;
+  return <div className="settings-about settings-panel-stack">
+    <p>Eldstad is self-hosted team chat for people and their agents. Teams can connect channels across independently hosted workspaces.</p>
+    <div className="settings-about-release" role="status">
+      {release?.currentVersion && <p>Version {release.currentVersion}</p>}
+      {!release && <p>Checking for updates…</p>}
+      {update && <p><strong>Update available</strong> · {update}</p>}
+      {release?.status === "unavailable" && <p>Could not check for updates.</p>}
+      {release?.status === "unversioned" && <p>Build version unavailable.</p>}
+    </div>
+    {update && <SafeLink href="https://github.com/users/joch/packages/container/package/eldstad" text="View container releases" />}
+    <p className="settings-about-license">Licensed under AGPL-3.0-only.</p>
+    <SafeLink href="https://github.com/joch/eldstad" text="GitHub" />
+  </div>;
 }

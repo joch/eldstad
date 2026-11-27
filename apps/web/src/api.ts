@@ -6,7 +6,7 @@ import type {
 } from "@eldstad/protocol";
 import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft,
-  PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
+  PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
@@ -225,6 +225,7 @@ export const api = {
   askPersonalAgent: (input: { idempotencyKey: string; question: string; origin?: Omit<PersonalAgentOrigin, "label">; draftId?: string }, signal: AbortSignal) =>
     post<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs`, input, signal),
   session: (signal?: AbortSignal) => request<BrowserSession>("/api/session", { signal }),
+  releaseUpdate: (signal: AbortSignal) => request<ReleaseUpdateStatus>("/api/updates", { signal }),
   signIn: (email: string, password: string) => post<{ twoFactorRedirect?: boolean }>("/api/auth/sign-in/email", { email, password }),
   twoFactorStatus: (signal: AbortSignal) => request<TwoFactorStatus>(`${twoFactorPath}/status`, { signal }),
   enableTwoFactor: (password: string) => post<TwoFactorSetup>(`${twoFactorPath}/enable`, { password }),

@@ -16,6 +16,12 @@ export interface ChatUser extends ChatPerson {
   guest?: boolean;
 }
 
+export interface ReleaseUpdateStatus {
+  currentVersion: string | null;
+  latestVersion: string | null;
+  status: "available" | "current" | "unavailable" | "unversioned";
+}
+
 export type WorkspaceRole = "owner" | "admin" | "member";
 export type ChannelCreationPolicy = "everyone" | "admins" | "owners";
 
