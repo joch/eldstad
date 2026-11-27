@@ -66,7 +66,7 @@ git tag -a v0.1.0 origin/main -m "Eldstad v0.1.0"
 git push origin refs/tags/v0.1.0
 ```
 
-Use a new version for each release. If publishing fails, rerun the workflow for the existing tag. Check the GHCR package visibility after its first publish. Keep it private while the source repository is private.
+Use a new version for each release. If publishing fails, rerun the workflow for the existing tag. To retry with updated release tooling from `main`, run `gh workflow run ci.yml --ref main -f version=v0.1.0` with the failed version. The workflow tests and builds that exact tagged commit. Check the GHCR package visibility after its first publish.
 
 Deploy the verified digest as `ELDSTAD_IMAGE=ghcr.io/joch/eldstad@sha256:…`. Keep database credentials, the authentication secret, and provider keys in the deployment environment. Maintain one app container per workspace. On a managed host such as Dokploy, preserve the app and database volumes and route HTTPS to port 3000 through a private ingress network attached to the app. Keep PostgreSQL on the internal Compose network.
 
