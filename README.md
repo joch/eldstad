@@ -41,7 +41,7 @@ Stop the demo with `docker compose down`. The database volume retains messages a
 
 ## Run a workspace
 
-The workspace configuration starts a separate Compose project with its own database and uploads. From the repository root, copy the [example environment file](.env.example) and keep it private.
+The workspace configuration starts a separate Compose project with its own database and uploads. Install Docker with the Compose plugin and run the following commands from the repository root. Start by copying the [example environment file](.env.example) to a private file.
 
 ```sh
 (umask 077; cp -n .env.example .env.workspace)
@@ -55,13 +55,13 @@ The workspace configuration starts a separate Compose project with its own datab
 | `ELDSTAD_DB_PASSWORD` | A random URL-safe database password |
 | `ELDSTAD_SETUP_TOKEN` | A random owner setup token of 32 to 256 characters |
 
-Generate distinct values for the three secrets with `openssl rand -hex 32`. Build the workspace from your checkout during the preview.
+Generate distinct values for the three secrets with `openssl rand -hex 32`. To build the workspace from your checkout, run the source-build stack.
 
 ```sh
 docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml up --build -d --wait
 ```
 
-Once a [tagged release](https://github.com/joch/eldstad/releases) publishes a container image, you can start a workspace from that image instead. The image stack defaults to `ghcr.io/joch/eldstad:stable`. For repeatable deployments, set `ELDSTAD_IMAGE` in `.env.workspace` to the verified digest from the release notes. Authenticate to GHCR with package read access if the image is private.
+To use a prebuilt container image, run the image stack. It defaults to `ghcr.io/joch/eldstad:stable`. For repeatable deployments, set `ELDSTAD_IMAGE` in `.env.workspace` to the verified digest from the release notes. Authenticate to GHCR with package read access if the image is private. [Tagged releases](https://github.com/joch/eldstad/releases)
 
 ```sh
 docker compose --env-file .env.workspace -f compose.production.yaml pull
@@ -79,6 +79,48 @@ Back up PostgreSQL, uploads, and the private environment file before upgrading. 
 In **General**, workspace owners can rename the workspace, upload a logo, select a default channel, and decide who can create channels. In **People**, owners and admins can manage invitations and revoke access for regular members. Owners can assign Owner, Admin, or Member. At least one active owner must remain. Private channels and direct messages require conversation membership.
 
 In **Roles**, owners and admins can create a custom role such as Engineering, choose its `@engineering` handle, and assign workspace members. They can also edit a teammate’s custom roles in **People**. Custom roles choose the audience for a mention. Owner, Admin, and Member govern workspace permissions.
+
+### Enable Web Push
+
+Push is optional and off until you configure it on the server. Serve the workspace over HTTPS at its configured `ELDSTAD_PUBLIC_ORIGIN`. If you restrict outbound traffic, allow the app to reach `web.push.apple.com`, `updates.push.services.mozilla.com`, and `fcm.googleapis.com` over HTTPS for the browsers you support.
+
+1. From the workspace’s Compose directory, generate a VAPID key pair once after starting the app. Use the same environment file, Compose files, and `-p` project name, if you set one, that you used to start the workspace.
+
+   ```sh
+   # Image stack
+   docker compose --env-file .env.workspace -f compose.production.yaml \
+     exec -T app node apps/server/node_modules/web-push/src/cli.js generate-vapid-keys
+
+   # Source-build stack
+   docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml \
+     exec -T app node apps/server/node_modules/web-push/src/cli.js generate-vapid-keys
+   ```
+
+   In a managed app container shell, run `node apps/server/node_modules/web-push/src/cli.js generate-vapid-keys` from `/app`. If you installed the source checkout’s dependencies, you can also run `pnpm --filter @eldstad/server exec web-push generate-vapid-keys`.
+
+2. Set all three values in the deployment environment. For direct Compose deployments, use `.env.workspace`. Keep the key pair in your private configuration backup and reuse it across upgrades so existing devices stay subscribed.
+
+   | Setting | Value |
+   | --- | --- |
+   | `ELDSTAD_PUSH_PUBLIC_KEY` | The generated VAPID public key |
+   | `ELDSTAD_PUSH_PRIVATE_KEY` | The matching VAPID private key |
+   | `ELDSTAD_PUSH_SUBJECT` | A public HTTPS operator contact URL or a contact address such as `mailto:ops@example.com` |
+
+3. Apply the environment change to the running workspace. If a deployment manager runs your workspace, set the three values there, make sure its service definition passes them to the app container, and redeploy that service with the current image. For a direct Compose deployment, use the same project and Compose files as in step 1. Keep `ELDSTAD_IMAGE` pinned to the deployed digest for the image stack. The following commands recreate only the app with the local image.
+
+   ```sh
+   # Image stack
+   docker compose --env-file .env.workspace -f compose.production.yaml \
+     up -d --no-deps --no-build --pull never --wait app
+
+   # Source-build stack
+   docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml \
+     up -d --no-deps --no-build --pull never --wait app
+   ```
+
+4. Check that `/healthz` returns HTTP 200 from the public HTTPS origin. Sign in and choose **Turn on** under **Settings → Personal → Notifications**, then allow the device or browser prompt. On iPhone or iPad, do this from the installed Home Screen app. Put the app in the background and have a second account send you a direct message. Tap the alert and check that Eldstad opens that message. [Install Eldstad on a device](#install-eldstad)
+
+If the app fails to start, check its logs for an incomplete configuration, mismatched keys, or an invalid contact. If Eldstad starts and still says push is disabled, check that the running app received all three settings and serves `/api/push/config`. When requested from a signed-in browser, that endpoint should return a nonempty `publicKey`. If the subscription is on and alerts still fail, check device notification permissions and the server’s outbound access to the device’s push provider.
 
 ### Control who can join
 
@@ -195,7 +237,7 @@ Draft text and mentions sync between devices signed in to the same account. If t
 
 ## Install Eldstad
 
-On iPhone, open your workspace in Safari, use **Share → Add to Home Screen**, and turn on **Open as Web App**. Open Eldstad from its icon and sign in. On browsers that offer an install action, use the browser's install menu.
+On iPhone or iPad, open your workspace in Safari and use **Share → Add to Home Screen**. Turn on **Open as Web App** if shown, then tap **Add**. Open Eldstad from its icon and sign in. On browsers that offer an install action, use the browser's install menu. [Web Push on iPhone and iPad](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
 
 Eldstad connects to the workspace when you open it. A saved message or thread link keeps its destination through the sign-in screen.
 
@@ -211,28 +253,11 @@ Use **Sign out** in the account menu to end your session. Open that menu from yo
 
 ### Message notifications
 
-On a workspace with push configured, open **Settings → Personal → Notifications** to turn push on or off for this device. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages.
+Once your operator has configured push, open **Settings → Personal → Notifications**, choose **Turn on**, and allow notifications when prompted. Repeat this on each device where you want alerts. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages. [Enable Web Push on the server](#enable-web-push)
 
 Enable **Replies in followed threads** to also receive push for new replies in local channel threads you follow. This account setting starts off and applies to every device where you have turned on Eldstad notifications. A reply that also mentions you sends one notification. Notification previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
 
 In **Channel details → Overview**, change **Notifications** for a channel on its home workspace. **Use my defaults** follows your account settings. **All messages** includes new posts and replies, **Mentions only** includes personal and role mentions, and **Muted** turns off push for the channel. The choice applies to all your devices with push enabled. Activity and unread indicators still work as usual.
-
-To enable push on a self-hosted HTTPS workspace, generate a VAPID key pair once. If you've installed the source checkout's dependencies, run `pnpm --filter @eldstad/server exec web-push generate-vapid-keys`. For a running image-based workspace, use its Compose project and environment file.
-
-```sh
-docker compose --env-file .env.workspace -f compose.production.yaml \
-  exec -T app node apps/server/node_modules/web-push/src/cli.js generate-vapid-keys
-```
-
-Add these settings to the workspace's Compose environment file and recreate the app container.
-
-| Setting | Use |
-| --- | --- |
-| `ELDSTAD_PUSH_PUBLIC_KEY` | VAPID public key |
-| `ELDSTAD_PUSH_PRIVATE_KEY` | VAPID private key |
-| `ELDSTAD_PUSH_SUBJECT` | Public HTTPS operator contact URL or `mailto:` address |
-
-Keep the keys with the workspace's configuration backup so existing devices can stay subscribed across upgrades. The server sends through the browser's push service and checks workspace and channel access before delivery.
 
 ## Search
 
