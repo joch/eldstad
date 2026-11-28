@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, request as forwardRequest } from "node:http";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -12,6 +13,8 @@ const homeTarget = process.env.ELDSTAD_ADMIN_FEDERATION_HOME_TARGET;
 const peerSecret = process.env.ELDSTAD_ADMIN_FEDERATION_PEER_SECRET;
 // Optional: a second listener on the host test database with a different configured peer origin.
 const mismatchHomeUrl = process.env.ELDSTAD_ADMIN_FEDERATION_MISMATCH_HOME_URL;
+// Optional: the disposable host database for exercising replacement of an expired legacy invitation.
+const homeDatabaseUrl = process.env.ELDSTAD_ADMIN_FEDERATION_HOME_DATABASE_URL;
 const api = "/api/federation";
 const management = `${api}/management`;
 const invitations = `${api}/invitations`;
@@ -103,6 +106,35 @@ async function eventually(read, check, message) {
     await delay(150);
   }
   assert.fail(message);
+}
+
+async function seedExpiredLegacyShare(t, { installationId, workspaceId, channelId }) {
+  const database = new URL(homeDatabaseUrl);
+  assert.ok(["postgres:", "postgresql:"].includes(database.protocol));
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(database.hostname), "use a disposable loopback host database");
+  assert.ok(database.pathname.length > 1 && !database.search && !database.hash, "use a direct database URL without connection overrides");
+  const requireServer = createRequire(new URL("../apps/server/package.json", import.meta.url));
+  const { Pool } = requireServer("pg");
+  const pool = new Pool({ connectionString: database.href, connectionTimeoutMillis: 3_000 });
+  t.after(() => pool.end());
+
+  const legacyId = randomUUID();
+  const { rows: seeded } = await pool.query(`insert into channel_shares (id, channel_id, invite_digest, expires_at)
+    select $1, c.id, $2, clock_timestamp() - interval '1 minute'
+    from channels c join workspaces w on w.id = c.workspace_id
+    where c.id = $3 and c.visibility = 'private' and w.id = $4 and w.installation_id = $5 and not w.demo
+    returning id`, [legacyId, randomBytes(32).toString("hex"), channelId, workspaceId, installationId]);
+  assert.deepEqual(seeded, [{ id: legacyId }], "the database must contain the exact private channel just created through the fixture API");
+
+  return async (managedId, peerId) => {
+    const { rows } = await pool.query(`select id, managed, invite_digest is null as invite_cleared,
+      revoked_at is not null as revoked, peer_id from channel_shares
+      where channel_id = $1 and id in ($2, $3) order by managed`, [channelId, legacyId, managedId]);
+    assert.deepEqual(rows, [
+      { id: legacyId, managed: false, invite_cleared: true, revoked: true, peer_id: null },
+      { id: managedId, managed: true, invite_cleared: false, revoked: false, peer_id: peerId },
+    ]);
+  };
 }
 
 async function deliveryRelay(publicOrigin, upstreamInput) {
@@ -269,6 +301,11 @@ test("approved channel federation gives case access only to named, active partic
   await home.expect(`${channels}/${workspaceWide.id}/federation`, post(hostCookie, proposal), 404);
   await home.expect(proposePath, post(hostMember.cookie, proposal), 403);
   await home.expect(proposePath, post(hostCookie, { ...proposal, memberIds: [] }), 409);
+  const verifyLegacyReplacement = homeDatabaseUrl ? await seedExpiredLegacyShare(t, {
+    installationId: hostConfig.installationId,
+    workspaceId: (await hostSnapshot()).workspace.id,
+    channelId: shared.id,
+  }) : undefined;
   await home.expect(proposePath, post(hostCookie, proposal), 204);
   await addOrdinaryMember();
 
@@ -302,6 +339,7 @@ test("approved channel federation gives case access only to named, active partic
   await peer.expect(decisionPath, post(adminCookie, approve), 204);
   await waitShare(hostManagement, "active");
   await waitShare(peerManagement, "active");
+  await verifyLegacyReplacement?.(hostShare.id, peerConfig.installationId);
   const hiddenReply = await postHost(shared.id, "A new reply to a pre-approval root.", pendingRoot.id);
   const sharedRoot = await postHost(shared.id, "Published support guidance from the host.");
   assert.deepEqual(await listMounts(partnerAdmin), [], "approving a share confers no chat access");

@@ -422,6 +422,9 @@ export class ManagedFederation {
         case "approve": {
           if (share.state === "active" && share.channel_id) return { channelId: share.channel_id };
           if (share.state !== "pending" || !share.channel_id || share.expires_at.getTime() <= Date.now()) throw shareEnded();
+          await db.query(`update channel_shares set invite_digest = null, revoked_at = clock_timestamp()
+            where channel_id = $1 and not managed and peer_id is null and revoked_at is null and expires_at <= clock_timestamp()`,
+          [share.channel_id]);
           const result = await db.query(`insert into channel_shares (id,channel_id,managed,invite_digest,access_digest,peer_id,peer_name,start_sequence)
             select $1,id,true,$3,$4,$5,$6,event_sequence from channels where id = $2 and archived_at is null on conflict do nothing`,
           [share.id, share.channel_id, randomBytes(32).toString("hex"), randomBytes(32).toString("hex"), peer.id, input.workspaceName]);
