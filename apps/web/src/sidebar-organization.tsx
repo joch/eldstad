@@ -87,12 +87,12 @@ export function ChannelGroupRows({ groups, rows, collapsedGroups, selectedKey, c
 export function DismissibleDirectMessage({ name, pending, onDismiss, children }: {
   name: string;
   pending?: boolean;
-  onDismiss: () => void;
+  onDismiss?: () => void;
   children: ReactNode;
 }) {
   return <div className="direct-message-row">
     {children}
-    <button type="button" className="direct-message-dismiss" disabled={pending} aria-label={`Close direct message with ${name}`}
-      title="Close direct message" onClick={onDismiss}><ChatIcon name="close" /></button>
+    {onDismiss && <button type="button" className="direct-message-dismiss" disabled={pending} aria-label={`Close direct message with ${name}`}
+      title="Close direct message" onClick={onDismiss}><ChatIcon name="close" /></button>}
   </div>;
 }

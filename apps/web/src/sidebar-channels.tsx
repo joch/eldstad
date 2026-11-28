@@ -9,8 +9,8 @@ import { ChannelGroupRows } from "./sidebar-organization";
 
 export function SidebarChannels({
   directory, channels, sharedChannels, canJoinShared, selectedLocalId, selectedSharedId, unreadChannel,
-  draftConversations, collapsedGroups, activeChannel, joinButton, toggleGroup,
-  selectChannel, selectSharedChannel, openSettings, openJoin,
+  draftConversations, collapsedGroups, activeChannel, joinButton, toggleGroup, showUnread,
+  selectChannel, selectSharedChannel, openSettings, openJoin, archivedExpanded, onArchivedToggle,
 }: {
   directory?: ChatChannelDirectory;
   channels: ChatChannel[];
@@ -19,6 +19,9 @@ export function SidebarChannels({
   selectedLocalId?: string;
   selectedSharedId?: string;
   unreadChannel?: boolean;
+  showUnread?: boolean;
+  archivedExpanded?: boolean;
+  onArchivedToggle?: (expanded: boolean) => void;
   draftConversations: ReadonlySet<string>;
   collapsedGroups: ReadonlySet<string>;
   activeChannel: Ref<HTMLButtonElement>;
@@ -36,10 +39,10 @@ export function SidebarChannels({
     : selectedLocalId ? channelGroupKey("channel", selectedLocalId) : undefined;
   const hasUnread = (channel: ChatChannel) => (channel.id === selectedLocalId ? unreadChannel : undefined) ?? channel.unread ?? false;
 
-  function localRow(channel: ChatChannel) {
-    const selected = channel.id === selectedLocalId;
+  function localRow(channel: ChatChannel, highlight = false) {
+    const selected = !highlight && channel.id === selectedLocalId;
     const unread = hasUnread(channel);
-    return <button type="button" className="channel-entry" key={channel.id} aria-current={selected ? "page" : undefined}
+    return <button type="button" className="channel-entry" key={channel.id} aria-current={selected ? "page" : undefined} data-conversation-id={channel.id}
       data-unread={unread || undefined}
       ref={selected ? activeChannel : undefined} onClick={() => selectChannel(channel.id)}>
       <span className="channel-entry-mark" title={channel.sharedWith ? `Shared with ${channel.sharedWith}` : undefined}>
@@ -54,7 +57,7 @@ export function SidebarChannels({
 
   function sharedRow(entry: FederationChannel) {
     const selected = entry.id === selectedSharedId;
-    return <button type="button" className="channel-entry" key={entry.id} aria-current={selected ? "page" : undefined}
+    return <button type="button" className="channel-entry" key={entry.id} aria-current={selected ? "page" : undefined} data-conversation-id={entry.id}
       ref={selected ? activeChannel : undefined} onClick={() => selectSharedChannel(entry.id)}>
       <span className="channel-entry-mark" title={`Shared from ${entry.workspaceName}`}><ChatIcon name="link" /></span>
       <span className="shared-channel-name">
@@ -73,7 +76,13 @@ export function SidebarChannels({
   ]);
   const ungroupedShared = sharedChannels.filter(({ id }) => !grouped.has(channelGroupKey("shared", id)));
 
+  const unread = showUnread ? channels.filter(hasUnread) : [];
+
   return <>
+    {unread.length > 0 && <nav aria-label="Unread channels" className="channel-nav mobile-unread-channels">
+      <div className="channel-nav-heading"><h2>Unread channels <span>{unread.length}</span></h2></div>
+      {unread.map((channel) => localRow(channel, true))}
+    </nav>}
     <nav aria-label="Channels" className="channel-nav">
       <div className="channel-nav-heading">
         <h2>Channels</h2>
@@ -87,10 +96,12 @@ export function SidebarChannels({
       </div>
       <ChannelGroupRows groups={groups} rows={groupRows} collapsedGroups={collapsedGroups} selectedKey={selectedGroupKey}
         currentRef={activeChannel} onToggle={toggleGroup} />
-      {channels.filter(({ id }) => !grouped.has(channelGroupKey("channel", id))).map(localRow)}
-      {archivedChannels.length > 0 && <details className="archived-channel-list" open={archivedChannels.some(({ id }) => id === selectedLocalId)}>
+      {channels.filter(({ id }) => !grouped.has(channelGroupKey("channel", id))).map((channel) => localRow(channel))}
+      {archivedChannels.length > 0 && <details className="archived-channel-list"
+        open={archivedExpanded ?? archivedChannels.some(({ id }) => id === selectedLocalId)}
+        onToggle={onArchivedToggle && ((event) => onArchivedToggle(event.currentTarget.open))}>
         <summary>Archived channels</summary>
-        {archivedChannels.map(localRow)}
+        {archivedChannels.map((channel) => localRow(channel))}
       </details>}
     </nav>
     {(canJoinShared || ungroupedShared.length > 0) && <nav aria-label="Shared channels" className="channel-nav">

@@ -31,11 +31,11 @@ Clone the repository with an account that has access. With Docker and Compose in
 docker compose up --build --wait
 ```
 
-Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` or `nora@example.test` with `eldstad-demo-password`. Use a second browser profile or a private window to try both accounts. A fresh demo starts in `#general`. Set `ELDSTAD_PORT` if port 4178 is in use.
+Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` or `nora@example.test` with `eldstad-demo-password`. Use a second browser profile or a private window to try both accounts. A fresh demo opens `#general` on desktop and **Home** on a phone. Set `ELDSTAD_PORT` if port 4178 is in use.
 
 The demo runs on loopback with known credentials. [Run a workspace](#run-a-workspace) to try built-in agents, email recovery, Google sign-in, or passkeys.
 
-Start a thread from a channel message's reply button. Desktop opens a side thread. On a phone, the channel list opens from the menu and a thread uses the conversation area. The open channel or thread marks itself read when you reach the bottom. Each view also keeps a separate Mark read action.
+Start a thread from a channel message's reply button. Desktop opens a side thread. On a phone, a thread fills the conversation area and its Back button returns you to where you opened it. The open channel or thread marks itself read when you reach the bottom. Each view also keeps a separate Mark read action.
 
 Stop the demo with `docker compose down`. The database volume retains messages and sessions for the next startup.
 
@@ -163,11 +163,11 @@ Open **Settings → Workspace → Channels**, or use **Organize channels** next 
 
 From **Channel settings → General**, the channel owner can archive, restore, or permanently delete a channel. Archive keeps its history available in **Archived channels** and ends federation sharing. Choose a new default channel before archiving or deleting the current default. Ask departing channel owners to hand over their channels before you revoke their access.
 
-Switch channels from the sidebar or the channel list button on mobile. Messages, thread links, and unread positions belong to their channels. Webhooks belong to the channel where you create them. Removing a private-channel member also removes their agents’ access to that channel.
+Switch channels from the desktop sidebar or **Home** on a phone. Home shows unread channels above your channel groups. Messages, thread links, and unread positions belong to their channels. Webhooks belong to the channel where you create them. Removing a private-channel member also removes their agents’ access to that channel.
 
 ## Direct messages
 
-Use **+** beside **Direct messages** to open Search in teammate selection mode. Eldstad opens the conversation for the exact group of people you select. A new DM appears in the sidebar after the first message. Use **Close direct message** beside a conversation to hide it. Search can reopen it with its history, and a new message brings it back to the sidebar.
+On a phone, go to **DMs → New message**. On desktop, use **+** beside **Direct messages**. Eldstad opens the conversation for the exact group of people you select. A new DM appears in the desktop sidebar and the mobile DMs list after the first message. On a phone, a draft also appears in the list before you send it. Use **Close direct message** beside a conversation to hide it. Search can reopen it with its history, and a new message brings it back to the list.
 
 Group DMs support up to eight people, including you. To include a new teammate, start a DM with the new set of people. Each conversation keeps its own history.
 
@@ -207,7 +207,7 @@ Add an optional job title, team, email, phone, or About under **Profile details*
 
 Under **Appearance**, choose a color theme and a **System**, **12-hour**, or **24-hour** time format. These preferences are saved in the current browser. Times use the device’s time zone. Scheduled tasks use the time zone you set on the task.
 
-Use **Sign out** in the account menu at the bottom of the sidebar to end your session.
+Use **Sign out** in the account menu to end your session. Open that menu from your avatar on mobile **Home** or from the bottom of the desktop sidebar.
 
 ### Message notifications
 
@@ -236,7 +236,7 @@ Keep the keys with the workspace's configuration backup so existing devices can 
 
 ## Search
 
-Open **Search** in the sidebar, or press **Cmd+K** on macOS or **Ctrl+K**. Search starts with recent conversations and matches people, channels, posts, thread replies, and filenames as you type. Use the arrow keys and Enter to open a result. Choosing a teammate opens their DM or starts a draft.
+Open **Search** in the mobile bottom bar or the desktop sidebar. You can also press **Cmd+K** on macOS or **Ctrl+K**. Search starts with recent conversations and matches people, channels, posts, thread replies, and filenames as you type. Use the arrow keys and Enter to open a result. Choosing a teammate opens their DM or starts a draft.
 
 Open **Filters** to narrow results by conversation (**In**), author (**From**), date, or whether a message **Has file**. Select a message or file result to open the original post or reply.
 

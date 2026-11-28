@@ -11,11 +11,7 @@
     grid-template-rows: minmax(0, 1fr);
   }
   .workspace .rail-column, .column-resizer { display: none; }
-  .workspace.show-channels { background: var(--rail); }
-  .workspace.show-channels .rail-column { display: flex; }
-  .workspace.show-channels :is(.channel, .thread-column, .activity), .workspace.has-thread .channel { display: none; }
-  .rail { border-right: 0; padding: 13px; }
-  .rail-header { padding-bottom: 12px; border-bottom: 1px solid var(--hair); }
+  .workspace.has-thread .channel { display: none; }
   .channel-entry { min-height: 44px; }
   .channel-nav-heading .add-channel { min-width: 44px; min-height: 44px; }
   .thread { border-inline-start: 0; }

@@ -114,6 +114,7 @@ export interface ChatChannel {
   direct?: ({ peerId: string; avatarId?: string } | { participants: ChatPerson[] }) & {
     unread: boolean;
     sidebarClosed?: boolean;
+    latestMessage?: { body: string; createdAt: string };
   };
 }
 

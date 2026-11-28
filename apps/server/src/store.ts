@@ -100,6 +100,7 @@ type ChannelRecord = {
   shared_with?: string | null; is_direct?: boolean; direct_peer_id?: string | null; direct_peer_avatar_id?: string | null; direct_unread?: boolean;
   room_unread?: boolean; direct_sidebar_closed?: boolean;
   direct_group_participants?: ChatPerson[] | null;
+  direct_latest_body?: string | null; direct_latest_created_at?: Date | null;
 };
 type ChannelLinkKind = "threads" | "messages" | "handoffs";
 type ChannelShareRecord = { id: string; expires_at: Date; peer_name: string | null };
@@ -151,9 +152,14 @@ function requireWritableChannel({ archived_at }: { archived_at: Date | null }): 
 }
 
 function channelOf({ id, name, description, visibility, role, workspace_role, archived_at, shared_with, is_direct, direct_peer_id, direct_peer_avatar_id,
-  direct_group_participants, direct_unread, room_unread, direct_sidebar_closed }: ChannelRecord): ChatChannel {
+  direct_group_participants, direct_unread, room_unread, direct_sidebar_closed, direct_latest_body, direct_latest_created_at }: ChannelRecord): ChatChannel {
   const isOwner = ownsRoom({ role, is_direct });
-  const sidebar = { unread: direct_unread ?? false, ...(direct_sidebar_closed && { sidebarClosed: true }) };
+  const sidebar = {
+    unread: direct_unread ?? false, ...(direct_sidebar_closed && { sidebarClosed: true }),
+    ...(direct_latest_body != null && direct_latest_created_at && {
+      latestMessage: { body: activityPreview(direct_latest_body, 240), createdAt: direct_latest_created_at.toISOString() },
+    }),
+  };
   const direct = direct_peer_id ? { peerId: direct_peer_id, ...sidebar, ...(direct_peer_avatar_id && { avatarId: direct_peer_avatar_id }) }
     : direct_group_participants ? { participants: direct_group_participants, ...sidebar } : undefined;
   return {
@@ -959,6 +965,10 @@ export class ChatStore {
         .innerJoinLateral((join) => join.selectFrom("messages as recent").select(["recent.created_at", "recent.id"])
           .whereRef("recent.channel_id", "=", "channel.id").where("recent.deleted_at", "is", null)
           .orderBy("recent.sequence", "desc").limit(1).as("recent"), (join) => join.onTrue())
+        .leftJoinLateral((join) => join.selectFrom("messages as root").select(["root.body", "root.created_at"])
+          .whereRef("root.channel_id", "=", "channel.id").where("root.thread_id", "is", null).where("root.deleted_at", "is", null)
+          .orderBy("root.sequence", "desc").limit(1).as("preview"), (join) => join.onTrue())
+        .select(["preview.body as direct_latest_body", "preview.created_at as direct_latest_created_at"])
         .select(unreadConversation(userId).as("direct_unread"))
         .select(sql<boolean>`membership.dm_closed_through is not null and not exists (
           select 1 from messages as incoming where incoming.channel_id = channel.id

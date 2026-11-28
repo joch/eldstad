@@ -36,9 +36,9 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
   viewer: Pick<ChatUser, "id" | "name">;
   restore?: SearchView;
   onClose: () => void;
-  onOpenConversation: (kind: "channels" | "shared", id: string) => void;
+  onOpenConversation: (kind: "channels" | "shared", id: string, restore?: SearchView) => void;
   onOpenMessage: (messageId: string, restore: SearchView) => void;
-  onOpenDraft?: (draft: SearchDraft) => void;
+  onOpenDraft?: (draft: SearchDraft, restore: SearchView) => void;
   onSessionExpired: () => void;
 }) {
   const { dateTime } = useTimeFormatters();
@@ -180,17 +180,18 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
 
   async function open(option: SearchOption) {
     if (pendingOpen.current) return;
+    const view = { text, filters, selectedKey: option.key, scrollTop: scrollArea.current?.scrollTop };
     if (option.draft) {
-      onOpenDraft?.(option.draft);
+      onOpenDraft?.(option.draft, view);
       return;
     }
     if (option.message) {
-      onOpenMessage(option.message.messageId, { text, filters, selectedKey: option.key, scrollTop: scrollArea.current?.scrollTop });
+      onOpenMessage(option.message.messageId, view);
       return;
     }
     const target = option.destination;
     if (target.kind !== "person") {
-      onOpenConversation(target.kind === "shared" ? "shared" : "channels", target.id);
+      onOpenConversation(target.kind === "shared" ? "shared" : "channels", target.id, view);
       return;
     }
     if (directMode) {
@@ -198,10 +199,10 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
       return;
     }
     if (target.conversationId) {
-      onOpenConversation("channels", target.conversationId);
+      onOpenConversation("channels", target.conversationId, view);
       return;
     }
-    await openDirect([target.id]);
+    await openDirect([target.id], view);
   }
 
   function toggleRecipient(id: string) {
@@ -213,7 +214,7 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
     input.current?.focus({ preventScroll: true });
   }
 
-  async function openDirect(ids: readonly string[]) {
+  async function openDirect(ids: readonly string[], restore?: SearchView) {
     if (!ids.length || pendingOpen.current) return;
     const controller = new AbortController();
     pendingOpen.current = controller;
@@ -221,7 +222,7 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
     setOpenError("");
     try {
       const { channel } = await api.openDirectMessage(ids.length === 1 ? ids[0] : [...ids], controller.signal);
-      if (!controller.signal.aborted) onOpenConversation("channels", channel.id);
+      if (!controller.signal.aborted) onOpenConversation("channels", channel.id, restore);
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof ApiError && error.status === 401) onSessionExpired();

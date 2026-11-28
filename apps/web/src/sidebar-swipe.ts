@@ -18,7 +18,7 @@ export function sidebarSwipeProgress(start: Point, current: Point): "cancel" | "
   return right >= 64 ? "open" : "claim";
 }
 
-export function useSidebarSwipe(enabled: boolean, setOpen: (open: true) => void) {
+export function useSidebarSwipe(enabled: boolean, goBack: () => void) {
   return useCallback((pane: HTMLElement | null) => {
     if (!pane || !enabled) return;
     const phoneLayout = window.matchMedia(phoneLayoutQuery);
@@ -54,7 +54,7 @@ export function useSidebarSwipe(enabled: boolean, setOpen: (open: true) => void)
       const touch = event.changedTouches[0];
       if (!origin?.claimed || !phoneLayout.matches || event.touches.length !== 0 || touch?.identifier !== origin.identifier
         || window.getSelection()?.isCollapsed === false) return;
-      if (sidebarSwipeProgress(origin, touch) === "open") setOpen(true);
+      if (sidebarSwipeProgress(origin, touch) === "open") goBack();
     }
 
     function onTouchCancel() { start = undefined; }
@@ -70,5 +70,5 @@ export function useSidebarSwipe(enabled: boolean, setOpen: (open: true) => void)
       pane.removeEventListener("touchend", onTouchEnd);
       pane.removeEventListener("touchcancel", onTouchCancel);
     };
-  }, [enabled, setOpen]);
+  }, [enabled, goBack]);
 }
