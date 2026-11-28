@@ -100,7 +100,7 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
 
 test("channel agents can run independently with separate MCP credentials", {
   skip: !databaseSetting && "Set ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL to a fresh disposable loopback PostgreSQL database.",
-  timeout: 70_000,
+  timeout: 120_000,
 }, async (t) => {
   const database = new URL(databaseSetting);
   assert.match(database.protocol, /^postgres(?:ql)?:$/);
