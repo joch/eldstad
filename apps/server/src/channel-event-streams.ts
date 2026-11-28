@@ -1,12 +1,14 @@
 import { RequestError } from "./request-error.js";
 
+export type ChannelWake = { channelId?: string; memberId?: string };
+
 export function createChannelEventStreams(perMemberLimit = 8, instanceLimit = 64) {
-  const active = new Set<AbortController>();
+  const active = new Map<AbortController, ChannelWake & { wake: () => void }>();
   const memberCounts = new Map<string, number>();
   let closing = false;
 
   return {
-    reserve(memberId: string) {
+    reserve(memberId: string, channelId?: string) {
       const memberCount = memberCounts.get(memberId) ?? 0;
       if (closing) throw new RequestError(503, "Live chat is shutting down.");
       if (memberCount >= perMemberLimit) {
@@ -17,21 +19,54 @@ export function createChannelEventStreams(perMemberLimit = 8, instanceLimit = 64
       }
 
       const controller = new AbortController();
-      active.add(controller);
+      let pending = false;
+      let resume: (() => void) | undefined;
+      active.set(controller, { channelId, memberId, wake() {
+        if (resume) resume();
+        else pending = true;
+      } });
       memberCounts.set(memberId, memberCount + 1);
       return {
         controller,
+        waitForChange(timeoutMs: number): Promise<boolean> {
+          if (controller.signal.aborted) return Promise.resolve(false);
+          if (pending) {
+            pending = false;
+            return Promise.resolve(true);
+          }
+          return new Promise((resolve) => {
+            const finish = (changed: boolean) => {
+              clearTimeout(timer);
+              controller.signal.removeEventListener("abort", stop);
+              resume = undefined;
+              resolve(changed);
+            };
+            const stop = () => finish(false);
+            const timer = setTimeout(stop, timeoutMs);
+            resume = () => finish(true);
+            controller.signal.addEventListener("abort", stop, { once: true });
+          });
+        },
         release() {
           if (!active.delete(controller)) return;
+          controller.abort();
           const remaining = memberCounts.get(memberId)! - 1;
           if (remaining === 0) memberCounts.delete(memberId);
           else memberCounts.set(memberId, remaining);
         },
       };
     },
+    wake({ channelId, memberId }: ChannelWake = {}) {
+      for (const stream of active.values()) {
+        // A request without a channel ID follows the workspace's current default.
+        if (channelId && stream.channelId && channelId !== stream.channelId) continue;
+        if (memberId && memberId !== stream.memberId) continue;
+        stream.wake();
+      }
+    },
     close() {
       closing = true;
-      for (const controller of active) controller.abort();
+      for (const controller of active.keys()) controller.abort();
     },
   };
 }
