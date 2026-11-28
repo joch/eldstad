@@ -36,17 +36,12 @@
 }
 
 .mobile-list-scroll > .channel-nav { margin-block: 10px; }
-.mobile-unread-channels .channel-nav-heading h2 span { margin-inline-start: 4px; color: var(--accent); }
 .mobile-home-shortcuts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  padding-block: 4px 12px;
-  border-bottom: 1px solid var(--hair);
+  padding-block: 5px 14px;
 }
-.mobile-home-shortcuts button { background: var(--panel); color: var(--ink); font-size: 13px; font-weight: 600; }
-.mobile-home-shortcuts button:first-child .chat-icon { color: var(--accent); }
-.mobile-home-shortcuts button:hover { border-color: var(--hair); }
 .mobile-list-empty { padding: 8px; color: var(--quiet); font-size: 14px; }
 
 .mobile-list-scroll .direct-message-row + .direct-message-row { border-block-start: 1px solid var(--hair); border-radius: 0; }
@@ -72,34 +67,105 @@
 
 @media (max-width: 680px) {
   .workspace.mobile-overview { grid-template-rows: minmax(0, 1fr) auto; }
+
+  .mobile-overview {
+    --mobile-navigation-surface: color-mix(in srgb, var(--rail) 46%, var(--paper));
+    --mobile-divider: color-mix(in srgb, var(--ink) 27%, var(--paper));
+  }
+
+  .mobile-list-scroll .channel-entry { color: var(--ink); font-size: 15px; }
+  .mobile-list-scroll .channel-entry-mark { inline-size: 16px; margin-inline-end: 2px; }
+  .mobile-list-scroll .channel-nav h2 {
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: normal;
+    text-transform: none;
+  }
+
+  .mobile-home-shortcuts button {
+    justify-content: center;
+    border: 1px solid var(--mobile-divider);
+    background: var(--mobile-navigation-surface);
+    font-size: 13px;
+    font-weight: 650;
+  }
+  .mobile-home-shortcuts button:hover { background: var(--panel); }
+
+  .mobile-list-scroll > .mobile-unread-channels {
+    gap: 0;
+    margin-block: 0 13px;
+    padding: 7px 3px 4px 5px;
+    border-inline-start: 3px solid var(--accent);
+    border-radius: 8px;
+    background: var(--heat-wash);
+  }
+  .mobile-unread-channels .channel-nav-heading h2 { display: flex; align-items: center; gap: 7px; }
+  .mobile-unread-channels .channel-nav-heading h2 span {
+    min-inline-size: 16px;
+    color: var(--accent);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .mobile-unread-channels .channel-entry { border-inline-start-width: 1px; }
+
+  .mobile-list-header .mobile-new-message {
+    padding-inline: 12px;
+    background: var(--accent);
+    color: var(--button-text);
+  }
+  .mobile-list-header .mobile-new-message:hover {
+    background: color-mix(in srgb, var(--accent) 90%, var(--ink));
+    color: var(--button-text);
+  }
+
   .mobile-navigation {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 4px;
-    padding: 6px 9px 8px;
-    border-top: 1px solid var(--hair);
-    background: var(--paper);
+    gap: 2px;
+    padding: 7px 8px 8px;
+    border-top: 1px solid var(--mobile-divider);
+    background: var(--mobile-navigation-surface);
   }
   .mobile-navigation button {
     display: grid;
     justify-items: center;
     align-content: center;
     gap: 3px;
-    min-height: 50px;
+    min-height: 52px;
     min-width: 0;
     padding: 2px;
     border: 0;
     border-radius: 10px;
     background: transparent;
-    color: var(--quiet);
+    color: var(--ink);
     font-size: 12px;
     font-weight: 600;
     line-height: 1.2;
   }
   .mobile-navigation button:focus-visible { outline-offset: -2px; }
-  .mobile-navigation button[aria-current="page"] { background: var(--heat-wash); color: var(--accent); }
-  .mobile-navigation-icon { position: relative; display: grid; place-items: center; width: 23px; height: 22px; }
+  .mobile-navigation button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+  .mobile-navigation-icon {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 39px;
+    height: 26px;
+    border-radius: 999px;
+  }
+  .mobile-navigation button[aria-current="page"] .mobile-navigation-icon {
+    background: var(--accent);
+    color: var(--button-text);
+  }
   .mobile-navigation-icon .chat-icon { width: 20px; height: 20px; }
-  .mobile-navigation-icon .activity-badge { position: absolute; inset: -1px auto auto 16px; min-width: 15px; height: 15px; font-size: 10px; }
+  .mobile-navigation-icon .activity-badge {
+    position: absolute;
+    inset: -2px auto auto 28px;
+    min-width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    box-shadow: 0 0 0 2px var(--mobile-navigation-surface);
+    font-size: 10px;
+  }
   .mobile-list-back { color: var(--accent); }
 }
