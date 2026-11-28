@@ -360,4 +360,4 @@ See [Contributing](CONTRIBUTING.md) for the repository layout and integration te
 - [Original team chat design](docs/team-chat-spec.md)
 - [Agent participation and MCP spec](docs/agent-participation.md)
 
-Eldstad is licensed under the [GNU Affero General Public License v3.0 only](LICENSE).
+Eldstad is licensed under the [Elastic License 2.0](LICENSE). You can self-host it for your own team. The license restricts offering substantial Eldstad functionality to third parties as a hosted or managed service.

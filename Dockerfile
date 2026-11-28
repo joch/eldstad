@@ -23,7 +23,7 @@ ARG ELDSTAD_VERSION
 ARG ELDSTAD_SOURCE=https://github.com/joch/eldstad
 LABEL org.opencontainers.image.source=$ELDSTAD_SOURCE \
       org.opencontainers.image.revision=$ELDSTAD_REVISION \
-      org.opencontainers.image.licenses=AGPL-3.0-only
+      org.opencontainers.image.licenses=Elastic-2.0
 WORKDIR /app
 COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY --from=production-dependencies /app/apps/server ./apps/server

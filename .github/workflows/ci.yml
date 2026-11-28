@@ -142,6 +142,11 @@ jobs:
             --build-arg "ELDSTAD_SOURCE=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.version=$VERSION" \
             --tag "$local_image" .
+          image_license=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.licenses"}}' "$local_image")
+          if [[ "$image_license" != "Elastic-2.0" ]]; then
+            echo "Eldstad release images must declare the Elastic-2.0 license." >&2
+            exit 1
+          fi
           bash scripts/smoke-image.sh "$local_image" "$REVISION" "$VERSION"
       - name: Publish the tested platform image
         id: publish

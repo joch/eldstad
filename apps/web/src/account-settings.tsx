@@ -169,7 +169,7 @@ function AboutEldstad() {
       {release?.status === "unversioned" && <p>Build version unavailable.</p>}
     </div>
     {update && <SafeLink href="https://github.com/users/joch/packages/container/package/eldstad" text="View container releases" />}
-    <p className="settings-about-license">Licensed under AGPL-3.0-only.</p>
+    <p className="settings-about-license">Licensed under <SafeLink href="https://www.elastic.co/licensing/elastic-license/" text="Elastic License 2.0" />.</p>
     <SafeLink href="https://github.com/joch/eldstad" text="GitHub" />
     <a className="jc-project" href="https://johnny.chadda.se/" target="_blank" rel="noopener noreferrer" aria-label="A Johnny Chadda project">
       <span>A</span>
