@@ -1,5 +1,6 @@
 import type { ChatUser, SendMessageInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { ManagedFederationTransport } from "./managed-federation-transport.js";
 import { RequestError, type ChatStore } from "./store.js";
 
 type ChannelParams = { id: string };
@@ -44,6 +45,7 @@ export function registerFederationHome(
   store: ChatStore,
   origin: string,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+  managed?: ManagedFederationTransport,
 ) {
   app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/share", { schema: { params: channelParams } }, async (request) => {
     const user = await requireUser(request);
@@ -51,6 +53,7 @@ export function registerFederationHome(
   });
   app.post<{ Params: ChannelParams }>("/api/chat/channels/:id/share", { schema: { params: channelParams } }, async (request, reply) => {
     const user = await requireUser(request);
+    if (managed?.peers.length) throw new RequestError(409, "Propose a share to a configured workspace in Channel settings.");
     const { share, token } = await store.createChannelShare(user.id, request.params.id.toLowerCase());
     return reply.code(201).send({ share, url: `${origin}/share#${token}` });
   });
@@ -77,4 +80,30 @@ export function registerFederationHome(
       author: { ...request.body.author, name: displayName(request.body.author.name) },
     }) };
   });
+  if (managed) {
+    const path = "/api/federation/v2/remote/:id";
+    app.post<{ Params: ChannelParams; Body: { grantId: string } }>(path, {
+      schema: { params: channelParams, body: { type: "object", additionalProperties: false, required: ["grantId"],
+        properties: { grantId: uuid } } },
+    }, async (request) => {
+      const peer = managed.authenticate(request);
+      return { ...await store.readSharedChannel(request.params.id.toLowerCase(), {
+        peerId: peer.id, grantId: request.body.grantId.toLowerCase(),
+      }), origin };
+    });
+    app.post<{ Params: ChannelParams; Body: SendMessageInput & { grantId: string } }>(`${path}/messages`, {
+      schema: { params: channelParams, body: { type: "object", additionalProperties: false,
+        required: ["grantId", "idempotencyKey", "threadId", "body"], properties: {
+          grantId: uuid, idempotencyKey: uuid, threadId: postBody.properties.threadId, body: postBody.properties.body,
+        } } },
+    }, async (request) => {
+      const peer = managed.authenticate(request);
+      const body = request.body.body.trim();
+      if (!body || body.includes("\u0000")) throw new RequestError(400, "Enter a valid message.");
+      const message = await store.postManagedMessage(request.params.id.toLowerCase(), {
+        peerId: peer.id, grantId: request.body.grantId.toLowerCase(),
+      }, { body, threadId: request.body.threadId?.toLowerCase() ?? null, idempotencyKey: request.body.idempotencyKey.toLowerCase() });
+      return { message };
+    });
+  }
 }

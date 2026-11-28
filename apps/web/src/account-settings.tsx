@@ -3,6 +3,7 @@ import type { ChatChannel, ChatChannelDirectory, ChatPerson, ChatUser, Federatio
 import { api } from "./api";
 import type { BrowserSession, CompanySsoResult } from "./api";
 import { ChannelSettings, CreateChannel } from "./channel-management";
+import { FederationInvitations } from "./federation-settings";
 import { useProfileSettings } from "./profile-settings";
 import type { ProfileSection } from "./profile-settings";
 import { SafeLink } from "./safe-link";
@@ -12,14 +13,14 @@ import { WorkspaceChannels } from "./workspace-channels";
 import { useWorkspaceSettings } from "./workspace-settings";
 import type { WorkspaceSection } from "./workspace-settings";
 
-type AccountSection = ProfileSection | WorkspaceSection | "channels" | "about";
+type AccountSection = ProfileSection | WorkspaceSection | "channels" | "invitations" | "about";
 type ChannelView = { kind: "details"; id: string } | { kind: "create" };
 export type SettingsEntry = { section: AccountSection; channelView?: ChannelView };
 type LifecycleAction = "archived" | "restored" | "deleted";
 
 export function AccountSettings({ entry, user, directory, sharedChannels, googleSignIn, passkeySignIn, googleLinkError,
   demo, signingOut, companySsoResult, onSignInOptionsChanged, refreshFailed, onRefresh, onClose,
-  onSignedOut, onProfileUpdated, onWorkspaceChanged, onChannelCreated, onChannelSaved, onChannelLifecycle, onOwnershipTransferred,
+  onSignedOut, onProfileUpdated, onWorkspaceChanged, onFederationChanged, onChannelCreated, onChannelSaved, onChannelLifecycle, onOwnershipTransferred,
 }: {
   entry: SettingsEntry;
   user: ChatUser;
@@ -38,6 +39,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   onSignedOut: () => void;
   onProfileUpdated: (user: ChatUser) => void;
   onWorkspaceChanged: () => void;
+  onFederationChanged: () => void;
   onChannelCreated: (channel: ChatChannel) => void;
   onChannelSaved: () => void;
   onChannelLifecycle: (channel: ChatChannel, action: LifecycleAction) => void;
@@ -47,33 +49,40 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   const [channelView, setChannelView] = useState(entry.channelView);
   const [detailPending, setDetailPending] = useState(false);
   const [groupsPending, setGroupsPending] = useState(false);
+  const [invitationsPending, setInvitationsPending] = useState(false);
   const [notice, setNotice] = useState("");
   const [returnFocus, setReturnFocus] = useState<string>();
   const channelId = channelView?.kind === "details" ? channelView.id : undefined;
   const channel = directory?.channels.find(({ id }) => id === channelId)
     ?? directory?.archivedChannels?.find(({ id }) => id === channelId);
   const workspace = directory?.workspace;
-  const active = (section === "general" || section === "signin") && !workspace?.canManageSettings
+  const canViewInvitations = !demo && !user.guest;
+  const active = section === "invitations" && !canViewInvitations ? "profile"
+    : (section === "general" || section === "signin") && !workspace?.canManageSettings
     || section === "signin" && workspace?.role !== "owner"
-    || (section === "people" || section === "roles" || section === "built-in-agent" || section === "ai-providers")
+    || (section === "people" || section === "roles" || section === "built-in-agent" || section === "ai-providers" || section === "federation")
       && !workspace?.canManageMembers ? "channels" : section;
   const personalActive = active === "profile" || active === "security" || active === "appearance" || active === "notifications" || active === "agents";
   const profile = useProfileSettings({ user, channels: directory?.channels ?? [], archivedChannels: directory?.archivedChannels ?? [],
     active: personalActive ? active : undefined, googleSignIn, passkeySignIn, googleLinkError, demo, signingOut,
     companySsoResult: entry.section === "security" ? companySsoResult : undefined, onUpdated: onProfileUpdated, onSignedOut });
   const workspaceSettings = useWorkspaceSettings({ workspace, channels: directory?.channels ?? [], onSignInOptionsChanged,
-    active: active === "channels" || active === "about" || personalActive ? undefined : active,
+    active: active === "channels" || active === "about" || active === "invitations" || personalActive ? undefined : active,
     companySsoResult: entry.section === "signin" ? companySsoResult : undefined,
-    onChanged: onWorkspaceChanged, onSessionExpired: onSignedOut });
+    onChanged: onWorkspaceChanged, onFederationChanged, onSessionExpired: onSignedOut });
   const manageable = channel && (channel.canManageSettings || channel.canShare);
   const showingChannel = active === "channels" && manageable;
   const showingCreate = active === "channels" && channelView?.kind === "create" && directory?.canCreateChannel;
 
   useLayoutEffect(() => {
     if (!returnFocus) return;
-    const target = returnFocus === "create" ? "workspace-new-channel"
-      : returnFocus === "heading" ? "workspace-channels-heading" : `workspace-channel-settings-${returnFocus}`;
-    (document.getElementById(target) ?? document.getElementById("workspace-channels-heading"))?.focus({ preventScroll: true });
+    if (returnFocus === "federation") {
+      document.querySelector<HTMLElement>(".settings-dialog .settings-layout > .settings-panel:not([hidden])")?.focus({ preventScroll: true });
+    } else {
+      const target = returnFocus === "create" ? "workspace-new-channel"
+        : returnFocus === "heading" ? "workspace-channels-heading" : `workspace-channel-settings-${returnFocus}`;
+      (document.getElementById(target) ?? document.getElementById("workspace-channels-heading"))?.focus({ preventScroll: true });
+    }
     setReturnFocus(undefined);
   }, [returnFocus]);
 
@@ -95,6 +104,9 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
 
   const sections: SettingsSection<AccountSection>[] = [
     ...profile.sections.map((item) => ({ ...item, group: "Personal" })),
+    ...(canViewInvitations ? [{ id: "invitations", label: "Invitations", icon: "inbox", group: "Personal",
+      panel: active === "invitations" && <FederationInvitations active onChanged={onFederationChanged}
+        onPendingChange={setInvitationsPending} onSessionExpired={onSignedOut} /> } satisfies SettingsSection<AccountSection>] : []),
     ...workspaceSettings.sections.filter(({ id }) => id === "general").map((item) => ({ ...item, group: "Workspace" })),
     { id: "channels", label: "Channels", icon: "settings", group: "Workspace",
       hideHeading: true,
@@ -110,13 +122,19 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   ];
 
   return <SettingsDialog title="Settings" subtitle={workspace?.name} closeLabel="Close settings"
-    sections={sections} active={active} pending={profile.pending || workspaceSettings.pending || groupsPending || detailPending}
+    sections={sections} active={active} pending={profile.pending || workspaceSettings.pending || groupsPending || detailPending || invitationsPending}
     onClose={() => { if (profile.canClose()) onClose(); }}
     onSelect={(next) => { setSection(next); showChannels(false); }}
     detail={showingCreate ? <CreateChannel channelGroups={directory.channelGroups} onBack={showChannels} onCreated={onChannelCreated}
       onPendingChange={setDetailPending} onSessionExpired={onSignedOut} />
-      : showingChannel ? <ChannelSettings key={channel.id} channel={channel} isDefault={directory?.defaultChannelId === channel.id}
+      : showingChannel && workspace ? <ChannelSettings key={channel.id} channel={channel} workspaceRole={workspace.role}
+      canManageFederation={workspace.canManageMembers} isDefault={directory?.defaultChannelId === channel.id}
       onBack={showChannels} onSessionExpired={onSignedOut} onPendingChange={setDetailPending} onSaved={onChannelSaved}
+      onSharingChanged={onFederationChanged} onOpenFederation={() => {
+        showChannels(false);
+        setSection("federation");
+        setReturnFocus("federation");
+      }}
       onLifecycleChanged={(action) => {
         finishChannelChange(action === "deleted" ? "Channel deleted." : action === "archived" ? "Channel archived." : "Channel restored.");
         onChannelLifecycle(channel, action);

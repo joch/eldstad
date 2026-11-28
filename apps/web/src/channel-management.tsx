@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { ChannelMemberChoice, ChannelVisibility, ChatChannel, ChatPerson, WorkspaceChannelGroup } from "@eldstad/protocol";
+import type { ChannelMemberChoice, ChannelVisibility, ChatChannel, ChatPerson, WorkspaceChannelGroup, WorkspaceRole } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ChannelLifecyclePanel } from "./channel-lifecycle";
 import { ChannelOwnership } from "./channel-ownership";
@@ -20,13 +20,18 @@ function AllChannelsButton({ pending, onBack }: { pending: boolean; onBack: () =
   </button>;
 }
 
-export function ChannelSettings({ channel, isDefault, onBack, onPendingChange, onSaved, onLifecycleChanged, onOwnershipTransferred, onSessionExpired }: {
+export function ChannelSettings({ channel, workspaceRole, canManageFederation, isDefault, onBack, onPendingChange, onSaved, onSharingChanged,
+  onOpenFederation, onLifecycleChanged, onOwnershipTransferred, onSessionExpired }: {
   channel: ChatChannel;
+  workspaceRole: WorkspaceRole;
+  canManageFederation: boolean;
   isDefault: boolean;
   onBack: () => void;
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
   onSaved: () => void;
+  onSharingChanged: () => void;
+  onOpenFederation: () => void;
   onLifecycleChanged: (action: "archived" | "restored" | "deleted") => void;
   onOwnershipTransferred: (channel: ChatChannel, newOwner: ChatPerson) => void;
 }) {
@@ -123,7 +128,8 @@ export function ChannelSettings({ channel, isDefault, onBack, onPendingChange, o
   if (channel.canShare) {
     const active = page === "sharing" || !channel.canManageSettings;
     sections.push({ id: "sharing", label: "Sharing", icon: "link",
-      panel: (active || visited.has("sharing")) && <ChannelSharing {...panelProps} active={active} /> });
+      panel: (active || visited.has("sharing")) && <ChannelSharing {...panelProps} active={active} workspaceRole={workspaceRole}
+        canManageFederation={canManageFederation} onChanged={onSharingChanged} onOpenFederation={onOpenFederation} /> });
   }
   if (channel.canManageSettings) sections.push({ id: "ownership", label: "Ownership", icon: "people",
     panel: page === "ownership" && <ChannelOwnership channel={channel} pending={pending}

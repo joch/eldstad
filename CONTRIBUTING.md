@@ -28,7 +28,7 @@ ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL=postgres://eldstad:eldstad@127.0.0.1:55
   node --test tests/built-in-agents.integration.test.mjs
 ```
 
-CI skips cases that require extra fixtures. These cover the non-demo workspace, direct messages, federation, guest access and onboarding, Google and company sign-in, passkeys and two-factor authentication, password reset, signup, member profiles, role mentions, push, and shared-channel draft access. The matching files in `tests/` declare their environment variables. Use a separate disposable database for each suite that requires one. Use a local SMTP inbox such as Mailpit for signup, guest onboarding, and recovery email tests. The guest access suite also needs a configured email verification method to create its test invitation.
+CI skips cases that require extra fixtures. These cover the non-demo workspace, direct messages, legacy and admin-approved federation, guest access and onboarding, Google and company sign-in, passkeys and two-factor authentication, password reset, signup, member profiles, role mentions, push, and shared-channel draft access. The matching files in `tests/` declare their environment variables. Use a separate disposable database for each suite that requires one. Use a local SMTP inbox such as Mailpit for signup, guest onboarding, and recovery email tests. The guest access suite also needs a configured email verification method to create its test invitation.
 
 ## Repository layout
 

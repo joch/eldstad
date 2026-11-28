@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FederationChannel } from "@eldstad/protocol";
 import { api, ApiError } from "./api";
+import { useVisibleQuery } from "./chat-data";
 
-type SharedDirectory = { channels: FederationChannel[]; canJoin: boolean };
 type SharedSnapshot = Awaited<ReturnType<typeof api.sharedSnapshot>>;
 type SharedState = {
   channelId: string;
@@ -11,33 +10,7 @@ type SharedState = {
 };
 
 export function useSharedDirectory(onSessionExpired: () => void) {
-  const [directory, setDirectory] = useState<SharedDirectory>();
-  const refreshRef = useRef<() => void>(() => {});
-  const refresh = useCallback(() => refreshRef.current(), []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let request = 0;
-    async function reload() {
-      const current = ++request;
-      try {
-        const result = await api.sharedChannels(controller.signal);
-        if (!controller.signal.aborted && current === request) setDirectory(result);
-      } catch (error) {
-        if (!controller.signal.aborted && error instanceof ApiError && error.status === 401) onSessionExpired();
-      }
-    }
-    refreshRef.current = reload;
-    window.addEventListener("focus", reload);
-    window.addEventListener("online", reload);
-    void reload();
-    return () => {
-      controller.abort();
-      window.removeEventListener("focus", reload);
-      window.removeEventListener("online", reload);
-    };
-  }, [onSessionExpired]);
-
+  const { data: directory, refresh } = useVisibleQuery(api.sharedChannels, onSessionExpired);
   return { directory, refresh };
 }
 
@@ -56,6 +29,10 @@ export function useSharedChatData(channelId: string | undefined, onSessionExpire
     let unavailable = false;
     setState({ channelId: selected, status: "connecting" });
 
+    function clearOffline() {
+      if (!unavailable) setState({ channelId: selected, status: "offline" });
+    }
+
     async function reload() {
       queued = true;
       if (refreshing || unavailable || controller.signal.aborted) return;
@@ -63,16 +40,24 @@ export function useSharedChatData(channelId: string | undefined, onSessionExpire
       try {
         while (queued && !unavailable && !controller.signal.aborted) {
           queued = false;
+          if (!navigator.onLine) {
+            clearOffline();
+            return;
+          }
           try {
-            const next = await api.sharedSnapshot(selected, controller.signal);
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
+            const next = await api.sharedSnapshot(selected, signal);
             if (controller.signal.aborted) return;
+            if (!navigator.onLine) {
+              clearOffline();
+              return;
+            }
             if (next.channel.id !== selected) throw new Error("The response loaded another channel.");
-            setState((previous) => ({
+            setState({
               channelId: selected,
               status: next.offline ? "offline" : "online",
-              snapshot: next.offline && previous?.channelId === selected && previous.snapshot
-                ? { ...next, messages: previous.snapshot.messages } : next,
-            }));
+              snapshot: next.offline ? { ...next, messages: [] } : next,
+            });
           } catch (error) {
             if (controller.signal.aborted) return;
             if (error instanceof ApiError && error.status === 401) {
@@ -83,10 +68,7 @@ export function useSharedChatData(channelId: string | undefined, onSessionExpire
               unavailable = true;
               setState({ channelId: selected, status: "unavailable" });
               onUnavailable();
-            } else {
-              setState((previous) => previous?.channelId === selected ? { ...previous, status: "offline" }
-                : { channelId: selected, status: "offline" });
-            }
+            } else clearOffline();
           }
         }
       } finally {
@@ -99,6 +81,7 @@ export function useSharedChatData(channelId: string | undefined, onSessionExpire
     const timer = window.setInterval(refreshWhileVisible, 1_500);
     document.addEventListener("visibilitychange", refreshWhileVisible);
     window.addEventListener("online", reload);
+    window.addEventListener("offline", clearOffline);
     window.addEventListener("focus", reload);
     void reload();
     return () => {
@@ -106,6 +89,7 @@ export function useSharedChatData(channelId: string | undefined, onSessionExpire
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshWhileVisible);
       window.removeEventListener("online", reload);
+      window.removeEventListener("offline", clearOffline);
       window.removeEventListener("focus", reload);
     };
   }, [channelId, onSessionExpired, onUnavailable]);

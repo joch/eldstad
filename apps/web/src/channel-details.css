@@ -88,7 +88,7 @@
 }
 
 .channel-details-audience > .chat-icon { margin-top: 2px; color: var(--accent); }
-.channel-details-audience p, .channel-details-peer p { margin-top: 3px; font-size: 13px; }
+.channel-details-audience p { margin-top: 3px; font-size: 13px; }
 .channel-details-notifications { display: grid; gap: 5px; min-width: 0; }
 .channel-details-notifications p { font-size: 13px; }
 .channel-details-notifications .form-error { color: var(--accent); }
@@ -122,6 +122,7 @@
 }
 
 .channel-details-people:not([hidden]) { gap: 8px; }
+.channel-details-person-group { display: grid; gap: 5px; }
 .channel-details-roster { margin: 0; padding: 0; list-style: none; }
 .channel-details-roster li {
   display: grid;
@@ -137,7 +138,6 @@
 .channel-details-roster .avatar { width: 32px; height: 32px; border-radius: 8px; font-size: 12px; }
 .channel-details-roster small { color: var(--quiet); font-size: 11px; }
 .channel-details-roster .channel-details-guest { padding: 2px 5px; border-radius: 5px; color: var(--accent); background: var(--heat-wash); }
-.channel-details-peer { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .channel-details-retry { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 
 .channel-details-pins { margin: 0; padding: 0; list-style: none; }

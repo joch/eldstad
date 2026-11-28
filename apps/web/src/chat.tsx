@@ -150,7 +150,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [sidebarError, setSidebarError] = useState("");
   const [joinOpen, setJoinOpen] = useState(false);
   const [detailsRoute, setDetailsRoute] = useState<ChatRoute>();
-  const detailsOpen = detailsRoute === route;
+  const canOpenDetails = !sharedLink || shared.status === "online";
+  const detailsOpen = canOpenDetails && detailsRoute === route;
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
   const [reactionTarget, setReactionTarget] = useState<{
     channelId: string; messageId: string; opener: HTMLElement; visit: ChatRoute;
@@ -203,7 +204,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const focusAfterDelete = useRef<{ target: DeleteTarget; route: ChatRoute }>(undefined);
   const profileVersion = useRef<string>(undefined);
   const profileEdits = useRef(0);
+  useEffect(() => {
+    if (!canOpenDetails) setDetailsRoute(undefined);
+  }, [canOpenDetails]);
   const { messageLink, linkedMessage, linkedSharedMessage, unavailableLink, threadId } = linkedConversation(link, messages);
+  const offlineSharedThreadId = shared.snapshot?.offline ? sharedLink?.threadId : undefined;
+  const openThreadId = threadId ?? offlineSharedThreadId;
   const focusId = linkedSharedMessage ? messageAnchor(threadId ? "thread" : "channel", linkedSharedMessage.id)
     : linkedMessage && (messageLink?.kind === "handoffs" ? `handoff-${messageLink.id}`
       : messageLink?.kind === "messages" ? messageAnchor(threadId ? "thread" : "channel", linkedMessage.id) : null);
@@ -464,10 +470,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   useLayoutEffect(() => {
     const id = returnThreadFocus.current;
-    if (!id || threadId || !messages) return;
+    if (!id || openThreadId || !messages) return;
     returnThreadFocus.current = undefined;
     (document.getElementById(`thread-trigger-${id}`) ?? conversationHeading.current)?.focus({ preventScroll: true });
-  }, [messages, threadId]);
+  }, [messages, openThreadId]);
 
   useEffect(() => {
     const phoneLayout = window.matchMedia(phoneLayoutQuery);
@@ -478,7 +484,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, []);
 
   useLayoutEffect(() => {
-    mobileBack.current = threadId && !fromSearch && !route.fromActivity && !route.fromSaved ? closeThread : backFromDetail;
+    mobileBack.current = openThreadId && !fromSearch && !route.fromActivity && !route.fromSaved ? closeThread : backFromDetail;
   });
 
   function openLink(next: ChatLink | null, channelId?: string,
@@ -622,14 +628,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   function closeThread() {
     if (phoneLayout && (fromSearch || route.fromActivity || route.fromSaved || route.fromMobileList || route.fromConversation)) {
-      if (route.fromConversation && threadId) returnThreadFocus.current = threadId;
+      if (route.fromConversation && openThreadId) returnThreadFocus.current = openThreadId;
       backToPreviousPage();
       return;
     }
     if (sharedLink && status !== "unavailable") openLink({ kind: "shared", id: sharedLink.id });
     else if (selectedLocalId && status !== "unavailable") selectChannel(selectedLocalId);
     else openLink(null);
-    if (threadId) requestAnimationFrame(() => document.getElementById(`thread-trigger-${threadId}`)?.focus({ preventScroll: true }));
+    if (openThreadId) requestAnimationFrame(() => {
+      (document.getElementById(`thread-trigger-${openThreadId}`) ?? conversationHeading.current)?.focus({ preventScroll: true });
+    });
   }
 
   function openSettings(entry: SettingsEntry, opener: HTMLElement | null) {
@@ -1007,6 +1015,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         local.refresh();
         refreshActivity();
         personalAgent.refresh();
+      }} onFederationChanged={() => {
+        refreshDirectory();
+        refreshSharedDirectory();
+        local.refresh();
+        shared.refresh();
       }} onChannelCreated={(created) => {
         selectChannel(created.id);
         refreshDirectory();
@@ -1216,9 +1229,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const allowAttachments = Boolean(attachmentChannelId && !sharedWith);
   const sharingLabel = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
     : sharedWith ? `Shared with ${sharedWith}` : "";
-  const channelSharing = shared.snapshot
-    ? { workspace: shared.snapshot.channel.workspaceName, direction: "incoming" as const }
-    : sharedWith ? { workspace: sharedWith, direction: "outgoing" as const } : undefined;
+  const channelSharing = shared.snapshot ? "incoming" : sharedWith ? "outgoing" : undefined;
   const channelDetail = direct ? "" : [channel.description, sharingLabel].filter(Boolean).join(" · ");
   const channelUrl = new URL(chatPath({ kind: sharedLink ? "shared" : "channels", id: channel.id }), publicOrigin).href;
   const conversationName = direct ? channel.name : "#" + channel.name;
@@ -1414,7 +1425,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   return (
     <div className={`workspace${parentMessage ? " has-thread" : ""}`}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && threadId) closeThread();
+        if (event.key === "Escape" && openThreadId) closeThread();
       }}>
       {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>}
       <main className="channel" ref={sidebarSwipeRef}>
@@ -1438,7 +1449,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           </div>
           {renderSearchButton("channel")}
           {!direct && <button type="button" className="icon-button" aria-label="Channel details" aria-haspopup="dialog"
-            ref={channelDetailsButton} onClick={() => setDetailsRoute(route)}><ChatIcon name="info" /></button>}
+            disabled={!canOpenDetails} ref={channelDetailsButton} onClick={() => setDetailsRoute(route)}><ChatIcon name="info" /></button>}
           {!direct && <div className="channel-actions">
             <ActionMenu key={channel.id} kind="channel" openerRef={channelMenuButton}>{(close) => <>
               <CopyLinkAction url={channelUrl} target="channel" />
@@ -1449,7 +1460,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             </>}</ActionMenu>
           </div>}
         </header>
-        {status === "offline" && <div className="connection" role="status"><span>{offlineNotice}</span><button type="button" className="text-button" onClick={refresh}>Retry</button></div>}
+        {status === "offline" && <div className="connection" role="status"><span>{offlineNotice}</span>
+          <button type="button" className="text-button" onClick={refresh}>Retry</button>
+          {offlineSharedThreadId && <button type="button" className="text-button" onClick={closeThread}>Back to channel</button>}
+        </div>}
         {currentOwnershipChange?.channel.id === channel.id && currentOwnershipChange.newOwnerName && <div className="connection">
           <p className="channel-ownership-notice">{currentOwnershipChange.newOwnerName} now owns #{channel.name}.</p>
           <button type="button" className="text-button" aria-label="Dismiss ownership notice" onClick={() => {
@@ -1464,7 +1478,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           activeThreadId={parentMessage?.id}
           onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
           autoRead={autoRead && !parentMessage} readPosition={readPositions[channel.id] ?? 0} readVisit={route} offline={status === "offline"}
-          emptyLabel={shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
+          emptyLabel={offlineSharedThreadId ? "Thread history will load when the other workspace reconnects."
+            : shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
           pending={pendingRoots} sharedOffline={shared.snapshot?.offline}
           onRetryDelivery={sharedLink ? retrySharedDelivery : undefined}
           markingRead={actionsInFlight.includes("read:" + channel.id)} onRead={(through, automatic) => markRead(channel.id, null, through, automatic)}
@@ -1504,8 +1519,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               </button> : null}
             </div>;
           }} />
-        {composer(null, groupParticipants ? "Message group" : direct ? `Message ${channel.name}` : "Message to channel",
-          groupParticipants ? "Message group" : `Message ${conversationName}`)}
+        {offlineSharedThreadId ? composer(offlineSharedThreadId, "Reply to thread", "Reply to thread")
+          : composer(null, groupParticipants ? "Message group" : direct ? `Message ${channel.name}` : "Message to channel",
+            groupParticipants ? "Message group" : `Message ${conversationName}`)}
       </main>
       {parentMessage && (
         <ResizableColumn pane="thread">

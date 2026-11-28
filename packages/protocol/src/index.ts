@@ -143,6 +143,7 @@ export interface ChannelMemberChoice {
 }
 
 export interface ChannelPerson extends ChatPerson {
+  workspaceName?: string;
   role: "owner" | "member" | "guest";
 }
 
@@ -155,6 +156,52 @@ export interface FederationShare {
   state: "pending" | "active";
   expiresAt: string;
   peerName?: string;
+}
+
+export type FederationSide = "host" | "partner";
+export type FederationRelationshipState = "pending" | "approving" | "active" | "declining" | "declined"
+  | "disconnecting" | "disconnected" | "expired";
+export type FederationParticipantState = "invited" | "joining" | "active" | "removing" | "removed" | "declined" | "expired";
+
+export interface FederationParticipant {
+  id: string;
+  userId?: string;
+  name: string;
+  removable?: boolean;
+  side: FederationSide;
+  state: FederationParticipantState;
+}
+
+export interface FederationRelationship {
+  id: string;
+  side: FederationSide;
+  state: FederationRelationshipState;
+  channelId?: string;
+  channelName: string;
+  channelDescription: string;
+  peerName: string;
+  peerOrigin: string;
+  expiresAt: string;
+  closedAt?: string;
+  closedBy?: string;
+  members: FederationParticipant[];
+}
+
+export interface FederationManagement {
+  installationId: string;
+  peers: { id: string; origin: string }[];
+  relationships: FederationRelationship[];
+  invitees: { id: string; name: string; email: string }[];
+}
+
+export interface FederationInvitation {
+  id: string;
+  side: FederationSide;
+  state: "invited" | "joining";
+  channelName: string;
+  channelDescription: string;
+  workspaceName: string;
+  expiresAt: string;
 }
 
 export interface FederationChannel {
