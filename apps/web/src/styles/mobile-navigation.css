@@ -40,7 +40,7 @@
 .mobile-list-empty { padding: 8px; color: var(--quiet); font-size: 14px; }
 
 .mobile-list-scroll .direct-message-row + .direct-message-row { border-block-start: 1px solid var(--hair); border-radius: 0; }
-.mobile-list-scroll .direct-message-entry { gap: 10px; min-height: 61px; padding: 6px; }
+.mobile-list-scroll .direct-message-entry { gap: 10px; min-height: 61px; padding-block: 6px; padding-inline-start: 6px; }
 .mobile-list-scroll .direct-message-entry .avatar { width: 34px; height: 34px; border-radius: 9px; font-size: 12px; }
 .mobile-list-scroll .direct-message-entry > .avatar { flex: none; }
 .mobile-list-scroll .direct-message-dismiss { align-self: center; min-height: 44px; }

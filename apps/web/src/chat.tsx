@@ -520,7 +520,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return visit;
   }
 
-  function resumeDraft({ key }: SearchDraft, restore?: SearchView) {
+  function resumeDraft({ key }: SearchDraft, { restore, fromConversation }: { restore?: SearchView; fromConversation?: boolean } = {}) {
     const target = draftDestinations.get(key);
     if (!target) return;
     const { kind, channelId, threadId } = target;
@@ -530,6 +530,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     setPersonalPrompt(undefined);
     openLink(next, kind === "local" ? channelId : undefined, {
       resumeDraft: key, fromSearch: phoneLayout && restore ? recordSearchVisit(restore) : undefined,
+      fromConversation: phoneLayout && fromConversation,
     });
     if (kind === "local" && directMessages.find(({ id }) => id === channelId)?.direct?.sidebarClosed) reopenDirectMessage(channelId);
   }
@@ -1050,7 +1051,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
     return <Search channels={channels} targets={targets} recentKeys={recentKeys} initialRecipients={searchRecipients} viewer={user}
       restore={searchRestore} initialChannelId={searchChannelId}
-      drafts={[...draftDestinations.values()]} onOpenDraft={resumeDraft} onClose={closeSearch} onSessionExpired={onSignOut}
+      drafts={[...draftDestinations.values()]} onOpenDraft={(draft, restore) => resumeDraft(draft, { restore })}
+      onClose={closeSearch} onSessionExpired={onSignOut}
       onOpenConversation={(kind, id, restore) => {
         focusConversation.current = { kind, id };
         if (window.location.pathname + window.location.search === chatPath({ kind, id }) && (!phoneLayout || !restore)) closeSearch();
@@ -1484,7 +1486,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               {renderReactions(message)}
               {(count > 0 || threadDraft || (!archived && queuedReplies?.length)) ? <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
                 aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
-                aria-expanded={parentMessage?.id === message.id} onClick={() => threadDraft ? resumeDraft(threadDraft) : openThread(message.id)}>
+                aria-expanded={parentMessage?.id === message.id}
+                onClick={() => threadDraft ? resumeDraft(threadDraft, { fromConversation: true }) : openThread(message.id)}>
                 {people.length > 0 && <span className="thread-reply-people" aria-hidden="true">
                   {people.map((author) => <span key={JSON.stringify([author.workspaceName, author.kind, author.id])} title={author.name}>
                     <Avatar name={author.name} avatarId={author.workspaceName ? undefined : author.avatarId}
