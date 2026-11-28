@@ -36,12 +36,7 @@
 }
 
 .mobile-list-scroll > .channel-nav { margin-block: 10px; }
-.mobile-home-shortcuts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  padding-block: 5px 14px;
-}
+.mobile-list-scroll > .mobile-home-shortcuts { margin-block: 0 10px; }
 .mobile-list-empty { padding: 8px; color: var(--quiet); font-size: 14px; }
 
 .mobile-list-scroll .direct-message-row + .direct-message-row { border-block-start: 1px solid var(--hair); border-radius: 0; }
@@ -82,15 +77,6 @@
     letter-spacing: normal;
     text-transform: none;
   }
-
-  .mobile-home-shortcuts button {
-    justify-content: center;
-    border: 1px solid var(--mobile-divider);
-    background: var(--mobile-navigation-surface);
-    font-size: 13px;
-    font-weight: 650;
-  }
-  .mobile-home-shortcuts button:hover { background: var(--panel); }
 
   .mobile-list-scroll > .mobile-unread-channels {
     gap: 0;

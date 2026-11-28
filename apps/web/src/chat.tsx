@@ -1098,12 +1098,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         </header>
         <div className="mobile-list-scroll" ref={mobileListScroll} onScroll={(event) => rememberMobileScroll(event.currentTarget.scrollTop)}>
           {mobileHome ? <>
-            <div className="mobile-home-shortcuts">
+            <nav className="channel-nav mobile-home-shortcuts" aria-label="Workspace shortcuts">
               <button type="button" className="channel-entry" onClick={() => selectPersonalAgent()}>
-                <ChatIcon name="sparkles" /><span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
+                <span className="channel-entry-mark"><ChatIcon name="sparkles" /></span>
+                <span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
               </button>
-              <button type="button" className="channel-entry" onClick={selectSaved}><ChatIcon name="bookmark" />Saved</button>
-            </div>
+              <button type="button" className="channel-entry" onClick={selectSaved}>
+                <span className="channel-entry-mark"><ChatIcon name="bookmark" /></span>
+                <span className="channel-label">Saved</span>
+              </button>
+            </nav>
             {renderChannelSections()}
           </> : <>
             {sidebarError && <p className="form-error" role="alert">{sidebarError}</p>}
