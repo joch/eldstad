@@ -26,3 +26,26 @@ test("closing the server aborts reserved streams and prevents new ones", () => {
   release();
   assert.throws(() => streams.reserve("member"), { statusCode: 503 });
 });
+
+test("live wake-ups reach the selected channel and viewer and coalesce while a stream is busy", async () => {
+  const streams = createChannelEventStreams();
+  const first = streams.reserve("first", "general");
+  const second = streams.reserve("second", "general");
+  const other = streams.reserve("first", "private");
+  const defaultChannel = streams.reserve("first");
+
+  streams.wake({ channelId: "general", memberId: "first" });
+  streams.wake({ channelId: "general", memberId: "first" });
+  assert.deepEqual(await Promise.all([first, second, other, defaultChannel].map((stream) => stream.waitForChange(0))),
+    [true, false, false, true]);
+  assert.equal(await first.waitForChange(0), false);
+
+  const waiting = other.waitForChange(1_000);
+  streams.wake({ memberId: "first" });
+  assert.equal(await waiting, true);
+  assert.equal(await second.waitForChange(0), false);
+
+  const closing = second.waitForChange(1_000);
+  streams.close();
+  assert.equal(await closing, false);
+});

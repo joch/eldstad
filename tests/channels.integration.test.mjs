@@ -97,6 +97,24 @@ test("channel readers can see only the people with active access", async () => {
   assert.equal((await request(people(direct.id), { cookie: owner })).status, 404);
 });
 
+test("removing a private channel member closes their idle live stream", async (t) => {
+  const [owner, member] = await signInDemo();
+  const { user } = await snapshot(member);
+  const { channel } = await json(directory, { method: "POST", cookie: owner, body: {
+    name: `live-${randomUUID().slice(0, 12)}`, visibility: "private",
+  } }, 201);
+  const grant = `${roster(channel.id)}/${user.id}`;
+  assert.equal((await request(grant, { method: "PUT", cookie: owner })).status, 204);
+  const { cursor } = await snapshot(member, channel.id);
+  const events = await subscribe(member, channel.id, cursor);
+  t.after(() => events.cancel());
+  assert.equal(await events.frame(), ": connected");
+
+  assert.equal((await request(grant, { method: "DELETE", cookie: owner })).status, 204);
+  assert.equal(await events.frame(), undefined);
+  assert.equal((await request(scoped(`${chat}/events`, channel.id), { cookie: member })).status, 404);
+});
+
 test("channel members share durable pins and can pin exact replies", async (t) => {
   const [owner, member] = await signInDemo();
   const { user, channel: home } = await snapshot(member);

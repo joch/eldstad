@@ -1,7 +1,6 @@
 import { once } from "node:events";
 import { isIP } from "node:net";
 import { resolve } from "node:path";
-import { setTimeout as wait } from "node:timers/promises";
 import { passkey } from "@better-auth/passkey";
 import { attachmentMaxPerMessage, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
 import fastifyStatic from "@fastify/static";
@@ -19,6 +18,7 @@ import { registerBrowserSecurity } from "./browser-security.js";
 import { registerBuiltInAgentRoutes, runBuiltInAgentWorker } from "./built-in-agents.js";
 import { mcpOAuthCallbackPath, personalMcpOAuthCallbackPath } from "./built-in-agent-oauth.js";
 import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
+import { createChannelEventListener } from "./channel-event-listener.js";
 import { createChannelEventStreams } from "./channel-event-streams.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerComposerDrafts } from "./composer-drafts.js";
@@ -205,6 +205,8 @@ async function serve(config: Config): Promise<void> {
   const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send guest verification email."));
   const streams = createChannelEventStreams();
+  const eventListener = createChannelEventListener(config.connection, streams.wake,
+    () => app.log.warn("PostgreSQL live chat listener unavailable. Retrying."));
   const pushShutdown = new AbortController();
   const agentShutdown = new AbortController();
   const personalAgents = new PersonalAgentStore(pool);
@@ -226,7 +228,8 @@ async function serve(config: Config): Promise<void> {
     streams.close();
     pushShutdown.abort();
     agentShutdown.abort();
-    await Promise.all([pushWorker, agentWorker, personalAgentWorker, passwordResetMailer?.close(), signupMailer?.close(), guestMailer?.close()]);
+    await Promise.all([eventListener.close(), pushWorker, agentWorker, personalAgentWorker,
+      passwordResetMailer?.close(), signupMailer?.close(), guestMailer?.close()]);
   });
   app.addHook("onClose", () => store.close());
   app.addHook("onRequest", async (request, reply) => {
@@ -467,11 +470,13 @@ async function serve(config: Config): Promise<void> {
     const channelId = selectedChannel(request);
     let after = parseCursor(request.headers["last-event-id"] ?? request.query.after);
     if (reply.raw.destroyed) return;
-    const { controller, release } = streams.reserve(user.id);
+    const { controller, release, waitForChange } = streams.reserve(user.id, channelId);
     const onClose = () => controller.abort();
     reply.raw.once("close", onClose);
     try {
-      let result = await store.eventCursor(user.id, after, channelId);
+      // Subscribe before reading the cursor so a concurrent commit can wake this stream.
+      const initial = await store.eventCursor(user.id, after, channelId);
+      if ((await currentUser(request))?.id !== user.id) throw new RequestError(401, "Sign in to continue.");
       if (reply.raw.destroyed) return;
       if (controller.signal.aborted) throw new RequestError(503, "Live chat is shutting down.");
 
@@ -484,19 +489,25 @@ async function serve(config: Config): Promise<void> {
       const write = async (frame: string) => {
         if (!reply.raw.write(frame)) await once(reply.raw, "drain", { signal: controller.signal });
       };
+      const writeChange = async ({ scanned, change }: typeof initial) => {
+        after = scanned;
+        if (change !== null) await write(`id: ${change}\nevent: change\ndata: ${JSON.stringify({ cursor: change })}\n\n`);
+      };
       await write(": connected\n\n");
+      await writeChange(initial);
       let heartbeat = Date.now() + 15_000;
       while (!controller.signal.aborted) {
-        after = result.scanned;
-        if (result.change !== null) {
-          await write(`id: ${result.change}\nevent: change\ndata: ${JSON.stringify({ cursor: result.change })}\n\n`);
-        } else if (Date.now() >= heartbeat) {
+        const changed = await waitForChange(Math.max(0, heartbeat - Date.now()));
+        if (controller.signal.aborted) break;
+        // Recover during a listener outage. Requests without a channel still follow the current default.
+        const result = changed || !eventListener.listening || !channelId ? await store.eventCursor(user.id, after, channelId) : undefined;
+        // Validate the browser session after the cursor read and before writing any frame.
+        if ((await currentUser(request))?.id !== user.id || controller.signal.aborted) break;
+        if (result) await writeChange(result);
+        if (Date.now() >= heartbeat) {
           await write(": keep-alive\n\n");
           heartbeat = Date.now() + 15_000;
         }
-        await wait(750, undefined, { signal: controller.signal });
-        if ((await currentUser(request))?.id !== user.id) break;
-        result = await store.eventCursor(user.id, after, channelId);
       }
     } catch (error) {
       if (!reply.sent) throw error;
@@ -529,6 +540,7 @@ async function serve(config: Config): Promise<void> {
     } else {
       await store.checkNonDemo();
     }
+    eventListener.start();
     await app.listen({ host: config.host, port: config.port });
     startAttachmentCleanup();
     if (config.aiProviders) {
