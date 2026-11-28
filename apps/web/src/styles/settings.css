@@ -35,7 +35,7 @@
 :is(.webhook-list-row, .agent-list-row, .members-row) { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 :is(.webhook-row-actions, .agent-row-actions, .members-row-actions) { display: flex; flex: none; flex-wrap: wrap; gap: 5px; }
 :is(.webhook-list, .agent-list, .members-list) button { flex: none; min-height: 36px; padding: 4px 8px; font-size: 13px; }
-:is(.webhook-delete, .agent-revoke, .member-revoke) { color: var(--accent); }
+:is(.webhook-delete, .agent-revoke, .member-revoke) { color: var(--danger); }
 :is(.webhook-delete-confirmation, .agent-confirmation, .member-confirmation) { display: grid; gap: 7px; padding: 9px; border: 1px solid var(--hair); border-radius: 7px; background: var(--panel); font-size: 13px; }
 .agents-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .agents-heading h3, .agent-credentials h4 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
@@ -476,9 +476,51 @@
 .appearance-options label:hover span { color: var(--ink); }
 .appearance-options input:checked + span { border-color: var(--accent); background: var(--paper); color: var(--accent); font-weight: 650; }
 .appearance-options input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.color-theme-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.color-theme-options label { position: relative; min-width: 0; cursor: pointer; }
+.color-theme-option {
+  display: grid;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--quiet);
+  font-size: 13px;
+}
+.color-theme-preview {
+  position: relative;
+  height: 32px;
+  overflow: hidden;
+  border: 1px solid var(--hair);
+  border-radius: 4px;
+  background: var(--paper);
+}
+.color-theme-preview::before, .color-theme-preview::after { position: absolute; content: ""; }
+.color-theme-preview::before {
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 42%;
+  border-inline-end: 1px solid var(--hair);
+  background: var(--theme-rail);
+}
+.color-theme-preview::after {
+  inset-block-end: 5px;
+  inset-inline-end: 5px;
+  width: 16px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--theme-heat);
+}
+.color-theme-label { display: flex; align-items: center; justify-content: space-between; gap: 3px; padding-inline: 2px; }
+.color-theme-label .chat-icon { width: 14px; height: 14px; flex: none; visibility: hidden; color: var(--accent); }
+.color-theme-options label:hover .color-theme-option { border-color: var(--accent); color: var(--ink); }
+.color-theme-options input:checked + .color-theme-option { border-color: var(--accent); color: var(--ink); font-weight: 650; }
+.color-theme-options input:checked + .color-theme-option .chat-icon { visibility: visible; }
+.color-theme-options input:focus-visible + .color-theme-option { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (forced-colors: active) {
   .settings-tabs button[aria-selected="true"] { border-color: Highlight; }
-  .appearance-options input:checked + span { border-color: Highlight; }
+  :is(.appearance-options, .color-theme-options) input:checked + span { border-color: Highlight; }
 }
 .share-invite { width: min(100%, 480px); }
 .queued-message { padding-inline-start: 42px; }

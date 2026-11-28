@@ -73,7 +73,7 @@
 .member-profile-facts .text-button { margin-left: -4px; padding: 0 4px; text-align: start; }
 .member-profile-about p { margin-top: 2px; font-size: 13px; white-space: pre-wrap; }
 .member-profile-action { display: flex; justify-content: center; align-items: center; gap: 6px; }
-.member-profile-status.form-error { color: var(--accent); }
+.member-profile-status.form-error { color: var(--danger); }
 
 @media (max-width: 680px) {
   .member-profile-card {

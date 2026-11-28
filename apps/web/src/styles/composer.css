@@ -184,7 +184,7 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .draft-attachment-icon img { width: 100%; height: 100%; border-radius: 4px; object-fit: cover; }
 .draft-attachment-details { display: grid; flex: 1; gap: 2px; min-width: 0; font-size: 12px; }
 .draft-attachment-details progress { width: 100%; height: 7px; accent-color: var(--accent); }
-.attachment-error { color: var(--accent); font-size: 11px; overflow-wrap: anywhere; }
+.attachment-error { color: var(--danger); font-size: 11px; overflow-wrap: anywhere; }
 .attachment-retry { justify-self: start; padding-inline: 5px; }
 .attachment-remove { flex: none; min-width: 26px; min-height: 26px; }
 .attachment-remove:hover:not(:disabled) { color: var(--ink); background: var(--paper); }

@@ -23,7 +23,7 @@
 }
 .mention-notifications h2 { font-size: 14px; }
 .mention-notifications p { color: var(--quiet); font-size: 13px; }
-.mention-notifications .form-error { color: var(--accent); }
+.mention-notifications .form-error { color: var(--danger); }
 .mention-notifications button { flex: none; background: var(--paper); }
 .notification-preference {
   flex: 1 0 100%;

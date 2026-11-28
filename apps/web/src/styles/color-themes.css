@@ -1,0 +1,46 @@
+:root, [data-color-theme="ember"] {
+  --theme-rail: light-dark(#f2eeeb, #25211f);
+  --theme-rail-panel: light-dark(#e9e2dd, #322b28);
+  --theme-rail-wash: light-dark(#eadbd3, #40312b);
+  --theme-rail-accent: light-dark(#853d2b, #ffb697);
+  --theme-rail-heat: light-dark(#9d4936, #ffb697);
+  --theme-accent: light-dark(#9b3b28, #ffad92);
+  --theme-heat: light-dark(#983d28, #ffb699);
+  --theme-wash: light-dark(#fcf2ed, #2b211d);
+  --theme-button-text: light-dark(#fff, #291610);
+}
+
+[data-color-theme="forest"] {
+  --theme-rail: light-dark(#e8efe9, #202a24);
+  --theme-rail-panel: light-dark(#dce8df, #2b3830);
+  --theme-rail-wash: light-dark(#d6e7da, #34493b);
+  --theme-accent: light-dark(#246141, #9ed4ae);
+  --theme-heat: light-dark(#2a6848, #a7dbb7);
+  --theme-wash: light-dark(#edf6ef, #23332a);
+  --theme-button-text: light-dark(#fff, #14241a);
+}
+
+[data-color-theme="ocean"] {
+  --theme-rail: light-dark(#e8eef5, #1f2834);
+  --theme-rail-panel: light-dark(#dce7f1, #293548);
+  --theme-rail-wash: light-dark(#d5e5f3, #30465c);
+  --theme-accent: light-dark(#245a8a, #a1c9f5);
+  --theme-heat: light-dark(#286295, #aad2fa);
+  --theme-wash: light-dark(#edf5fc, #232f41);
+  --theme-button-text: light-dark(#fff, #142234);
+}
+
+[data-color-theme="plum"] {
+  --theme-rail: light-dark(#f1eaf2, #2a222d);
+  --theme-rail-panel: light-dark(#eaddec, #372b3c);
+  --theme-rail-wash: light-dark(#e9d9ee, #483653);
+  --theme-accent: light-dark(#75427e, #dcb1e9);
+  --theme-heat: light-dark(#7a4684, #e6bdf0);
+  --theme-wash: light-dark(#f8eff9, #35293a);
+  --theme-button-text: light-dark(#fff, #2b1830);
+}
+
+:is([data-color-theme="forest"], [data-color-theme="ocean"], [data-color-theme="plum"]) {
+  --theme-rail-accent: var(--theme-accent);
+  --theme-rail-heat: var(--theme-heat);
+}

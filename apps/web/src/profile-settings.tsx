@@ -4,9 +4,11 @@ import { profileFieldLimits } from "@eldstad/protocol";
 import type { ChatChannel, ChatUser, ProfileDetails } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { CompanySsoResult } from "./api";
-import { setAppearance, useAppearance } from "./appearance";
+import { colorThemes, setAppearance, setColorTheme, useAppearance, useColorTheme } from "./appearance";
+import type { ColorTheme } from "./appearance";
 import { Avatar } from "./avatar";
 import { avatarTypes, AvatarPreparationError, prepareAvatar } from "./prepare-avatar";
+import { ChatIcon } from "./chat-icons";
 import { CompanySsoSecurity } from "./company-sso";
 import { GoogleSecurity } from "./google-auth";
 import { AgentsPreference } from "./manage-agents";
@@ -151,6 +153,8 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
   const appearanceName = useId();
   const appearanceHint = useId();
   const appearance = useAppearance();
+  const colorThemeName = useId();
+  const colorTheme = useColorTheme();
   const timeFormatName = useId();
   const timeZoneHint = useId();
   const timeFormat = useTimeFormat();
@@ -261,13 +265,28 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
 
   const appearancePanel = <div className="settings-panel-stack" aria-describedby={appearanceHint}>
     <fieldset className="profile-appearance">
-      <legend>Color theme</legend>
+      <legend>Display mode</legend>
       <div className="appearance-options">
         {(Object.keys(appearanceOptions) as Array<keyof typeof appearanceOptions>).map((option) => (
           <label key={option}>
             <input className="sr-only" type="radio" name={appearanceName} value={option}
               checked={appearance === option} onChange={() => setAppearance(option)} />
             <span>{appearanceOptions[option]}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+    <fieldset className="profile-appearance">
+      <legend>Color theme</legend>
+      <div className="color-theme-options">
+        {(Object.keys(colorThemes) as ColorTheme[]).map((theme) => (
+          <label key={theme}>
+            <input className="sr-only" type="radio" name={colorThemeName} value={theme}
+              checked={colorTheme === theme} onChange={() => setColorTheme(theme)} />
+            <span className="color-theme-option">
+              <span className="color-theme-preview" data-color-theme={theme} aria-hidden="true" />
+              <span className="color-theme-label">{colorThemes[theme]}<ChatIcon name="check" /></span>
+            </span>
           </label>
         ))}
       </div>

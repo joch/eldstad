@@ -237,7 +237,7 @@ a.message-reference:hover { background: var(--panel); }
   text-align: start;
 }
 .message-menu-items button:hover { background: var(--panel); }
-.delete-message-action { color: var(--accent); }
+.delete-message-action { color: var(--danger); }
 .delete-message-dialog {
   width: min(calc(100vw - 28px), 380px);
   max-height: calc(100dvh - 28px);
@@ -387,7 +387,7 @@ a.message-reference:hover { background: var(--panel); }
 
 .new-count { color: var(--quiet); font-size: 11px; font-weight: 550; white-space: nowrap; }
 .new-count::before { margin-inline-end: 4px; content: "·"; }
-.thread-delivery-warning { color: var(--accent); }
+.thread-delivery-warning { color: var(--danger); }
 
 .thread-parent { padding-block-end: 11px; }
 .thread-parent .message { margin: 0; }

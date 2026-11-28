@@ -61,6 +61,7 @@
   .settings-dialog-heading { padding-inline-start: 0; border-inline-start: 0; }
   .settings-header h2 { font-size: 17px; }
   .settings-layout > .settings-panel { padding: 14px 16px 20px; }
+  .color-theme-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings-directory { display: none; border-inline-end: 0; }
   .settings-layout[data-directory] .settings-directory { display: block; }
   .settings-layout[data-directory] > :is(.settings-back, .settings-panel) { display: none; }
