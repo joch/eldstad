@@ -134,6 +134,7 @@ test("pair and group DMs keep conversation history private and reuse the same pa
   const bobEntry = await listed(bob, channel.id);
   assert.equal(bobEntry.name, "Alice B");
   assert.equal(bobEntry.direct.unread, true);
+  assert.deepEqual(bobEntry.direct.latestMessage, { body: message.body, createdAt: message.createdAt });
   assert.equal((await directory(owner)).channels.some(({ id }) => id === channel.id), false);
   assert.equal(await listed(owner, channel.id), undefined, "workspace owners have no extra access to DMs");
   assert.equal((await json(snapshot, bob)).messages[0].id, message.id);
@@ -175,6 +176,8 @@ test("pair and group DMs keep conversation history private and reuse the same pa
   const { message: reply } = await json(send, {
     method: "POST", cookie: bob.cookie, body: { body: "The attachment opened on my phone.", threadId: message.id, idempotencyKey: randomUUID() },
   });
+  assert.deepEqual((await listed(alice, channel.id)).direct.latestMessage, bobEntry.direct.latestMessage,
+    "thread replies affect activity and unread status while the preview shows the latest top-level message");
   assert.equal((await listed(alice, channel.id)).direct.unread, true);
   assert.equal((await listed(alice, channel.id)).direct.sidebarClosed, undefined, "new replies bring the conversation back");
   const { threads } = await json("/api/chat/activity", alice);
@@ -232,7 +235,9 @@ test("pair and group DMs keep conversation history private and reuse the same pa
   });
   const { message: groupRoot } = await sendToGroup(alice, "Our group is planning redwillow.", null, { attachmentIds: [groupFile] });
   for (const person of [bob, carla]) {
-    assert.equal((await listed(person, group.id)).direct.unread, true);
+    const entry = (await listed(person, group.id)).direct;
+    assert.equal(entry.unread, true);
+    assert.deepEqual(entry.latestMessage, { body: groupRoot.body, createdAt: groupRoot.createdAt });
     assert.equal((await json(groupSnapshot, person)).messages[0].id, groupRoot.id);
     assert.deepEqual(Buffer.from(await (await request(groupFilePath, person)).arrayBuffer()), file);
     const { results } = await json("/api/chat/search?q=redwillow", person);
@@ -259,6 +264,13 @@ test("pair and group DMs keep conversation history private and reuse the same pa
   const activity = await json("/api/chat/activity", alice);
   assert.ok(activity.threads.some((thread) => thread.threadId === groupRoot.id && thread.direct));
   assert.equal((await json(groupSnapshot, alice)).messages.find(({ id }) => id === groupReply.id)?.threadId, groupRoot.id);
+
+  const temporaryFile = randomUUID();
+  await request(`${groupPath}/attachments/${temporaryFile}`, { method: "PUT", cookie: alice.cookie, body: file, fileName });
+  const { message: temporary } = await sendToGroup(alice, "", null, { attachmentIds: [temporaryFile] });
+  assert.deepEqual((await listed(bob, group.id)).direct.latestMessage, { body: "", createdAt: temporary.createdAt });
+  await request(`${groupPath}/messages/${temporary.id}`, { method: "DELETE", cookie: alice.cookie }, 204);
+  assert.deepEqual((await listed(bob, group.id)).direct.latestMessage, { body: groupRoot.body, createdAt: groupRoot.createdAt });
 
   const { channel: largerGroup } = await openWith(alice, [bob.id, carla.id, owner.id]);
   assert.notEqual(largerGroup.id, group.id);

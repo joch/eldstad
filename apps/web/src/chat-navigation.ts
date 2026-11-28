@@ -5,6 +5,7 @@ import { api, ApiError } from "./api";
 import type { ConversationLinkKind } from "./api";
 
 export type ChatLink = { kind: "activity" }
+  | { kind: "dms" }
   | { kind: "saved" }
   | { kind: "personal-agent"; runId?: string }
   | { kind: "channels" | ConversationLinkKind; id: string }
@@ -17,6 +18,8 @@ export type ChatRoute = {
   activityReturn?: ActivityReturn;
   resumeDraft?: string;
   fromSearch?: string;
+  fromMobileList?: "home" | "dms";
+  fromConversation?: boolean;
   agentContext?: PersonalAgentOrigin;
 };
 export type ChatHistoryState = {
@@ -25,12 +28,15 @@ export type ChatHistoryState = {
   eldstadActivityReturn?: ActivityReturn;
   eldstadFromSearch?: string;
   eldstadSearchReturn?: string;
+  eldstadFromMobileList?: ChatRoute["fromMobileList"];
+  eldstadFromConversation?: true;
   eldstadAgentContext?: PersonalAgentOrigin;
 };
 type LinkResolution = { route: ChatRoute; channelId?: string; error?: "unavailable" | "offline" };
 
 function currentLink(): ChatLink | null {
   if (/^\/activity\/?$/.test(window.location.pathname)) return { kind: "activity" };
+  if (/^\/dms\/?$/.test(window.location.pathname)) return { kind: "dms" };
   if (/^\/saved\/?$/.test(window.location.pathname)) return { kind: "saved" };
   if (/^\/personal-agent\/?$/.test(window.location.pathname)) {
     const runId = new URLSearchParams(window.location.search).get("run")?.toLowerCase();
@@ -57,14 +63,16 @@ export function currentRoute(): ChatRoute {
     fromActivity: link?.kind !== "activity" && state?.eldstadFromActivity === true,
     fromSaved: link?.kind === "messages" && state?.eldstadFromSaved === true,
     activityReturn: activityReturn || undefined,
-    fromSearch: link?.kind === "messages" ? state?.eldstadFromSearch : undefined,
+    fromSearch: link ? state?.eldstadFromSearch : undefined,
+    fromMobileList: state?.eldstadFromMobileList,
+    fromConversation: state?.eldstadFromConversation,
     agentContext: link?.kind === "personal-agent" ? state?.eldstadAgentContext : undefined,
   };
 }
 
 export function chatPath(link: ChatLink | null) {
   if (!link) return "/";
-  if (link.kind === "activity" || link.kind === "saved") return `/${link.kind}`;
+  if (link.kind === "activity" || link.kind === "dms" || link.kind === "saved") return `/${link.kind}`;
   if (link.kind === "personal-agent") return link.runId ? `/personal-agent?run=${encodeURIComponent(link.runId)}` : "/personal-agent";
   const base = "/" + link.kind + "/" + encodeURIComponent(link.id);
   if (link.kind !== "shared") return base;
@@ -79,7 +87,7 @@ export function useChannelLinkResolution(route: ChatRoute, onSignOut: () => void
 
   useEffect(() => {
     const target = route.link;
-    if (!target || target.kind === "activity" || target.kind === "saved" || target.kind === "personal-agent" || target.kind === "channels"
+    if (!target || target.kind === "activity" || target.kind === "dms" || target.kind === "saved" || target.kind === "personal-agent" || target.kind === "channels"
       || target.kind === "shared" || route.knownChannelId) return;
     const controller = new AbortController();
     api.resolveLink(target.kind, target.id, controller.signal).then(({ channelId }) => {
@@ -102,7 +110,7 @@ export function useChannelLinkResolution(route: ChatRoute, onSignOut: () => void
 
 export function linkedConversation(link: ChatLink | null, messages?: ChatMessage[]) {
   const sharedLink = link?.kind === "shared" ? link : null;
-  const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity" && link.kind !== "saved"
+  const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity" && link.kind !== "dms" && link.kind !== "saved"
     && link.kind !== "personal-agent" ? link : null;
   const linkedMessage = messageLink && messages?.find((message) => messageLink.kind === "handoffs"
     ? message.handoff?.id === messageLink.id : message.id === messageLink.id);

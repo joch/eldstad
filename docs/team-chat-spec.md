@@ -28,7 +28,7 @@ Show **Guest** next to guest authors and in the channel's member list. Show **Ex
 
 ## Conversations and everyday use
 
-On desktop, show channels, DMs, and activity in the sidebar and the current conversation in the main view. Open threads in a side panel by default. On mobile, keep the channel name as a plain title and give the channel list its own button and view. Choosing a channel opens its conversation. Opening a thread replaces the conversation with a full-width view that shows the original message above the replies. Back returns to the channel and preserves the channel draft. Keep search and new messages reachable from each conversation.
+On desktop, show channels, DMs, and activity in the sidebar and the current conversation in the main view. Open threads in a side panel by default. On mobile, open Home and show Home, DMs, Activity, and Search in the bottom bar. DMs and Activity show separate unread counts. Use the full screen for conversations and threads. Back returns to the screen you came from and keeps your draft. Keep conversation search in the header and new messages under DMs.
 
 - **Channels and DMs.** Create, rename, describe, mute, star, and archive channels. Start one-to-one and group DMs from the directory. Archiving keeps retained history available to authorized readers and makes the channel read-only.
 - **Quick switcher.** Use Cmd+K on macOS or Ctrl+K on other desktop platforms to jump to a person, channel, or recent conversation. Type to narrow the results, use the arrow keys to move, and press Enter to open the selection. Picking a person opens their existing DM or a draft for the first message. Results follow the same visibility rules as the sidebar and member directory.

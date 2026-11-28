@@ -29,6 +29,8 @@ import { useDraftDestinations } from "./draft-destinations";
 import { MemberProfileCard } from "./member-profile-card";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, MessageReactionsDialog, ReactionList } from "./message-actions";
+import { MobileNavigation } from "./mobile-navigation";
+import type { MobileTab } from "./mobile-navigation";
 import { PersonalAgentComposer, PersonalAgentPage, PersonalAgentPreview } from "./personal-agent";
 import { defaultPersonalAgentName, sameAgentOrigin, usePersonalAgent } from "./personal-agent-data";
 import { useRecentConversations } from "./recent-conversations";
@@ -59,13 +61,18 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   demo: boolean; companySsoResult?: CompanySsoResult;
   onSignInOptionsChanged: (session: BrowserSession) => void;
 }) {
-  const { time, dateTime } = useTimeFormatters();
+  const { time, dateTime, date } = useTimeFormatters();
   const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
   const [route, setRoute] = useState(currentRoute);
   const { resolution, retry: retryLinkResolution } = useChannelLinkResolution(route, onSignOut);
   const { link, knownChannelId } = route;
+  const [phoneLayout, setPhoneLayout] = useState(() => window.matchMedia(phoneLayoutQuery).matches);
+  const [mobileArchivesOpen, setMobileArchivesOpen] = useState(false);
+  const mobileHome = phoneLayout && !link;
+  const directsOpen = link?.kind === "dms";
   const activityOpen = link?.kind === "activity";
+  const mobileList = mobileHome ? "home" : phoneLayout && directsOpen ? "dms" : undefined;
   const savedOpen = link?.kind === "saved";
   const personalAgentLink = link?.kind === "personal-agent" ? link : null;
   const personalAgent = usePersonalAgent(Boolean(personalAgentLink), onSignOut, personalAgentLink?.runId);
@@ -75,7 +82,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [usedAgentRuns, setUsedAgentRuns] = useState<ReadonlySet<string>>(() => new Set());
   const [personalDraftFeedback, setPersonalDraftFeedback] = useState<{ scope: string; message?: string; error?: string }>();
   const sharedLink = link?.kind === "shared" ? link : null;
-  const selectedLocalId = sharedLink || activityOpen || savedOpen || personalAgentLink ? undefined : link?.kind === "channels" ? link.id
+  const selectedLocalId = sharedLink || mobileHome || directsOpen || activityOpen || savedOpen || personalAgentLink ? undefined : link?.kind === "channels" ? link.id
     : link ? knownChannelId ?? resolution?.channelId : directory?.defaultChannelId;
   const selectedChannelId = sharedLink?.id ?? selectedLocalId;
   const local = useChatData(activityOpen ? directory?.defaultChannelId : selectedLocalId, onSignOut, refreshDirectory);
@@ -131,7 +138,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
   }
   const recentKeys = useRecentConversations(user.id, recentKey);
-  const [mobileNav, setMobileNav] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchRecipients, setSearchRecipients] = useState<readonly string[]>();
   const [searchChannelId, setSearchChannelId] = useState<string>();
@@ -152,11 +158,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const activeReactionTarget = reactionTarget?.visit === route ? reactionTarget : undefined;
   const [profileTarget, setProfileTarget] = useState<{ person: ChatAuthor; opener: HTMLElement; visit: ChatRoute }>();
   const activeProfile = profileTarget?.visit === route ? profileTarget : undefined;
-  const sidebarSwipeRef = useSidebarSwipe(!mobileNav && !searchOpen && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen
-    && !activeReactionTarget && !activeProfile, setMobileNav);
+  const mobileBack = useRef<() => void>(undefined);
+  const swipeBack = useCallback(() => mobileBack.current?.(), []);
+  const sidebarSwipeRef = useSidebarSwipe(phoneLayout && !activityOpen && !searchOpen && !accountPanel && !joinOpen && !deleteTarget
+    && !detailsOpen && !activeReactionTarget && !activeProfile, swipeBack);
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment,
     resolveDraft, syncState, acceptAgentThreadDraft } = useComposerDrafts(onSignOut, user.id);
-  const draftDestinations = useDraftDestinations(drafts, directory, sharedChannels, searchOpen && searchRecipients === undefined, onSignOut);
+  const { destinations: draftDestinations, unlistedDirectMessages } = useDraftDestinations(
+    drafts, directory, sharedChannels, directsOpen || (searchOpen && searchRecipients === undefined), onSignOut);
   const draftConversations = new Set([...draftDestinations.values()].map(({ kind, channelId }) => draftScope(kind, channelId)));
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
@@ -166,7 +175,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const actionRequests = useRef(new Set<string>());
   const backButton = useRef<HTMLButtonElement>(null);
   const threadHeading = useRef<HTMLHeadingElement>(null);
-  const channelListButton = useRef<HTMLButtonElement>(null);
+  const returnThreadFocus = useRef<string>(undefined);
+  const mobileSearchButton = useRef<HTMLButtonElement>(null);
+  const mobileListHeading = useRef<HTMLHeadingElement>(null);
+  const mobileListScroll = useRef<HTMLDivElement>(null);
+  const mobileListPositions = useRef({ home: 0, dms: 0 });
+  const mobileListReturn = useRef<Partial<Record<"home" | "dms", string>>>({});
   const activeChannel = useRef<HTMLButtonElement>(null);
   const searchOpener = useRef<HTMLElement>(null);
   const railSearch = useRef<HTMLButtonElement>(null);
@@ -205,7 +219,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const acknowledgeTarget = scheduledToAcknowledge ? agentRunAnchor : focusId;
   const acknowledgeActivity = mentionToAcknowledge ? api.markMentionRead
     : handoffToAcknowledge ? api.markHandoffRead : api.markPersonalAgentTaskRead;
-  const activityCovered = mobileNav || searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || detailsOpen
+  const activityCovered = searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || detailsOpen
     || Boolean(activeReactionTarget) || Boolean(activeProfile)
     || explicitUnread?.visit === route;
 
@@ -236,7 +250,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     setSearchRestore(undefined);
     requestAnimationFrame(() => {
       const fallback = window.matchMedia(phoneLayoutQuery).matches
-        ? threadHeading.current ?? conversationHeading.current ?? activityHeading.current ?? savedHeading.current ?? agentHeading.current
+        ? mobileSearchButton.current ?? threadHeading.current ?? conversationHeading.current ?? activityHeading.current ?? savedHeading.current ?? agentHeading.current
         : railSearch.current;
       (opener?.isConnected && opener.getClientRects().length ? opener : fallback)?.focus({ preventScroll: true });
     });
@@ -305,19 +319,19 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const target = focusConversation.current;
     const visibleId = target?.kind === "shared" ? shared.snapshot?.channel.id : loadedChannelId;
     const heading = conversationHeading.current;
-    if (!target || target.id !== visibleId || !heading || activityOpen || mobileNav || searchOpen) return;
+    if (!target || target.id !== visibleId || !heading || activityOpen || searchOpen) return;
     focusConversation.current = undefined;
     heading.focus({ preventScroll: true });
-  }, [loadedChannelId, shared.snapshot?.channel.id, activityOpen, mobileNav, searchOpen]);
+  }, [loadedChannelId, shared.snapshot?.channel.id, activityOpen, searchOpen]);
 
   useLayoutEffect(() => {
     const id = directory?.defaultChannelId;
-    if (link || !id || window.location.pathname !== "/") return;
+    if (phoneLayout || link || !id || window.location.pathname !== "/") return;
     // Keep an open conversation anchored when the workspace default changes.
     const destination = { kind: "channels" as const, id };
     window.history.replaceState(null, "", chatPath(destination));
     setRoute({ link: destination });
-  }, [directory?.defaultChannelId, link]);
+  }, [directory?.defaultChannelId, link, phoneLayout]);
 
   useLayoutEffect(() => {
     const updateLink = () => {
@@ -327,7 +341,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       const restore = returnId && returnId === searchDestination.current ? searchVisits.current.get(returnId) : undefined;
       searchDestination.current = next.fromSearch;
       setRoute(next);
-      setMobileNav(false);
       setSearchRecipients(undefined);
       setSearchRestore(restore);
       setSearchOpen(Boolean(restore));
@@ -432,36 +445,65 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     });
   }, [deleteTarget, messages, route, status, unavailableLink]);
 
-  useEffect(() => {
-    if (mobileNav) (activeChannel.current ?? directMessageButton.current)?.focus({ preventScroll: true });
-  }, [mobileNav]);
+  useLayoutEffect(() => {
+    if (!mobileList || !directoryReady) return;
+    const scroll = mobileListScroll.current;
+    if (!scroll) return;
+    scroll.scrollTop = mobileListPositions.current[mobileList];
+    const id = mobileListReturn.current[mobileList];
+    const bounds = scroll.getBoundingClientRect();
+    const trigger = id && [...scroll.querySelectorAll<HTMLButtonElement>("[data-conversation-id]")]
+      .find((entry) => {
+        if (entry.dataset.conversationId !== id) return false;
+        const row = entry.getBoundingClientRect();
+        return row.height > 0 && row.bottom > bounds.top && row.top < bounds.bottom;
+      });
+    (trigger || mobileListHeading.current)?.focus({ preventScroll: true });
+    delete mobileListReturn.current[mobileList];
+  }, [mobileList, directoryReady]);
+
+  useLayoutEffect(() => {
+    const id = returnThreadFocus.current;
+    if (!id || threadId || !messages) return;
+    returnThreadFocus.current = undefined;
+    (document.getElementById(`thread-trigger-${id}`) ?? conversationHeading.current)?.focus({ preventScroll: true });
+  }, [messages, threadId]);
 
   useEffect(() => {
     const phoneLayout = window.matchMedia(phoneLayoutQuery);
-    const onChange = (event: MediaQueryListEvent) => {
-      if (!event.matches) setMobileNav(false);
-    };
+    const onChange = () => setPhoneLayout(phoneLayout.matches);
     phoneLayout.addEventListener("change", onChange);
+    onChange();
     return () => phoneLayout.removeEventListener("change", onChange);
   }, []);
 
+  useLayoutEffect(() => {
+    mobileBack.current = threadId && !fromSearch && !route.fromActivity && !route.fromSaved ? closeThread : backFromDetail;
+  });
+
   function openLink(next: ChatLink | null, channelId?: string,
-    { fromActivity, fromSaved, resumeDraft, fromSearch, agentContext }:
-    Pick<ChatRoute, "fromActivity" | "fromSaved" | "resumeDraft" | "fromSearch" | "agentContext"> = {}) {
+    { fromActivity, fromSaved, resumeDraft, fromSearch, agentContext, fromConversation }:
+    Pick<ChatRoute, "fromActivity" | "fromSaved" | "resumeDraft" | "fromSearch" | "agentContext" | "fromConversation"> = {}) {
     const path = chatPath(next);
     const samePath = window.location.pathname + window.location.search === path;
     if (samePath && !resumeDraft && !fromSearch && !agentContext) return;
     const preserveVisit = samePath && !fromSearch && !agentContext;
+    const fromMobileList = preserveVisit ? route.fromMobileList
+      : next && next.kind !== "activity" && next.kind !== "dms" ? mobileList : undefined;
+    if (mobileList && mobileListScroll.current) mobileListPositions.current[mobileList] = mobileListScroll.current.scrollTop;
     if (!preserveVisit) {
-      const state: ChatHistoryState | null = fromSearch ? { eldstadFromSearch: fromSearch }
-        : fromActivity ? { eldstadFromActivity: true } : fromSaved ? { eldstadFromSaved: true }
-          : agentContext ? { eldstadAgentContext: agentContext } : null;
+      const state: ChatHistoryState = {
+        eldstadFromSearch: fromSearch, eldstadFromActivity: fromActivity ? true : undefined,
+        eldstadFromSaved: fromSaved ? true : undefined, eldstadAgentContext: agentContext,
+        eldstadFromMobileList: fromMobileList, eldstadFromConversation: fromConversation ? true : undefined,
+      };
       window.history.pushState(state, "", path);
     }
     searchDestination.current = preserveVisit ? route.fromSearch : fromSearch;
     setRoute({ link: next, knownChannelId: channelId, fromActivity: preserveVisit ? route.fromActivity : fromActivity,
       fromSaved: preserveVisit ? route.fromSaved : fromSaved,
-      resumeDraft, fromSearch: searchDestination.current, agentContext });
+      resumeDraft, fromSearch: searchDestination.current, agentContext, fromMobileList,
+      fromConversation: preserveVisit ? route.fromConversation : fromConversation });
     setSearchOpen(false);
     setSearchRestore(undefined);
     setAccountPanel(undefined);
@@ -470,17 +512,15 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     setActionNotice("");
   }
 
-  function openSearchMessage(id: string, restore: SearchView) {
+  function recordSearchVisit(restore: SearchView) {
     const visit = crypto.randomUUID();
     searchVisits.current.set(visit, restore);
     const state = window.history.state as ChatHistoryState | null;
     window.history.replaceState({ ...state, eldstadSearchReturn: visit }, "");
-    setMobileNav(false);
-    // Even an identical permalink is a distinct visit when its predecessor is a Search overlay.
-    openLink({ kind: "messages", id }, undefined, { fromSearch: visit });
+    return visit;
   }
 
-  function resumeDraft({ key }: SearchDraft) {
+  function resumeDraft({ key }: SearchDraft, { restore, fromConversation }: { restore?: SearchView; fromConversation?: boolean } = {}) {
     const target = draftDestinations.get(key);
     if (!target) return;
     const { kind, channelId, threadId } = target;
@@ -488,45 +528,55 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       : threadId ? { kind: "threads" as const, id: threadId } : { kind: "channels" as const, id: channelId };
     focusConversation.current = undefined;
     setPersonalPrompt(undefined);
-    setSearchOpen(false);
-    setMobileNav(false);
-    openLink(next, kind === "local" ? channelId : undefined, { resumeDraft: key });
+    openLink(next, kind === "local" ? channelId : undefined, {
+      resumeDraft: key, fromSearch: phoneLayout && restore ? recordSearchVisit(restore) : undefined,
+      fromConversation: phoneLayout && fromConversation,
+    });
     if (kind === "local" && directMessages.find(({ id }) => id === channelId)?.direct?.sidebarClosed) reopenDirectMessage(channelId);
   }
 
   function selectChannel(channelId: string) {
+    if (mobileList) {
+      mobileListReturn.current[mobileList] = channelId;
+      focusConversation.current = { kind: "channels", id: channelId };
+    }
     openLink({ kind: "channels", id: channelId });
-    if (mobileNav) closeChannels();
   }
 
   function selectActivity() {
     openLink({ kind: "activity" });
-    setMobileNav(false);
+  }
+
+  function selectMobileTab(tab: MobileTab) {
+    if (tab === "home") openLink(null);
+    else if (tab === "activity") selectActivity();
+    else openLink({ kind: "dms" });
   }
 
   function openActivityItem(destination: ActivityDestination, key: string, scrollTop: number) {
-    window.history.replaceState({ eldstadActivityReturn: { key, scrollTop } }, "");
+    window.history.replaceState({ ...window.history.state, eldstadActivityReturn: { key, scrollTop } }, "");
     openLink(destination, "channelId" in destination ? destination.channelId : undefined, { fromActivity: true });
-    setMobileNav(false);
   }
 
   function selectSaved() {
     openLink({ kind: "saved" });
-    setMobileNav(false);
   }
 
   function openSavedMessage({ messageId, channelId }: SavedMessage) {
     openLink({ kind: "messages", id: messageId }, channelId, { fromSaved: true });
-    setMobileNav(false);
   }
 
   function backToPreviousPage() {
     window.history.back();
   }
 
+  function backFromDetail() {
+    if (fromSearch || route.fromActivity || route.fromSaved || route.fromMobileList) backToPreviousPage();
+    else selectMobileTab(direct || directMessages.some(({ id }) => id === selectedLocalId) ? "dms" : "home");
+  }
+
   function selectPersonalAgent(runId?: string) {
     setAgentSetupOrigin(undefined);
-    setMobileNav(false);
     openLink({ kind: "personal-agent", runId });
   }
 
@@ -546,7 +596,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const room = kind === "shared" ? sharedDirectory?.channels.find(({ id }) => id === channelId)
       : [...(directory?.channels ?? []), ...archivedChannels, ...directMessages].find(({ id }) => id === channelId);
     const label = room ? `${"direct" in room && room.direct ? "" : "#"}${room.name}` : origin.label ?? "conversation";
-    return { href: chatPath(destination), label, open: () => { setMobileNav(false); openLink(destination, channelId); } };
+    return { href: chatPath(destination), label, open: () => openLink(destination, channelId) };
   }
 
   async function saveAgentThreadDraft(draft: PersonalAgentWritingDraft) {
@@ -560,7 +610,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
     const result = await personalAgent.saveWritingThreadDraft(draft.id, draft.revision);
     acceptAgentThreadDraft(result.draft);
-    setMobileNav(false);
     openLink({ kind: "threads", id: result.thread.threadId }, result.thread.channelId, { resumeDraft: result.draft.scope });
   }
 
@@ -572,15 +621,15 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }
 
   function closeThread() {
+    if (phoneLayout && (fromSearch || route.fromActivity || route.fromSaved || route.fromMobileList || route.fromConversation)) {
+      if (route.fromConversation && threadId) returnThreadFocus.current = threadId;
+      backToPreviousPage();
+      return;
+    }
     if (sharedLink && status !== "unavailable") openLink({ kind: "shared", id: sharedLink.id });
     else if (selectedLocalId && status !== "unavailable") selectChannel(selectedLocalId);
     else openLink(null);
     if (threadId) requestAnimationFrame(() => document.getElementById(`thread-trigger-${threadId}`)?.focus({ preventScroll: true }));
-  }
-
-  function closeChannels() {
-    setMobileNav(false);
-    requestAnimationFrame(() => (backButton.current ?? channelListButton.current)?.focus({ preventScroll: true }));
   }
 
   function openSettings(entry: SettingsEntry, opener: HTMLElement | null) {
@@ -611,7 +660,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         if (signal.aborted) return;
         leaveProfile();
         focusConversation.current = { kind: "channels", id: channel.id };
-        setMobileNav(false);
         openLink({ kind: "channels", id: channel.id });
         if (directMessages.find((entry) => entry.id === channel.id)?.direct?.sidebarClosed) reopenDirectMessage(channel.id);
       } : undefined} onOpenOwner={person.owner && !person.workspaceName ? (owner) => openMemberProfile(owner, opener) : undefined} />;
@@ -694,7 +742,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         if (!parent && message.references?.some(({ kind }) => kind === "agent")
           && window.location.pathname + window.location.search === originalLocation
           && !document.querySelector("dialog[open]")) {
-          openLink({ kind: "threads", id: message.id }, selectedChannelId);
+          openLink({ kind: "threads", id: message.id }, selectedChannelId, { fromConversation: phoneLayout });
         }
       }
       clearDraft(scope);
@@ -772,17 +820,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     });
   }
 
-  function renderChannelListButton() {
-    const badgeCount = unreadActivityCount + unreadDirectCount;
-    const detail = [
-      unreadActivityCount ? activityBadgeLabel : "",
-      unreadDirectCount ? `${unreadDirectCount} unread direct conversation${unreadDirectCount === 1 ? "" : "s"}` : "",
-    ].filter(Boolean).join(", ");
-    return <button className="icon-button mobile-only open-channels" type="button"
-      aria-label={detail ? "Open channel list, " + detail : "Open channel list"} aria-controls="channel-list"
-      aria-expanded={mobileNav} ref={channelListButton} onClick={() => setMobileNav(true)}>
-      <span className="menu-icon" aria-hidden="true" />
-      {badgeCount > 0 && <span className="activity-badge" aria-hidden="true">{badgeCount}</span>}
+  function renderListBack() {
+    const list = route.fromMobileList ?? (direct || directMessages.some(({ id }) => id === selectedLocalId) ? "dms" : "home");
+    return <button className="icon-button mobile-only mobile-list-back" type="button"
+      aria-label={list === "dms" ? "Back to DMs" : "Back to Home"} onClick={backFromDetail}>
+      <ChatIcon name="chevronLeft" />
     </button>;
   }
 
@@ -805,7 +847,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   function renderDestinationBack(showSearch = true) {
     if (fromSearch && showSearch) return renderSearchBack();
-    return renderScreenBack(showSearch) ?? renderChannelListButton();
+    return renderScreenBack(showSearch) ?? renderListBack();
   }
 
   function renderScreenBack(focusable = true) {
@@ -817,6 +859,93 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     </button>;
   }
 
+  function renderChannelSections(unreadChannel?: boolean) {
+    return <SidebarChannels directory={directory} channels={channels} sharedChannels={sharedChannels}
+      canJoinShared={sharedDirectory?.canJoin} selectedLocalId={selectedLocalId} selectedSharedId={sharedLink?.id}
+      unreadChannel={unreadChannel} showUnread={mobileHome} draftConversations={draftConversations} collapsedGroups={collapsedGroups}
+      archivedExpanded={mobileHome ? mobileArchivesOpen : undefined} onArchivedToggle={mobileHome ? setMobileArchivesOpen : undefined}
+      activeChannel={activeChannel} joinButton={joinButton} toggleGroup={toggleGroup} selectChannel={selectChannel}
+      selectSharedChannel={(id) => {
+        if (mobileList) {
+          mobileListReturn.current[mobileList] = id;
+          focusConversation.current = { kind: "shared", id };
+        }
+        openLink({ kind: "shared", id });
+      }} openSettings={openSettings} openJoin={() => setJoinOpen(true)} />;
+  }
+
+  function renderDirectMessages(showPreviews = false) {
+    const entries = showPreviews ? [...(unlistedDirectMessages?.values() ?? []), ...directMessages] : directMessages;
+    const visible = entries.filter(({ id, direct }) => !direct?.sidebarClosed && (local.status !== "unavailable" || id !== selectedLocalId));
+    if (showPreviews && !visible.length) return <p className="mobile-list-empty">No direct messages yet.</p>;
+    const today = new Date().toDateString();
+    return visible.map((entry) => {
+      const selected = entry.id === selectedLocalId;
+      const scope = draftScope("local", entry.id);
+      const hasDraft = draftConversations.has(scope);
+      const draftText = showPreviews && hasDraft ? getDraft(scope).text.trim() : "";
+      const latest = showPreviews ? entry.direct?.latestMessage : undefined;
+      const latestDate = latest && new Date(latest.createdAt);
+      const listed = !showPreviews || !unlistedDirectMessages?.has(entry.id);
+      return <DismissibleDirectMessage name={entry.name} key={entry.id} pending={Boolean(closingDirect)}
+        onDismiss={listed ? () => void closeDirectMessage(entry.id) : undefined}>
+        <button type="button" className="channel-entry direct-message-entry" data-conversation-id={entry.id}
+          aria-current={selected ? "page" : undefined} data-unread={entry.direct?.unread}
+          ref={selected ? activeChannel : undefined} onClick={() => selectChannel(entry.id)}>
+          {entry.direct && "participants" in entry.direct ? <GroupAvatar /> : <Avatar name={entry.name} avatarId={entry.direct?.avatarId} />}
+          {showPreviews ? <span className="mobile-dm-copy">
+            <span className="channel-label" title={entry.name}>{entry.name}</span>
+            {(draftText || latest) && <span className="channel-label mobile-dm-preview">
+              {draftText ? <><span className="mobile-draft-label">Draft</span> · {draftText}</> : latest?.body || "Attachment"}
+            </span>}
+          </span> : <span className="channel-label" title={entry.name}>{entry.name}</span>}
+          {hasDraft && !draftText && <DraftMarker />}
+          {showPreviews && <span className="mobile-dm-status">
+            {latestDate && <time dateTime={latest.createdAt} title={dateTime.format(latestDate)}>
+              {(latestDate.toDateString() === today ? time : date).format(latestDate)}
+            </time>}
+            {renderDirectUnread(entry)}
+          </span>}
+          {!showPreviews && renderDirectUnread(entry)}
+        </button>
+      </DismissibleDirectMessage>;
+    });
+  }
+
+  function renderDirectUnread(entry: ChatChannel) {
+    return entry.direct?.unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>;
+  }
+
+  function renderAccountMenu(compact = false) {
+    return <ActionMenu kind="account" openerRef={accountButton} trigger={<>
+      <Avatar name={user.name} avatarId={user.avatarId} own />
+      {!compact && <><strong title={user.name}>{user.name}</strong><ChatIcon name="chevronDown" /></>}
+    </>}>{(close) => <>
+      <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
+        close();
+        if (accountButton.current) openMemberProfile({ id: user.id, name: user.name, avatarId: user.avatarId }, accountButton.current);
+      }}><ChatIcon name="people" /> View profile</button>
+      <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
+        close();
+        openSettings({ section: "profile" }, accountButton.current);
+      }}><ChatIcon name="settings" /> Settings</button>
+      <button type="button" aria-disabled={signingOut} onClick={() => void signOut()}>
+        <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
+      </button>
+      {signingOut && <span className="sr-only" role="status">Signing out…</span>}
+      {signOutError && <p className="account-menu-error form-error" role="alert">{signOutError}</p>}
+    </>}</ActionMenu>;
+  }
+
+  function renderMobileNavigation(active: MobileTab) {
+    return phoneLayout && <MobileNavigation active={active} unreadDirect={unreadDirectCount} unreadActivity={unreadActivityCount}
+      onSelect={selectMobileTab} onSearch={openSearch} searchButton={mobileSearchButton} />;
+  }
+
+  function rememberMobileScroll(scrollTop: number) {
+    if (mobileList) mobileListPositions.current[mobileList] = scrollTop;
+  }
+
   function renderRail(unreadChannel?: boolean) {
     const workspaceName = workspace?.name ?? "Eldstad";
     return (
@@ -824,7 +953,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <div className="rail-header">
           <WorkspaceLogo logoId={workspace?.logoId} />
           <h2 className="rail-workspace-name" title={workspaceName}>{workspaceName}</h2>
-          <button type="button" className="icon-button mobile-only" aria-label="Close channel list" onClick={closeChannels}>×</button>
         </div>
         <div className="rail-tools">
           <button type="button" className="channel-entry rail-search" aria-haspopup="dialog" aria-label="Search" ref={railSearch}
@@ -847,14 +975,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             <ChatIcon name="sparkles" /><span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
           </button>
         </div>
-        <SidebarChannels directory={directory} channels={channels} sharedChannels={sharedChannels}
-          canJoinShared={sharedDirectory?.canJoin} selectedLocalId={selectedLocalId} selectedSharedId={sharedLink?.id}
-          unreadChannel={unreadChannel} draftConversations={draftConversations} collapsedGroups={collapsedGroups}
-          activeChannel={activeChannel} joinButton={joinButton} toggleGroup={toggleGroup} selectChannel={selectChannel}
-          selectSharedChannel={(id) => {
-            openLink({ kind: "shared", id });
-            if (mobileNav) closeChannels();
-          }} openSettings={openSettings} openJoin={() => setJoinOpen(true)} />
+        {renderChannelSections(unreadChannel)}
         {directory?.directMessages && <nav aria-label="Direct messages" className="channel-nav">
           <div className="channel-nav-heading">
             <h2>Direct messages</h2>
@@ -863,42 +984,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               onClick={(event) => openSearch(event.currentTarget, [])}>+</button>
           </div>
           {sidebarError && <p className="form-error" role="alert">{sidebarError}</p>}
-          {directMessages.filter(({ id, direct }) => !direct?.sidebarClosed && (local.status !== "unavailable" || id !== selectedLocalId)).map((entry) => {
-            const selected = entry.id === selectedLocalId;
-            return <DismissibleDirectMessage name={entry.name} key={entry.id} pending={Boolean(closingDirect)}
-              onDismiss={() => void closeDirectMessage(entry.id)}>
-              <button type="button" className="channel-entry direct-message-entry"
-                aria-current={selected ? "page" : undefined} data-unread={entry.direct?.unread}
-                ref={selected ? activeChannel : undefined} onClick={() => selectChannel(entry.id)}>
-                {entry.direct && "participants" in entry.direct ? <GroupAvatar />
-                  : <Avatar name={entry.name} avatarId={entry.direct?.avatarId} />}
-                <span className="channel-label" title={entry.name}>{entry.name}</span>
-                {draftConversations.has(draftScope("local", entry.id)) && <DraftMarker />}
-                {entry.direct?.unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
-              </button>
-            </DismissibleDirectMessage>;
-          })}
+          {renderDirectMessages()}
         </nav>}
-        <div className="account">
-          <ActionMenu kind="account" openerRef={accountButton} trigger={<>
-            <Avatar name={user.name} avatarId={user.avatarId} own /><strong title={user.name}>{user.name}</strong>
-            <ChatIcon name="chevronDown" />
-          </>}>{(close) => <>
-            <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
-              close();
-              if (accountButton.current) openMemberProfile({ id: user.id, name: user.name, avatarId: user.avatarId }, accountButton.current);
-            }}><ChatIcon name="people" /> View profile</button>
-            <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
-              close();
-              openSettings({ section: "profile" }, accountButton.current);
-            }}><ChatIcon name="settings" /> Settings</button>
-            <button type="button" aria-disabled={signingOut} onClick={() => void signOut()}>
-              <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
-            </button>
-            {signingOut && <span className="sr-only" role="status">Signing out…</span>}
-            {signOutError && <p className="account-menu-error form-error" role="alert">{signOutError}</p>}
-          </>}</ActionMenu>
-        </div>
+        <div className="account">{renderAccountMenu()}</div>
       </aside>
     );
   }
@@ -920,7 +1008,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         refreshActivity();
         personalAgent.refresh();
       }} onChannelCreated={(created) => {
-        setMobileNav(false);
         selectChannel(created.id);
         refreshDirectory();
       }} onChannelSaved={() => {
@@ -964,14 +1051,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
     return <Search channels={channels} targets={targets} recentKeys={recentKeys} initialRecipients={searchRecipients} viewer={user}
       restore={searchRestore} initialChannelId={searchChannelId}
-      drafts={[...draftDestinations.values()]} onOpenDraft={resumeDraft} onClose={closeSearch} onSessionExpired={onSignOut}
-      onOpenConversation={(kind, id) => {
+      drafts={[...draftDestinations.values()]} onOpenDraft={(draft, restore) => resumeDraft(draft, { restore })}
+      onClose={closeSearch} onSessionExpired={onSignOut}
+      onOpenConversation={(kind, id, restore) => {
         focusConversation.current = { kind, id };
-        setSearchOpen(false);
-        setMobileNav(false);
-        openLink({ kind, id });
+        if (window.location.pathname + window.location.search === chatPath({ kind, id }) && (!phoneLayout || !restore)) closeSearch();
+        else openLink({ kind, id }, undefined, { fromSearch: phoneLayout && restore ? recordSearchVisit(restore) : undefined });
         if (kind === "channels" && directMessages.find((entry) => entry.id === id)?.direct?.sidebarClosed) reopenDirectMessage(id);
-      }} onOpenMessage={openSearchMessage} />;
+      }} onOpenMessage={(id, restore) => openLink({ kind: "messages", id }, undefined, { fromSearch: recordSearchVisit(restore) })} />;
   }
 
   function renderJoinChannel() {
@@ -981,7 +1068,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       requestAnimationFrame(() => joinButton.current?.focus({ preventScroll: true }));
     }} onJoined={(joined) => {
       setJoinOpen(false);
-      if (mobileNav) closeChannels();
       openLink({ kind: "shared", id: joined.id });
       refreshSharedDirectory();
     }} />;
@@ -999,12 +1085,50 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     );
   }
 
+  if (mobileHome || directsOpen) {
+    return <div className="workspace mobile-overview">
+      {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>}
+      <main className="mobile-list" aria-labelledby="mobile-list-title">
+        <header className="section-header mobile-list-header">
+          {mobileHome && <WorkspaceLogo logoId={workspace?.logoId} />}
+          <div className="section-title">
+            <h1 id="mobile-list-title" tabIndex={-1} ref={mobileListHeading}>{mobileHome ? directory.workspace.name : "DMs"}</h1>
+          </div>
+          {mobileHome ? renderAccountMenu(true) : <button type="button" className="text-button mobile-new-message"
+            aria-haspopup="dialog" ref={phoneLayout ? directMessageButton : undefined}
+            onClick={(event) => openSearch(event.currentTarget, [])}><ChatIcon name="edit" /> New message</button>}
+        </header>
+        <div className="mobile-list-scroll" ref={mobileListScroll} onScroll={(event) => rememberMobileScroll(event.currentTarget.scrollTop)}>
+          {mobileHome ? <>
+            <nav className="channel-nav mobile-home-shortcuts" aria-label="Workspace shortcuts">
+              <button type="button" className="channel-entry" onClick={() => selectPersonalAgent()}>
+                <span className="channel-entry-mark"><ChatIcon name="sparkles" /></span>
+                <span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
+              </button>
+              <button type="button" className="channel-entry" onClick={selectSaved}>
+                <span className="channel-entry-mark"><ChatIcon name="bookmark" /></span>
+                <span className="channel-label">Saved</span>
+              </button>
+            </nav>
+            {renderChannelSections()}
+          </> : <>
+            {sidebarError && <p className="form-error" role="alert">{sidebarError}</p>}
+            {renderDirectMessages(true)}
+          </>}
+        </div>
+      </main>
+      {renderMobileNavigation(mobileHome ? "home" : "dms")}
+      {renderJoinChannel()}
+      {renderSearch()}
+      {renderAccountPanel()}
+      {renderMemberProfile()}
+    </div>;
+  }
+
   if (activityOpen || savedOpen || personalAgentLink) {
     return (
-      <div className={`workspace${mobileNav ? " show-channels" : ""}`} onKeyDown={(event) => {
-        if (event.key === "Escape" && mobileNav) closeChannels();
-      }}>
-        <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
+      <div className={`workspace${activityOpen ? " mobile-overview" : ""}`}>
+        {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>}
         {personalAgentLink ? <PersonalAgentPage agent={personalAgent} user={user} focusRun={personalAgentLink.runId}
           sidebar={renderDestinationBack()} headingRef={agentHeading} search={renderSearchButton()} sidebarSwipeRef={sidebarSwipeRef}
           originLink={personalAgentOriginLink} onStarted={resumeAgentSetup} onSessionExpired={onSignOut}
@@ -1012,12 +1136,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           agentContext={route.agentContext} onClearAgentContext={clearAgentContext} />
         : <main className="activity" aria-labelledby={savedOpen ? "saved-title" : "activity-title"} ref={sidebarSwipeRef}>
           <header className="section-header activity-header">
-            {renderChannelListButton()}
+            {savedOpen && renderListBack()}
             <div className="section-title">
               {savedOpen ? <h1 id="saved-title" tabIndex={-1} ref={savedHeading}>Saved</h1>
                 : <h1 id="activity-title" tabIndex={-1} ref={activityHeading}>Activity</h1>}
             </div>
-            {renderSearchButton()}
+            {savedOpen && renderSearchButton()}
           </header>
           {savedOpen ? <SavedMessages messages={savedData?.messages ?? []} status={savedFailed ? "error" : savedData ? "ready" : "loading"}
             removing={new Set(actionsInFlight.filter((id) => id.startsWith("save:")).map((id) => id.slice("save:".length)))}
@@ -1029,6 +1153,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             onOpen={openActivityItem} />}
           {savedOpen && <div className="sr-only" role="status">{actionNotice}</div>}
         </main>}
+        {activityOpen && renderMobileNavigation("activity")}
         {renderJoinChannel()}
         {renderSearch()}
         {renderAccountPanel()}
@@ -1043,10 +1168,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const unavailableMessage = link?.kind === "handoffs" ? "This handoff is unavailable."
       : messageLink ? "This conversation link is unavailable." : sharedLink ? "This shared channel is unavailable." : "This channel is unavailable.";
     return (
-      <div className={`workspace${mobileNav ? " show-channels" : ""}`} onKeyDown={(event) => {
-        if (event.key === "Escape" && mobileNav) closeChannels();
-      }}>
-        <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>
+      <div className="workspace">
+        {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>}
         <main className="channel" ref={sidebarSwipeRef}>
           <header className="section-header">
             {renderDestinationBack()}
@@ -1080,7 +1203,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     : entries.find((message) => !message.deleted && message.author.id !== user.id && message.sequence > (readPositions[scope] ?? 0));
   const unreadChannel = firstUnread(roots, channel.id);
   const autoReadScope = parentMessage?.id ?? channel.id;
-  const autoRead = !sharedLink && !mobileNav && !unavailableLink && !searchOpen
+  const autoRead = !sharedLink && !unavailableLink && !searchOpen
     && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen && !activeReactionTarget && !activeProfile
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
   const sharedWith = local.snapshot?.channel.sharedWith;
@@ -1188,8 +1311,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   function openThread(rootId: string) {
     if (!channel) return;
-    if (sharedLink) openLink({ kind: "shared", id: channel.id, threadId: rootId });
-    else openLink({ kind: "threads", id: rootId }, channel.id);
+    if (sharedLink) openLink({ kind: "shared", id: channel.id, threadId: rootId }, undefined, { fromConversation: phoneLayout });
+    else openLink({ kind: "threads", id: rootId }, channel.id, { fromConversation: phoneLayout });
   }
 
   function reactTo(message: ChatMessage, emoji: MessageReactionEmoji, reacted: boolean) {
@@ -1235,7 +1358,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (!channel) return;
     const origin: PersonalAgentOrigin = { kind: sharedLink ? "shared" : "local", channelId: channel.id, threadId, messageId, surface: "chat" };
     setAgentSetupOrigin(undefined);
-    setMobileNav(false);
     openLink({ kind: "personal-agent" }, undefined, { agentContext: origin });
   }
 
@@ -1290,13 +1412,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }
 
   return (
-    <div className={`workspace${parentMessage ? " has-thread" : ""}${mobileNav ? " show-channels" : ""}`}
+    <div className={`workspace${parentMessage ? " has-thread" : ""}`}
       onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        if (mobileNav) closeChannels();
-        else if (threadId) closeThread();
+        if (event.key === "Escape" && threadId) closeThread();
       }}>
-      <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>
+      {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>}
       <main className="channel" ref={sidebarSwipeRef}>
         <header className={direct ? "section-header" : "section-header room-header"}>
           {renderDestinationBack(!parentMessage)}
@@ -1366,7 +1486,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               {renderReactions(message)}
               {(count > 0 || threadDraft || (!archived && queuedReplies?.length)) ? <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
                 aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
-                aria-expanded={parentMessage?.id === message.id} onClick={() => threadDraft ? resumeDraft(threadDraft) : openThread(message.id)}>
+                aria-expanded={parentMessage?.id === message.id}
+                onClick={() => threadDraft ? resumeDraft(threadDraft, { fromConversation: true }) : openThread(message.id)}>
                 {people.length > 0 && <span className="thread-reply-people" aria-hidden="true">
                   {people.map((author) => <span key={JSON.stringify([author.workspaceName, author.kind, author.id])} title={author.name}>
                     <Avatar name={author.name} avatarId={author.workspaceName ? undefined : author.avatarId}

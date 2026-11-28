@@ -53,5 +53,5 @@ export function useDraftDestinations(drafts: Readonly<Record<string, Draft>>, di
     const name = "direct" in room && room.direct ? room.name : "#" + room.name;
     destinations.set(draft.key, { ...draft, label: threadId ? `Thread · ${name}` : name });
   }
-  return destinations;
+  return { destinations, unlistedDirectMessages: unlisted && unlisted.ids === unlistedIds ? unlisted.channels : undefined };
 }
