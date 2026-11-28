@@ -10,7 +10,7 @@ import "./channel-details.css";
 const detailsTabs = ["overview", "people", "pins"] as const;
 type DetailsTab = typeof detailsTabs[number];
 const detailsTabLabels: Record<DetailsTab, string> = { overview: "Overview", people: "People", pins: "Pins" };
-type Sharing = { workspace: string; direction: "incoming" | "outgoing" };
+type Sharing = "incoming" | "outgoing";
 type DetailsChannel = Pick<ChatChannel, "id" | "name" | "description" | "visibility" | "archivedAt">;
 
 function pinnedMessagePreview({ body, handoff, attachments }: ChatMessage) {
@@ -39,9 +39,8 @@ export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenP
   const isPrivate = channel.visibility === "private";
   const channelType = sharing ? "Shared channel" : isPrivate ? "Private channel" : "Workspace channel";
   const workspaceAccess = `Workspace members in ${workspace} can open this channel.`;
-  const homeWorkspace = sharing?.direction === "incoming" ? sharing.workspace : workspace;
   const audience = sharing
-    ? `New messages are visible to people with access in either ${workspace} or ${sharing.workspace}. Messages from before sharing stay in ${homeWorkspace}.`
+    ? "People with access on the host side can read the full channel history. Partner participants can read messages in threads opened since sharing began."
     : isPrivate ? "People added to this channel can read it. Guests can read messages posted after they join."
       : workspaceAccess;
 
@@ -94,20 +93,17 @@ export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenP
           <ChatIcon name="people" />
           <div><h3>Who can see this?</h3><p>{audience}</p></div>
         </div>
-        {sharing?.direction !== "incoming" && !channel.archivedAt &&
+        {sharing !== "incoming" && !channel.archivedAt &&
           <ChannelNotifications key={channel.id} channelId={channel.id} onSessionExpired={onSessionExpired} />}
         <div className="channel-details-copy"><CopyLinkAction target="channel" url={url} /></div>
       </section>
       <section className="channel-details-panel channel-details-people" role="tabpanel" id={id + "-people"}
         aria-labelledby={id + "-people-tab"} hidden={tab !== "people"}>
         {tab === "people" && <>
-          {sharing ? <h3>{workspace}</h3> : !isPrivate && <p>{workspaceAccess}</p>}
-          <ChannelPeopleList channelId={channel.id} shared={sharing?.direction === "incoming"}
+          {!sharing && !isPrivate && <p>{workspaceAccess}</p>}
+          <ChannelPeopleList channelId={channel.id} shared={sharing === "incoming"} workspace={sharing ? workspace : undefined}
             onOpenProfile={onOpenProfile} onSessionExpired={onSessionExpired} />
-          {sharing && <div className="channel-details-peer">
-            <span className="channel-details-mark"><ChatIcon name="link" /></span>
-            <div><h3>{sharing.workspace}</h3><p>Channel access in {sharing.workspace} is managed there.</p></div>
-          </div>}
+          {sharing && <p className="input-hint">Each workspace manages access for its own members.</p>}
         </>}
       </section>
       {pins !== undefined && <section className="channel-details-panel" role="tabpanel" id={id + "-pins"}
@@ -214,9 +210,10 @@ function ChannelNotifications({ channelId, onSessionExpired }: { channelId: stri
   </div>;
 }
 
-function ChannelPeopleList({ channelId, shared, onOpenProfile, onSessionExpired }: {
+function ChannelPeopleList({ channelId, shared, workspace, onOpenProfile, onSessionExpired }: {
   channelId: string;
   shared: boolean;
+  workspace?: string;
   onOpenProfile: (person: ChatAuthor, opener: HTMLElement) => void;
   onSessionExpired: () => void;
 }) {
@@ -243,15 +240,29 @@ function ChannelPeopleList({ channelId, shared, onOpenProfile, onSessionExpired 
     }}>Try again</button>}
   </div>;
   if (!result.people.length) return <p>No people listed.</p>;
-  return <ul className="channel-details-roster" aria-label="People with access here">
-    {result.people.map(({ id, name, avatarId, role }) => <li key={id}>
-      <button type="button" className="profile-name-trigger channel-details-person" aria-haspopup="dialog"
-        onClick={({ currentTarget }) => onOpenProfile({ id, name, avatarId, guest: role === "guest" }, currentTarget)}>
-        <Avatar name={name} avatarId={avatarId} /><span>{name}</span>
-      </button>
-      {role !== "member" && <small className={role === "guest" ? "channel-details-guest" : undefined}>
-        {role === "owner" ? "Channel owner" : "Guest"}
-      </small>}
-    </li>)}
-  </ul>;
+  const groups = new Map<string | undefined, ChannelPerson[]>([[undefined, []]]);
+  for (const person of result.people) {
+    const people = groups.get(person.workspaceName);
+    if (people) people.push(person);
+    else groups.set(person.workspaceName, [person]);
+  }
+
+  return [...groups.entries()].filter(([, people]) => people.length > 0).map(([workspaceName, people]) => {
+    const label = workspaceName ?? workspace;
+    return <div className="channel-details-person-group" key={workspaceName ?? ""}>
+      {label && <h3>{label}{!workspaceName && " (your workspace)"}</h3>}
+      <ul className="channel-details-roster" aria-label={label ?? "People with access here"}>
+        {people.map(({ id, name, avatarId, role }) => <li key={id}>
+          {workspaceName ? <div className="channel-details-person"><Avatar name={name} /><span>{name}</span></div>
+            : <button type="button" className="profile-name-trigger channel-details-person" aria-haspopup="dialog"
+              onClick={({ currentTarget }) => onOpenProfile({ id, name, avatarId, guest: role === "guest" }, currentTarget)}>
+              <Avatar name={name} avatarId={avatarId} /><span>{name}</span>
+            </button>}
+          {role !== "member" && <small className={role === "guest" ? "channel-details-guest" : undefined}>
+            {role === "owner" ? "Channel owner" : "Guest"}
+          </small>}
+        </li>)}
+      </ul>
+    </div>;
+  });
 }

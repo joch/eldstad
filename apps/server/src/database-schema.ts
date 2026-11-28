@@ -31,6 +31,7 @@ type MessageRow = {
   slack_content: SlackMessageContent | null;
   webhook_delivery_key: string | null;
   channel_share_id: string | null;
+  federation_grant_id: Generated<string | null>;
   federated_author_id: string | null;
   federated_author_name: string | null;
 };
@@ -174,7 +175,18 @@ export interface Tables {
     expires_at: Date;
   };
   channel_groups: { id: Generated<string>; workspace_id: string; creator_id: string; name: string };
-  joined_channels: { id: string; workspace_id: string; owner_id: string; revoked_at: Date | null; group_id: string | null };
+  federation_relationships: {
+    id: string; workspace_id: string; side: "host" | "partner"; channel_id: string | null; peer_installation_id: string;
+    peer_origin: string; peer_name: string; expires_at: Date;
+    state: "pending" | "approving" | "active" | "declining" | "declined" | "disconnecting" | "disconnected" | "expired";
+  };
+  federation_participants: {
+    id: string; relationship_id: string; side: "host" | "partner"; subject_id: string; name: string;
+    state: "invited" | "joining" | "active" | "removing" | "removed" | "declined" | "expired";
+  };
+  joined_channel_access: { joined_channel_id: string; workspace_id: string; user_id: string; grant_id: string | null;
+    subject_id: string | null; peer_installation_id: string | null };
+  joined_channels: { id: string; workspace_id: string; owner_id: string; revoked_at: Date | null; group_id: string | null; relationship_id: string | null };
   channels: {
     group_id: Generated<string | null>;
     id: Generated<string>;
@@ -193,6 +205,7 @@ export interface Tables {
     dm_closed_through: Generated<string | null>; push_mode: Generated<ChannelPushMode>;
   };
   channel_shares: {
+    managed: Generated<boolean>;
     id: Generated<string>;
     channel_id: string;
     invite_digest: string | null;

@@ -259,13 +259,16 @@ The AWS SDK uses its [standard credential chain](https://docs.aws.amazon.com/sdk
 
 ## Share a channel with another workspace
 
-The receiving operator sets `ELDSTAD_FEDERATION_PEERS` to a comma-separated list of Eldstad HTTPS origins the instance can contact. Loopback HTTP is available when both instances run locally. Keep the receiving instance's session secret stable across restarts because it also derives the credentials used to contact the channel's home.
+Both operators exchange installation IDs from **Settings → Workspace → Federation** and configure a matching per-pair secret in `ELDSTAD_FEDERATION_TRUST`. Each entry holds the other installation’s HTTPS origin, ID, and a random 32-byte base64url secret. The same secret is configured at both ends. Loopback HTTP is available for local testing.
 
-1. On the home instance, open **Channel settings → Sharing** as a workspace owner who belongs to the channel. Remove any guests and pending guest invitations before sharing. Create the invite and send it to an owner of the other workspace. The invite expires after 48 hours and can be accepted once.
-2. In their own workspace, the recipient uses the **+** beside **Shared channels** and pastes the link. The same conversation opens in their sidebar.
-3. Post or reply from either workspace. The home instance orders and stores the conversation. If delivery is delayed, the message shows a warning with **Retry**. Eldstad also retries queued sends automatically.
+Managed shares are bound to the approved peer origin and installation ID. Disconnect and approve a new share when moving a peer to a different origin.
 
-On the receiving workspace, only the owner account that accepted the invite can open the share. That owner can read and reply to human posts created after joining, including threads started after joining. A workspace owner who belongs to the home channel can disconnect the share to stop reads and delivery. This first version reads the shared conversation from its home instance and is intended for small channels.
+1. On the host, a workspace owner or admin who belongs to a private channel opens **Channel settings → Sharing**. Review the host roster and propose the share to a configured partner. Remove any channel guests and outstanding guest invitations first.
+2. An owner or admin at the partner reviews and approves the proposal from **Settings → Workspace → Federation**. The share connects with the approved host roster.
+3. Each side’s owners and admins use **Federation** to invite named members from their workspace. Host owners and admins must already belong to the channel and can invite other host members. Invitees accept in **Settings → Personal → Invitations**. Partner participants then see the channel under **Shared channels**. They see eligible posts and threads from share activation. New host participants get the channel’s local history.
+4. Admins can remove their own participants, and either side can disconnect. Partner-side removal and disconnection take effect locally right away and show pending until the host confirms. The host retains the conversation and rejects queued sends that arrive after it records revocation.
+
+The host stores and orders shared human text posts and thread replies. This works best for small channels. Existing owner-only link shares continue to use `ELDSTAD_FEDERATION_PEERS`. Configure mutual trust to propose a new admin-approved share. Moving an existing channel to the new model requires disconnecting the old share and approving a new one.
 
 ## Incoming webhooks
 

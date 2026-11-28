@@ -219,6 +219,22 @@
 .ai-provider-endpoint dd { min-width: 0; overflow-wrap: anywhere; }
 .ai-provider-card .secondary { justify-self: start; }
 .settings-panel-stack { display: grid; gap: 16px; min-width: 0; }
+.federation-cards { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.federation-card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.federation-card header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.federation-card h4, .federation-roster :is(h4, h5) { margin: 0; font-size: 14px; }
+.federation-roster { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.federation-roster .security-row-details small { display: block; color: var(--quiet); font-size: 12px; }
+.federation-roster .member-confirmation { flex-basis: 100%; }
+.federation-card .channel-form { max-width: 480px; }
 .settings-about { justify-items: start; max-width: 46ch; }
 .settings-about-release { display: grid; gap: 4px; min-width: 0; color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
 .settings-about-release p { margin: 0; }

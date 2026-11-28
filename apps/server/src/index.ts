@@ -24,6 +24,8 @@ import { registerChannelRoutes } from "./channels.js";
 import { registerComposerDrafts } from "./composer-drafts.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
+import { registerManagedFederation } from "./managed-federation.js";
+import { ManagedFederationError, ManagedFederationTransport, readFederationTrust } from "./managed-federation-transport.js";
 import { googleAuthOptions, isGoogleCallback, readGoogleConfig, registerGoogleAuth } from "./google-auth.js";
 import { registerGuestChatRoutes } from "./guest-chat.js";
 import { registerGuestInviteRoutes } from "./guest-invites.js";
@@ -80,6 +82,7 @@ function getConfig() {
     aiProviders: demo ? undefined : readAiProviders(process.env),
     secure: base.protocol === "https:", demo, host, port, uploadQuota, setupToken: ELDSTAD_SETUP_TOKEN,
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, isLoopback(base.hostname)),
+    federationTrust: readFederationTrust(process.env.ELDSTAD_FEDERATION_TRUST, base.origin),
     passwordResetMail: demo ? undefined : readPasswordResetMailConfig(process.env, base),
     google: demo ? undefined : readGoogleConfig(process.env),
     passkeys: !demo && (hostname === "localhost" || (base.protocol === "https:" && isIP(hostname) === 0)) ? hostname : undefined,
@@ -245,6 +248,7 @@ async function serve(config: Config): Promise<void> {
   });
 
   app.setErrorHandler((error, request, reply) => {
+    if (error instanceof ManagedFederationError) return reply.code(error.status).send({ message: error.message, code: error.code });
     if (error instanceof RequestError) return reply.code(error.statusCode).send({ message: error.message });
     if (typeof error === "object" && error !== null && "statusCode" in error
         && typeof error.statusCode === "number" && error.statusCode >= 400 && error.statusCode < 500) {
@@ -439,8 +443,13 @@ async function serve(config: Config): Promise<void> {
     registerGuestInviteRoutes(app, store, config.origin, requireUser, signInCapabilities, guestMailer?.enqueue);
     registerGuestChatRoutes(app, store, attachmentStorage, requireGuest);
   }
-  registerFederationHome(app, store, config.origin, requireUser);
-  const federation = registerFederationPeer(app, pool, { peers: config.federationPeers, secret: config.secret }, requireUser);
+  const transport = new ManagedFederationTransport(pool, config.federationTrust);
+  const managedFederation = registerManagedFederation(app, pool, transport, config.secret, requireUser);
+  registerFederationHome(app, store, config.origin, requireUser, transport);
+  const federation = registerFederationPeer(app, pool, {
+    peers: config.federationPeers, secret: config.secret, managed: transport,
+    onAccessEnded: (relationshipId, grantId, code) => managedFederation.onAccessEnded(relationshipId, grantId, code),
+  }, requireUser);
   const readPersonalContext = personalAgentContext(store, federation.personalAgentContext);
   registerPersonalAgentRoutes(app, personalAgents, readPersonalProvider, readPersonalContext, requireUser, store);
   if (hasPersonalAgentCredentials) {

@@ -15,7 +15,7 @@ export function useSavedMessages(onSessionExpired: () => void) {
   return useVisibleQuery(api.savedMessages, onSessionExpired, 15_000);
 }
 
-function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>, onSessionExpired: () => void, refreshInterval = 5_000) {
+export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>, onSessionExpired: () => void, refreshInterval = 5_000) {
   const [data, setData] = useState<Result>();
   const [failed, setFailed] = useState(false);
   const refreshRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));

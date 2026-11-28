@@ -1,7 +1,7 @@
 import type {
   ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, CreateChannelInput,
   ChannelPeople, ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
-  FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
+  FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices, PersonalAgentModelSettings } from "@eldstad/protocol";
@@ -70,6 +70,12 @@ export function post<Result>(path: string, body: object, signal?: AbortSignal) {
   });
 }
 
+async function postNoContent(path: string, body: object, signal: AbortSignal): Promise<void> {
+  await requestResponse(path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
+  });
+}
+
 function channelPath(channelId: string) {
   return `/api/chat/channels/${encodeURIComponent(channelId)}`;
 }
@@ -95,6 +101,11 @@ function agentPath(id: string) {
 }
 
 const federationChannels = "/api/federation/channels";
+const federationInvitations = "/api/federation/invitations";
+
+function federationRelationshipPath(id: string) {
+  return `/api/federation/relationships/${encodeURIComponent(id)}`;
+}
 
 function federationChannelPath(channelId: string) {
   return `${federationChannels}/${encodeURIComponent(channelId)}`;
@@ -461,6 +472,21 @@ export const api = {
   revokeChannelShare: async (channelId: string, signal: AbortSignal): Promise<void> => {
     await requestResponse(`${channelPath(channelId)}/share`, { method: "DELETE", signal });
   },
+  federationManagement: (signal: AbortSignal) => request<FederationManagement>("/api/federation/management", { signal }),
+  proposeFederation: (channelId: string, peerId: string, memberIds: string[], signal: AbortSignal) =>
+    postNoContent(`${channelPath(channelId)}/federation`, { peerId, memberIds }, signal),
+  decideFederation: (id: string, decision: "approve" | "decline" | "disconnect", signal: AbortSignal) =>
+    postNoContent(`${federationRelationshipPath(id)}/decision`, { decision }, signal),
+  inviteFederationMember: (id: string, userId: string, signal: AbortSignal) =>
+    postNoContent(`${federationRelationshipPath(id)}/members`, { userId }, signal),
+  removeFederationMember: async (id: string, grantId: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(`${federationRelationshipPath(id)}/members/${encodeURIComponent(grantId)}`,
+      { method: "DELETE", signal });
+  },
+  federationInvitations: (signal: AbortSignal) =>
+    request<{ invitations: FederationInvitation[] }>(federationInvitations, { signal }),
+  decideFederationInvitation: (id: string, decision: "accept" | "decline", signal: AbortSignal) =>
+    postNoContent(`${federationInvitations}/${encodeURIComponent(id)}`, { decision }, signal),
   sharedChannels: (signal: AbortSignal) =>
     request<{ channels: FederationChannel[]; canJoin: boolean }>(federationChannels, { signal }),
   joinSharedChannel: (url: string, signal: AbortSignal) =>

@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import type { ChatChannel, CustomWorkspaceRole, WorkspaceSettings as SettingsData, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { BrowserSession, CompanySsoResult } from "./api";
+import { WorkspaceFederation } from "./federation-settings";
 import { WorkspacePeople } from "./manage-members";
 import { avatarTypes, AvatarPreparationError, prepareAvatar } from "./prepare-avatar";
 import { OptionPicker } from "./search-channel-picker";
@@ -19,7 +20,7 @@ type SettingsCallbacks = {
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 };
-export type WorkspaceSection = "general" | "people" | "roles" | "signin" | "ai-providers" | "built-in-agent";
+export type WorkspaceSection = "general" | "people" | "roles" | "signin" | "ai-providers" | "built-in-agent" | "federation";
 type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & { name: string };
 type GeneralChange = "settings" | "upload-logo" | "remove-logo";
 const channelCreationOptions = [
@@ -184,13 +185,15 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
   </div>;
 }
 
-export function useWorkspaceSettings({ workspace, channels, active, companySsoResult, onSignInOptionsChanged, onChanged, onSessionExpired }: {
+export function useWorkspaceSettings({ workspace, channels, active, companySsoResult, onSignInOptionsChanged, onChanged,
+  onFederationChanged, onSessionExpired }: {
   workspace: WorkspaceSummary | undefined;
   channels: readonly ChatChannel[];
   active: WorkspaceSection | undefined;
   companySsoResult?: CompanySsoResult;
   onSignInOptionsChanged: (session: BrowserSession) => void;
   onChanged: () => void;
+  onFederationChanged: () => void;
   onSessionExpired: () => void;
 }) {
   const [visited, setVisited] = useState<ReadonlySet<WorkspaceSection>>(() => new Set());
@@ -255,6 +258,9 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
     sections.push({ id: "roles", label: "Roles", icon: "settings",
       panel: (visited.has("roles") || active === "roles") && <WorkspaceRoles catalog={roleCatalog} peopleRevision={peopleRevision}
+        onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
+    sections.push({ id: "federation", label: "Federation", icon: "link",
+      panel: active === "federation" && <WorkspaceFederation active onChanged={onFederationChanged}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }
 
