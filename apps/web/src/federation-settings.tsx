@@ -315,6 +315,7 @@ function FederationRelationshipCard({ relationship, invitees, act, pending }: {
 }
 
 export function WorkspaceFederation({ active, ...callbacks }: SettingsCallbacks & { active: boolean }) {
+  const installationIdField = useId();
   const { data, loadError, refresh, act, feedback, pending } = useFederationPanel(active, api.federationManagement, callbacks);
   if (loadError) return <div className="settings-panel-stack">
     <FederationFeedback feedback={feedback} />
@@ -326,6 +327,10 @@ export function WorkspaceFederation({ active, ...callbacks }: SettingsCallbacks 
     Number(hasOpenFederation(right)) - Number(hasOpenFederation(left)));
   return <div className="settings-panel-stack" aria-busy={pending}>
     <FederationFeedback feedback={feedback} />
+    <div className="channel-form">
+      <label htmlFor={installationIdField}>Installation ID</label>
+      <input id={installationIdField} value={data.installationId} readOnly spellCheck={false} />
+    </div>
     {!relationships.length && <p>{data.peers.length
       ? "No managed shares yet. Open a private channel’s Sharing settings to propose a share."
       : "No partner workspaces are configured for managed sharing."}</p>}
