@@ -91,7 +91,7 @@
 .channel-details-audience p { margin-top: 3px; font-size: 13px; }
 .channel-details-notifications { display: grid; gap: 5px; min-width: 0; }
 .channel-details-notifications p { font-size: 13px; }
-.channel-details-notifications .form-error { color: var(--accent); }
+.channel-details-notifications .form-error { color: var(--danger); }
 .channel-details-notifications .search-scope-picker { width: min(100%, 260px); }
 .channel-details-notifications .search-scope-options { inset-block: auto calc(100% + 6px); }
 .channel-details-copy { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

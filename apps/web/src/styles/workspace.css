@@ -43,14 +43,14 @@
 
 .rail {
   --paper: var(--rail);
-  --panel: light-dark(#e9e2dd, #322b28);
+  --panel: var(--theme-rail-panel);
   --ink: light-dark(#211e1b, #f5f1ed);
   --quiet: light-dark(#5e5752, #c4bbb5);
   --hair: light-dark(#d8cfc9, #423934);
-  --accent: light-dark(#853d2b, #ffb697);
-  --heat: light-dark(#9d4936, #ffb697);
-  --heat-wash: light-dark(#eadbd3, #40312b);
-  --button-text: light-dark(#fff, #291610);
+  --accent: var(--theme-rail-accent);
+  --heat: var(--theme-rail-heat);
+  --heat-wash: var(--theme-rail-wash);
+  --danger: light-dark(#853d2b, #ffb697);
   --avatar-own: light-dark(#e9d7cc, #52382d);
   --avatar-own-text: light-dark(#78341f, #fac2ab);
   display: flex;

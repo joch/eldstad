@@ -1,19 +1,20 @@
 :root {
   color-scheme: light dark;
   --paper: light-dark(#fff, #161617);
-  --rail: light-dark(#f2eeeb, #25211f);
+  --rail: var(--theme-rail);
   --panel: light-dark(#f3f4f6, #26272a);
   --ink: light-dark(#17181a, #f5f4f2);
   --quiet: light-dark(#52555c, #bcbfc4);
   --hair: light-dark(#d4d7dc, #42434a);
-  --accent: light-dark(#9b3b28, #ffad92);
-  --heat: light-dark(#983d28, #ffb699);
-  --heat-wash: light-dark(#fcf2ed, #2b211d);
+  --accent: var(--theme-accent);
+  --heat: var(--theme-heat);
+  --heat-wash: var(--theme-wash);
+  --danger: light-dark(#9b3b28, #ffad92);
   --avatar-own: light-dark(#eed6c7, #52382d);
   --avatar-own-text: light-dark(#823c26, #fac2ab);
   --avatar-peer: light-dark(#dce6d8, #334139);
   --avatar-peer-text: light-dark(#3b634c, #c1dbc5);
-  --button-text: light-dark(#fff, #291610);
+  --button-text: var(--theme-button-text);
   --safe-area-top: env(safe-area-inset-top, 0px);
   --safe-area-right: env(safe-area-inset-right, 0px);
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
@@ -148,7 +149,7 @@ button:disabled { cursor: default; opacity: .6; }
 
 .primary { background: var(--heat); color: var(--button-text); }
 .secondary { background: var(--panel); border-color: var(--hair); }
-.form-error, .composer-error { color: var(--accent); font-size: 13px; }
+.form-error, .composer-error { color: var(--danger); font-size: 13px; }
 .demo-sign-in { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .demo-sign-in p { grid-column: 1 / -1; color: var(--quiet); font-size: 13px; }
 .demo-sign-in button { padding-inline: 7px; font-size: 13px; }

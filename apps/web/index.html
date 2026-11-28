@@ -11,6 +11,8 @@
       try {
         const appearance = localStorage.getItem("eldstad.appearance");
         if (appearance === "light" || appearance === "dark") document.documentElement.dataset.appearance = appearance;
+        const colorTheme = localStorage.getItem("eldstad.color-theme");
+        if (colorTheme) document.documentElement.dataset.colorTheme = colorTheme;
       } catch {}
     </script>
     <link rel="icon" type="image/png" href="/favicon.png">

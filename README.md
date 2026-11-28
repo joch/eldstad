@@ -247,7 +247,7 @@ Open **Settings → Personal → Profile** from the account menu to change your 
 
 Add an optional job title, team, email, phone, or About under **Profile details**. Local workspace teammates can see the fields you fill in. The profile email is entered separately from the address you use to sign in. Open a profile from a message or the channel roster to see who posted or to start a direct message with a teammate.
 
-Under **Appearance**, choose a color theme and a **System**, **12-hour**, or **24-hour** time format. These preferences are saved in the current browser. Times use the device’s time zone. Scheduled tasks use the time zone you set on the task.
+Under **Appearance**, choose **System**, **Light**, or **Dark** display mode and an **Ember**, **Forest**, **Ocean**, or **Plum** color theme. The theme changes the sidebar and accent colors. You can also choose a **System**, **12-hour**, or **24-hour** time format. These preferences are saved in the current browser. Times use the device’s time zone. Scheduled tasks use the time zone you set on the task.
 
 Use **Sign out** in the account menu to end your session. Open that menu from your avatar on mobile **Home** or from the bottom of the desktop sidebar.
 
