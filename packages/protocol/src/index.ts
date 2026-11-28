@@ -302,7 +302,7 @@ export interface WebhookCredentials {
 }
 
 export const reactionEmojis = ["👍", "👀", "✅"] as const;
-export type MessageReactionEmoji = typeof reactionEmojis[number];
+export type MessageReactionEmoji = string;
 
 export interface MessageReaction {
   emoji: MessageReactionEmoji;

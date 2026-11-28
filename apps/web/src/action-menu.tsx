@@ -3,7 +3,6 @@ import type { ReactNode, RefObject } from "react";
 import { ChatIcon } from "./chat-icons";
 
 const menus = {
-  reactions: { container: "reaction-picker", trigger: "message-action", panel: "reaction-options", label: "Add reaction", icon: "smile" },
   message: { container: "message-menu", trigger: "message-action", panel: "message-menu-items", label: "Message actions", icon: "more" },
   channel: { container: "channel-menu", trigger: "icon-button channel-menu-trigger", panel: "message-menu-items channel-menu-items", label: "Channel actions", icon: "more" },
   thread: { container: "channel-menu", trigger: "icon-button channel-menu-trigger", panel: "message-menu-items channel-menu-items", label: "Thread actions", icon: "more" },
@@ -74,7 +73,7 @@ export function ActionMenu({ kind, children, openerRef, trigger }: {
       <summary className={menu.trigger} aria-label={menu.label} ref={summary}>
         {trigger ?? <ChatIcon name={menu.icon} />}
       </summary>
-      {open && <div className={menu.panel} ref={panel} role="group" aria-label={kind === "reactions" ? "Quick reactions" : menu.label}>
+      {open && <div className={menu.panel} ref={panel} role="group" aria-label={menu.label}>
         {children(() => close(true))}
       </div>}
     </details>

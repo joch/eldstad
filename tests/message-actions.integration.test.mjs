@@ -91,6 +91,40 @@ test("reaction rosters group emoji in direct messages and exclude deleted messag
   assert.equal((await request(endpoint, { cookie: member })).status, 404);
 });
 
+test("Unicode emoji reactions preserve complete sequences and group presentation variants", async () => {
+  const [owner, member] = await signInDemo();
+  const channel = await createChannel(owner, "workspace");
+  const message = await send(owner, channel.id, "Pick any emoji to react.");
+  const endpoint = reactionPath(channel.id, message.id);
+  const react = (cookie, emoji, reacted = true) => json(endpoint, { method: "POST", cookie, body: { emoji, reacted } });
+
+  const emojiSequences = ["🚀", "👩🏽‍💻", "🇸🇪", "1️⃣", "🏳️‍🌈"];
+  for (const emoji of emojiSequences) await react(owner, emoji);
+  await react(owner, "❤");
+  const beforeDuplicate = await snapshot(owner, channel.id);
+  await react(owner, "❤️");
+  assert.equal((await snapshot(owner, channel.id)).cursor, beforeDuplicate.cursor);
+  await react(member, "❤️");
+
+  const memberView = await snapshot(member, channel.id);
+  const { reactions } = memberView.messages.find(({ id }) => id === message.id);
+  assert.deepEqual(Object.fromEntries(reactions.map(({ emoji, ...selection }) => [emoji, selection])), {
+    ...Object.fromEntries(emojiSequences.map((emoji) => [emoji, { count: 1, reacted: false }])),
+    "❤️": { count: 2, reacted: true },
+  });
+  const roster = await json(endpoint, { cookie: member });
+  assert.deepEqual(roster.reactions.find(({ emoji }) => emoji === "❤️").people, [publicPerson(beforeDuplicate.user), publicPerson(memberView.user)]);
+
+  for (const emoji of ["", "rocket", "1", "🚀🚀", "🚀\n", "👩‍🚀‍🙂", "🇦", ":custom:"]) {
+    assert.equal((await request(endpoint, { method: "POST", cookie: owner, body: { emoji, reacted: true } })).status, 400,
+      `reject invalid reaction ${JSON.stringify(emoji)}`);
+  }
+  assert.equal((await snapshot(owner, channel.id)).cursor, memberView.cursor);
+
+  const afterRemoval = await react(owner, "❤", false);
+  assert.deepEqual(afterRemoval.reactions.find(({ emoji }) => emoji === "❤️"), { emoji: "❤️", count: 1, reacted: false });
+});
+
 test("Mark unread rewinds only the selected conversation for the active user", async () => {
   const [owner, member] = await signInDemo();
   const channel = await createChannel(owner, "workspace");

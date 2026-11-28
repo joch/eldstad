@@ -208,16 +208,18 @@ a.message-reference:hover { background: var(--panel); }
 .message-action::-webkit-details-marker, .channel-menu-trigger::-webkit-details-marker, .account-name::-webkit-details-marker { display: none; }
 .channel-menu-trigger { cursor: pointer; list-style: none; }
 .message-action:hover, details[open] > .message-action { background: var(--panel); color: var(--ink); }
-.message-menu-items, .reaction-options {
+.message-action[aria-disabled="true"] { opacity: .6; cursor: default; }
+.message-menu-items {
   position: fixed;
   z-index: 3;
+  display: grid;
+  width: min(168px, calc(100vw - 24px));
   padding: 4px;
   border: 1px solid var(--hair);
   border-radius: 8px;
   background: var(--paper);
   box-shadow: 0 8px 24px rgb(0 0 0 / .16);
 }
-.message-menu-items { display: grid; width: min(168px, calc(100vw - 24px)); }
 .channel-menu-items { width: min(200px, calc(100vw - 24px)); }
 .account-menu-items { width: min(218px, calc(100vw - 24px)); }
 .account-menu-items .chat-icon { flex: none; color: var(--quiet); }
@@ -292,19 +294,6 @@ a.message-reference:hover { background: var(--panel); }
 .reaction-chip:hover::before { background: var(--panel); }
 .reaction-chip[aria-pressed="true"] { color: var(--accent); }
 .reaction-chip[aria-pressed="true"]::before { border-color: var(--accent); background: var(--heat-wash); }
-.reaction-options { display: flex; gap: 2px; }
-.reaction-options button {
-  display: grid;
-  place-items: center;
-  min-width: 34px;
-  min-height: 34px;
-  padding: 2px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-}
-.reaction-options button:hover, .reaction-options button[aria-pressed="true"] { background: var(--heat-wash); }
-
 @media (min-width: 681px) and (hover: hover) and (pointer: fine) {
   .message:not(:hover):not(:focus-within) .message-controls:not(:has(details[open])) { opacity: 0; }
 }

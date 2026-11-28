@@ -35,6 +35,9 @@ importers:
       '@openai/agents':
         specifier: 0.22.0
         version: 0.22.0(@aws-sdk/credential-provider-node@3.972.98)(@smithy/signature-v4@5.7.5)(undici@8.13.1)(ws@8.23.0)(zod@4.6.7)
+      '@unicode/unicode-18.0.0':
+        specifier: 2.0.7
+        version: 2.0.7
       better-auth:
         specifier: ^1.7.27
         version: 1.7.27(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -96,6 +99,12 @@ importers:
       better-auth:
         specifier: 1.7.27
         version: 1.7.27(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      emoji-picker-element:
+        specifier: 1.30.0
+        version: 1.30.0
+      emoji-picker-element-data:
+        specifier: 1.9.0
+        version: 1.9.0
       qrcode:
         specifier: 1.5.4
         version: 1.5.4
@@ -641,6 +650,9 @@ packages:
   '@ungap/structured-clone@1.4.0':
     resolution: {integrity: sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ==}
 
+  '@unicode/unicode-18.0.0@2.0.7':
+    resolution: {integrity: sha512-sxWcUPwfbWVcSt+RPixHI468bs97A2+ftrC9b6wsGEkUTp2eod0qp7J59A+ngd4mFRISElQhPkYClhtXwNuLQw==}
+
   abstract-logging@2.0.1:
     resolution: {integrity: sha512-2BjRTZxTPvheOvGbBslFSYOUkr+SjPtOnrLP33f+VIWLzezQpZcqVg7ja3L4dBXmzzgwT+a029jRx5PCi3JuiA==}
 
@@ -858,6 +870,12 @@ packages:
 
   ecdsa-sig-formatter@1.0.11:
     resolution: {integrity: sha512-nagl3RYrbNv6kQkeJIpt6NJZy8twLB/2vtz6yN9Z4vRKHN4/QZJIEbqohALSgwKdnksuY3k5Addp5lg8sVoVcQ==}
+
+  emoji-picker-element-data@1.9.0:
+    resolution: {integrity: sha512-Ak1z+4cCnaQWzsO/LyYcT5Xvylu/gpS2qoIZM1sTrdpFHKlLABJyEEkBXUNnWgB/YO8XZigQUJYWCjb61Kdxgg==}
+
+  emoji-picker-element@1.30.0:
+    resolution: {integrity: sha512-np3TpZdaUds3k+mb+uPssnqifDjOSo9ZMzFl/xqLif4qPEZXCgtzuz2AmgP1KBmptOAmxUURJnzK/l14qHuF4A==}
 
   emoji-regex@8.0.0:
     resolution: {integrity: sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A==}
@@ -2417,6 +2435,8 @@ snapshots:
 
   '@ungap/structured-clone@1.4.0': {}
 
+  '@unicode/unicode-18.0.0@2.0.7': {}
+
   abstract-logging@2.0.1: {}
 
   agent-base@9.0.0: {}
@@ -2574,6 +2594,10 @@ snapshots:
   ecdsa-sig-formatter@1.0.11:
     dependencies:
       safe-buffer: 5.2.1
+
+  emoji-picker-element-data@1.9.0: {}
+
+  emoji-picker-element@1.30.0: {}
 
   emoji-regex@8.0.0: {}
 
