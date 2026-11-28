@@ -60,7 +60,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   const active = section === "invitations" && !canViewInvitations ? "profile"
     : (section === "general" || section === "signin") && !workspace?.canManageSettings
     || section === "signin" && workspace?.role !== "owner"
-    || (section === "people" || section === "roles" || section === "built-in-agent" || section === "ai-providers" || section === "federation")
+    || (section === "people" || section === "roles" || section === "built-in-agent" || section === "ai-providers" || section === "federation" || section === "custom-emoji")
       && !workspace?.canManageMembers ? "channels" : section;
   const personalActive = active === "profile" || active === "security" || active === "appearance" || active === "notifications" || active === "agents";
   const profile = useProfileSettings({ user, channels: directory?.channels ?? [], archivedChannels: directory?.archivedChannels ?? [],

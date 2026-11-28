@@ -304,21 +304,30 @@ export interface WebhookCredentials {
 export const reactionEmojis = ["👍", "👀", "✅"] as const;
 export type MessageReactionEmoji = string;
 
+export const workspaceEmojiNamePattern = /^[a-z0-9][a-z0-9_-]{1,31}$/;
+
+export interface WorkspaceEmoji {
+  id: string;
+  name: string;
+  retired?: true;
+}
+
 export interface MessageReaction {
   emoji: MessageReactionEmoji;
+  customEmoji?: WorkspaceEmoji;
   count: number;
   reacted: boolean;
 }
 
 export interface MessageReactionPeople {
   emoji: MessageReactionEmoji;
+  customEmoji?: WorkspaceEmoji;
   people: ChatPerson[];
 }
 
-export interface SetReactionInput {
-  emoji: MessageReactionEmoji;
-  reacted: boolean;
-}
+export type SetReactionInput = { reacted: boolean } & (
+  { emoji: MessageReactionEmoji; customEmojiId?: never } | { emoji?: never; customEmojiId: string }
+);
 
 export interface SetMessagePinInput {
   pinned: boolean;

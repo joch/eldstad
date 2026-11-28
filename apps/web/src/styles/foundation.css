@@ -90,6 +90,7 @@ button:disabled { cursor: default; opacity: .6; }
 }
 
 .workspace-logo-image { display: block; object-fit: contain; }
+.workspace-emoji-image { display: inline-block; flex: none; object-fit: contain; }
 
 .gate {
   display: grid;

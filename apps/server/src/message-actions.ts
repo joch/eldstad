@@ -27,8 +27,9 @@ const editSchema = {
 const reactionSchema = {
   params: messageParams,
   body: {
-    type: "object", additionalProperties: false, required: ["emoji", "reacted"],
-    properties: { emoji: { type: "string", minLength: 1, maxLength: 32 }, reacted: { type: "boolean" } },
+    type: "object", additionalProperties: false, required: ["reacted"],
+    properties: { emoji: { type: "string", minLength: 1, maxLength: 32 }, customEmojiId: uuid, reacted: { type: "boolean" } },
+    oneOf: [{ required: ["emoji"] }, { required: ["customEmojiId"] }],
   },
 };
 const pinSchema = {
@@ -99,11 +100,16 @@ export function registerMessageActions(
     "/api/chat/channels/:channelId/messages/:messageId/reactions", { schema: reactionSchema }, async (request) => {
       const { id: userId } = await requireUser(request);
       const { channelId, messageId } = request.params;
-      const emoji = normalizeReactionEmoji(request.body.emoji);
-      if (!emoji) throw new RequestError(400, "Choose a single Unicode emoji.");
-      return { reactions: await store.setReaction(userId, channelId.toLowerCase(), messageId.toLowerCase(), {
-        emoji, reacted: request.body.reacted,
-      }) };
+      const body = request.body;
+      let input: SetReactionInput;
+      if (body.customEmojiId !== undefined) {
+        input = { customEmojiId: body.customEmojiId.toLowerCase(), reacted: body.reacted };
+      } else {
+        const emoji = normalizeReactionEmoji(body.emoji);
+        if (!emoji) throw new RequestError(400, "Choose a single Unicode emoji.");
+        input = { emoji, reacted: body.reacted };
+      }
+      return { reactions: await store.setReaction(userId, channelId.toLowerCase(), messageId.toLowerCase(), input) };
     },
   );
   app.put<{ Params: MessageParams; Body: SetMessagePinInput }>(

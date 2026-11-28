@@ -1,4 +1,4 @@
-import type { ChatAttachment, ChatAuthor, ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, MessageReference, SavedMessage, SlackMessageContent } from "@eldstad/protocol";
+import type { ChatAttachment, ChatAuthor, ChatHandoff, ChatMessage, ChatPerson, ChatSearchMatch, MessageReaction, MessageReference, SavedMessage, SlackMessageContent } from "@eldstad/protocol";
 import { type Expression, sql } from "kysely";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
 import type { AttachmentRow, Database, MessageReferenceRow } from "./database-schema.js";
@@ -114,9 +114,24 @@ export function selectMessages(database: Database, includeAvatars: boolean | "ag
 }
 
 export function selectReactions(database: Database, channelId: string, userId: string) {
-  return database.selectFrom("message_reactions").where("channel_id", "=", channelId)
-    .select(["message_id", "emoji", sql<number>`count(*)::int`.as("count"), sql<boolean>`bool_or(user_id = ${userId})`.as("reacted")])
-    .groupBy(["message_id", "emoji"]).orderBy("emoji");
+  return database.selectFrom("message_reactions as reaction")
+    .leftJoin("workspace_emojis as custom", "custom.id", "reaction.custom_emoji_id")
+    .where("reaction.channel_id", "=", channelId)
+    .select(["reaction.message_id", "reaction.emoji", "custom.id as custom_id", "custom.name as custom_name",
+      "custom.retired_at as custom_retired_at", sql<number>`count(*)::int`.as("count"),
+      sql<boolean>`bool_or(reaction.user_id = ${userId})`.as("reacted")])
+    .groupBy(["reaction.message_id", "reaction.emoji", "custom.id"]).orderBy("reaction.emoji");
+}
+
+type ReactionEmojiRow = { emoji: string; custom_id: string | null; custom_name: string | null; custom_retired_at: Date | null };
+
+export function reactionEmojiOf(row: ReactionEmojiRow): Pick<MessageReaction, "emoji" | "customEmoji"> {
+  const { emoji, custom_id: id, custom_name: name, custom_retired_at: retiredAt } = row;
+  return { emoji, ...(id && name && { customEmoji: { id, name, ...(retiredAt && { retired: true }) } }) };
+}
+
+export function reactionOf(row: ReactionEmojiRow & { count: number; reacted: boolean }): MessageReaction {
+  return { ...reactionEmojiOf(row), count: row.count, reacted: row.reacted };
 }
 
 export function selectHandoffs(database: Database) {

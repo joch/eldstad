@@ -5,6 +5,7 @@ import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { maxRasterImageBytes, rasterImageContentType, rawImageContentType, sendRasterImage } from "./raster-image.js";
 import { RequestError, type ChatStore } from "./store.js";
+import { registerWorkspaceEmojiRoutes } from "./workspace-emoji.js";
 import { registerWorkspaceRoleRoutes } from "./workspace-roles.js";
 import { signInMethods, type SignInCapabilities, type SignInMethods } from "./sign-in-methods.js";
 import { normalizeSignupDomain } from "./signup-domains.js";
@@ -69,6 +70,7 @@ export function registerWorkspaceRoutes(
   }
 
   registerWorkspaceRoleRoutes(app, store, requirePrivateUser);
+  registerWorkspaceEmojiRoutes(app, store, requireUser);
 
   app.get("/api/workspace/sign-in-policy", async (request) =>
     store.workspaceSignInPolicy((await requirePrivateUser(request)).id, signInCapabilities));

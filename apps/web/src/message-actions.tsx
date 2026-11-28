@@ -1,19 +1,30 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ChatPerson, MessageReaction, MessageReactionEmoji, MessageReactionPeople } from "@eldstad/protocol";
+import type { ChatPerson, MessageReaction, MessageReactionEmoji, MessageReactionPeople, SetReactionInput, WorkspaceEmoji } from "@eldstad/protocol";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
+import { WorkspaceEmojiImage, workspaceEmojiLabel } from "./workspace-emoji-image";
 import { MessageReactionPicker, reactionEmojiLabel } from "./message-reaction-picker";
 import "./message-reactions.css";
 
-type ReactToMessage = (emoji: MessageReactionEmoji, reacted: boolean) => void;
+type ReactToMessage = (input: SetReactionInput) => void;
 type LoadReactionPeople = (signal?: AbortSignal) => Promise<MessageReactionPeople[]>;
 type ReactionAnchor = { emoji: MessageReactionEmoji; element: HTMLButtonElement };
 
-function reactionLabel(emoji: MessageReactionEmoji, count: number) {
-  return `${reactionEmojiLabel(emoji)}, ${count} ${count === 1 ? "reaction" : "reactions"}`;
+type ReactionDisplay = { emoji: MessageReactionEmoji; customEmoji?: WorkspaceEmoji };
+
+function reactionName({ emoji, customEmoji }: ReactionDisplay) {
+  return customEmoji ? workspaceEmojiLabel(customEmoji.name) : reactionEmojiLabel(emoji);
+}
+
+function reactionLabel(reaction: ReactionDisplay, count: number) {
+  return `${reactionName(reaction)}, ${count} ${count === 1 ? "reaction" : "reactions"}`;
+}
+
+function ReactionGlyph({ emoji, customEmoji }: ReactionDisplay) {
+  return customEmoji ? <WorkspaceEmojiImage id={customEmoji.id} /> : <span aria-hidden="true">{emoji}</span>;
 }
 
 function ReactionPreview({ id, anchor, people, onEnter, onLeave }: {
@@ -111,8 +122,8 @@ export function ReactionList({ reactions, disabled, onReaction, loadPeople }: {
 
   if (!reactions.length) return null;
   return <div className="reaction-list" role="group" aria-label="Reactions">
-    {reactions.map(({ emoji, count, reacted }) => <button key={emoji} type="button" className="reaction-chip"
-      aria-label={reactionLabel(emoji, count)} aria-describedby={previewOpen && anchor?.emoji === emoji ? previewId : undefined}
+    {reactions.map(({ emoji, count, reacted, customEmoji }) => <button key={emoji} type="button" className="reaction-chip"
+      aria-label={reactionLabel({ emoji, customEmoji }, count)} aria-describedby={previewOpen && anchor?.emoji === emoji ? previewId : undefined}
       onPointerEnter={({ currentTarget, pointerType }) => {
         if (!canPreview || pointerType !== "mouse") return;
         window.clearTimeout(leaveTimer.current);
@@ -123,17 +134,18 @@ export function ReactionList({ reactions, disabled, onReaction, loadPeople }: {
         if (canPreview && currentTarget.matches(":focus-visible")) setFocused({ emoji, element: currentTarget });
       }}
       onBlur={() => setFocused(undefined)}
-      aria-pressed={reacted} disabled={disabled} onClick={() => onReaction(emoji, !reacted)}>
-      <span aria-hidden="true">{emoji}</span><span>{count}</span>
+      aria-pressed={reacted} disabled={disabled || (customEmoji?.retired === true && !reacted)}
+      onClick={() => onReaction(customEmoji ? { customEmojiId: customEmoji.id, reacted: !reacted } : { emoji, reacted: !reacted })}>
+      <ReactionGlyph emoji={emoji} customEmoji={customEmoji} /><span>{count}</span>
     </button>)}
     {previewOpen && people && anchor && <ReactionPreview id={previewId} anchor={anchor.element} people={people}
       onEnter={() => window.clearTimeout(leaveTimer.current)} onLeave={finishHover} />}
   </div>;
 }
 
-export function MessageControls({ url, reactions, disabled, unreadDisabled, pinned, pinDisabled, saved, saveDisabled,
+export function MessageControls({ url, reactions, canUseCustomEmoji, disabled, unreadDisabled, pinned, pinDisabled, saved, saveDisabled,
   onReaction, onMarkUnread, onTogglePin, onToggleSave, onReply, replyTrigger, onEdit, onDelete, onViewReactions, onAskAgent }: {
-  url: string; reactions: MessageReaction[]; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
+  url: string; reactions: MessageReaction[]; canUseCustomEmoji: boolean; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
   pinned?: boolean; pinDisabled?: boolean; onTogglePin?: () => void;
   saved?: boolean; saveDisabled?: boolean; onToggleSave?: () => void;
   onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void; onDelete?: () => void;
@@ -143,7 +155,8 @@ export function MessageControls({ url, reactions, disabled, unreadDisabled, pinn
 }) {
   const menuTrigger = useRef<HTMLElement>(null);
   return <div className="message-controls">
-    {onReaction && <MessageReactionPicker disabled={disabled} reactions={reactions} onReaction={onReaction} />}
+    {onReaction && <MessageReactionPicker disabled={disabled} reactions={reactions}
+      canUseCustomEmoji={canUseCustomEmoji} onReaction={onReaction} />}
     {onReply && replyTrigger && <button type="button" id={replyTrigger.id} className="message-action" aria-label="Reply in thread"
       title="Reply in thread" aria-expanded={replyTrigger.expanded} aria-controls={replyTrigger.expanded ? "thread-view" : undefined}
       onClick={onReply}><ChatIcon name="reply" /></button>}
@@ -213,9 +226,9 @@ export function MessageReactionsDialog({ opener, loadPeople, onClose, onOpenProf
         </button>
       </header>
       {groups.length > 0 && <div className="message-reactions-filters" role="group" aria-label="Filter by reaction">
-        {groups.map(({ emoji, people }) => <button key={emoji} type="button"
-          aria-label={reactionLabel(emoji, people.length)} aria-pressed={selected?.emoji === emoji} onClick={() => setEmoji(emoji)}>
-          <span aria-hidden="true">{emoji}</span> {people.length}
+        {groups.map((group) => <button key={group.emoji} type="button"
+          aria-label={reactionLabel(group, group.people.length)} aria-pressed={selected?.emoji === group.emoji} onClick={() => setEmoji(group.emoji)}>
+          <ReactionGlyph emoji={group.emoji} customEmoji={group.customEmoji} /> {group.people.length}
         </button>)}
       </div>}
       <div className="message-reactions-content">
@@ -228,7 +241,7 @@ export function MessageReactionsDialog({ opener, loadPeople, onClose, onOpenProf
           }}>Try again</button>
         </div>}
         {lookup && "groups" in lookup && !selected && <p>No reactions yet.</p>}
-        {selected && <ul className="message-reactions-roster" aria-label={reactionEmojiLabel(selected.emoji)}>
+        {selected && <ul className="message-reactions-roster" aria-label={reactionName(selected)}>
           {selected.people.map((person) => <li key={person.id}>
             <button type="button" aria-haspopup="dialog"
               onClick={({ currentTarget }) => onOpenProfile(person, currentTarget)}>
