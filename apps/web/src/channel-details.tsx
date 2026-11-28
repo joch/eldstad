@@ -19,12 +19,12 @@ function pinnedMessagePreview({ body, handoff, attachments }: ChatMessage) {
   return characters.length > 180 ? characters.slice(0, 179).join("").trimEnd() + "…" : characters.join("");
 }
 
-export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenPin, onOpenProfile, onClose, onSessionExpired }: {
+export function ChannelDetails({ channel, workspace, sharing, url, pinsCursor, onOpenPin, onOpenProfile, onClose, onSessionExpired }: {
   channel: DetailsChannel;
   workspace: string;
   sharing?: Sharing;
   url: string;
-  pins?: readonly ChatMessage[];
+  pinsCursor?: number;
   onOpenPin?: (messageId: string) => void;
   onOpenProfile: (person: ChatAuthor, opener: HTMLElement) => void;
   onClose: () => void;
@@ -34,8 +34,12 @@ export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenP
   const dialog = useRef<HTMLDialogElement>(null);
   const tabButtons = useRef<Partial<Record<DetailsTab, HTMLButtonElement | null>>>({});
   const [selectedTab, setTab] = useState<DetailsTab>("overview");
-  const tabs = pins === undefined ? detailsTabs.slice(0, 2) : detailsTabs;
+  const [pinState, setPinState] = useState<{ channelId: string; messages?: ChatMessage[]; failed?: true }>();
+  const [pinAttempt, setPinAttempt] = useState(0);
+  const tabs = pinsCursor === undefined ? detailsTabs.slice(0, 2) : detailsTabs;
   const tab = tabs.includes(selectedTab) ? selectedTab : "overview";
+  const pins = pinState?.channelId === channel.id ? pinState.messages : undefined;
+  const pinsFailed = pinState?.channelId === channel.id && pinState.failed;
   const isPrivate = channel.visibility === "private";
   const channelType = sharing ? "Shared channel" : isPrivate ? "Private channel" : "Workspace channel";
   const workspaceAccess = `Workspace members in ${workspace} can open this channel.`;
@@ -49,6 +53,19 @@ export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenP
     element?.showModal();
     return () => element?.close();
   }, []);
+
+  useEffect(() => {
+    if (tab !== "pins" || pinsCursor === undefined) return;
+    const controller = new AbortController();
+    void api.chatPins(channel.id, controller.signal).then(({ messages }) => {
+      if (!controller.signal.aborted) setPinState({ channelId: channel.id, messages });
+    }).catch((error) => {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) onSessionExpired();
+      else setPinState({ channelId: channel.id, failed: true });
+    });
+    return () => controller.abort();
+  }, [channel.id, onSessionExpired, pinAttempt, pinsCursor, tab]);
 
   function selectTab(next: DetailsTab) {
     setTab(next);
@@ -106,9 +123,12 @@ export function ChannelDetails({ channel, workspace, sharing, url, pins, onOpenP
           {sharing && <p className="input-hint">Each workspace manages access for its own members.</p>}
         </>}
       </section>
-      {pins !== undefined && <section className="channel-details-panel" role="tabpanel" id={id + "-pins"}
+      {pinsCursor !== undefined && <section className="channel-details-panel" role="tabpanel" id={id + "-pins"}
         aria-labelledby={id + "-pins-tab"} hidden={tab !== "pins"}>
-        {!pins.length ? <p>{channel.archivedAt ? "No pinned messages yet." : "Pin a message from its actions menu to find it here."}</p>
+        {pinsFailed ? <div><p role="alert">Could not load pinned messages.</p>
+          <button type="button" className="text-button" onClick={() => setPinAttempt((value) => value + 1)}>Try again</button></div>
+          : !pins ? <p role="status">Loading pinned messages…</p>
+          : !pins.length ? <p>{channel.archivedAt ? "No pinned messages yet." : "Pin a message from its actions menu to find it here."}</p>
           : <ul className="channel-details-pins" aria-label="Pinned messages">
             {pins.map((message) => <li key={message.id}>
               <button type="button" disabled={!onOpenPin} onClick={() => onOpenPin?.(message.id)}>

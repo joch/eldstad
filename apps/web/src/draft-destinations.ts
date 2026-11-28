@@ -32,7 +32,7 @@ export function useDraftDestinations(drafts: Readonly<Record<string, Draft>>, di
     const controller = new AbortController();
     void Promise.all(unlistedIds.split(",").map(async (id) => {
       try {
-        const { channel } = await api.snapshot(id, controller.signal);
+        const { channel } = await api.chatHistory(id, controller.signal);
         return channel.id === id && channel.direct ? [id, channel] as const : undefined;
       } catch (error) {
         if (!controller.signal.aborted && error instanceof ApiError && error.status === 401) onSessionExpired();

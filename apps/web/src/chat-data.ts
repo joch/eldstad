@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatSnapshot } from "@eldstad/protocol";
+import type { ChatHistory, ChatMessage } from "@eldstad/protocol";
 import { api, ApiError, channelEventsUrl } from "./api";
+import type { ConversationHistoryTarget } from "./api";
+import { findHistoryTarget, localHistoryChanges, mergeHistoryPage } from "./chat-history";
+import type { HistoryDirection } from "./chat-history";
 
 export function useChannelDirectory(onSessionExpired: () => void) {
   const { data: directory, failed, refresh } = useVisibleQuery(api.listChannels, onSessionExpired);
@@ -81,93 +84,192 @@ export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<R
   return { data, failed, refresh };
 }
 
-type ChannelState = { channelId: string; status: "connecting" | "online" | "offline" | "unavailable"; snapshot?: ChatSnapshot };
+type HistoryScope = "channel" | "thread";
+type HistoryDestination = HistoryDirection | "latest";
+type TargetStatus = "loading" | "ready" | "unavailable" | "offline";
+type Paging = { scope: HistoryScope; direction: HistoryDestination; status: "loading" | "error" };
+type ChannelState = {
+  channelId: string;
+  status: "connecting" | "online" | "offline" | "unavailable";
+  snapshot?: ChatHistory;
+  targetKey?: string;
+  targetStatus?: TargetStatus;
+  targetMessage?: ChatMessage;
+  paging?: Paging;
+};
 
-export function useChatData(channelId: string | undefined, onSessionExpired: () => void, onUnavailable: () => void) {
+function isUnavailable(error: unknown) {
+  return error instanceof ApiError && [403, 404].includes(error.status);
+}
+
+export function useChatData(channelId: string | undefined, target: ConversationHistoryTarget | undefined, targetVisit: object | undefined,
+  onSessionExpired: () => void, onUnavailable: () => void) {
   const [state, setState] = useState<ChannelState>();
-  const refreshRef = useRef<() => void>(() => {});
-  const retry = useCallback(() => refreshRef.current(), []);
+  const controls = useRef<{
+    select: (target?: ConversationHistoryTarget) => void;
+    refresh: (reload?: boolean) => void;
+    loadPage: (scope: HistoryScope, direction: HistoryDestination) => Promise<boolean>;
+  }>(undefined);
+  const refresh = useCallback(() => controls.current?.refresh(), []);
+  const reload = useCallback(() => controls.current?.refresh(true), []);
+  const loadPage = useCallback((scope: HistoryScope, direction: HistoryDestination) =>
+    controls.current?.loadPage(scope, direction) ?? Promise.resolve(false), []);
+  const targetKind = target?.kind;
+  const targetId = target?.id;
+  const targetKey = targetKind && targetId ? `${targetKind}:${targetId}` : undefined;
 
   useEffect(() => {
-    refreshRef.current = () => {};
     if (!channelId) return;
     const selected = channelId;
     const controller = new AbortController();
     let connection: EventSource | undefined;
     let reconnectTimer: number | undefined;
-    let refreshing = false;
-    let queued = false;
-    let unavailable = false;
+    let refreshQueued = false;
+    let reloadQueued = false;
+    let current: ChannelState = { channelId: selected, status: "connecting" };
+    let desiredTarget: ConversationHistoryTarget | undefined;
+    let targetRevision = 0;
+    let historicalRoots = false;
+    let pending: Promise<unknown> = Promise.resolve();
 
-    setState({ channelId: selected, status: "connecting" });
+    setState(current);
 
-    function setStatus(status: ChannelState["status"]) {
-      setState((previous) => previous?.channelId === selected ? { ...previous, status } : previous);
+    function update(changes: Partial<ChannelState>) {
+      if (controller.signal.aborted) return;
+      current = { ...current, ...changes };
+      setState(current);
     }
 
-    async function refresh() {
-      queued = true;
-      if (refreshing || controller.signal.aborted) return;
-      refreshing = true;
-      try {
-        while (queued && !controller.signal.aborted) {
-          queued = false;
-          try {
-            const next = await api.snapshot(selected, controller.signal);
-            if (controller.signal.aborted) return;
-            if (next.channel.id !== selected) throw new Error("The response loaded another channel.");
-            unavailable = false;
-            setState((previous) => {
-              const current = previous?.channelId === selected ? previous : undefined;
-              return {
-                channelId: selected,
-                status: connection?.readyState === EventSource.OPEN ? "online" : current?.status === "offline" ? "offline" : "connecting",
-                snapshot: current?.snapshot && current.snapshot.cursor > next.cursor ? current.snapshot : next,
-              };
-            });
-            if (!connection) connect(next.cursor);
-          } catch (error) {
-            if (controller.signal.aborted) return;
-            if (error instanceof ApiError && error.status === 401) {
-              cancelReconnect();
-              onSessionExpired();
-              return;
-            }
-            if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
-              cancelReconnect();
-              connection?.close();
-              connection = undefined;
-              setState({ channelId: selected, status: "unavailable" });
-              if (!unavailable) onUnavailable();
-              unavailable = true;
-              return;
-            }
-            setStatus("offline");
-          }
-        }
-      } finally {
-        refreshing = false;
+    // Serializing reads keeps page responses from overwriting more recent edits or deletes.
+    function queue(operation: () => Promise<boolean>) {
+      const next = pending.then(() => controller.signal.aborted ? false : operation());
+      pending = next.catch(() => {});
+      return next;
+    }
+
+    function publish(snapshot: ChatHistory) {
+      if (controller.signal.aborted) return;
+      if (snapshot.channel.id !== selected) throw new Error("The response loaded another channel.");
+      update({ snapshot, status: connection?.readyState === EventSource.OPEN ? "online" :
+        current.status === "offline" ? "offline" : "connecting" });
+      if (!connection) connect(snapshot.cursor);
+    }
+
+    function handleChannelError(error: unknown) {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) {
+        cancelReconnect();
+        onSessionExpired();
+      } else if (isUnavailable(error)) {
+        const notify = current.status !== "unavailable";
+        cancelReconnect();
+        connection?.close();
+        connection = undefined;
+        update({ snapshot: undefined, targetMessage: undefined, status: "unavailable" });
+        if (notify) onUnavailable();
+      } else update({ status: "offline" });
+    }
+
+    async function historyForTarget(revision: number, replace: boolean) {
+      if (revision !== targetRevision) return false;
+      const input = desiredTarget;
+      const previous = current.snapshot;
+      if (previous && !input && !replace && !historicalRoots) {
+        update({ snapshot: { ...previous, thread: undefined }, targetStatus: undefined, targetMessage: undefined });
+        return true;
       }
+
+      try {
+        const next = await api.chatHistory(selected, controller.signal, input);
+        if (controller.signal.aborted || revision !== targetRevision) return false;
+        const message = input && findHistoryTarget(next, input);
+        const root = next.thread?.root ?? message;
+        const keepRoots = !replace && previous && root && previous.page.messages.some(({ id }) => id === root.id);
+        if (keepRoots && previous) {
+          const summary = next.threads[root.id];
+          publish({ ...next, cursor: previous.cursor,
+            page: { ...previous.page, messages: previous.page.messages.map((item) => item.id === root.id ? root : item) },
+            threads: { ...previous.threads, ...(summary && { [root.id]: summary }) },
+          });
+          if (next.cursor > previous.cursor) requestRefresh();
+        } else {
+          publish(next);
+          historicalRoots = Boolean(input);
+        }
+        update({ targetStatus: input ? message ? "ready" : "unavailable" : undefined, targetMessage: message });
+        return true;
+      } catch (error) {
+        if (controller.signal.aborted || revision !== targetRevision) return false;
+        if (input && isUnavailable(error)) {
+          update({ targetStatus: "unavailable", targetMessage: undefined });
+          // A missing anchor and lost channel access share an error response. Recheck the channel itself.
+          try {
+            const latest = await api.chatHistory(selected, controller.signal);
+            if (controller.signal.aborted || revision !== targetRevision) return false;
+            publish(latest);
+            historicalRoots = false;
+          } catch (channelError) {
+            handleChannelError(channelError);
+          }
+        } else {
+          if (input) update({ targetStatus: "offline" });
+          handleChannelError(error);
+        }
+        return false;
+      }
+    }
+
+    function requestRefresh(replace = false) {
+      if (controller.signal.aborted) return;
+      reloadQueued ||= replace;
+      if (refreshQueued) return;
+      refreshQueued = true;
+      void queue(async () => {
+        refreshQueued = false;
+        const force = reloadQueued;
+        reloadQueued = false;
+        const snapshot = current.snapshot;
+        if (!snapshot || force || current.targetStatus === "offline") return historyForTarget(targetRevision, true);
+
+        try {
+          const changes = await api.chatChanges(selected, snapshot.cursor, controller.signal);
+          if (controller.signal.aborted) return false;
+          if (changes.reset) return historyForTarget(targetRevision, true);
+          publish(localHistoryChanges(snapshot, changes));
+          const targetMessage = current.targetMessage;
+          if (targetMessage) {
+            if (changes.removed.includes(targetMessage.id)) update({ targetStatus: "unavailable", targetMessage: undefined });
+            else {
+              const updated = changes.messages.find(({ id }) => id === targetMessage.id);
+              if (updated) update({ targetMessage: updated });
+            }
+          }
+          return true;
+        } catch (error) {
+          handleChannelError(error);
+          return false;
+        }
+      });
     }
 
     function connect(cursor: number) {
       const source = new EventSource(channelEventsUrl(selected, cursor));
       connection = source;
-      source.addEventListener("change", refresh);
-      source.addEventListener("reset", refresh);
+      source.addEventListener("change", () => requestRefresh());
+      source.addEventListener("reset", () => requestRefresh());
       source.onopen = () => {
         if (controller.signal.aborted || connection !== source) return;
-        setStatus("online");
-        void refresh();
+        update({ status: "online" });
+        requestRefresh();
       };
       source.onerror = () => {
         if (controller.signal.aborted || connection !== source) return;
-        setStatus("offline");
+        update({ status: "offline" });
         // A rejected HTTP request closes the EventSource without its usual automatic retry.
         if (source.readyState === EventSource.CLOSED && reconnectTimer === undefined) {
           reconnectTimer = window.setTimeout(retry, 5_000);
         }
-        void refresh();
+        requestRefresh();
       };
     }
 
@@ -176,31 +278,84 @@ export function useChatData(channelId: string | undefined, onSessionExpired: () 
       reconnectTimer = undefined;
     }
 
-    function retry() {
+    function retry(replace = false) {
       cancelReconnect();
       if (connection?.readyState === EventSource.CLOSED) {
         connection.close();
         connection = undefined;
       }
-      void refresh();
+      requestRefresh(replace);
     }
 
-    const offline = () => setStatus("offline");
-    refreshRef.current = retry;
-    window.addEventListener("online", retry);
-    window.addEventListener("focus", retry);
+    function select(next?: ConversationHistoryTarget) {
+      desiredTarget = next;
+      const revision = ++targetRevision;
+      update({ targetKey: next && `${next.kind}:${next.id}`, targetStatus: next ? "loading" : undefined, targetMessage: undefined, paging: undefined });
+      void queue(() => historyForTarget(revision, false));
+    }
+
+    function loadPage(scope: HistoryScope, direction: HistoryDestination) {
+      if (current.paging?.status === "loading") return Promise.resolve(false);
+      const revision = targetRevision;
+      update({ paging: { scope, direction, status: "loading" } });
+      return queue(async () => {
+        const snapshot = current.snapshot;
+        const activeThread = snapshot?.thread;
+        const page = scope === "channel" ? snapshot?.page : activeThread?.page;
+        const edge = direction === "latest" ? undefined : page?.[direction];
+        try {
+          if (!snapshot || !page || revision !== targetRevision || (direction !== "latest" && edge === undefined)) return false;
+          const input = edge === undefined ? undefined : direction === "before" ? { before: edge } : { after: edge };
+          if (scope === "channel") {
+            const next = await api.chatHistory(selected, controller.signal, input);
+            if (controller.signal.aborted || revision !== targetRevision) return false;
+            publish({ ...snapshot, page: direction === "latest" ? next.page : mergeHistoryPage(page, next.page, direction),
+              threads: direction === "latest" ? next.threads : { ...snapshot.threads, ...next.threads } });
+            if (direction === "latest") historicalRoots = false;
+          } else if (activeThread) {
+            const next = await api.chatThread(selected, activeThread.root.id, controller.signal, input);
+            if (controller.signal.aborted || revision !== targetRevision) return false;
+            publish({ ...snapshot, thread: { ...next,
+              page: direction === "latest" ? next.page : mergeHistoryPage(page, next.page, direction) } });
+          }
+          return true;
+        } catch (error) {
+          if (controller.signal.aborted || revision !== targetRevision) return false;
+          if (error instanceof ApiError && error.status === 401) handleChannelError(error);
+          else {
+            update({ paging: { scope, direction, status: "error" } });
+            if (isUnavailable(error)) requestRefresh();
+          }
+          return false;
+        } finally {
+          if (revision === targetRevision && current.paging?.status === "loading") update({ paging: undefined });
+        }
+      });
+    }
+
+    const retryOnFocus = () => retry();
+    const offline = () => update({ status: "offline" });
+    controls.current = { select, refresh: retry, loadPage };
+    window.addEventListener("online", retryOnFocus);
+    window.addEventListener("focus", retryOnFocus);
     window.addEventListener("offline", offline);
-    void refresh();
     return () => {
       controller.abort();
+      controls.current = undefined;
       cancelReconnect();
       connection?.close();
-      window.removeEventListener("online", retry);
-      window.removeEventListener("focus", retry);
+      window.removeEventListener("online", retryOnFocus);
+      window.removeEventListener("focus", retryOnFocus);
       window.removeEventListener("offline", offline);
     };
   }, [channelId, onSessionExpired, onUnavailable]);
 
+  useEffect(() => {
+    controls.current?.select(targetKind && targetId ? { kind: targetKind, id: targetId } : undefined);
+  }, [channelId, targetKind, targetId, targetVisit, onSessionExpired, onUnavailable]);
+
   const current = state?.channelId === channelId ? state : undefined;
-  return { snapshot: current?.snapshot, status: current?.status ?? "connecting", refresh: retry };
+  const selectedTarget = current?.targetKey === targetKey ? current : undefined;
+  return { snapshot: current?.snapshot, status: current?.status ?? "connecting", refresh, reload, loadPage, paging: current?.paging,
+    targetStatus: targetKey ? selectedTarget?.targetStatus ?? "loading" : undefined, targetMessage: selectedTarget?.targetMessage };
 }

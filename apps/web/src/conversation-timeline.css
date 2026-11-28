@@ -28,6 +28,11 @@
 .timeline-jump .chat-icon { color: var(--quiet); }
 .timeline-jump:hover { border-color: var(--accent); color: var(--accent); }
 
+.timeline-history {
+  text-align: center;
+  margin: 0.35rem 0;
+}
+
 @media (max-width: 680px), (pointer: coarse) {
   .timeline-jump { min-height: 44px; }
 }

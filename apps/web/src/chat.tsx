@@ -85,7 +85,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const selectedLocalId = sharedLink || mobileHome || directsOpen || activityOpen || savedOpen || personalAgentLink ? undefined : link?.kind === "channels" ? link.id
     : link ? knownChannelId ?? resolution?.channelId : directory?.defaultChannelId;
   const selectedChannelId = sharedLink?.id ?? selectedLocalId;
-  const local = useChatData(activityOpen ? directory?.defaultChannelId : selectedLocalId, onSignOut, refreshDirectory);
+  const localTarget = link?.kind === "messages" || link?.kind === "threads" || link?.kind === "handoffs"
+    ? { kind: link.kind, id: link.id } : undefined;
+  const local = useChatData(activityOpen ? directory?.defaultChannelId : selectedLocalId, localTarget,
+    localTarget ? route : undefined, onSignOut, refreshDirectory);
   const shared = useSharedChatData(sharedLink?.id, onSignOut, refreshSharedDirectory);
   const { data: activityData, failed: activityFailed, refresh: refreshActivity } = useActivity(onSignOut);
   const { data: savedData, failed: savedFailed, refresh: refreshSaved } = useSavedMessages(onSignOut);
@@ -121,14 +124,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const direct = sharedLink ? undefined : local.snapshot?.channel.direct;
   const groupParticipants = direct && "participants" in direct ? direct.participants : undefined;
   const directAvatarId = direct && "peerId" in direct ? direct.avatarId : undefined;
-  const messages = sharedLink ? shared.snapshot?.messages : local.snapshot?.messages;
+  const retainedThread = local.snapshot?.thread;
+  const localThread = local.targetStatus === "ready" ? retainedThread : undefined;
+  const messages = sharedLink ? shared.snapshot?.messages : local.snapshot?.page.messages;
   const status = sharedLink ? shared.status : local.status;
   const channels = (directory?.channels ?? []).filter(({ id }) => local.status !== "unavailable" || id !== selectedLocalId);
   const sharedChannels = (sharedDirectory?.channels ?? []).filter(({ id }) => status !== "unavailable" || id !== sharedLink?.id);
   const refresh = sharedLink ? shared.refresh : local.refresh;
   const loadedChannelId = local.snapshot?.channel.id;
   const listedChannel = loadedChannelId && visibleChannelIds.has(loadedChannelId);
-  const emptyDirectMessage = Boolean(local.snapshot?.channel.direct && !local.snapshot.messages.length);
+  const emptyDirectMessage = Boolean(local.snapshot?.channel.direct && !local.snapshot.page.messages.length);
   let recentKey: string | undefined;
   if (!activityOpen && channel && status !== "unavailable") {
     if (sharedLink) recentKey = "shared:" + sharedLink.id;
@@ -207,7 +212,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   useEffect(() => {
     if (!canOpenDetails) setDetailsRoute(undefined);
   }, [canOpenDetails]);
-  const { messageLink, linkedMessage, linkedSharedMessage, unavailableLink, threadId } = linkedConversation(link, messages);
+  const anchorMessages = localTarget ? local.targetMessage ? [local.targetMessage] : undefined : messages;
+  const { messageLink, linkedMessage, linkedSharedMessage, unavailableLink: missingLink, threadId } = linkedConversation(link, anchorMessages);
+  const targetPending = local.targetStatus === "loading";
+  const targetOffline = local.targetStatus === "offline";
+  const unavailableLink = !targetPending && !targetOffline && missingLink;
   const offlineSharedThreadId = shared.snapshot?.offline ? sharedLink?.threadId : undefined;
   const openThreadId = threadId ?? offlineSharedThreadId;
   const focusId = linkedSharedMessage ? messageAnchor(threadId ? "thread" : "channel", linkedSharedMessage.id)
@@ -287,14 +296,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const firstLoad = profileVersion.current === undefined;
     profileVersion.current = next;
     if (firstLoad) return;
-    local.refresh();
+    local.reload();
     const controller = new AbortController();
     const edits = profileEdits.current;
     void api.session(controller.signal).then(({ user: updated }) => {
       if (!controller.signal.aborted && edits === profileEdits.current && updated?.id === user.id) onProfileUpdated(updated);
     }).catch(() => {});
     return () => controller.abort();
-  }, [directory?.profileVersion, local.refresh, onProfileUpdated, user.id]);
+  }, [directory?.profileVersion, local.reload, onProfileUpdated, user.id]);
 
   useEffect(() => {
     if (activityOpen && directory && !route.activityReturn) activityHeading.current?.focus({ preventScroll: true });
@@ -432,12 +441,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       return;
     }
     const { messageId, threadId: parentId, channelId } = deletion.target;
-    const remaining = messages?.find(({ id }) => id === messageId);
+    const findMessage = (id: string) => messages?.find((message) => message.id === id)
+      ?? (retainedThread?.root.id === id ? retainedThread.root : retainedThread?.page.messages.find((message) => message.id === id));
+    const remaining = findMessage(messageId);
     if (!messages || (remaining && !remaining.deleted)) return;
     focusAfterDelete.current = undefined;
 
     if (unavailableLink) {
-      const parent = parentId && messages.find(({ id }) => id === parentId);
+      const parent = parentId && findMessage(parentId);
       const next = parent ? { kind: "threads" as const, id: parent.id }
         : { kind: "channels" as const, id: channelId };
       window.history.replaceState(null, "", chatPath(next));
@@ -449,7 +460,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       const placeholder = remaining && document.getElementById(messageAnchor("channel", remaining.id));
       (threadHeading.current ?? placeholder ?? conversationHeading.current)?.focus({ preventScroll: true });
     });
-  }, [deleteTarget, messages, route, status, unavailableLink]);
+  }, [deleteTarget, messages, retainedThread, route, status, unavailableLink]);
 
   useLayoutEffect(() => {
     if (!mobileList || !directoryReady) return;
@@ -1207,24 +1218,27 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }
 
   const publicOrigin = local.snapshot?.publicOrigin ?? window.location.origin;
-  const readPositions = local.snapshot?.readPositions ?? {};
-  const { roots, replies, pendingRoots, pendingReplies } = splitConversationMessages(messages, shared.snapshot?.pending ?? []);
-  const parentMessage = roots.find((message) => message.id === threadId);
-  const activeReplies = parentMessage ? replies.get(parentMessage.id) ?? [] : [];
-  const followed = parentMessage ? local.snapshot?.followedThreadIds?.includes(parentMessage.id) ?? false : false;
-  const firstUnread = (entries: ChatMessage[], scope: string) => sharedLink ? undefined
-    : entries.find((message) => !message.deleted && message.author.id !== user.id && message.sequence > (readPositions[scope] ?? 0));
-  const unreadChannel = firstUnread(roots, channel.id);
+  const sharedTimelines = sharedLink ? splitConversationMessages(messages, shared.snapshot?.pending ?? []) : undefined;
+  const roots = sharedTimelines?.roots ?? local.snapshot?.page.messages ?? [];
+  const pendingRoots = sharedTimelines?.pendingRoots;
+  const parentMessage = sharedTimelines ? roots.find((message) => message.id === threadId) : localThread?.root;
+  const activeReplies = sharedTimelines && parentMessage ? sharedTimelines.replies.get(parentMessage.id) ?? [] : localThread?.page.messages ?? [];
+  const followed = localThread?.summary.following ?? false;
+  const channelReadThrough = local.snapshot?.readThrough ?? 0;
+  const threadReadThrough = localThread?.summary.readThrough ?? 0;
+  const threadSummary = (rootId: string) => localThread?.root.id === rootId ? localThread.summary : local.snapshot?.threads[rootId];
+  const replyCount = (rootId: string) => sharedTimelines?.replies.get(rootId)?.length ?? threadSummary(rootId)?.replyCount ?? 0;
+  const firstUnread = (entries: ChatMessage[], through: number) => sharedLink ? undefined
+    : entries.find((message) => !message.deleted && message.author.id !== user.id && message.sequence > through);
+  const unreadChannel = firstUnread(roots, channelReadThrough);
   const autoReadScope = parentMessage?.id ?? channel.id;
-  const autoRead = !sharedLink && !unavailableLink && !searchOpen
+  const autoRead = !sharedLink && !unavailableLink && !targetPending && !targetOffline && !searchOpen
     && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen && !activeReactionTarget && !activeProfile
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
   const sharedWith = local.snapshot?.channel.sharedWith;
   const archived = Boolean(!sharedLink && local.snapshot?.channel.archivedAt);
   const canAskAgent = Boolean(personalAgent.data?.available && !archived);
   const pinsSupported = Boolean(selectedLocalId && !direct && !sharedWith);
-  const pins = pinsSupported && detailsOpen ? messages.filter((message) => message.pinnedAt && !message.deleted)
-    .sort((first, second) => second.pinnedAt!.localeCompare(first.pinnedAt!) || second.sequence - first.sequence) : undefined;
   const attachmentChannelId = selectedLocalId;
   const allowAttachments = Boolean(attachmentChannelId && !sharedWith);
   const sharingLabel = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
@@ -1236,6 +1250,19 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const privateChannel = !direct && !sharedLink && channel.visibility === "private";
   const offlineNotice = shared.snapshot?.offline
     ? "The other workspace is unreachable. New messages will be queued." : "Connection lost. Reconnecting…";
+
+  function timelineHistory(scope: "channel" | "thread") {
+    if (sharedLink) return;
+    const page = scope === "channel" ? local.snapshot?.page : localThread?.page;
+    if (!page) return;
+    return {
+      earlier: page.before !== undefined,
+      newer: page.after !== undefined,
+      busy: local.paging?.status === "loading",
+      error: local.paging?.scope === scope && local.paging.status === "error",
+      load: (direction: "before" | "after" | "latest") => local.loadPage(scope, direction),
+    };
+  }
 
   async function retrySharedDelivery(idempotencyKey: string, signal: AbortSignal) {
     if (!sharedLink) return;
@@ -1400,7 +1427,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         notice: pinned ? "Message pinned." : "Message unpinned.",
       });
     } : undefined;
-    const replyTrigger = onReply && channel && !replies.get(message.id)?.length && !pendingReplies.get(message.id)?.length
+    const replyTrigger = onReply && channel && !replyCount(message.id) && !sharedTimelines?.pendingReplies.get(message.id)?.length
       && !draftDestinations.has(draftScope(sharedLink ? "shared" : "local", channel.id, message.id))
       ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id } : undefined;
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} reactions={message.reactions ?? []}
@@ -1472,12 +1499,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           }}>Dismiss</button>
         </div>}
         {actionError && <p className="connection" role="alert">{actionError}</p>}
+        {targetPending && <p className="connection" role="status">Opening conversation…</p>}
+        {targetOffline && <div className="connection"><p role="alert">Could not load the conversation link.</p>
+          <button type="button" className="text-button" onClick={local.refresh}>Try again</button></div>}
         {unavailableLink && (status !== "offline" || !sharedLink) && <div className="connection"><p role="alert">{messageLink?.kind === "handoffs" ? "This handoff is unavailable." : "This conversation link is unavailable."}</p>
           <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
         <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
           activeThreadId={parentMessage?.id}
           onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
-          autoRead={autoRead && !parentMessage} readPosition={readPositions[channel.id] ?? 0} readVisit={route} offline={status === "offline"}
+          autoRead={autoRead && !parentMessage && local.snapshot?.page.after === undefined} readPosition={channelReadThrough} readVisit={route} offline={status === "offline"}
+          history={timelineHistory("channel")}
           emptyLabel={offlineSharedThreadId ? "Thread history will load when the other workspace reconnects."
             : shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
           pending={pendingRoots} sharedOffline={shared.snapshot?.offline}
@@ -1485,15 +1516,15 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           markingRead={actionsInFlight.includes("read:" + channel.id)} onRead={(through, automatic) => markRead(channel.id, null, through, automatic)}
           renderControls={renderMessageControls} onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
           renderActions={(message) => {
-            const entries = replies.get(message.id) ?? [];
-            const queuedReplies = pendingReplies.get(message.id);
+            const entries = sharedTimelines?.replies.get(message.id) ?? [];
+            const queuedReplies = sharedTimelines?.pendingReplies.get(message.id);
             const deliveryIssue = parentMessage?.id !== message.id
               && queuedReplies?.some((entry) => entry.status === "rejected" || entry.delayed || shared.snapshot?.offline);
-            const unread = sharedLink ? 0 : entries.filter((reply) => !reply.deleted && reply.author.id !== user.id
-              && reply.sequence > (readPositions[message.id] ?? 0)).length;
-            const count = entries.length;
+            const summary = threadSummary(message.id);
+            const unread = sharedLink ? 0 : summary?.unreadCount ?? 0;
+            const count = replyCount(message.id);
             const threadDraft = draftDestinations.get(draftScope(sharedLink ? "shared" : "local", channel.id, message.id));
-            const { people, latest } = threadReplyPreview(entries);
+            const { people, latest } = summary ?? threadReplyPreview(entries);
             const lastReply = latest && new Date(latest);
             const lastReplyLabel = lastReply && (lastReply.toDateString() === new Date().toDateString()
               ? time.format(lastReply) : dateTime.format(lastReply));
@@ -1558,15 +1589,17 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}>
                 {renderReactions(parentMessage)}</Message>}
               onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
-              autoRead={autoRead} readPosition={readPositions[parentMessage.id] ?? 0} readVisit={route} offline={status === "offline"}
-              pending={pendingReplies.get(parentMessage.id)} sharedOffline={shared.snapshot?.offline}
+              autoRead={autoRead && localThread?.page.after === undefined} readPosition={threadReadThrough} readVisit={route} offline={status === "offline"}
+              history={timelineHistory("thread")} replyCount={replyCount(parentMessage.id)}
+              pending={sharedTimelines?.pendingReplies.get(parentMessage.id)} sharedOffline={shared.snapshot?.offline}
               onRetryDelivery={sharedLink ? retrySharedDelivery : undefined}
-              firstUnread={firstUnread(activeReplies, parentMessage.id)?.id} markingRead={actionsInFlight.includes("read:" + parentMessage.id)}
+              firstUnread={firstUnread(activeReplies, threadReadThrough)?.id} markingRead={actionsInFlight.includes("read:" + parentMessage.id)}
               renderControls={(message, onEdit) => renderMessageControls(message, onEdit, true)} renderActions={renderReactions}
               onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
               onRead={(through, automatic) => markRead(parentMessage.id, parentMessage.id, through, automatic)} />
             {selectedLocalId && !direct && <ThreadAgentRuns key={`${selectedLocalId}:${parentMessage.id}`}
-              channelId={selectedLocalId} threadId={parentMessage.id} latestMessageId={activeReplies.at(-1)?.id ?? parentMessage.id}
+              channelId={selectedLocalId} threadId={parentMessage.id}
+              latestReply={localThread ? `${localThread.summary.replyCount}:${localThread.summary.latest ?? ""}` : parentMessage.id}
               onSessionExpired={onSignOut} />}
             {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
           </section>
@@ -1576,7 +1609,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       {renderSearch()}
       {renderAccountPanel()}
       {detailsOpen && !direct && <ChannelDetails channel={channel} workspace={directory.workspace.name} sharing={channelSharing}
-        url={channelUrl} onOpenProfile={openMemberProfile} onSessionExpired={onSignOut} pins={pins} onOpenPin={(id) => {
+        url={channelUrl} onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
+        pinsCursor={pinsSupported ? local.snapshot?.cursor : undefined} onOpenPin={(id) => {
           setDetailsRoute(undefined);
           const destination = { kind: "messages" as const, id };
           if (window.location.pathname + window.location.search === chatPath(destination)) setRoute({ ...route });
@@ -1589,7 +1623,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         onClose={() => setReactionTarget(undefined)} onOpenProfile={openMemberProfile} />}
       {renderMemberProfile()}
       {deleteTarget && <DeleteMessageDialog
-        hasReplies={Boolean(replies.get(deleteTarget.messageId)?.length)} onConfirm={() => deleteMessage(deleteTarget)}
+        hasReplies={replyCount(deleteTarget.messageId) > 0} onConfirm={() => deleteMessage(deleteTarget)}
         onCancel={() => {
           const { opener } = deleteTarget;
           setDeleteTarget(undefined);

@@ -14,10 +14,10 @@ const statusText = {
   succeeded: "Replied",
 } satisfies Record<BuiltInAgentRun["status"], string>;
 
-export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessionExpired }: {
+export function ThreadAgentRuns({ channelId, threadId, latestReply, onSessionExpired }: {
   channelId: string;
   threadId: string;
-  latestMessageId: string;
+  latestReply: string;
   onSessionExpired: () => void;
 }) {
   const action = useRef<AbortController>(null);
@@ -64,7 +64,7 @@ export function ThreadAgentRuns({ channelId, threadId, latestMessageId, onSessio
       document.removeEventListener("visibilitychange", refreshWhileVisible);
       window.removeEventListener("online", refreshWhileVisible);
     };
-  }, [channelId, threadId, latestMessageId, revision, onSessionExpired]);
+  }, [channelId, threadId, latestReply, revision, onSessionExpired]);
 
   useEffect(() => () => action.current?.abort(), []);
 

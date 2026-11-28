@@ -4,7 +4,7 @@ import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/pro
 import type {
   AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
-  ChatHandoff, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
+  ChatHandoff, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatThreadHistory, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SavedMessage, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
   CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
@@ -27,6 +27,7 @@ import { RequestError, unavailable } from "./request-error.js";
 import type { SignInCapabilities, SignInMethod, SignInMethods } from "./sign-in-methods.js";
 import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store-access.js";
 import { conversationName, isDirectChannel, isRoomChannel, unreadConversation, unreadRoom } from "./store-channel-queries.js";
+import { selectHistoryPage, type HistoryBounds } from "./store-chat-history.js";
 import {
   activityPreview, agentAuthor, attachmentOf, builtInAgentMessageOf, chatPerson, cursorOf, federatedAuthor, followedThreads,
   handoffOf, handoffState, messageOf, pendingHandoff, personalAgentContextLimit, personalAgentMessageOf, projectMessages,
@@ -34,6 +35,7 @@ import {
   visibleMessage, withMessageDetails, type AttributedMessage, type MessageRecord, type PersonalAgentChannelContext,
   type PersonalAgentContextMessage,
 } from "./store-messages.js";
+import { threadSummaries } from "./store-thread-summaries.js";
 import * as pushStore from "./store-push.js";
 import type { PushJob, PushKind, PushOutcome, TargetedPush } from "./store-push.js";
 import * as signInStore from "./store-sign-in.js";
@@ -103,7 +105,7 @@ type ChannelRecord = {
   direct_group_participants?: ChatPerson[] | null;
   direct_latest_body?: string | null; direct_latest_created_at?: Date | null;
 };
-type ChannelLinkKind = "threads" | "messages" | "handoffs";
+export type ChannelLinkKind = "threads" | "messages" | "handoffs";
 type ChannelShareRecord = { id: string; expires_at: Date; peer_name: string | null };
 type ShareClaim = { token: string; peerId: string; peerName: string; accessToken: string };
 type GrantParticipant = { id: string; author: { id: string; name: string } };
@@ -115,6 +117,16 @@ type SharedGrant = {
 };
 type FederatedPost = SendMessageInput & { author: { id: string; name: string } };
 type AttachmentInput = Pick<AttachmentRow, "id" | "file_name" | "size" | "content_type" | "digest">;
+
+function groupMessageRows<Row extends { message_id: string }>(rows: Row[]) {
+  const groups = new Map<string, Row[]>();
+  for (const row of rows) {
+    const group = groups.get(row.message_id);
+    if (group) group.push(row);
+    else groups.set(row.message_id, [row]);
+  }
+  return groups;
+}
 
 export interface AgentPrincipal {
   id: string;
@@ -2168,25 +2180,6 @@ export class ChatStore {
       const channel = await this.memberChannel(transaction, user.id, channelId);
       const messages = await selectMessages(transaction)
         .where("messages.channel_id", "=", channel.id).where(visibleMessage("messages")).orderBy("messages.sequence").execute();
-      const reactionsByMessage = new Map<string, MessageReaction[]>();
-      for (const { message_id, ...reaction } of await selectReactions(transaction, channel.id, user.id).execute()) {
-        const existing = reactionsByMessage.get(message_id);
-        if (existing) existing.push(reaction);
-        else reactionsByMessage.set(message_id, [reaction]);
-      }
-      const projectedMessages = await projectMessages(transaction, channel.id, messages, !channel.is_direct && !channel.shared_with);
-      const attachmentsByMessage = new Map<string, ChatAttachment[]>();
-      for (const item of await this.publishedAttachments(transaction, channel.id).execute()) {
-        const files = attachmentsByMessage.get(item.message_id);
-        if (files) files.push(attachmentOf(item));
-        else attachmentsByMessage.set(item.message_id, [attachmentOf(item)]);
-      }
-      const referencesByMessage = new Map<string, MessageReference[]>();
-      for (const row of await this.messageReferences(transaction, channel.id).execute()) {
-        const references = referencesByMessage.get(row.message_id);
-        if (references) references.push(referenceOf(row));
-        else referencesByMessage.set(row.message_id, [referenceOf(row)]);
-      }
       const positions = await transaction.selectFrom("read_positions").select(["topic_id", "through_sequence"])
         .where("channel_id", "=", channel.id).where("user_id", "=", user.id).execute();
       const followed = await followedThreads(transaction, user.id).where("root.channel_id", "=", channel.id)
@@ -2195,18 +2188,148 @@ export class ChatStore {
         user,
         workspace: workspaceOfChannel(channel),
         channel: channelOf(channel),
-        messages: projectedMessages.map((message) => {
-          if (message.deleted) return message;
-          const reactions = reactionsByMessage.get(message.id);
-          return {
-            ...withMessageDetails(message, attachmentsByMessage.get(message.id) ?? [], referencesByMessage.get(message.id) ?? []),
-            ...(reactions && { reactions }),
-          };
-        }),
+        messages: await this.projectChatMessages(transaction, channel, user.id, messages, true),
         readPositions: Object.fromEntries(positions.map((row) => [row.topic_id, cursorOf(row.through_sequence)])),
         followedThreadIds: followed.map((row) => row.id),
         cursor: cursorOf(channel.event_sequence),
       };
+    });
+  }
+
+  private async projectChatMessages(database: Database, channel: ChannelRecord, userId: string, rows: AttributedMessage[], wholeChannel = false) {
+    if (!rows.length) return [];
+    const ids = rows.map(({ id }) => id);
+    const reactionRows = await selectReactions(database, channel.id, userId)
+      .$if(!wholeChannel, (query) => query.where("message_id", "in", ids)).execute();
+    const attachmentRows = await this.publishedAttachments(database, channel.id)
+      .$if(!wholeChannel, (query) => query.where("message_id", "in", ids)).execute();
+    const referenceRows = await this.messageReferences(database, channel.id)
+      .$if(!wholeChannel, (query) => query.where("message_id", "in", ids)).execute();
+    const reactions = groupMessageRows(reactionRows);
+    const attachments = groupMessageRows(attachmentRows);
+    const references = groupMessageRows(referenceRows);
+    const messages = await projectMessages(database, channel.id, rows, !channel.is_direct && !channel.shared_with);
+    return messages.map((message) => {
+      if (message.deleted) return message;
+      const messageReactions = reactions.get(message.id)?.map(({ count, emoji, reacted }): MessageReaction => ({ count, emoji, reacted }));
+      return {
+        ...withMessageDetails(message, (attachments.get(message.id) ?? []).map(attachmentOf),
+          (references.get(message.id) ?? []).map(referenceOf)),
+        ...(messageReactions && { reactions: messageReactions }),
+      };
+    });
+  }
+
+  private async historyState(database: Database, user: ChatUser, channel: Awaited<ReturnType<ChatStore["memberChannel"]>>) {
+    const position = await database.selectFrom("read_positions").select("through_sequence").where("channel_id", "=", channel.id)
+      .where("topic_id", "=", channel.id).where("user_id", "=", user.id).executeTakeFirst();
+    return { user, workspace: workspaceOfChannel(channel), channel: channelOf(channel), cursor: cursorOf(channel.event_sequence),
+      readThrough: position ? cursorOf(position.through_sequence) : 0 };
+  }
+
+  private async historyTarget(database: Database, channelId: string, { kind, id }: { kind: ChannelLinkKind; id: string }) {
+    let query = database.selectFrom("messages").select(["id", "thread_id", "sequence"])
+      .where("messages.channel_id", "=", channelId).where(visibleMessage("messages"));
+    if (kind === "handoffs") {
+      query = query.where("id", "=", database.selectFrom("agent_handoffs").select("message_id")
+        .where("channel_id", "=", channelId).where("id", "=", id));
+    } else {
+      query = query.where("id", "=", id);
+      if (kind === "threads") query = query.where("thread_id", "is", null);
+    }
+    const target = await query.executeTakeFirst();
+    if (!target) throw unavailable();
+    return target;
+  }
+
+  private async readThreadHistory(database: Database, userId: string, channel: ChannelRecord & { event_sequence: string },
+    root: AttributedMessage, bounds: HistoryBounds & { around?: string }): Promise<ChatThreadHistory> {
+    const { rows, ...page } = await selectHistoryPage(database, channel.id, root.id, bounds);
+    const [parent, ...messages] = await this.projectChatMessages(database, channel, userId, [root, ...rows]);
+    const summaries = await threadSummaries(database, channel.id, userId, [root.id]);
+    return { cursor: cursorOf(channel.event_sequence), root: parent, page: { ...page, messages }, summary: summaries[root.id] };
+  }
+
+  async chatHistory(user: ChatUser, channelId: string, bounds: HistoryBounds, target?: { kind: ChannelLinkKind; id: string }): Promise<ChatHistory> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
+      const channel = await this.memberChannel(database, user.id, channelId);
+      const anchor = target && await this.historyTarget(database, channel.id, target);
+      const root = anchor?.thread_id ? await this.historyTarget(database, channel.id, { kind: "threads", id: anchor.thread_id }) : anchor;
+      const { rows, ...page } = await selectHistoryPage(database, channel.id, null, { ...bounds, around: root?.sequence });
+      const messages = await this.projectChatMessages(database, channel, user.id, rows);
+      const threads = await threadSummaries(database, channel.id, user.id, rows.map(({ id }) => id));
+      const parent = root && (target?.kind === "threads" || anchor?.thread_id) ? rows.find(({ id }) => id === root.id) : undefined;
+      const thread = parent && await this.readThreadHistory(database, user.id, channel, parent,
+        { around: anchor?.thread_id ? anchor.sequence : undefined });
+      return { ...await this.historyState(database, user, channel), page: { ...page, messages }, threads, thread };
+    });
+  }
+
+  async chatThreadHistory(user: ChatUser, channelId: string, threadId: string, bounds: HistoryBounds): Promise<ChatThreadHistory> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
+      const channel = await this.memberChannel(database, user.id, channelId);
+      const root = await selectMessages(database).where("messages.channel_id", "=", channel.id)
+        .where("messages.id", "=", threadId).where("messages.thread_id", "is", null).where(visibleMessage("messages")).executeTakeFirst();
+      if (!root) throw unavailable();
+      return this.readThreadHistory(database, user.id, channel, root, bounds);
+    });
+  }
+
+  async chatChanges(user: ChatUser, channelId: string, after: number): Promise<ChatHistoryChanges> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
+      const channel = await this.memberChannel(database, user.id, channelId);
+      const cursor = cursorOf(channel.event_sequence);
+      if (after > cursor || cursor - after > REPLAY_LIMIT) return { cursor, reset: true };
+      const events = after === cursor ? [] : await database.selectFrom("channel_events").select(["kind", "subject_id"])
+        .where("channel_id", "=", channel.id).where("sequence", ">", String(after))
+        .where((filter) => filter.or([filter("viewer_id", "is", null), filter("viewer_id", "=", user.id)]))
+        .orderBy("sequence").execute();
+      if (events.some(({ kind }) => kind === "channel.updated" || kind === "share.updated")) return { cursor, reset: true };
+
+      const changed = new Set<string>();
+      const created = new Set<string>();
+      const threadIds = new Set<string>();
+      const handoffs = new Set<string>();
+      const structural = new Set<string>();
+      for (const { kind, subject_id } of events) {
+        if (kind === "message.created") created.add(subject_id);
+        if (kind === "message.created" || kind === "message.updated") structural.add(subject_id);
+        if (kind === "message.created" || kind === "message.updated" || kind === "reaction.updated") changed.add(subject_id);
+        if (kind === "handoff.updated") handoffs.add(subject_id);
+        if (kind === "follow.updated" || (kind === "read.updated" && subject_id !== channel.id)) threadIds.add(subject_id);
+      }
+      if (handoffs.size) {
+        const rows = await database.selectFrom("agent_handoffs").select("message_id")
+          .where("channel_id", "=", channel.id).where("id", "in", [...handoffs]).execute();
+        for (const { message_id } of rows) changed.add(message_id);
+      }
+      // A reply can change its root's preview or remove the last visible reply under a deleted root.
+      if (structural.size) {
+        const rows = await database.selectFrom("messages").select(["id", "thread_id", "deleted_at"]).where("channel_id", "=", channel.id)
+          .where("id", "in", [...structural]).execute();
+        for (const { id, thread_id, deleted_at } of rows) {
+          if (!deleted_at && !created.has(id)) continue;
+          threadIds.add(thread_id ?? id);
+          if (thread_id) changed.add(thread_id);
+        }
+      }
+      const rows = changed.size ? await selectMessages(database).where("messages.channel_id", "=", channel.id)
+        .where("messages.id", "in", [...changed]).where(visibleMessage("messages")).orderBy("messages.sequence").execute() : [];
+      const visible = new Set(rows.map(({ id }) => id));
+      const messages = await this.projectChatMessages(database, channel, user.id, rows);
+      return { ...await this.historyState(database, user, channel), messages, created: [...created].filter((id) => visible.has(id)),
+        removed: [...changed].filter((id) => !visible.has(id)), threads: await threadSummaries(database, channel.id, user.id, [...threadIds]) };
+    });
+  }
+
+  async chatPins(user: ChatUser, channelId: string): Promise<ChatMessage[]> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
+      const channel = await this.memberChannel(database, user.id, channelId);
+      if (channel.is_direct || channel.shared_with) return [];
+      const rows = await selectMessages(database).where("messages.channel_id", "=", channel.id)
+        .where("messages.pinned_at", "is not", null).where("messages.deleted_at", "is", null)
+        .orderBy("messages.pinned_at", "desc").orderBy("messages.sequence", "desc").execute();
+      return this.projectChatMessages(database, channel, user.id, rows);
     });
   }
 
