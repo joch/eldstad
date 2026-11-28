@@ -1,6 +1,7 @@
 import { channelPushModes, maxDirectMessageRecipients, type ChannelPushPreferences, type ChatUser,
   type ConversationLinkKind, type CreateChannelInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { ChatReadLimiter } from "./chat-read-limiter.js";
 import { RequestError, type ChatStore } from "./store.js";
 
 type ChannelParams = { id: string };
@@ -66,8 +67,10 @@ export function registerChannelRoutes(
   app: FastifyInstance,
   store: ChatStore,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+  limitChatRead: ChatReadLimiter,
 ) {
-  app.get("/api/chat/channels", async (request) => store.listChannels((await requireUser(request)).id));
+  app.get("/api/chat/channels", (request, reply) =>
+    limitChatRead(reply.raw, async () => store.listChannels((await requireUser(request)).id)));
   app.post<{ Body: { name: string } }>("/api/chat/channel-groups", {
     schema: { body: groupNameSchema },
   }, async (request, reply) => {

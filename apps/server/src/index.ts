@@ -22,6 +22,7 @@ import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from ".
 import { createChannelEventListener } from "./channel-event-listener.js";
 import { createChannelEventStreams } from "./channel-event-streams.js";
 import { registerChannelRoutes } from "./channels.js";
+import { createChatReadLimiter } from "./chat-read-limiter.js";
 import { registerComposerDrafts } from "./composer-drafts.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
@@ -217,6 +218,7 @@ async function serve(config: Config): Promise<void> {
   const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send guest verification email."));
   const streams = createChannelEventStreams();
+  const limitChatRead = createChatReadLimiter();
   const channelDelta = createChannelDeltaBatches((channelId, readers) => store.channelDeltas(channelId, readers, config.demo));
   const eventListener = createChannelEventListener(config.connection, streams.wake,
     () => app.log.warn("PostgreSQL live chat listener unavailable. Retrying."));
@@ -402,7 +404,7 @@ async function serve(config: Config): Promise<void> {
       ...historyRangeProperties, targetKind: { type: "string", enum: ["messages", "threads", "handoffs"] },
       targetId: { type: "string", format: "uuid" },
     } } },
-  }, async (request) => {
+  }, (request, reply) => limitChatRead(reply.raw, async () => {
     const user = await requireUser(request);
     const { targetKind, targetId, channelId } = request.query;
     const bounds = historyBounds(request.query);
@@ -411,7 +413,7 @@ async function serve(config: Config): Promise<void> {
     }
     const target = targetKind && targetId ? { kind: targetKind, id: targetId.toLowerCase() } : undefined;
     return { ...await store.chatHistory(user, channelId.toLowerCase(), bounds, target), publicOrigin: config.origin };
-  });
+  }));
   app.get<{ Querystring: HistoryQuery & { threadId: string } }>("/api/chat/thread", {
     schema: { querystring: { type: "object", required: ["channelId", "threadId"], additionalProperties: false, properties: {
       ...historyRangeProperties, threadId: { type: "string", format: "uuid" },
@@ -483,7 +485,7 @@ async function serve(config: Config): Promise<void> {
     registerBuiltInAgentRoutes(app, store, config.secret, config.origin, config.aiProviders, requireUser, fallback);
   }
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
-  registerChannelRoutes(app, store, requireUser);
+  registerChannelRoutes(app, store, requireUser, limitChatRead);
   registerComposerDrafts(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
   registerLinkPreviews(app, store, config.origin, requireUser);
