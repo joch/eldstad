@@ -8,7 +8,7 @@ import type {
   MessageReactionPeople,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SavedMessage, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
   CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
-  WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
+  WorkspaceEmoji, WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
 } from "@eldstad/protocol";
 import { type Expression, type ExpressionBuilder, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
@@ -31,7 +31,7 @@ import { selectHistoryPage, type HistoryBounds } from "./store-chat-history.js";
 import {
   activityPreview, agentAuthor, attachmentOf, builtInAgentMessageOf, chatPerson, cursorOf, federatedAuthor, followedThreads,
   handoffOf, handoffState, messageOf, pendingHandoff, personalAgentContextLimit, personalAgentMessageOf, projectMessages,
-  referenceOf, savedAuthor, savedMessageOf, searchPreview, selectHandoffs, selectMessages, selectReactions, steeredAgent,
+  reactionEmojiOf, reactionOf, referenceOf, savedAuthor, savedMessageOf, searchPreview, selectHandoffs, selectMessages, selectReactions, steeredAgent,
   visibleMessage, withMessageDetails, type AttributedMessage, type MessageRecord, type PersonalAgentChannelContext,
   type PersonalAgentContextMessage,
 } from "./store-messages.js";
@@ -140,6 +140,8 @@ const DEFAULT_ATTACHMENT_QUOTA_BYTES = 1024 ** 3;
 const PENDING_ATTACHMENTS_PER_USER = 25;
 const AGENT_PAGE_SIZE = 50;
 const SEARCH_RESULT_LIMIT = 30;
+const ACTIVE_WORKSPACE_EMOJI_LIMIT = 100;
+const WORKSPACE_EMOJI_LIMIT = 500;
 const agentTokenPattern = /^eld_agent_[A-Za-z0-9_-]{43}$/;
 function builtInAgentRunOf(row: BuiltInAgentRunRecord & { name: string }, userId: string, approval?: AgentToolApproval): BuiltInAgentRun {
   return { id: row.id, triggerMessageId: row.trigger_message_id, name: row.name, status: row.status,
@@ -664,6 +666,64 @@ export class ChatStore {
       .where("membership.user_id", "=", userId).where("membership.revoked_at", "is", null).executeTakeFirst();
     if (!logo) throw unavailable();
     return { contentType: logo.content_type, bytes: logo.bytes };
+  }
+
+  async listWorkspaceEmoji(userId: string): Promise<WorkspaceEmoji[]> {
+    const { id } = await workspaceForRole(this.db, userId, "member", { allowDemo: true });
+    return this.db.selectFrom("workspace_emojis").select(["id", "name"])
+      .where("workspace_id", "=", id).where("retired_at", "is", null).orderBy("name").execute();
+  }
+
+  private async workspaceEmojiManager(database: Database, userId: string, lock = false): Promise<WorkspaceRecord> {
+    const workspace = await workspaceForRole(database, userId, "member", { lock });
+    if (workspace.role === "member") throw new RequestError(403, "Only workspace owners and admins can manage custom emoji.");
+    return workspace;
+  }
+
+  async checkWorkspaceEmojiUpload(userId: string): Promise<void> {
+    await this.workspaceEmojiManager(this.db, userId);
+  }
+
+  async addWorkspaceEmoji(userId: string, name: string, image: RasterImage): Promise<WorkspaceEmoji> {
+    return this.db.transaction().execute(async (transaction) => {
+      const { id: workspaceId } = await this.workspaceEmojiManager(transaction, userId, true);
+      const { active, total } = await transaction.selectFrom("workspace_emojis").where("workspace_id", "=", workspaceId)
+        .select([sql<number>`(count(*) filter (where retired_at is null))::int`.as("active"),
+          sql<number>`count(*)::int`.as("total")]).executeTakeFirstOrThrow();
+      if (active >= ACTIVE_WORKSPACE_EMOJI_LIMIT) {
+        throw new RequestError(409, `Retire an emoji before adding another. A workspace can have ${ACTIVE_WORKSPACE_EMOJI_LIMIT} active emoji.`);
+      }
+      if (total >= WORKSPACE_EMOJI_LIMIT) {
+        throw new RequestError(409, `This workspace has reached its limit of ${WORKSPACE_EMOJI_LIMIT} custom emoji, including retired images.`);
+      }
+      const emoji = await transaction.insertInto("workspace_emojis").values({
+        id: randomUUID(), workspace_id: workspaceId, name, bytes: image.bytes, content_type: image.contentType, retired_at: null,
+      }).onConflict((conflict) => conflict.columns(["workspace_id", "name"]).where("retired_at", "is", null).doNothing())
+        .returning(["id", "name"]).executeTakeFirst();
+      if (!emoji) throw new RequestError(409, "An active emoji already uses that name.");
+      return emoji;
+    });
+  }
+
+  async retireWorkspaceEmoji(userId: string, emojiId: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const { id: workspaceId } = await this.workspaceEmojiManager(transaction, userId, true);
+      const item = transaction.selectFrom("workspace_emojis").where("workspace_id", "=", workspaceId).where("id", "=", emojiId);
+      const emoji = await item.select("retired_at").forUpdate().executeTakeFirst();
+      if (!emoji) throw unavailable();
+      if (emoji.retired_at) return;
+      await transaction.updateTable("workspace_emojis").set({ retired_at: sql<Date>`clock_timestamp()` })
+        .where("id", "=", emojiId).execute();
+    });
+  }
+
+  async workspaceEmojiImage(userId: string, emojiId: string): Promise<RasterImage> {
+    const emoji = await this.db.selectFrom("workspace_emojis as emoji")
+      .innerJoin("workspace_members as membership", "membership.workspace_id", "emoji.workspace_id")
+      .select(["emoji.content_type", "emoji.bytes"]).where("emoji.id", "=", emojiId)
+      .where("membership.user_id", "=", userId).where("membership.revoked_at", "is", null).executeTakeFirst();
+    if (!emoji) throw unavailable();
+    return { contentType: emoji.content_type, bytes: emoji.bytes };
   }
 
   private workspaceMembers(database: Database, workspaceId: string) {
@@ -2202,7 +2262,7 @@ export class ChatStore {
     if (!rows.length) return [];
     const ids = rows.map(({ id }) => id);
     const reactionRows = await selectReactions(database, channel.id, userId)
-      .$if(!wholeChannel, (query) => query.where("message_id", "in", ids)).execute();
+      .$if(!wholeChannel, (query) => query.where("reaction.message_id", "in", ids)).execute();
     const attachmentRows = await this.publishedAttachments(database, channel.id)
       .$if(!wholeChannel, (query) => query.where("message_id", "in", ids)).execute();
     const referenceRows = await this.messageReferences(database, channel.id)
@@ -2213,7 +2273,7 @@ export class ChatStore {
     const messages = await projectMessages(database, channel.id, rows, !channel.is_direct && !channel.shared_with);
     return messages.map((message) => {
       if (message.deleted) return message;
-      const messageReactions = reactions.get(message.id)?.map(({ count, emoji, reacted }): MessageReaction => ({ count, emoji, reacted }));
+      const messageReactions = reactions.get(message.id)?.map(reactionOf);
       return {
         ...withMessageDetails(message, (attachments.get(message.id) ?? []).map(attachmentOf),
           (references.get(message.id) ?? []).map(referenceOf)),
@@ -2845,7 +2905,7 @@ export class ChatStore {
       }
 
       const reactions = (await selectReactions(transaction, channelId, user.id)
-        .where("message_id", "=", messageId).execute()).map(({ emoji, count, reacted }) => ({ emoji, count, reacted }));
+        .where("reaction.message_id", "=", messageId).execute()).map(reactionOf);
       return {
         ...withMessageDetails(messageOf(message, chatPerson(user.id, user.name, user.avatarId)), attachments, references),
         ...(reactions.length > 0 && { reactions }),
@@ -3996,19 +4056,21 @@ export class ChatStore {
 
       const rows = await transaction.selectFrom("message_reactions as reaction")
         .innerJoin("user as person", "person.id", "reaction.user_id")
+        .leftJoin("workspace_emojis as custom", "custom.id", "reaction.custom_emoji_id")
         .leftJoin("workspace_members as membership", (join) => join.onRef("membership.user_id", "=", "person.id")
           .on("membership.workspace_id", "=", channel.workspace_id).on("membership.revoked_at", "is", null))
         .leftJoin("user_avatars as avatar", "avatar.user_id", "membership.user_id")
         .where("reaction.channel_id", "=", channelId).where("reaction.message_id", "=", messageId)
-        .select(["reaction.emoji", "person.id", "person.name", "avatar.id as avatar_id"])
+        .select(["reaction.emoji", "person.id", "person.name", "avatar.id as avatar_id",
+          "custom.id as custom_id", "custom.name as custom_name", "custom.retired_at as custom_retired_at"])
         .orderBy("reaction.emoji").orderBy("person.name").orderBy("person.id").execute();
 
       const groups = new Map<MessageReactionEmoji, MessageReactionPeople>();
-      for (const { emoji, id, name, avatar_id } of rows) {
-        const person = chatPerson(id, name, avatar_id);
-        const group = groups.get(emoji);
+      for (const row of rows) {
+        const person = chatPerson(row.id, row.name, row.avatar_id);
+        const group = groups.get(row.emoji);
         if (group) group.people.push(person);
-        else groups.set(emoji, { emoji, people: [person] });
+        else groups.set(row.emoji, { ...reactionEmojiOf(row), people: [person] });
       }
       return [...groups.values()];
     });
@@ -4016,18 +4078,30 @@ export class ChatStore {
 
   async setReaction(userId: string, selectedChannelId: string, messageId: string, input: SetReactionInput): Promise<MessageReaction[]> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
+      const { channel_id: channelId, workspaceId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
       const message = await transaction.selectFrom("messages").select("id")
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
       if (!message) throw unavailable();
 
+      let emoji: string;
+      const customId = input.customEmojiId ?? null;
+      if (input.customEmojiId !== undefined) {
+        const custom = await transaction.selectFrom("workspace_emojis").select("retired_at")
+          .where("workspace_id", "=", workspaceId).where("id", "=", input.customEmojiId).forShare().executeTakeFirst();
+        if (!custom) throw unavailable();
+        if (input.reacted && custom.retired_at) throw new RequestError(409, "This custom emoji has been retired.");
+        emoji = `custom:${input.customEmojiId}`;
+      } else {
+        emoji = input.emoji;
+      }
+
       const changed = input.reacted
         ? await transaction.insertInto("message_reactions")
-          .values({ channel_id: channelId, message_id: messageId, user_id: userId, emoji: input.emoji })
+          .values({ channel_id: channelId, message_id: messageId, user_id: userId, emoji, custom_emoji_id: customId })
           .onConflict((conflict) => conflict.columns(["channel_id", "message_id", "emoji", "user_id"]).doNothing())
           .returning("message_id").executeTakeFirst()
         : await transaction.deleteFrom("message_reactions").where("channel_id", "=", channelId)
-          .where("message_id", "=", messageId).where("user_id", "=", userId).where("emoji", "=", input.emoji)
+          .where("message_id", "=", messageId).where("user_id", "=", userId).where("emoji", "=", emoji)
           .returning("message_id").executeTakeFirst();
       if (changed) {
         const sequence = await this.nextSequence(transaction, channelId);
@@ -4036,8 +4110,8 @@ export class ChatStore {
         }).execute();
       }
 
-      const reactions = await selectReactions(transaction, channelId, userId).where("message_id", "=", messageId).execute();
-      return reactions.map(({ emoji, count, reacted }) => ({ emoji, count, reacted }));
+      const reactions = await selectReactions(transaction, channelId, userId).where("reaction.message_id", "=", messageId).execute();
+      return reactions.map(reactionOf);
     });
   }
 

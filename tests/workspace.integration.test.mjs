@@ -9,6 +9,7 @@ const accountsPath = "/api/workspace/members";
 const invitesPath = "/api/workspace/invites";
 const settingsPath = "/api/workspace/settings";
 const logoPath = "/api/workspace/logo";
+const emojiPath = "/api/workspace/emoji";
 const rolesPath = "/api/workspace/roles";
 const channelsPath = "/api/chat/channels";
 const channelGroupsPath = "/api/chat/channel-groups";
@@ -266,6 +267,94 @@ test("workspace setup, administration, and access revocation", {
     assert.deepEqual(await json(logoPath, remove(ownerCookie)), { logoId: null });
     assert.equal(await currentLogo(memberCookie), undefined);
     await expectStatus(`${logoPath}/${second}`, { cookie: memberCookie }, 404);
+  });
+
+  await t.test("custom emoji can be used by members and retirement preserves reactions", async () => {
+    const image = await readFile(new URL("../apps/web/public/icons/icon-192.png", import.meta.url));
+    const named = (name) => `${emojiPath}?name=${encodeURIComponent(name)}`;
+    const upload = (cookie, body = image) => ({ method: "POST", cookie, body, type: "application/octet-stream" });
+    const retire = (cookie) => ({ method: "DELETE", cookie });
+    const name = "ship-it";
+    const messagePath = `${channelsPath}/${shared.id}/messages/${announcement.id}`;
+    const reactionsPath = `${messagePath}/reactions`;
+    const snapshotPath = `/api/chat?channelId=${shared.id}`;
+    const list = (cookie) => json(emojiPath, { cookie });
+    const react = (cookie, body) => ({ method: "POST", cookie, body });
+    const messageReactions = (messages) => messages.find(({ id }) => id === announcement.id)?.reactions;
+    const assertReactions = (actual, expected) => {
+      const byEmoji = (reactions) => [...reactions].sort((left, right) => left.emoji.localeCompare(right.emoji));
+      assert.deepEqual(byEmoji(actual), byEmoji(expected));
+    };
+
+    await expectStatus(emojiPath, undefined, 401);
+    assert.deepEqual(await list(memberCookie), { emoji: [] });
+    await expectStatus(named(name), upload(undefined), 401);
+    await expectStatus(named(name), upload(memberCookie), 403);
+    await expectStatus(named("has spaces"), upload(ownerCookie), 400);
+    await expectStatus(named(name), upload(ownerCookie, Buffer.from("<svg/>")), 415);
+    await expectStatus(named(name), upload(ownerCookie, Buffer.alloc(256 * 1024 + 1)), 413);
+    const { emoji } = await json(named("  Ship-It  "), upload(ownerCookie), 201);
+    assert.match(emoji.id, /^[a-f0-9-]{36}$/);
+    assert.equal(emoji.name, name);
+    await expectStatus(named(name), upload(ownerCookie), 409);
+    assert.deepEqual(await list(memberCookie), { emoji: [emoji] });
+
+    const asset = `${emojiPath}/${emoji.id}`;
+    await expectStatus(asset, undefined, 401);
+    await expectStatus(`${emojiPath}/${randomUUID()}`, { cookie: memberCookie }, 404);
+    const response = await expectStatus(asset, { cookie: memberCookie });
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), image);
+    await expectStatus(asset, retire(memberCookie), 403);
+
+    const selected = { customEmojiId: emoji.id, reacted: true };
+    await expectStatus(reactionsPath, react(memberCookie, { ...selected, emoji: "🚀" }), 400);
+    await expectStatus(reactionsPath, react(memberCookie, { customEmojiId: randomUUID(), reacted: true }), 404);
+    const before = await json(snapshotPath, { cookie: memberCookie });
+    await json(reactionsPath, react(ownerCookie, { emoji: "🚀", reacted: true }));
+    const key = `custom:${emoji.id}`;
+    const own = { emoji: key, count: 1, reacted: true, customEmoji: emoji };
+    const expected = [own, { emoji: "🚀", count: 1, reacted: false }];
+    for (const result of await Promise.all([json(reactionsPath, react(memberCookie, selected)),
+      json(reactionsPath, react(memberCookie, selected))])) {
+      assertReactions(result.reactions, expected);
+    }
+    assertReactions(messageReactions((await json(snapshotPath, { cookie: memberCookie })).messages), expected);
+    const published = await json(`/api/chat/changes?channelId=${shared.id}&after=${before.cursor}`, { cookie: memberCookie });
+    assertReactions(messageReactions(published.messages), expected);
+    const { page } = await json(`/api/chat/history?channelId=${shared.id}`, { cookie: memberCookie });
+    assertReactions(messageReactions(page.messages), expected);
+    const thread = await json(`/api/chat/thread?channelId=${shared.id}&threadId=${announcement.id}`, { cookie: memberCookie });
+    assertReactions(thread.root.reactions, expected);
+    const edited = await json(messagePath, {
+      method: "PATCH", cookie: ownerCookie, body: { body: "Updated announcement", expectedVersion: 0 },
+    });
+    assertReactions(edited.message.reactions, [{ ...own, reacted: false }, { emoji: "🚀", count: 1, reacted: true }]);
+
+    await updateRole(ownerCookie, foundMember.id, "admin");
+    try {
+      await expectStatus(asset, retire(memberCookie), 204);
+      await expectStatus(asset, retire(memberCookie), 204);
+      assert.deepEqual(await list(ownerCookie), { emoji: [] });
+      await expectStatus(asset, { cookie: memberCookie });
+      await expectStatus(reactionsPath, react(ownerCookie, selected), 409);
+      const roster = await json(reactionsPath, { cookie: ownerCookie });
+      const retired = { ...emoji, retired: true };
+      assert.deepEqual(roster.reactions.find((entry) => entry.emoji === key), {
+        emoji: key, customEmoji: retired, people: [{ id: foundMember.id, name: foundMember.name }],
+      });
+      const after = await json(snapshotPath, { cookie: memberCookie });
+      assertReactions(messageReactions(after.messages), [{ ...own, customEmoji: retired }, expected[1]]);
+
+      const { emoji: replacement } = await json(named(name), upload(memberCookie), 201);
+      assert.notEqual(replacement.id, emoji.id, "reusing a shortcode does not bring back the retired emoji");
+      assert.deepEqual(await list(ownerCookie), { emoji: [replacement] });
+      assert.deepEqual((await json(reactionsPath, react(memberCookie, { ...selected, reacted: false }))).reactions, [expected[1]]);
+      await expectStatus(`${emojiPath}/${replacement.id}`, retire(memberCookie), 204);
+    } finally {
+      await updateRole(ownerCookie, foundMember.id, "member");
+    }
   });
 
   await t.test("admins manage regular members while owners control roles and settings", async () => {

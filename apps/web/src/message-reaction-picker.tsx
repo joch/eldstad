@@ -1,7 +1,8 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { reactionEmojis } from "@eldstad/protocol";
-import type { MessageReaction, MessageReactionEmoji } from "@eldstad/protocol";
+import type { MessageReaction, MessageReactionEmoji, SetReactionInput } from "@eldstad/protocol";
 import emojiDataUrl from "emoji-picker-element-data/en/emojibase/data.json?url";
+import { api, workspaceEmojiUrl } from "./api";
 import { ChatIcon } from "./chat-icons";
 
 const quickLabels: Record<string, string> = { "👍": "Thumbs up", "👀": "Eyes", "✅": "Check mark" };
@@ -10,9 +11,12 @@ export function reactionEmojiLabel(emoji: MessageReactionEmoji) {
   return quickLabels[emoji] ?? emoji;
 }
 
-function EmojiPicker({ onSelect }: { onSelect: (emoji: MessageReactionEmoji) => void }) {
+type EmojiChoice = { emoji: MessageReactionEmoji } | { customEmojiId: string };
+
+function EmojiPicker({ canUseCustomEmoji, onSelect }: { canUseCustomEmoji: boolean; onSelect: (choice: EmojiChoice) => void }) {
   const container = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [catalogFailed, setCatalogFailed] = useState(false);
   const select = useEffectEvent(onSelect);
 
   useEffect(() => {
@@ -21,11 +25,28 @@ function EmojiPicker({ onSelect }: { onSelect: (emoji: MessageReactionEmoji) => 
     void import("emoji-picker-element/picker.js").then(({ default: Picker }) => {
       if (!host || lifetime.signal.aborted) return;
       const picker = new Picker({ dataSource: emojiDataUrl });
+      const customIds = new Map<string, string>();
       picker.addEventListener("emoji-click", ({ detail }) => {
-        if (detail.unicode) select(detail.unicode);
+        if (detail.unicode) select({ emoji: detail.unicode });
+        else if (detail.name) {
+          const customEmojiId = customIds.get(detail.name);
+          if (customEmojiId) select({ customEmojiId });
+        }
       }, { signal: lifetime.signal });
       host.append(picker);
       setStatus("ready");
+      if (!canUseCustomEmoji) return;
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)]);
+      void api.workspaceEmoji(signal).then(({ emoji }) => {
+        if (signal.aborted) return;
+        picker.customEmoji = emoji.map(({ id, name }) => {
+          customIds.set(name, id);
+          return { name, shortcodes: [name], url: workspaceEmojiUrl(id) };
+        });
+        setCatalogFailed(false);
+      }).catch(() => {
+        if (!lifetime.signal.aborted) setCatalogFailed(true);
+      });
     }).catch(() => {
       if (!lifetime.signal.aborted) setStatus("error");
     });
@@ -33,21 +54,25 @@ function EmojiPicker({ onSelect }: { onSelect: (emoji: MessageReactionEmoji) => 
       lifetime.abort();
       host?.replaceChildren();
     };
-  }, []);
+  }, [canUseCustomEmoji]);
 
-  return <div className="reaction-picker-catalog">
-    <div className="reaction-picker-mount" ref={container} />
-    {status === "loading" && <p role="status">Loading emoji…</p>}
-    {status === "error" && <p role="alert">Could not load emoji.</p>}
-  </div>;
+  return <>
+    <div className="reaction-picker-catalog">
+      <div className="reaction-picker-mount" ref={container} />
+      {status === "loading" && <p role="status">Loading emoji…</p>}
+      {status === "error" && <p role="alert">Could not load emoji.</p>}
+    </div>
+    {canUseCustomEmoji && catalogFailed && <p className="reaction-picker-notice" role="status">Could not load custom emoji.</p>}
+  </>;
 }
 
-function ReactionPickerDialog({ reactions, onClose, onSelect }: {
-  reactions: MessageReaction[]; onClose: () => void; onSelect: (emoji: MessageReactionEmoji, reacted: boolean) => void;
+function ReactionPickerDialog({ reactions, canUseCustomEmoji, onClose, onSelect }: {
+  reactions: MessageReaction[]; canUseCustomEmoji: boolean; onClose: () => void; onSelect: (input: SetReactionInput) => void;
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
-  const hasReacted = (emoji: MessageReactionEmoji) => reactions.some((entry) => entry.emoji === emoji && entry.reacted);
+  const hasReacted = (choice: EmojiChoice) => reactions.some((entry) => entry.reacted && ("emoji" in choice
+    ? entry.emoji === choice.emoji : entry.customEmoji?.id === choice.customEmojiId));
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -55,10 +80,10 @@ function ReactionPickerDialog({ reactions, onClose, onSelect }: {
     return () => element?.close();
   }, []);
 
-  function select(emoji: MessageReactionEmoji) {
+  function select(choice: EmojiChoice) {
     dialog.current?.close();
     onClose();
-    onSelect(emoji, !hasReacted(emoji));
+    onSelect({ ...choice, reacted: !hasReacted(choice) });
   }
 
   return <dialog className="message-reactions-dialog reaction-picker-dialog" ref={dialog} aria-labelledby={titleId}
@@ -75,17 +100,17 @@ function ReactionPickerDialog({ reactions, onClose, onSelect }: {
       <div className="reaction-picker-quick" role="group" aria-label="Quick reactions">
         <span aria-hidden="true">Quick reactions</span>
         {reactionEmojis.map((emoji) => <button key={emoji} type="button" className="message-action"
-          aria-label={reactionEmojiLabel(emoji)} aria-pressed={hasReacted(emoji)} onClick={() => select(emoji)}>
+          aria-label={reactionEmojiLabel(emoji)} aria-pressed={hasReacted({ emoji })} onClick={() => select({ emoji })}>
           <span aria-hidden="true">{emoji}</span>
         </button>)}
       </div>
-      <EmojiPicker onSelect={select} />
+      <EmojiPicker canUseCustomEmoji={canUseCustomEmoji} onSelect={select} />
     </div>
   </dialog>;
 }
 
-export function MessageReactionPicker({ disabled, reactions, onReaction }: {
-  disabled: boolean; reactions: MessageReaction[]; onReaction: (emoji: MessageReactionEmoji, reacted: boolean) => void;
+export function MessageReactionPicker({ disabled, reactions, canUseCustomEmoji, onReaction }: {
+  disabled: boolean; reactions: MessageReaction[]; canUseCustomEmoji: boolean; onReaction: (input: SetReactionInput) => void;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -97,6 +122,7 @@ export function MessageReactionPicker({ disabled, reactions, onReaction }: {
         trigger.current?.focus({ preventScroll: true });
         setOpen(true);
       }}><ChatIcon name="smile" /></button>
-    {open && <ReactionPickerDialog reactions={reactions} onClose={() => setOpen(false)} onSelect={onReaction} />}
+    {open && <ReactionPickerDialog reactions={reactions} canUseCustomEmoji={canUseCustomEmoji}
+      onClose={() => setOpen(false)} onSelect={onReaction} />}
   </>;
 }

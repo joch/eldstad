@@ -2,7 +2,7 @@ import type {
   ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, CreateChannelInput,
   ChannelPeople, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
-  CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
+  CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices, PersonalAgentModelSettings } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft,
@@ -91,9 +91,14 @@ export function messageLinkPreviewImageUrl(channelId: string, messageId: string,
 }
 
 const workspaceLogoPath = "/api/workspace/logo";
+const workspaceEmojiPath = "/api/workspace/emoji";
 
 export function workspaceLogoUrl(id: string) {
   return `${workspaceLogoPath}/${encodeURIComponent(id)}`;
+}
+
+export function workspaceEmojiUrl(id: string) {
+  return `${workspaceEmojiPath}/${encodeURIComponent(id)}`;
 }
 
 const agentsPath = "/api/agents";
@@ -356,6 +361,14 @@ export const api = {
     method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: logo, signal,
   }),
   removeWorkspaceLogo: (signal: AbortSignal) => request<{ logoId: string | null }>(workspaceLogoPath, { method: "DELETE", signal }),
+  workspaceEmoji: (signal: AbortSignal) => request<{ emoji: WorkspaceEmoji[] }>(workspaceEmojiPath, { signal }),
+  uploadWorkspaceEmoji: (name: string, image: Blob, signal: AbortSignal) =>
+    request<{ emoji: WorkspaceEmoji }>(`${workspaceEmojiPath}?${new URLSearchParams({ name })}`, {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: image, signal,
+    }),
+  retireWorkspaceEmoji: async (id: string, signal: AbortSignal): Promise<void> => {
+    await requestResponse(workspaceEmojiUrl(id), { method: "DELETE", signal });
+  },
   aiProviders: (signal: AbortSignal) => request<{ providers: AiProvider[] }>(aiProvidersPath, { signal }),
   personalAgentModel: (signal: AbortSignal) => request<PersonalAgentModelSettings>(personalAgentModelPath, { signal }),
   updatePersonalAgentModel: (provider: BuiltInAgentProviderInput, signal: AbortSignal) =>
@@ -567,8 +580,8 @@ export const api = {
     instructions: string, edits: AgentApprovalDraftEdits, signal: AbortSignal) =>
     post<{ edits: AgentApprovalDraftEdits }>(`${agentRunsPath(channelId, threadId)}/${encodeURIComponent(runId)}/approval/draft`,
       { approvalId, instructions, edits }, signal),
-  react: (channelId: string, messageId: string, emoji: MessageReactionEmoji, reacted: boolean) =>
-    post<{ reactions: MessageReaction[] }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`, { emoji, reacted }),
+  react: (channelId: string, messageId: string, input: SetReactionInput) =>
+    post<{ reactions: MessageReaction[] }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`, input),
   reactionPeople: (channelId: string, messageId: string, signal?: AbortSignal) =>
     request<{ reactions: MessageReactionPeople[] }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`, { signal }),
   savedMessages: (signal: AbortSignal) => request<{ messages: SavedMessage[] }>("/api/chat/saved-messages", { signal }),

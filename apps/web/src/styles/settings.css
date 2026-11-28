@@ -399,6 +399,10 @@
   background: var(--panel);
 }
 .workspace-logo-preview .workspace-logo-image { width: 100%; height: 100%; border-radius: 9px; }
+.workspace-emoji-form { max-width: 440px; min-width: 0; }
+.workspace-emoji-form input[type="file"] { min-width: 0; }
+.workspace-emoji-name { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.workspace-emoji-name .workspace-emoji-image { width: 28px; height: 28px; }
 .profile-name-form { padding-block-start: 15px; border-block-start: 1px solid var(--hair); }
 .profile-appearance { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .profile-appearance legend { padding: 0; margin-block-end: 7px; font-size: 13px; font-weight: 650; }

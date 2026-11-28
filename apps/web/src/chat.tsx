@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
-  ChatAuthor, ChatChannel, ChatMessage, ChatUser, EditMessageInput, MessageReactionEmoji,
+  ChatAuthor, ChatChannel, ChatMessage, ChatUser, EditMessageInput, SetReactionInput,
   PersonalAgentOrigin, PersonalAgentWritingDraft, SavedMessage, SendMessageInput,
 } from "@eldstad/protocol";
 import { personalAgentQuestionLimit } from "@eldstad/protocol";
@@ -1353,9 +1353,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     else openLink({ kind: "threads", id: rootId }, channel.id, { fromConversation: phoneLayout });
   }
 
-  function reactTo(message: ChatMessage, emoji: MessageReactionEmoji, reacted: boolean) {
+  function reactTo(message: ChatMessage, input: SetReactionInput) {
     if (!selectedLocalId) return;
-    void runChatAction("react:" + message.id, () => api.react(selectedLocalId, message.id, emoji, reacted),
+    void runChatAction("react:" + message.id, () => api.react(selectedLocalId, message.id, input),
       { error: "Could not update the reaction. Try again." });
   }
 
@@ -1435,7 +1435,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       pinned={Boolean(message.pinnedAt)} pinDisabled={actionsInFlight.includes(pinKey)} onTogglePin={onTogglePin}
       saved={saved} saveDisabled={actionsInFlight.includes("save:" + message.id)}
       onToggleSave={selectedLocalId && !message.deleted ? () => void setMessageSaved(selectedLocalId, message.id, !saved) : undefined}
-      onReaction={selectedLocalId && !archived ? (emoji, reacted) => reactTo(message, emoji, reacted) : undefined}
+      canUseCustomEmoji={!demo && !user.guest}
+      onReaction={selectedLocalId && !archived ? (input) => reactTo(message, input) : undefined}
       onViewReactions={selectedLocalId && message.reactions?.length ? (opener) => {
         setReactionTarget({ channelId: selectedLocalId, messageId: message.id, opener, visit: route });
       } : undefined}
@@ -1446,7 +1447,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (message.deleted) return null;
     return <ReactionList reactions={message.reactions ?? []} disabled={archived || actionsInFlight.includes("react:" + message.id)}
       loadPeople={selectedLocalId ? (signal) => loadReactionPeople(selectedLocalId, message.id, signal) : undefined}
-      onReaction={(emoji, reacted) => reactTo(message, emoji, reacted)} />;
+      onReaction={(input) => reactTo(message, input)} />;
   }
 
   return (

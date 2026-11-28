@@ -122,6 +122,9 @@ export interface Tables {
     profile_version: Generated<string>;
   };
   workspace_logos: { workspace_id: string; id: string; content_type: string; bytes: Buffer };
+  workspace_emojis: {
+    id: string; workspace_id: string; name: string; content_type: string; bytes: Buffer; retired_at: Date | null;
+  };
   workspace_members: {
     workspace_id: string;
     user_id: string;
@@ -300,7 +303,9 @@ export interface Tables {
     expires_at: Generated<Date>;
     attempts: Generated<number>;
   };
-  message_reactions: { channel_id: string; message_id: string; user_id: string; emoji: MessageReactionEmoji };
+  message_reactions: {
+    channel_id: string; message_id: string; user_id: string; emoji: MessageReactionEmoji; custom_emoji_id: string | null;
+  };
   saved_messages: { user_id: string; channel_id: string; message_id: string; saved_at: Generated<Date> };
   composer_drafts: {
     user_id: string;

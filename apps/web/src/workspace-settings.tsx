@@ -11,6 +11,7 @@ import type { SettingsSection } from "./settings-dialog";
 import { WorkspaceAiProviders } from "./workspace-ai-providers";
 import { WorkspaceBuiltInAgent } from "./workspace-built-in-agent";
 import { WorkspaceCompanySso } from "./workspace-company-sso";
+import { WorkspaceEmojiSettings } from "./workspace-emoji-settings";
 import { WorkspaceLogo } from "./workspace-logo";
 import { WorkspaceRoles } from "./workspace-roles";
 import type { WorkspaceRoleCatalog } from "./workspace-roles";
@@ -20,7 +21,7 @@ type SettingsCallbacks = {
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 };
-export type WorkspaceSection = "general" | "people" | "roles" | "signin" | "ai-providers" | "built-in-agent" | "federation";
+export type WorkspaceSection = "general" | "people" | "roles" | "signin" | "ai-providers" | "built-in-agent" | "federation" | "custom-emoji";
 type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & { name: string };
 type GeneralChange = "settings" | "upload-logo" | "remove-logo";
 const channelCreationOptions = [
@@ -244,6 +245,9 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
         onSignInOptionsChanged={onSignInOptionsChanged} /> });
   }
   if (workspace?.canManageMembers) {
+    sections.push({ id: "custom-emoji", label: "Custom emoji", icon: "smile",
+      panel: active === "custom-emoji" && <WorkspaceEmojiSettings onChanged={onChanged}
+        onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
     sections.push({ id: "ai-providers", label: "AI providers", icon: "link",
       panel: (visited.has("ai-providers") || active === "ai-providers") && <WorkspaceAiProviders
         canSetPersonalAgentModel={workspace.role === "owner"} onChanged={onChanged} onPendingChange={setPending}
