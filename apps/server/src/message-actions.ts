@@ -1,7 +1,8 @@
 import { toUSVString } from "node:util";
-import { reactionEmojis, type ChatUser, type EditMessageInput, type MarkUnreadInput, type SetMessagePinInput, type SetReactionInput } from "@eldstad/protocol";
+import type { ChatUser, EditMessageInput, MarkUnreadInput, SetMessagePinInput, SetReactionInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { messageReferenceSchema } from "./message-reference-schema.js";
+import { normalizeReactionEmoji } from "./reaction-emoji.js";
 import { RequestError, type ChatStore } from "./store.js";
 
 type ChannelParams = { channelId: string };
@@ -27,7 +28,7 @@ const reactionSchema = {
   params: messageParams,
   body: {
     type: "object", additionalProperties: false, required: ["emoji", "reacted"],
-    properties: { emoji: { type: "string", enum: reactionEmojis }, reacted: { type: "boolean" } },
+    properties: { emoji: { type: "string", minLength: 1, maxLength: 32 }, reacted: { type: "boolean" } },
   },
 };
 const pinSchema = {
@@ -98,7 +99,11 @@ export function registerMessageActions(
     "/api/chat/channels/:channelId/messages/:messageId/reactions", { schema: reactionSchema }, async (request) => {
       const { id: userId } = await requireUser(request);
       const { channelId, messageId } = request.params;
-      return { reactions: await store.setReaction(userId, channelId.toLowerCase(), messageId.toLowerCase(), request.body) };
+      const emoji = normalizeReactionEmoji(request.body.emoji);
+      if (!emoji) throw new RequestError(400, "Choose a single Unicode emoji.");
+      return { reactions: await store.setReaction(userId, channelId.toLowerCase(), messageId.toLowerCase(), {
+        emoji, reacted: request.body.reacted,
+      }) };
     },
   );
   app.put<{ Params: MessageParams; Body: SetMessagePinInput }>(

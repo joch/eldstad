@@ -1,20 +1,19 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { reactionEmojis } from "@eldstad/protocol";
 import type { ChatPerson, MessageReaction, MessageReactionEmoji, MessageReactionPeople } from "@eldstad/protocol";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
+import { MessageReactionPicker, reactionEmojiLabel } from "./message-reaction-picker";
 import "./message-reactions.css";
 
-const REACTION_LABELS: Record<MessageReactionEmoji, string> = { "👍": "Thumbs up", "👀": "Eyes", "✅": "Check mark" };
 type ReactToMessage = (emoji: MessageReactionEmoji, reacted: boolean) => void;
 type LoadReactionPeople = (signal?: AbortSignal) => Promise<MessageReactionPeople[]>;
 type ReactionAnchor = { emoji: MessageReactionEmoji; element: HTMLButtonElement };
 
 function reactionLabel(emoji: MessageReactionEmoji, count: number) {
-  return `${REACTION_LABELS[emoji]}, ${count} ${count === 1 ? "reaction" : "reactions"}`;
+  return `${reactionEmojiLabel(emoji)}, ${count} ${count === 1 ? "reaction" : "reactions"}`;
 }
 
 function ReactionPreview({ id, anchor, people, onEnter, onLeave }: {
@@ -144,14 +143,7 @@ export function MessageControls({ url, reactions, disabled, unreadDisabled, pinn
 }) {
   const menuTrigger = useRef<HTMLElement>(null);
   return <div className="message-controls">
-    {onReaction && <ActionMenu kind="reactions">{(close) => reactionEmojis.map((emoji) => {
-      const reacted = reactions.some((entry) => entry.emoji === emoji && entry.reacted);
-      return <button key={emoji} type="button" className="message-action" aria-label={REACTION_LABELS[emoji]}
-        aria-pressed={reacted} disabled={disabled} onClick={() => {
-          onReaction(emoji, !reacted);
-          close();
-        }}><span aria-hidden="true">{emoji}</span></button>;
-    })}</ActionMenu>}
+    {onReaction && <MessageReactionPicker disabled={disabled} reactions={reactions} onReaction={onReaction} />}
     {onReply && replyTrigger && <button type="button" id={replyTrigger.id} className="message-action" aria-label="Reply in thread"
       title="Reply in thread" aria-expanded={replyTrigger.expanded} aria-controls={replyTrigger.expanded ? "thread-view" : undefined}
       onClick={onReply}><ChatIcon name="reply" /></button>}
@@ -236,7 +228,7 @@ export function MessageReactionsDialog({ opener, loadPeople, onClose, onOpenProf
           }}>Try again</button>
         </div>}
         {lookup && "groups" in lookup && !selected && <p>No reactions yet.</p>}
-        {selected && <ul className="message-reactions-roster" aria-label={REACTION_LABELS[selected.emoji]}>
+        {selected && <ul className="message-reactions-roster" aria-label={reactionEmojiLabel(selected.emoji)}>
           {selected.people.map((person) => <li key={person.id}>
             <button type="button" aria-haspopup="dialog"
               onClick={({ currentTarget }) => onOpenProfile(person, currentTarget)}>
