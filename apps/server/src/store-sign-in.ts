@@ -107,9 +107,17 @@ export async function isBrowserSessionAllowed(database: Database, userId: string
     if (!state || (oidcId && state.providerId !== oidcId) || (state.required && !oidcId)) return false;
     return !method || state.sign_in_methods.includes(method);
   }
+  return memberBrowserSessionAllowed(member, userId, oidcId, method)
+    && (!method || (member.required && !oidcId) || member.sign_in_methods.includes(method));
+}
+
+export function memberBrowserSessionAllowed(
+  member: { id: string | null; required: boolean | null; role: string; emergency_owner_id: string | null },
+  userId: string, oidcId?: string | null, method?: SignInMethod,
+): boolean {
   if (oidcId && member.id !== oidcId) return false;
-  if (member.required && !oidcId) return method !== "google" && member.role === "owner" && member.emergency_owner_id === userId;
-  return !method || member.sign_in_methods.includes(method);
+  if (!member.required || oidcId) return true;
+  return method !== "google" && member.role === "owner" && member.emergency_owner_id === userId;
 }
 
 export function companyOidc(database: Database) {

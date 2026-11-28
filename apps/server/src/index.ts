@@ -17,6 +17,7 @@ import { createAttachmentStorage } from "./attachment-storage.js";
 import { registerBrowserSecurity } from "./browser-security.js";
 import { registerBuiltInAgentRoutes, runBuiltInAgentWorker } from "./built-in-agents.js";
 import { mcpOAuthCallbackPath, personalMcpOAuthCallbackPath } from "./built-in-agent-oauth.js";
+import { createChannelDeltaBatches, type ChannelDeltaResult } from "./channel-delta-batches.js";
 import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
 import { createChannelEventListener } from "./channel-event-listener.js";
 import { createChannelEventStreams } from "./channel-event-streams.js";
@@ -42,6 +43,7 @@ import { PersonalAgentStore } from "./personal-agent-store.js";
 import { registerProfileRoutes } from "./profile.js";
 import { isLoopback, readPublicOrigin } from "./public-origin.js";
 import { createReleaseUpdateCheck, releaseVersion } from "./release-updates.js";
+import { unavailable } from "./request-error.js";
 import { registerSearchRoutes } from "./search.js";
 import { connect, migrate, RequestError, type ChannelLinkKind, type ChatStore } from "./store.js";
 import { readPushConfig, registerPushRoutes, runPushWorker } from "./web-push.js";
@@ -173,6 +175,7 @@ const webhookIdSchema = {
 
 type ChannelQuery = { channelId?: string };
 const channelQuerySchema = { type: "object", properties: { channelId: { type: "string", format: "uuid" } } };
+const maxDeltaBytes = 128 * 1024;
 
 function selectedChannel({ query }: { query: ChannelQuery }) {
   return query.channelId?.toLowerCase();
@@ -214,6 +217,7 @@ async function serve(config: Config): Promise<void> {
   const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send guest verification email."));
   const streams = createChannelEventStreams();
+  const channelDelta = createChannelDeltaBatches((channelId, readers) => store.channelDeltas(channelId, readers, config.demo));
   const eventListener = createChannelEventListener(config.connection, streams.wake,
     () => app.log.warn("PostgreSQL live chat listener unavailable. Retrying."));
   const pushShutdown = new AbortController();
@@ -270,8 +274,12 @@ async function serve(config: Config): Promise<void> {
     return reply.code(500).send({ message: "Something went wrong." });
   });
 
+  function signedSession(request: FastifyRequest) {
+    return auth.api.getSession({ headers: fromNodeHeaders(request.headers), query: { disableRefresh: true } });
+  }
+
   async function currentSession(request: FastifyRequest) {
-    const result = await auth.api.getSession({ headers: fromNodeHeaders(request.headers), query: { disableRefresh: true } });
+    const result = await signedSession(request);
     const oidcId = result && "oidcProviderId" in result.session ? result.session.oidcProviderId : undefined;
     return result && (config.demo || await store.isBrowserSessionAllowed(result.user.id, typeof oidcId === "string" ? oidcId : undefined)) ? result : null;
   }
@@ -504,20 +512,38 @@ async function serve(config: Config): Promise<void> {
     });
   }
 
-  app.get<{ Querystring: ChannelQuery & { after?: unknown } }>("/api/chat/events", {
+  app.get<{ Querystring: ChannelQuery & { after?: unknown; deltas?: string } }>("/api/chat/events", {
     schema: { querystring: channelQuerySchema },
   }, async (request, reply) => {
-    const user = await requireUser(request);
     const channelId = selectedChannel(request);
+    const deltaChannel = request.query.deltas === "1" ? channelId : undefined;
+    const session = deltaChannel ? await signedSession(request) : undefined;
+    if (deltaChannel && !session) throw new RequestError(401, "Sign in to continue.");
+    const memberId = session?.user.id ?? (await requireUser(request)).id;
     let after = parseCursor(request.headers["last-event-id"] ?? request.query.after);
+    let scanned = after;
     if (reply.raw.destroyed) return;
-    const { controller, release, waitForChange } = streams.reserve(user.id, channelId);
+    const stream = streams.reserve(memberId, channelId, Boolean(deltaChannel));
+    const { controller, release, waitForChange } = stream;
     const onClose = () => controller.abort();
     reply.raw.once("close", onClose);
     try {
       // Subscribe before reading the cursor so a concurrent commit can wake this stream.
-      const initial = await store.eventCursor(user.id, after, channelId);
-      if ((await currentUser(request))?.id !== user.id) throw new RequestError(401, "Sign in to continue.");
+      const readDelta = deltaChannel && session ? async () => {
+        const revision = stream.accessRevision;
+        const result = await channelDelta(deltaChannel, { sessionId: session.session.id, after, scanned });
+        return { result, revision };
+      } : undefined;
+      let initialDelta = await readDelta?.();
+      while (initialDelta && initialDelta.revision !== stream.accessRevision && !controller.signal.aborted) {
+        initialDelta = await readDelta?.();
+      }
+      if (initialDelta?.result.kind === "denied") {
+        await requireUser(request);
+        throw unavailable();
+      }
+      const initial = !readDelta ? await store.eventCursor(memberId, after, channelId) : undefined;
+      if (!readDelta && (await currentUser(request))?.id !== memberId) throw new RequestError(401, "Sign in to continue.");
       if (reply.raw.destroyed) return;
       if (controller.signal.aborted) throw new RequestError(503, "Live chat is shutting down.");
 
@@ -528,23 +554,49 @@ async function serve(config: Config): Promise<void> {
         "X-Accel-Buffering": "no",
       });
       const write = async (frame: string) => {
-        if (!reply.raw.write(frame)) await once(reply.raw, "drain", { signal: controller.signal });
+        if (!reply.raw.write(frame)) {
+          await once(reply.raw, "drain", { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
+        }
       };
-      const writeChange = async ({ scanned, change }: typeof initial) => {
+      const writeHint = (cursor: number) => write(`id: ${cursor}\nevent: change\ndata: ${JSON.stringify({ cursor })}\n\n`);
+      const writeChange = async ({ scanned, change }: NonNullable<typeof initial>) => {
         after = scanned;
-        if (change !== null) await write(`id: ${change}\nevent: change\ndata: ${JSON.stringify({ cursor: change })}\n\n`);
+        if (change !== null) await writeHint(change);
+      };
+      const writeDelta = async ({ result, revision }: { result: ChannelDeltaResult; revision: number }) => {
+        if (controller.signal.aborted || revision !== stream.accessRevision) return;
+        if (result.kind === "idle") {
+          scanned = result.scanned;
+        } else if (result.kind === "change") {
+          scanned = after = result.cursor;
+          await writeHint(after);
+        } else if (result.kind === "delta") {
+          scanned = after = result.delta.cursor;
+          const data = JSON.stringify(result.delta);
+          if (Buffer.byteLength(data) > maxDeltaBytes) await writeHint(after);
+          else await write(`id: ${after}\nevent: delta\ndata: ${data}\n\n`);
+        }
       };
       await write(": connected\n\n");
-      await writeChange(initial);
+      if (initialDelta) {
+        await write("event: ready\ndata: {}\n\n");
+        await writeDelta(initialDelta);
+      } else if (initial) await writeChange(initial);
       let heartbeat = Date.now() + 15_000;
       while (!controller.signal.aborted) {
         const changed = await waitForChange(Math.max(0, heartbeat - Date.now()));
         if (controller.signal.aborted) break;
-        // Recover during a listener outage. Requests without a channel still follow the current default.
-        const result = changed || !eventListener.listening || !channelId ? await store.eventCursor(user.id, after, channelId) : undefined;
-        // Validate the browser session after the cursor read and before writing any frame.
-        if ((await currentUser(request))?.id !== user.id || controller.signal.aborted) break;
-        if (result) await writeChange(result);
+        if (readDelta) {
+          // Heartbeats also catch up across listener outages and expire idle sessions.
+          const next = await readDelta();
+          if (next.result.kind === "denied" || controller.signal.aborted) break;
+          await writeDelta(next);
+        } else {
+          // Requests without a channel still follow the current default.
+          const result = changed || !eventListener.listening || !channelId ? await store.eventCursor(memberId, after, channelId) : undefined;
+          if ((await currentUser(request))?.id !== memberId || controller.signal.aborted) break;
+          if (result) await writeChange(result);
+        }
         if (Date.now() >= heartbeat) {
           await write(": keep-alive\n\n");
           heartbeat = Date.now() + 15_000;

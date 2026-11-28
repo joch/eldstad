@@ -165,7 +165,7 @@ function workspaceRolePath(id: string) {
   return `${workspaceRolesPath}/${encodeURIComponent(id)}`;
 }
 
-export const channelEventsUrl = (channelId: string, cursor: number) => `${inChannel("/api/chat/events", channelId)}&after=${encodeURIComponent(cursor)}`;
+export const channelEventsUrl = (channelId: string, cursor: number) => `${inChannel("/api/chat/events", channelId)}&after=${encodeURIComponent(cursor)}&deltas=1`;
 
 export function attachmentUrl(channelId: string, attachmentId: string, preview = false) {
   return `${channelPath(channelId)}/attachments/${encodeURIComponent(attachmentId)}${preview ? "/preview" : ""}`;

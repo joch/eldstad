@@ -34,6 +34,51 @@ async function send(cookie, channelId, body, threadId = null) {
   })).message;
 }
 
+const eventsPath = (channelId, after) => scoped(`${chat}/events`, channelId, { after, deltas: 1 });
+
+async function subscribeToDeltas(t, cookie, channelId, after, lastEventId) {
+  const response = await request(eventsPath(channelId, after), {
+    cookie, headers: lastEventId === undefined ? {} : { "Last-Event-ID": String(lastEventId) },
+  });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  const close = () => reader.cancel();
+  t.after(close);
+  async function next() {
+    while (true) {
+      const end = buffer.indexOf("\n\n");
+      if (end === -1) {
+        const { value, done } = await reader.read();
+        if (done) return undefined;
+        buffer += value;
+        continue;
+      }
+      const lines = buffer.slice(0, end).split("\n");
+      buffer = buffer.slice(end + 2);
+      const event = lines.find((line) => line.startsWith("event:"))?.slice(6).trim();
+      if (!event) continue;
+      const id = lines.find((line) => line.startsWith("id:"))?.slice(3).trim();
+      const data = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+      return { event, id, data: data ? JSON.parse(data) : undefined };
+    }
+  }
+  const ready = await next();
+  assert.equal(ready?.event, "ready");
+  assert.equal(ready.id, undefined, "the readiness frame does not advance the reconnect cursor");
+  assert.notEqual(ready.data, undefined, "an EventSource only dispatches events carrying data");
+  async function delta(from) {
+    const frame = await next();
+    assert.equal(frame?.event, "delta");
+    assert.equal(frame.id, String(frame.data.cursor));
+    assert.equal(frame.data.from, from);
+    assert.ok(frame.data.cursor > from);
+    return frame.data;
+  }
+  return { close, delta, next };
+}
+
 test("channel and thread history page in sequence order and open old replies by link", async () => {
   const [owner, member] = await signInDemo();
   const channelId = await createChannel(owner, "workspace");
@@ -215,4 +260,92 @@ test("a handoff permalink and incremental status use the handoff's message", asy
   const updated = await changes(member, channelId, linked.cursor);
   assert.deepEqual(updated.created, []);
   assert.equal(updated.messages.find(({ id }) => id === handoff.messageId)?.handoff?.state, "picked_up");
+});
+
+test("negotiated live updates give concurrent viewers their own thread and reaction state", async (t) => {
+  const [owner, member] = await signInDemo();
+  const channelId = await createChannel(owner, "workspace");
+  const root = await send(owner, channelId, "Shared live thread");
+  await send(owner, channelId, "Existing reply for the second viewer", root.id);
+  const { cursor } = await history(owner, channelId);
+  const [ownerStream, memberStream] = await Promise.all([
+    subscribeToDeltas(t, owner, channelId, cursor), subscribeToDeltas(t, member, channelId, cursor),
+  ]);
+
+  const reply = await send(member, channelId, "Live reply", root.id);
+  const [ownerReply, memberReply] = await Promise.all([ownerStream.delta(cursor), memberStream.delta(cursor)]);
+  assert.equal(ownerReply.cursor, memberReply.cursor);
+  for (const update of [ownerReply, memberReply]) {
+    assert.deepEqual(update.created, [reply.id]);
+    assert.equal(update.messages.find(({ id }) => id === reply.id)?.body, "Live reply");
+    assert.equal(update.threads[root.id].replyCount, 2);
+    assert.equal(update.threads[root.id].following, true);
+  }
+  assert.equal(ownerReply.threads[root.id].unreadCount, 1);
+  assert.equal(memberReply.threads[root.id].unreadCount, 1);
+
+  await json(`${chat}/threads/${root.id}/follow`, { method: "POST", cookie: member, body: { following: false } });
+  const unfollowed = await memberStream.delta(memberReply.cursor);
+  assert.deepEqual(unfollowed.messages, []);
+  assert.equal(unfollowed.threads[root.id].following, false);
+  await json(scoped(`${chat}/read`, channelId), { method: "POST", cookie: member, body: { threadId: root.id, through: reply.sequence } });
+  const threadRead = await memberStream.delta(unfollowed.cursor);
+  assert.equal(threadRead.threads[root.id].readThrough, reply.sequence);
+  assert.equal(threadRead.threads[root.id].unreadCount, 0);
+  await json(scoped(`${chat}/read`, channelId), { method: "POST", cookie: member, body: { threadId: null, through: root.sequence } });
+  const channelRead = await memberStream.delta(threadRead.cursor);
+  assert.equal(channelRead.readThrough, root.sequence);
+
+  await json(`${message(channelId, reply.id)}/reactions`, { method: "POST", cookie: owner, body: { emoji: "👍", reacted: true } });
+  const [ownerReaction, memberReaction] = await Promise.all([
+    ownerStream.delta(ownerReply.cursor), memberStream.delta(channelRead.cursor),
+  ]);
+  assert.equal(ownerReaction.cursor, memberReaction.cursor);
+  assert.equal(ownerReaction.readThrough, undefined, "the other viewer's channel read stays private");
+  assert.deepEqual(ownerReaction.threads, {});
+  assert.deepEqual(memberReaction.threads, {});
+  assert.deepEqual(ownerReaction.messages.find(({ id }) => id === reply.id)?.reactions, [{ emoji: "👍", count: 1, reacted: true }]);
+  assert.deepEqual(memberReaction.messages.find(({ id }) => id === reply.id)?.reactions, [{ emoji: "👍", count: 1, reacted: false }]);
+
+  await send(owner, channelId, "Public reply after private changes", root.id);
+  const [ownerLatest, memberLatest] = await Promise.all([
+    ownerStream.delta(ownerReaction.cursor), memberStream.delta(memberReaction.cursor),
+  ]);
+  assert.equal(ownerLatest.threads[root.id].readThrough, 0);
+  assert.equal(ownerLatest.threads[root.id].following, true);
+  assert.equal(memberLatest.threads[root.id].readThrough, reply.sequence);
+  assert.equal(memberLatest.threads[root.id].following, false);
+});
+
+test("negotiated live updates replay from Last-Event-ID and stop when channel access ends", async (t) => {
+  const [owner, member] = await signInDemo();
+  const channelId = await createChannel(owner, "private");
+  const { user } = await json(chat, { cookie: member });
+  const grant = `${channel(channelId)}/members/${user.id}`;
+  assert.equal((await request(eventsPath(channelId, 0))).status, 401);
+  assert.equal((await request(eventsPath(channelId, 0), { cookie: member })).status, 404);
+  assert.equal((await request(grant, { method: "PUT", cookie: owner })).status, 204);
+
+  const root = await send(owner, channelId, "Latest before disconnect");
+  const stream = await subscribeToDeltas(t, member, channelId, 0);
+  const initial = await stream.delta(0);
+  assert.deepEqual(initial.created, [root.id]);
+  await stream.close();
+
+  const first = await send(owner, channelId, "First missed message");
+  const second = await send(owner, channelId, "Second missed message");
+  await json(message(channelId, first.id), { method: "PATCH", cookie: owner, body: { body: "Edited before reconnect", expectedVersion: 0 } });
+  const restored = await subscribeToDeltas(t, member, channelId, 0, initial.cursor);
+  const replay = await restored.delta(initial.cursor);
+  assert.deepEqual([...replay.created].sort(), [first.id, second.id].sort());
+  assert.deepEqual(ids(replay.messages), [first.id, second.id]);
+  assert.equal(replay.messages[0].body, "Edited before reconnect");
+
+  await json(channel(channelId), { method: "PATCH", cookie: owner, body: { name: `renamed-${randomUUID().slice(0, 10)}`, description: "Metadata refresh" } });
+  const fallback = await restored.next();
+  assert.deepEqual(fallback, { event: "change", id: String(replay.cursor + 1), data: { cursor: replay.cursor + 1 } });
+  assert.equal((await request(grant, { method: "DELETE", cookie: owner })).status, 204);
+  await send(owner, channelId, "Message sent after membership ended");
+  assert.equal(await restored.next(), undefined);
+  assert.equal((await request(eventsPath(channelId, 0), { cookie: member, headers: { "Last-Event-ID": fallback.id } })).status, 404);
 });

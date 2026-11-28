@@ -14,10 +14,11 @@ export function createChannelEventListener(connectionString: string, wake: (scop
     if (channel !== topic || !payload) return;
     let scope: ChannelWake;
     try {
-      const { channelId, memberId } = JSON.parse(payload);
+      const { channelId, memberId, access } = JSON.parse(payload);
       scope = {
         channelId: typeof channelId === "string" ? channelId : undefined,
         memberId: typeof memberId === "string" ? memberId : undefined,
+        access: access === true,
       };
     } catch {
       // The cursor is authoritative. Ignore malformed notifications.

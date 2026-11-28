@@ -113,14 +113,17 @@ export function selectMessages(database: Database, includeAvatars: boolean | "ag
       .select("agent_avatar.id as agent_avatar_id"));
 }
 
-export function selectReactions(database: Database, channelId: string, userId: string) {
+export function selectReactionCounts(database: Database, channelId: string) {
   return database.selectFrom("message_reactions as reaction")
     .leftJoin("workspace_emojis as custom", "custom.id", "reaction.custom_emoji_id")
     .where("reaction.channel_id", "=", channelId)
     .select(["reaction.message_id", "reaction.emoji", "custom.id as custom_id", "custom.name as custom_name",
-      "custom.retired_at as custom_retired_at", sql<number>`count(*)::int`.as("count"),
-      sql<boolean>`bool_or(reaction.user_id = ${userId})`.as("reacted")])
+      "custom.retired_at as custom_retired_at", sql<number>`count(*)::int`.as("count")])
     .groupBy(["reaction.message_id", "reaction.emoji", "custom.id"]).orderBy("reaction.emoji");
+}
+
+export function selectReactions(database: Database, channelId: string, userId: string) {
+  return selectReactionCounts(database, channelId).select(sql<boolean>`bool_or(reaction.user_id = ${userId})`.as("reacted"));
 }
 
 type ReactionEmojiRow = { emoji: string; custom_id: string | null; custom_name: string | null; custom_retired_at: Date | null };
