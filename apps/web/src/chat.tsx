@@ -87,27 +87,24 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const selectedChannelId = sharedLink?.id ?? selectedLocalId;
   const localTarget = link?.kind === "messages" || link?.kind === "threads" || link?.kind === "handoffs"
     ? { kind: link.kind, id: link.id } : undefined;
-  const local = useChatData(activityOpen ? directory?.defaultChannelId : selectedLocalId, localTarget,
+  const local = useChatData(selectedLocalId, localTarget,
     localTarget ? route : undefined, onSignOut, refreshDirectory);
   const shared = useSharedChatData(sharedLink?.id, onSignOut, refreshSharedDirectory);
-  const { data: activityData, failed: activityFailed, refresh: refreshActivity } = useActivity(onSignOut);
+  const { data: activityData, summary: activitySummary, failed: activityFailed, refresh: refreshActivity,
+    refreshFeed: refreshActivityFeed } = useActivity(activityOpen, onSignOut);
   const { data: savedData, failed: savedFailed, refresh: refreshSaved } = useSavedMessages(onSignOut);
   const savedMessageIds = new Set(savedData?.messages.map(({ messageId }) => messageId));
   const directMessages = directory?.directMessages ?? [];
   const archivedChannels = directory?.archivedChannels ?? [];
   const visibleChannelIds = new Set([...(directory?.channels ?? []), ...archivedChannels, ...directMessages].map(({ id }) => id));
   const unreadDirectCount = directMessages.filter(({ direct }) => !direct?.sidebarClosed && direct?.unread).length;
-  const activityThreads = activityData?.threads.filter(({ channelId }) => visibleChannelIds.has(channelId));
-  const activityMentions = activityData?.mentions?.filter(({ channelId }) => visibleChannelIds.has(channelId));
-  const activityHandoffs = activityData?.handoffs?.filter(({ channelId }) => visibleChannelIds.has(channelId));
+  const activityThreads = directory && activityData?.threads.filter(({ channelId }) => visibleChannelIds.has(channelId));
+  const activityMentions = directory && activityData?.mentions?.filter(({ channelId }) => visibleChannelIds.has(channelId));
+  const activityHandoffs = directory && activityData?.handoffs?.filter(({ channelId }) => visibleChannelIds.has(channelId));
   const scheduledActivity = activityData?.scheduledTasks;
-  const unreadScheduledActivity = scheduledActivity?.filter(({ unread }) => unread).length ?? 0;
   const focusedRun = personalAgentLink?.runId ? personalAgent.data?.runs.find(({ id }) => id === personalAgentLink.runId) : undefined;
-  const scheduledToAcknowledge = scheduledActivity?.find(({ runId, unread }) => unread && runId === focusedRun?.id)?.runId;
-  const unreadMentions = activityMentions?.filter(({ unread }) => unread) ?? [];
-  const unreadHandoffs = activityHandoffs?.filter(({ unread }) => unread) ?? [];
-  const unreadActivityCount = unreadMentions.length + unreadHandoffs.length + unreadScheduledActivity
-    + (activityThreads?.filter(({ unreadCount }) => unreadCount > 0).length ?? 0);
+  const scheduledToAcknowledge = focusedRun && activitySummary?.unreadScheduledRunIds.includes(focusedRun.id) ? focusedRun.id : undefined;
+  const unreadActivityCount = activitySummary?.unreadCount ?? 0;
   const activityBadgeLabel = `${unreadActivityCount} unread ${unreadActivityCount === 1 ? "item" : "items"}`;
   const workspace = directory?.workspace;
   const { collapsedGroups, toggleGroup } = useCollapsedChannelGroups(user.id, workspace?.id);
@@ -222,10 +219,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const focusId = linkedSharedMessage ? messageAnchor(threadId ? "thread" : "channel", linkedSharedMessage.id)
     : linkedMessage && (messageLink?.kind === "handoffs" ? `handoff-${messageLink.id}`
       : messageLink?.kind === "messages" ? messageAnchor(threadId ? "thread" : "channel", linkedMessage.id) : null);
-  const mentionToAcknowledge = messageLink?.kind === "messages" && linkedMessage && !linkedMessage.deleted
-    && unreadMentions.some(({ messageId }) => messageId === linkedMessage.id) ? linkedMessage.id : undefined;
+  // The acknowledgment endpoint checks the stored audience, including recipients captured for role mentions.
+  const mentionToAcknowledge = messageLink?.kind === "messages" && linkedMessage && !linkedMessage.deleted && linkedMessage.author.id !== user.id
+    && linkedMessage.references?.some(({ kind, id }) => kind === "role" || (kind === "user" && id === user.id)) ? linkedMessage.id : undefined;
+  const mentionEditVersion = mentionToAcknowledge ? linkedMessage?.editVersion : undefined;
   const handoffToAcknowledge = messageLink?.kind === "handoffs" && linkedMessage && !linkedMessage.deleted
-    && unreadHandoffs.some(({ handoffId }) => handoffId === messageLink.id) ? messageLink.id : undefined;
+    && linkedMessage.handoff?.recipient.id === user.id ? messageLink.id : undefined;
   const agentRunAnchor = focusedRun && `personal-agent-run-${focusedRun.id}`;
   const activityAnchor = route.fromActivity && (focusId || agentRunAnchor);
   const fromSearch = route.fromSearch !== undefined && searchVisits.current.has(route.fromSearch);
@@ -287,23 +286,20 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, [directoryReady, searchOpen, openSearch, closeSearch]);
 
   useEffect(() => {
-    refreshActivity();
-  }, [activityOpen, selectedLocalId, local.snapshot?.cursor, directory?.profileVersion, refreshActivity]);
-
-  useEffect(() => {
     const next = directory?.profileVersion;
     if (next === undefined || next === profileVersion.current) return;
     const firstLoad = profileVersion.current === undefined;
     profileVersion.current = next;
     if (firstLoad) return;
     local.reload();
+    void refreshActivityFeed();
     const controller = new AbortController();
     const edits = profileEdits.current;
     void api.session(controller.signal).then(({ user: updated }) => {
       if (!controller.signal.aborted && edits === profileEdits.current && updated?.id === user.id) onProfileUpdated(updated);
     }).catch(() => {});
     return () => controller.abort();
-  }, [directory?.profileVersion, local.reload, onProfileUpdated, user.id]);
+  }, [directory?.profileVersion, local.reload, refreshActivityFeed, onProfileUpdated, user.id]);
 
   useEffect(() => {
     if (activityOpen && directory && !route.activityReturn) activityHeading.current?.focus({ preventScroll: true });
@@ -395,7 +391,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, [activityAnchor, centeredAnchor, route]);
 
   useEffect(() => {
-    if (!acknowledgedId || !acknowledgeTarget || activityCovered) return;
+    if (!directoryReady || !acknowledgedId || !acknowledgeTarget || activityCovered) return;
     const target = document.getElementById(acknowledgeTarget);
     if (!target) return;
     const id = acknowledgedId;
@@ -431,7 +427,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       window.removeEventListener("focus", acknowledge);
       window.removeEventListener("online", acknowledge);
     };
-  }, [acknowledgedId, acknowledgeTarget, acknowledgeActivity, activityCovered, route, refreshActivity, onSignOut]);
+  }, [directoryReady, acknowledgedId, acknowledgeTarget, acknowledgeActivity, activityCovered, mentionEditVersion, route, refreshActivity, onSignOut]);
 
   useEffect(() => {
     const deletion = focusAfterDelete.current;
@@ -794,8 +790,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     void runChatAction("read:" + scope, async () => {
       await api.markRead(selectedLocalId, { threadId: parent, through });
       if (!local.hasLiveDeltas()) local.refresh();
+      // Automatic receipts can wait for the staggered Activity summary poll.
+      if (automatic) refreshDirectory();
     }, {
-      error: "Could not mark as read. Try again.", activity: true, quiet: automatic, refreshChannel: false,
+      error: "Could not mark as read. Try again.", activity: !automatic, quiet: automatic, refreshChannel: false,
     });
   }
 

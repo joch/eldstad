@@ -571,6 +571,11 @@ export type ChatChannelDelta = Pick<Exclude<ChatHistoryChanges, { reset: true }>
   readThrough?: number;
 };
 
+export interface ChatActivitySummary {
+  unreadCount: number;
+  unreadScheduledRunIds: string[];
+}
+
 export interface ThreadActivityEntry {
   threadId: string;
   channelId: string;

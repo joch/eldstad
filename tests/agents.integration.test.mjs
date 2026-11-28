@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { json, request, signInDemo } from "./demo-api.mjs";
+import { activity, json, request, signInDemo } from "./demo-api.mjs";
 
 const toolPath = "/api/v1/agent/tools";
 const origin = new URL(process.env.ELDSTAD_TEST_URL ?? "http://localhost:4178").origin;
 const accept = "application/json, text/event-stream";
 const protocolVersion = "2025-11-25";
-const activity = (cookie) => json("/api/chat/activity", { cookie });
 
 function agentRequest(path, { token, body, headers } = {}) {
   const url = new URL(path, origin);

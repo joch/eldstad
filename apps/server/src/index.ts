@@ -478,7 +478,7 @@ async function serve(config: Config): Promise<void> {
     return reply.code(204).send();
   });
   registerIncomingWebhooks(app, store);
-  registerActivityRoutes(app, store, requireUser, personalAgents);
+  registerActivityRoutes(app, store, requireUser, personalAgents, limitChatRead);
   registerAgentRoutes(app, store, config.origin, requireUser);
   if (config.aiProviders) {
     const fallback = fallbackPersonalProvider && { kind: fallbackPersonalProvider.kind, model: fallbackPersonalProvider.model };

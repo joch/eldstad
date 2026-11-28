@@ -48,6 +48,9 @@ import {
   type WorkspaceIdentity,
 } from "./store-signup.js";
 
+const unreadActivityMention = sql<boolean>`not mention.activity_read and (mention.unread_edit or messages.sequence > coalesce(position.through_sequence, 0))`;
+const unreadActivityHandoff = sql<boolean>`not handoff.activity_read and messages.sequence > coalesce(position.through_sequence, 0)`;
+
 export type { CompanyOidcRecord } from "./database-schema.js";
 export { migrate } from "./migrations.js";
 export { RequestError } from "./request-error.js";
@@ -931,12 +934,20 @@ export class ChatStore {
     });
   }
 
-  private visibleChannels(database: Database, userId: string) {
+  private visibleChannelMemberships(database: Database, userId: string) {
     return database.selectFrom("channel_members as membership")
       .innerJoin("channels as channel", "channel.id", "membership.channel_id")
       .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
       .innerJoin("workspace_members as workspace_membership", (join) => join
         .onRef("workspace_membership.workspace_id", "=", "workspace.id").onRef("workspace_membership.user_id", "=", "membership.user_id"))
+      .where("membership.user_id", "=", userId).where("workspace_membership.revoked_at", "is", null)
+      .where((filter) => filter.or([filter("channel.direct_user_low", "is", null),
+        filter("channel.direct_user_low", "=", userId), filter("channel.direct_user_high", "=", userId)]))
+      .where(sql<boolean>`(channel.direct_group_ids is null or ${userId} = any(channel.direct_group_ids))`);
+  }
+
+  private visibleChannels(database: Database, userId: string) {
+    return this.visibleChannelMemberships(database, userId)
       .leftJoin("workspace_logos as workspace_logo", "workspace_logo.workspace_id", "workspace.id")
       .leftJoin("user as direct_peer", (join) => join.on(sql<boolean>`
         direct_peer.id = case when channel.direct_user_low = ${userId} then channel.direct_user_high else channel.direct_user_low end
@@ -970,11 +981,7 @@ export class ChatStore {
       .select([conversationName.as("name"), isDirectChannel.as("is_direct"), sql<boolean>`exists (
         select 1 from federation_relationships r where r.channel_id = channel.id and
           (r.state = 'active' or (r.state = 'pending' and r.expires_at > clock_timestamp()))
-      )`.as("managed_federation")])
-      .where("membership.user_id", "=", userId).where("workspace_membership.revoked_at", "is", null)
-      .where((filter) => filter.or([filter("channel.direct_user_low", "is", null),
-        filter("channel.direct_user_low", "=", userId), filter("channel.direct_user_high", "=", userId)]))
-      .where(sql<boolean>`(channel.direct_group_ids is null or ${userId} = any(channel.direct_group_ids))`);
+      )`.as("managed_federation")]);
   }
 
   private async memberChannel(database: Database, userId: string, channelId?: string) {
@@ -2068,21 +2075,43 @@ export class ChatStore {
       .select("channel.id").select([conversationName.as("name"), isDirectChannel.as("is_direct")]);
   }
 
-  private async threadActivity(database: Database, userId: string): Promise<ThreadActivityEntry[]> {
-    const visible = this.visibleChannelLabels(database, userId);
-    const followed = followedThreads(database, userId)
-      .innerJoin(visible.as("activity_channel"), "activity_channel.id", "root.channel_id")
+  private activityThreadRoots(database: Database, userId: string) {
+    const visible = this.visibleChannelMemberships(database, userId).select("channel.id");
+    const explicit = database.selectFrom("thread_follows").select(["channel_id", "thread_id"])
+      .where("user_id", "=", userId).where("following", "=", true).where("channel_id", "in", visible);
+    const authored = database.selectFrom("messages as own").select("own.channel_id")
+      .select(sql<string>`coalesce(own.thread_id, own.id)`.as("thread_id"))
+      .where("own.author_id", "=", userId).where("own.channel_id", "in", visible)
+      .where(({ or, eb }) => or([eb("own.thread_id", "is", null), eb("own.deleted_at", "is", null)]));
+    // Start from this member's authored messages and explicit follows, then look up candidate roots.
+    return database.selectFrom(authored.union(explicit).as("candidate"))
+      .innerJoin("messages as root", (join) => join.onRef("root.channel_id", "=", "candidate.channel_id")
+        .onRef("root.id", "=", "candidate.thread_id"))
+      .leftJoin("thread_follows as follow", (join) => join.onRef("follow.channel_id", "=", "root.channel_id")
+        .onRef("follow.thread_id", "=", "root.id").on("follow.user_id", "=", userId))
       .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "root.channel_id")
         .onRef("position.topic_id", "=", "root.id").on("position.user_id", "=", userId))
+      .where("root.thread_id", "is", null).where("follow.following", "is distinct from", false);
+  }
+
+  private unreadActivityReplies(database: Database, userId: string) {
+    return database.selectFrom("messages as unread")
+      .where("unread.channel_id", "=", sql<string>`root.channel_id`).where("unread.thread_id", "=", sql<string>`root.id`)
+      .where("unread.sequence", ">", sql<string>`coalesce(position.through_sequence, 0)`)
+      .where("unread.author_id", "is distinct from", userId).where("unread.deleted_at", "is", null);
+  }
+
+  private async threadActivity(database: Database, userId: string): Promise<ThreadActivityEntry[]> {
+    const visible = this.visibleChannelLabels(database, userId);
+    const followed = this.activityThreadRoots(database, userId)
+      .innerJoin(visible.as("activity_channel"), "activity_channel.id", "root.channel_id")
+      // This live reply also establishes visibility for a deleted root.
       .innerJoinLateral((query) => query.selectFrom("messages as reply").select("reply.id")
         .whereRef("reply.channel_id", "=", "root.channel_id").whereRef("reply.thread_id", "=", "root.id")
         .where("reply.deleted_at", "is", null)
         .orderBy("reply.sequence", "desc").limit(1).as("latest"), (join) => join.onTrue())
-      .leftJoinLateral((query) => query.selectFrom("messages as unread")
+      .leftJoinLateral(() => this.unreadActivityReplies(database, userId)
         .select(["unread.id", sql<string>`count(*) over ()`.as("count")])
-        .whereRef("unread.channel_id", "=", "root.channel_id").whereRef("unread.thread_id", "=", "root.id")
-        .where("unread.sequence", ">", sql<string>`coalesce(position.through_sequence, 0)`)
-        .where("unread.author_id", "is distinct from", userId).where("unread.deleted_at", "is", null)
         .orderBy("unread.sequence").limit(1).as("first_unread"), (join) => join.onTrue())
       .select(["root.id as root_id", "root.body as root_body", "root.deleted_at as root_deleted_at",
         "activity_channel.name as channel_name", "activity_channel.is_direct",
@@ -2116,7 +2145,7 @@ export class ChatStore {
         .on("position.user_id", "=", userId))
       .where("messages.author_id", "!=", userId).where("messages.deleted_at", "is", null)
       .select(["activity_channel.name as channel_name", "activity_channel.is_direct", "mention.first_mentioned_at"])
-      .select(sql<boolean>`not mention.activity_read and (mention.unread_edit or messages.sequence > coalesce(position.through_sequence, 0))`.as("unread"))
+      .select(unreadActivityMention.as("unread"))
       .orderBy("mention.first_mentioned_at", "desc").orderBy("messages.id").execute();
     return rows.map((row) => ({
       messageId: row.id, threadId: row.thread_id, channelId: row.channel_id, channelName: row.channel_name,
@@ -2137,7 +2166,7 @@ export class ChatStore {
       .where("messages.deleted_at", "is", null)
       .select(["handoff.id as handoff_id", "handoff.thread_id as handoff_thread_id", "handoff.summary",
         "handoff.picked_up_agent_id", "handoff.reply_message_id", "activity_channel.name as channel_name"])
-      .select(sql<boolean>`not handoff.activity_read and messages.sequence > coalesce(position.through_sequence, 0)`.as("unread"))
+      .select(unreadActivityHandoff.as("unread"))
       .orderBy("messages.created_at", "desc").orderBy("messages.id").execute();
     return rows.map((row) => ({
       handoffId: row.handoff_id, threadId: row.handoff_thread_id, channelId: row.channel_id, channelName: row.channel_name,
@@ -2146,12 +2175,49 @@ export class ChatStore {
     }));
   }
 
+  private readActivity<Result>(read: (database: Database) => Promise<Result>): Promise<Result> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      // Compiling these short lookup queries can dominate execution for a busy inbox.
+      await sql`set local jit = off`.execute(transaction);
+      return read(transaction);
+    });
+  }
+
   async activity(userId: string): Promise<{ threads: ThreadActivityEntry[]; mentions: MentionActivityEntry[]; handoffs: HandoffActivityEntry[] }> {
-    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => ({
-      threads: await this.threadActivity(transaction, userId),
-      mentions: await this.mentionActivity(transaction, userId),
-      handoffs: await this.handoffActivity(transaction, userId),
+    return this.readActivity(async (database) => ({
+      threads: await this.threadActivity(database, userId),
+      mentions: await this.mentionActivity(database, userId),
+      handoffs: await this.handoffActivity(database, userId),
     }));
+  }
+
+  async activityUnreadCount(userId: string): Promise<number> {
+    return this.readActivity(async (database) => {
+      const visible = this.visibleChannelMemberships(database, userId).select("channel.id");
+      const threads = this.activityThreadRoots(database, userId)
+        .where(({ exists }) => exists(this.unreadActivityReplies(database, userId).select("unread.id")))
+        .select(({ fn }) => fn.countAll<string>().as("count"));
+      const mentions = database.selectFrom("message_mention_recipients as mention")
+        .innerJoin("messages", (join) => join.onRef("messages.channel_id", "=", "mention.channel_id")
+          .onRef("messages.id", "=", "mention.message_id"))
+        .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "messages.channel_id")
+          .onRef("position.topic_id", "=", sql<string>`coalesce(messages.thread_id, messages.channel_id)`)
+          .on("position.user_id", "=", userId))
+        .where("mention.user_id", "=", userId).where("mention.active", "=", true)
+        .where("messages.author_id", "!=", userId).where("messages.deleted_at", "is", null)
+        .where("mention.channel_id", "in", visible).where(unreadActivityMention)
+        .select(({ fn }) => fn.countAll<string>().as("count"));
+      const handoffs = database.selectFrom("agent_handoffs as handoff")
+        .innerJoin("messages", (join) => join.onRef("messages.channel_id", "=", "handoff.channel_id")
+          .onRef("messages.id", "=", "handoff.message_id").onRef("messages.thread_id", "=", "handoff.thread_id"))
+        .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "handoff.channel_id")
+          .onRef("position.topic_id", "=", "handoff.thread_id").on("position.user_id", "=", userId))
+        .where("handoff.recipient_id", "=", userId).where("messages.deleted_at", "is", null)
+        .where("handoff.channel_id", "in", visible).where(unreadActivityHandoff)
+        .select(({ fn }) => fn.countAll<string>().as("count"));
+      const counts = await database.selectNoFrom([threads.as("threads"), mentions.as("mentions"), handoffs.as("handoffs")]).executeTakeFirstOrThrow();
+      return cursorOf(counts.threads ?? "0") + cursorOf(counts.mentions ?? "0") + cursorOf(counts.handoffs ?? "0");
+    });
   }
 
   async markMentionRead(userId: string, messageId: string): Promise<void> {
