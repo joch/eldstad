@@ -43,7 +43,7 @@ import { registerProfileRoutes } from "./profile.js";
 import { isLoopback, readPublicOrigin } from "./public-origin.js";
 import { createReleaseUpdateCheck, releaseVersion } from "./release-updates.js";
 import { registerSearchRoutes } from "./search.js";
-import { connect, migrate, RequestError, type ChatStore } from "./store.js";
+import { connect, migrate, RequestError, type ChannelLinkKind, type ChatStore } from "./store.js";
 import { readPushConfig, registerPushRoutes, runPushWorker } from "./web-push.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
@@ -184,6 +184,15 @@ function parseCursor(value: unknown): number {
     throw new RequestError(400, "Use a valid event cursor.");
   }
   return Number(value);
+}
+
+type HistoryQuery = { channelId: string; before?: string; after?: string };
+const historyCursorSchema = { type: "string", pattern: "^\\d{1,16}$" };
+const historyRangeProperties = { ...channelQuerySchema.properties, before: historyCursorSchema, after: historyCursorSchema };
+
+function historyBounds({ before, after }: HistoryQuery) {
+  if (before !== undefined && after !== undefined) throw new RequestError(400, "Choose one history direction.");
+  return { before: before === undefined ? undefined : parseCursor(before), after: after === undefined ? undefined : parseCursor(after) };
 }
 
 async function serve(config: Config): Promise<void> {
@@ -380,6 +389,38 @@ async function serve(config: Config): Promise<void> {
   app.get<{ Querystring: ChannelQuery }>("/api/chat", { schema: { querystring: channelQuerySchema } }, async (request) => ({
     ...await store.snapshot(await requireUser(request), selectedChannel(request)), publicOrigin: config.origin,
   }));
+  app.get<{ Querystring: HistoryQuery & { targetKind?: ChannelLinkKind; targetId?: string } }>("/api/chat/history", {
+    schema: { querystring: { type: "object", required: ["channelId"], additionalProperties: false, properties: {
+      ...historyRangeProperties, targetKind: { type: "string", enum: ["messages", "threads", "handoffs"] },
+      targetId: { type: "string", format: "uuid" },
+    } } },
+  }, async (request) => {
+    const user = await requireUser(request);
+    const { targetKind, targetId, channelId } = request.query;
+    const bounds = historyBounds(request.query);
+    if (Boolean(targetKind) !== Boolean(targetId) || (targetId && (bounds.before !== undefined || bounds.after !== undefined))) {
+      throw new RequestError(400, "Choose a history link or a page cursor.");
+    }
+    const target = targetKind && targetId ? { kind: targetKind, id: targetId.toLowerCase() } : undefined;
+    return { ...await store.chatHistory(user, channelId.toLowerCase(), bounds, target), publicOrigin: config.origin };
+  });
+  app.get<{ Querystring: HistoryQuery & { threadId: string } }>("/api/chat/thread", {
+    schema: { querystring: { type: "object", required: ["channelId", "threadId"], additionalProperties: false, properties: {
+      ...historyRangeProperties, threadId: { type: "string", format: "uuid" },
+    } } },
+  }, async (request) => store.chatThreadHistory(await requireUser(request), request.query.channelId.toLowerCase(),
+    request.query.threadId.toLowerCase(), historyBounds(request.query)));
+  app.get<{ Querystring: HistoryQuery & { after: string } }>("/api/chat/changes", {
+    schema: { querystring: { type: "object", required: ["channelId", "after"], additionalProperties: false, properties: {
+      ...channelQuerySchema.properties, after: historyCursorSchema,
+    } } },
+  }, async (request) => {
+    const changes = await store.chatChanges(await requireUser(request), request.query.channelId.toLowerCase(), parseCursor(request.query.after));
+    return changes.reset ? changes : { ...changes, publicOrigin: config.origin };
+  });
+  app.get<{ Querystring: { channelId: string } }>("/api/chat/pins", {
+    schema: { querystring: { ...channelQuerySchema, required: ["channelId"], additionalProperties: false } },
+  }, async (request) => ({ messages: await store.chatPins(await requireUser(request), request.query.channelId.toLowerCase()) }));
   app.post<{ Body: SendMessageInput; Querystring: ChannelQuery }>("/api/chat/messages", {
     schema: { ...sendSchema, querystring: channelQuerySchema },
   }, async (request) => {

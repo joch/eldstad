@@ -11,6 +11,14 @@ import "./conversation-timeline.css";
 import { MessageText } from "./message-text";
 import { useTimeFormatters } from "./time-format";
 
+type TimelineHistory = {
+  earlier: boolean;
+  newer: boolean;
+  busy: boolean;
+  error: boolean;
+  load: (direction: "before" | "after" | "latest") => Promise<boolean>;
+};
+
 export function splitConversationMessages(messages: ChatMessage[], pendingMessages: FederationPending[]) {
   const roots = messages.filter((message) => message.threadId === null);
   const rootIds = new Set(roots.map(({ id }) => id));
@@ -86,7 +94,7 @@ function QueuedMessage({ entry, offline, orphanedReply, onRetry }: {
 export function Timeline({
   scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
   onSaveEdit, onOpenChannel, onOpenProfile, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
-  threadParent, activeThreadId,
+  threadParent, activeThreadId, history, replyCount,
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
@@ -103,6 +111,8 @@ export function Timeline({
   emptyLabel: string;
   threadParent?: ReactNode;
   activeThreadId?: string;
+  history?: TimelineHistory;
+  replyCount?: number;
   renderActions?: (message: ChatMessage) => ReactNode;
   renderControls?: (message: ChatMessage, onEdit?: () => void) => ReactNode;
   onSaveEdit?: SaveMessageEdit;
@@ -121,6 +131,8 @@ export function Timeline({
   const positioned = useRef(false);
   const initialUnread = useRef(firstUnread);
   const stickToEnd = useRef(true);
+  const prepend = useRef<{ id: string; top: number; visit: ChatRoute; focus: boolean }>(undefined);
+  const jumpToEnd = useRef<{ visit: ChatRoute; focus: boolean }>(undefined);
   const lastSequence = messages.at(-1)?.sequence;
   const readProgress = useRef({ visit: readVisit, position: readPosition, heldUnread: false, attempted: undefined as number | undefined });
 
@@ -158,6 +170,34 @@ export function Timeline({
     positioned.current = true;
     stickToEnd.current = element.scrollHeight - element.clientHeight - element.scrollTop < 64;
   }, [lastMessage, scope]);
+
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element || history?.busy) return;
+    const anchor = prepend.current;
+    if (anchor) {
+      prepend.current = undefined;
+      if (anchor.visit === readVisit) {
+        const message = document.getElementById(messageAnchor(scope, anchor.id));
+        if (message) {
+          element.scrollTop += message.getBoundingClientRect().top - anchor.top;
+          if (anchor.focus && !history?.earlier) message.focus({ preventScroll: true });
+        }
+      }
+    }
+    const jump = jumpToEnd.current;
+    if (jump && (!history?.newer || jump.visit !== readVisit)) {
+      jumpToEnd.current = undefined;
+      if (jump.visit === readVisit) {
+        stickToEnd.current = true;
+        element.scrollTop = element.scrollHeight;
+        if (jump.focus) {
+          const latest = lastMessage && document.getElementById(messageAnchor(scope, lastMessage));
+          (latest || element).focus({ preventScroll: true });
+        }
+      }
+    }
+  }, [history?.busy, history?.earlier, history?.newer, lastMessage, messages, readVisit, scope]);
 
   useLayoutEffect(() => {
     if (list.current) updateJump(list.current);
@@ -215,6 +255,14 @@ export function Timeline({
   function jumpToLatest() {
     const element = list.current;
     if (!element) return;
+    if (history?.newer) {
+      const jump = { visit: readVisit, focus: document.activeElement === jumpButton.current };
+      jumpToEnd.current = jump;
+      void history.load("latest").then((loaded) => {
+        if (!loaded && jumpToEnd.current === jump) jumpToEnd.current = undefined;
+      });
+      return;
+    }
     stickToEnd.current = true;
     element.scrollTop = element.scrollHeight;
     if (document.activeElement === jumpButton.current) {
@@ -224,12 +272,30 @@ export function Timeline({
     updateJump(element);
   }
 
+  function loadHistory(direction: "before" | "after", button: HTMLButtonElement) {
+    if (!history) return;
+    stickToEnd.current = false;
+    const first = messages[0];
+    const element = first && document.getElementById(messageAnchor(scope, first.id));
+    const anchor = direction === "before" && element && {
+      id: first.id, top: element.getBoundingClientRect().top, visit: readVisit, focus: document.activeElement === button,
+    };
+    if (anchor) prepend.current = anchor;
+    void history.load(direction).then((loaded) => {
+      if (!loaded && prepend.current === anchor) prepend.current = undefined;
+    });
+  }
+
+  const totalReplies = replyCount ?? messages.length;
+
   return (
     <div className="conversation-timeline">
-      {showJump && <button type="button" className="timeline-jump" ref={jumpButton} onClick={jumpToLatest}>
+      {(showJump || history?.newer) && <button type="button" className="timeline-jump" ref={jumpButton}
+        disabled={history?.busy} onClick={jumpToLatest}>
         <ChatIcon name="chevronDown" /> Jump to latest
       </button>}
       <div className="timeline" ref={list} role="log" tabIndex={-1} aria-label={scope === "channel" ? "Channel messages" : "Thread replies"}
+        aria-busy={history?.busy}
         onLoad={({ currentTarget, target }) => {
           if (!(target instanceof HTMLImageElement)) return;
           if (stickToEnd.current) currentTarget.scrollTop = currentTarget.scrollHeight;
@@ -241,9 +307,14 @@ export function Timeline({
         }}>
         {threadParent && <>
           <div className="thread-parent">{threadParent}</div>
-          {messages.length > 0 && <div className="thread-reply-divider">{messages.length} {messages.length === 1 ? "reply" : "replies"}</div>}
+          {totalReplies > 0 && <div className="thread-reply-divider">{totalReplies} {totalReplies === 1 ? "reply" : "replies"}</div>}
         </>}
-        {messages.length === 0 && pending.length === 0 && <p className="empty">{emptyLabel}</p>}
+        {history?.earlier && <div className="timeline-history">
+          <button type="button" className="text-button" disabled={history.busy}
+            onClick={(event) => loadHistory("before", event.currentTarget)}>Load earlier {scope === "thread" ? "replies" : "messages"}</button>
+        </div>}
+        {history?.error && <p className="timeline-history form-error" role="alert">Could not load more history. Try again.</p>}
+        {messages.length === 0 && pending.length === 0 && !history?.earlier && !history?.newer && <p className="empty">{emptyLabel}</p>}
         {messages.map((message, index) => {
           const date = new Date(message.createdAt);
           const previous = messages[index - 1];
@@ -274,6 +345,10 @@ export function Timeline({
           <QueuedMessage key={entry.idempotencyKey} entry={entry} offline={sharedOffline}
             orphanedReply={scope === "channel" && entry.threadId !== null} onRetry={onRetryDelivery} />
         ))}
+        {history?.newer && <div className="timeline-history">
+          <button type="button" className="text-button" disabled={history.busy}
+            onClick={(event) => loadHistory("after", event.currentTarget)}>Load newer {scope === "thread" ? "replies" : "messages"}</button>
+        </div>}
       </div>
     </div>
   );

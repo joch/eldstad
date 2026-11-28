@@ -519,6 +519,43 @@ export interface ChatSnapshot {
   publicOrigin?: string;
 }
 
+export interface ChatMessagePage {
+  messages: ChatMessage[];
+  /** Exclusive sequence cursors for older and newer pages. */
+  before?: number;
+  after?: number;
+}
+
+export interface ChatThreadSummary {
+  replyCount: number;
+  unreadCount: number;
+  people: ChatAuthor[];
+  latest?: string;
+  readThrough: number;
+  following: boolean;
+}
+
+export interface ChatThreadHistory {
+  cursor: number;
+  root: ChatMessage;
+  page: ChatMessagePage;
+  summary: ChatThreadSummary;
+}
+
+type ChatHistoryState = Pick<ChatSnapshot, "user" | "workspace" | "channel" | "cursor" | "publicOrigin"> & {
+  readThrough: number;
+  threads: Record<string, ChatThreadSummary>;
+};
+
+export type ChatHistory = ChatHistoryState & { page: ChatMessagePage; thread?: ChatThreadHistory };
+
+export type ChatHistoryChanges = { cursor: number; reset: true } | (ChatHistoryState & {
+  reset?: false;
+  messages: ChatMessage[];
+  created: string[];
+  removed: string[];
+});
+
 export interface ThreadActivityEntry {
   threadId: string;
   channelId: string;

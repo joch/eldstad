@@ -1,6 +1,6 @@
 import type {
   ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, CreateChannelInput,
-  ChannelPeople, ChatAttachment, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatSnapshot, ChatUser, EditMessageInput, FederationChannel, FederationPending,
+  ChannelPeople, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, MessageReactionEmoji, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
@@ -31,6 +31,8 @@ export type TwoFactorStatus = { available: boolean; enabled: boolean };
 export type TwoFactorSetup = { method: "totp"; totpURI: string; backupCodes: string[] };
 type WorkspaceRoleFields = Pick<CustomWorkspaceRole, "name" | "handle">;
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
+export type ConversationHistoryTarget = { kind: ConversationLinkKind; id: string };
+export type ConversationHistoryPage = { before: number } | { after: number };
 export type AgentApprovalDecision = "approve" | "decline";
 
 export class ApiError extends Error {
@@ -113,6 +115,20 @@ function federationChannelPath(channelId: string) {
 
 function inChannel(path: string, channelId: string) {
   return `${path}?channelId=${encodeURIComponent(channelId)}`;
+}
+
+function chatHistoryPath(path: string, channelId: string, input?: ConversationHistoryPage | ConversationHistoryTarget,
+  threadId?: string) {
+  const query = new URLSearchParams({ channelId });
+  if (threadId) query.set("threadId", threadId);
+  if (input) {
+    if ("kind" in input) {
+      query.set("targetKind", input.kind);
+      query.set("targetId", input.id);
+    } else if ("before" in input) query.set("before", String(input.before));
+    else query.set("after", String(input.after));
+  }
+  return `/api/chat/${path}?${query}`;
 }
 
 const workspaceRolesPath = "/api/workspace/roles";
@@ -499,7 +515,14 @@ export const api = {
     request<{ pending: boolean }>(`${federationChannelPath(id)}/messages/${encodeURIComponent(idempotencyKey)}/retry`, { method: "POST", signal }),
   resolveLink: (kind: ConversationLinkKind, id: string, signal: AbortSignal) =>
     request<{ channelId: string }>(`/api/chat/resolve/${kind}/${encodeURIComponent(id)}`, { signal }),
-  snapshot: (channelId: string, signal: AbortSignal) => request<ChatSnapshot>(inChannel("/api/chat", channelId), { signal }),
+  chatHistory: (channelId: string, signal: AbortSignal, input?: ConversationHistoryPage | ConversationHistoryTarget) =>
+    request<ChatHistory>(chatHistoryPath("history", channelId, input), { signal }),
+  chatThread: (channelId: string, threadId: string, signal: AbortSignal, page?: ConversationHistoryPage) =>
+    request<ChatThreadHistory>(chatHistoryPath("thread", channelId, page, threadId), { signal }),
+  chatChanges: (channelId: string, after: number, signal: AbortSignal) =>
+    request<ChatHistoryChanges>(chatHistoryPath("changes", channelId, { after }), { signal }),
+  chatPins: (channelId: string, signal: AbortSignal) =>
+    request<{ messages: ChatMessage[] }>(inChannel("/api/chat/pins", channelId), { signal }),
   messageLinkPreview: (channelId: string, messageId: string, editVersion: number, signal: AbortSignal) =>
     request<{ preview: MessageLinkPreviewData | null }>(messageLinkPreviewPath(channelId, messageId, editVersion), { signal }),
   send: (channelId: string, input: SendMessageInput) => post<{ message: ChatMessage }>(inChannel("/api/chat/messages", channelId), input),
