@@ -146,6 +146,46 @@ test("incremental chat updates keep read state private and remove a deleted thre
   assert.equal((await request(scoped(`${chat}/changes`, channelId, { after: removed.cursor }), { cookie: member })).status, 404);
 });
 
+test("shared reply previews stay current across readers, profile changes and reply deletion", async () => {
+  const [owner, member] = await signInDemo();
+  const channelId = await createChannel(owner, "workspace");
+  const root = await send(owner, channelId, "Shared preview root");
+  const otherReply = await send(member, channelId, "Second preview author", root.id);
+  const lastReply = await send(owner, channelId, "Newest reply", root.id);
+  const [ownerPage, memberPage] = await Promise.all([thread(owner, channelId, root.id), thread(member, channelId, root.id)]);
+  assert.deepEqual(ownerPage.summary.people.map(({ id }) => id), [lastReply.author.id, otherReply.author.id]);
+  assert.deepEqual(memberPage.summary.people, ownerPage.summary.people);
+  assert.equal(memberPage.summary.unreadCount, 1);
+
+  await json(scoped(`${chat}/read`, channelId), { method: "POST", cookie: member, body: { threadId: root.id, through: lastReply.sequence } });
+  await json(`${chat}/threads/${root.id}/follow`, { method: "POST", cookie: member, body: { following: false } });
+  const [afterMemberRead, unchangedOwner] = await Promise.all([thread(member, channelId, root.id), thread(owner, channelId, root.id)]);
+  assert.equal(afterMemberRead.summary.unreadCount, 0);
+  assert.equal(afterMemberRead.summary.following, false);
+  assert.equal(unchangedOwner.summary.unreadCount, 1);
+  assert.equal(unchangedOwner.summary.following, true);
+  assert.equal(unchangedOwner.summary.readThrough, 0);
+  assert.deepEqual(afterMemberRead.summary.people, unchangedOwner.summary.people);
+
+  const rename = (name) => json("/api/profile", { method: "PATCH", cookie: member, body: { name } });
+  const editedName = `Preview ${randomUUID().slice(0, 8)}`;
+  try {
+    await rename(editedName);
+    const renamed = await thread(owner, channelId, root.id);
+    assert.equal(renamed.cursor, unchangedOwner.cursor);
+    assert.equal(renamed.summary.people[1].name, editedName);
+
+    assert.equal((await request(message(channelId, otherReply.id), { method: "DELETE", cookie: member })).status, 204);
+    const shortened = await changes(owner, channelId, renamed.cursor);
+    assert.deepEqual(shortened.removed, [otherReply.id]);
+    assert.equal(shortened.threads[root.id].replyCount, 1);
+    assert.equal(shortened.threads[root.id].latest, lastReply.createdAt);
+    assert.deepEqual(shortened.threads[root.id].people.map(({ id }) => id), [lastReply.author.id]);
+  } finally {
+    await rename(otherReply.author.name);
+  }
+});
+
 test("a handoff permalink and incremental status use the handoff's message", async (t) => {
   const [owner, member] = await signInDemo();
   const channelId = await createChannel(owner, "workspace");
