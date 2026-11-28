@@ -390,7 +390,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     }
 
     const liveDeltas = () => deltaReady && !needsReconciliation && current.status === "online" && connection?.readyState === EventSource.OPEN;
-    const retryOnFocus = () => { if (!liveDeltas()) retry(); };
+    const retryOnFocus = () => retry();
     const offline = () => update({ status: "offline" });
     controls.current = { select, refresh: retry, loadPage, hasLiveDeltas: liveDeltas };
     window.addEventListener("online", retryOnFocus);
