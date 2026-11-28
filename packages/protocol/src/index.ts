@@ -565,6 +565,12 @@ export type ChatHistoryChanges = { cursor: number; reset: true } | (ChatHistoryS
   removed: string[];
 });
 
+export type ChatChannelDelta = Pick<Exclude<ChatHistoryChanges, { reset: true }>,
+  "cursor" | "messages" | "created" | "removed" | "threads"> & {
+  from: number;
+  readThrough?: number;
+};
+
 export interface ThreadActivityEntry {
   threadId: string;
   channelId: string;

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatHistory, ChatMessage } from "@eldstad/protocol";
+import type { ChatChannelDelta, ChatHistory, ChatMessage } from "@eldstad/protocol";
 import { api, ApiError, channelEventsUrl } from "./api";
 import type { ConversationHistoryTarget } from "./api";
-import { findHistoryTarget, localHistoryChanges, mergeHistoryPage } from "./chat-history";
+import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta } from "./chat-history";
 import type { HistoryDirection } from "./chat-history";
 
 export function useChannelDirectory(onSessionExpired: () => void) {
@@ -109,11 +109,13 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     select: (target?: ConversationHistoryTarget) => void;
     refresh: (reload?: boolean) => void;
     loadPage: (scope: HistoryScope, direction: HistoryDestination) => Promise<boolean>;
+    hasLiveDeltas: () => boolean;
   }>(undefined);
   const refresh = useCallback(() => controls.current?.refresh(), []);
   const reload = useCallback(() => controls.current?.refresh(true), []);
   const loadPage = useCallback((scope: HistoryScope, direction: HistoryDestination) =>
     controls.current?.loadPage(scope, direction) ?? Promise.resolve(false), []);
+  const hasLiveDeltas = useCallback(() => controls.current?.hasLiveDeltas() ?? false, []);
   const targetKind = target?.kind;
   const targetId = target?.id;
   const targetKey = targetKind && targetId ? `${targetKind}:${targetId}` : undefined;
@@ -124,12 +126,15 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     const controller = new AbortController();
     let connection: EventSource | undefined;
     let reconnectTimer: number | undefined;
+    let negotiationTimer: number | undefined;
+    let deltaReady = false;
     let refreshQueued = false;
     let reloadQueued = false;
     let current: ChannelState = { channelId: selected, status: "connecting" };
     let desiredTarget: ConversationHistoryTarget | undefined;
     let targetRevision = 0;
     let historicalRoots = false;
+    let needsReconciliation = false;
     let pending: Promise<unknown> = Promise.resolve();
 
     setState(current);
@@ -155,6 +160,17 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       if (!connection) connect(snapshot.cursor);
     }
 
+    function publishIncremental(snapshot: ChatHistory, { messages, removed }: Pick<ChatChannelDelta, "messages" | "removed">) {
+      publish(snapshot);
+      const targetMessage = current.targetMessage;
+      if (!targetMessage) return;
+      if (removed.includes(targetMessage.id)) update({ targetStatus: "unavailable", targetMessage: undefined });
+      else {
+        const updated = messages.find(({ id }) => id === targetMessage.id);
+        if (updated) update({ targetMessage: updated });
+      }
+    }
+
     function handleChannelError(error: unknown) {
       if (controller.signal.aborted) return;
       if (error instanceof ApiError && error.status === 401) {
@@ -163,6 +179,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       } else if (isUnavailable(error)) {
         const notify = current.status !== "unavailable";
         cancelReconnect();
+        cancelNegotiation();
         connection?.close();
         connection = undefined;
         update({ snapshot: undefined, targetMessage: undefined, status: "unavailable" });
@@ -221,6 +238,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
 
     function requestRefresh(replace = false) {
       if (controller.signal.aborted) return;
+      needsReconciliation = true;
       reloadQueued ||= replace;
       if (refreshQueued) return;
       refreshQueued = true;
@@ -229,21 +247,19 @@ export function useChatData(channelId: string | undefined, target: ConversationH
         const force = reloadQueued;
         reloadQueued = false;
         const snapshot = current.snapshot;
-        if (!snapshot || force || current.targetStatus === "offline") return historyForTarget(targetRevision, true);
+        const reloadHistory = async () => {
+          const loaded = await historyForTarget(targetRevision, true);
+          if (loaded && !refreshQueued) needsReconciliation = false;
+          return loaded;
+        };
+        if (!snapshot || force || current.targetStatus === "offline") return reloadHistory();
 
         try {
           const changes = await api.chatChanges(selected, snapshot.cursor, controller.signal);
           if (controller.signal.aborted) return false;
-          if (changes.reset) return historyForTarget(targetRevision, true);
-          publish(localHistoryChanges(snapshot, changes));
-          const targetMessage = current.targetMessage;
-          if (targetMessage) {
-            if (changes.removed.includes(targetMessage.id)) update({ targetStatus: "unavailable", targetMessage: undefined });
-            else {
-              const updated = changes.messages.find(({ id }) => id === targetMessage.id);
-              if (updated) update({ targetMessage: updated });
-            }
-          }
+          if (changes.reset) return reloadHistory();
+          publishIncremental(localHistoryChanges(snapshot, changes), changes);
+          if (!refreshQueued) needsReconciliation = false;
           return true;
         } catch (error) {
           handleChannelError(error);
@@ -255,22 +271,62 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     function connect(cursor: number) {
       const source = new EventSource(channelEventsUrl(selected, cursor));
       connection = source;
-      source.addEventListener("change", () => requestRefresh());
-      source.addEventListener("reset", () => requestRefresh());
-      source.onopen = () => {
-        if (controller.signal.aborted || connection !== source) return;
-        update({ status: "online" });
+      deltaReady = false;
+      const isCurrent = () => !controller.signal.aborted && connection === source;
+      function reconcile() {
+        if (!isCurrent()) return;
+        cancelNegotiation();
         requestRefresh();
+      }
+      source.addEventListener("change", reconcile);
+      source.addEventListener("reset", reconcile);
+      source.addEventListener("ready", () => {
+        if (!isCurrent()) return;
+        cancelNegotiation();
+        deltaReady = true;
+        if (needsReconciliation || current.targetStatus === "offline") requestRefresh();
+      });
+      source.addEventListener("delta", (event) => {
+        if (!isCurrent()) return;
+        const { data, lastEventId } = event as MessageEvent<string>;
+        const delta = parseChannelDelta(data, lastEventId);
+        if (!delta) {
+          requestRefresh();
+          return;
+        }
+        void queue(async () => {
+          if (!isCurrent()) return false;
+          const snapshot = current.snapshot;
+          const next = snapshot ? applyChannelDelta(snapshot, delta) : "gap";
+          if (next === "gap") requestRefresh();
+          else if (next !== "stale") publishIncremental(next, delta);
+          return true;
+        });
+      });
+      source.onopen = () => {
+        if (!isCurrent()) return;
+        cancelNegotiation();
+        deltaReady = false;
+        update({ status: "online" });
+        // An older server opens the stream without a ready frame.
+        negotiationTimer = window.setTimeout(reconcile, 1_000);
       };
       source.onerror = () => {
-        if (controller.signal.aborted || connection !== source) return;
+        if (!isCurrent()) return;
+        cancelNegotiation();
+        deltaReady = false;
         update({ status: "offline" });
-        // A rejected HTTP request closes the EventSource without its usual automatic retry.
-        if (source.readyState === EventSource.CLOSED && reconnectTimer === undefined) {
-          reconnectTimer = window.setTimeout(retry, 5_000);
+        if (source.readyState === EventSource.CLOSED) {
+          // Check authorization and recover when automatic EventSource reconnect stops.
+          if (reconnectTimer === undefined) reconnectTimer = window.setTimeout(retry, 5_000);
+          requestRefresh();
         }
-        requestRefresh();
       };
+    }
+
+    function cancelNegotiation() {
+      window.clearTimeout(negotiationTimer);
+      negotiationTimer = undefined;
     }
 
     function cancelReconnect() {
@@ -333,9 +389,10 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       });
     }
 
+    const liveDeltas = () => deltaReady && !needsReconciliation && current.status === "online" && connection?.readyState === EventSource.OPEN;
     const retryOnFocus = () => retry();
     const offline = () => update({ status: "offline" });
-    controls.current = { select, refresh: retry, loadPage };
+    controls.current = { select, refresh: retry, loadPage, hasLiveDeltas: liveDeltas };
     window.addEventListener("online", retryOnFocus);
     window.addEventListener("focus", retryOnFocus);
     window.addEventListener("offline", offline);
@@ -343,6 +400,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       controller.abort();
       controls.current = undefined;
       cancelReconnect();
+      cancelNegotiation();
       connection?.close();
       window.removeEventListener("online", retryOnFocus);
       window.removeEventListener("focus", retryOnFocus);
@@ -356,6 +414,6 @@ export function useChatData(channelId: string | undefined, target: ConversationH
 
   const current = state?.channelId === channelId ? state : undefined;
   const selectedTarget = current?.targetKey === targetKey ? current : undefined;
-  return { snapshot: current?.snapshot, status: current?.status ?? "connecting", refresh, reload, loadPage, paging: current?.paging,
+  return { snapshot: current?.snapshot, status: current?.status ?? "connecting", refresh, reload, loadPage, hasLiveDeltas, paging: current?.paging,
     targetStatus: targetKey ? selectedTarget?.targetStatus ?? "loading" : undefined, targetMessage: selectedTarget?.targetMessage };
 }

@@ -70,7 +70,7 @@ Use a new version for each release. If publishing fails, rerun the workflow for 
 
 Deploy the verified digest as `ELDSTAD_IMAGE=ghcr.io/joch/eldstad@sha256:…`. Keep database credentials, the authentication secret, and provider keys in the deployment environment. Maintain one app container per workspace. On a managed host such as Dokploy, preserve the app and database volumes and route HTTPS to port 3000 through a private ingress network attached to the app. Keep PostgreSQL on the internal Compose network.
 
-Live chat reserves one PostgreSQL connection for `LISTEN`. Use a direct database connection or a session-mode pooler for `DATABASE_URL`. When the listener reconnects, open streams catch up from the stored channel cursor.
+Live chat reserves one PostgreSQL connection for `LISTEN`. Use a direct database connection or a session-mode pooler for `DATABASE_URL`. When the listener reconnects, open streams catch up from the stored channel cursor. The app allows 384 live streams per instance and eight per account. Each open chat tab uses a stream. Up to 64 of the instance's streams can use the older cursor-only protocol.
 
 For each upgrade, restore the backup to a disposable stack and verify that the candidate image starts with the restored state. Keep the previous verified digest and backup available. When deploying to the live stack, stop the app before recreating it with the new image so there is one active writer during the upgrade.
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findHistoryTarget, localHistoryChanges, mergeHistoryPage } from "./chat-history.ts";
+import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta } from "./chat-history.ts";
 
 const message = (id, sequence, threadId = null, fields = {}) => ({ id, sequence, threadId, body: id, ...fields });
 const root = message("root", 7);
@@ -17,6 +17,10 @@ function history(page = { messages: [root], before: 7 }) {
 
 function changes(change) {
   return { ...metadata, cursor: 15, messages: [], created: [], removed: [], threads: {}, ...change };
+}
+
+function delta(change) {
+  return { from: metadata.cursor, cursor: 15, messages: [], created: [], removed: [], threads: {}, ...change };
 }
 
 test("merges exclusive history pages without duplicates and updates just the paged edge", () => {
@@ -66,4 +70,40 @@ test("finds thread roots, reply permalinks, and handoffs in the bounded response
   assert.equal(findHistoryTarget(route, { kind: "messages", id: first.id }), first);
   assert.equal(findHistoryTarget(route, { kind: "handoffs", id: handoff.handoff.id }), handoff);
   assert.equal(findHistoryTarget(route, { kind: "messages", id: "unavailable" }), undefined);
+});
+
+test("applies streamed channel and thread receipts without replacing cached metadata", () => {
+  const initial = history();
+  const receipt = { ...summary(1), readThrough: first.sequence, unreadCount: 0 };
+  const next = applyChannelDelta(initial, delta({ readThrough: root.sequence, threads: { root: receipt } }));
+  assert.equal(next.cursor, 15);
+  assert.equal(next.channel, initial.channel);
+  assert.equal(next.workspace, initial.workspace);
+  assert.equal(next.user, initial.user);
+  assert.equal(next.readThrough, root.sequence);
+  assert.deepEqual(next.thread.summary, receipt);
+  assert.deepEqual(next.threads.root, receipt);
+  assert.equal(applyChannelDelta(initial, delta()).readThrough, initial.readThrough);
+});
+
+test("ignores duplicate deltas and distinguishes a gap from an overlapping HTTP catch-up", () => {
+  const initial = history();
+  assert.equal(applyChannelDelta(initial, delta({ from: 9, cursor: 10 })), "stale");
+  assert.equal(applyChannelDelta(initial, delta({ from: 11 })), "gap");
+
+  const oldPost = message("outside-window", 9);
+  const newPost = message("new-post", 11);
+  const edited = { ...root, body: "edit" };
+  const next = applyChannelDelta(initial, delta({ from: 8, messages: [edited, oldPost, newPost], created: [oldPost.id, newPost.id] }));
+  assert.deepEqual(next.page.messages, [edited, newPost]);
+  assert.equal(next.cursor, 15);
+});
+
+test("validates the streamed payload before advancing the browser cursor", () => {
+  const valid = delta({ readThrough: 7 });
+  assert.deepEqual(parseChannelDelta(JSON.stringify(valid), "15"), valid);
+  assert.equal(parseChannelDelta(JSON.stringify(valid), "14"), undefined);
+  assert.equal(parseChannelDelta(JSON.stringify({ ...valid, messages: [null] }), "15"), undefined);
+  assert.equal(parseChannelDelta(JSON.stringify({ ...valid, from: 15 }), "15"), undefined);
+  assert.equal(parseChannelDelta("not JSON", "15"), undefined);
 });

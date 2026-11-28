@@ -791,8 +791,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   function markRead(scope: string, parent: string | null, through: number, automatic?: boolean) {
     if (!selectedLocalId) return;
-    void runChatAction("read:" + scope, () => api.markRead(selectedLocalId, { threadId: parent, through }), {
-      error: "Could not mark as read. Try again.", activity: true, quiet: automatic,
+    void runChatAction("read:" + scope, async () => {
+      await api.markRead(selectedLocalId, { threadId: parent, through });
+      if (!local.hasLiveDeltas()) local.refresh();
+    }, {
+      error: "Could not mark as read. Try again.", activity: true, quiet: automatic, refreshChannel: false,
     });
   }
 
