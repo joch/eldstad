@@ -35,7 +35,7 @@ import {
   visibleMessage, withMessageDetails, type AttributedMessage, type MessageRecord, type PersonalAgentChannelContext,
   type PersonalAgentContextMessage,
 } from "./store-messages.js";
-import { threadSummaries } from "./store-thread-summaries.js";
+import { ThreadSummaryReader } from "./store-thread-summaries.js";
 import * as pushStore from "./store-push.js";
 import type { PushJob, PushKind, PushOutcome, TargetedPush } from "./store-push.js";
 import * as signInStore from "./store-sign-in.js";
@@ -257,6 +257,8 @@ export function connect(connectionString: string, attachmentQuota?: number, push
 }
 
 export class ChatStore {
+  private readonly threadSummaries = new ThreadSummaryReader();
+
   constructor(
     private readonly db: Database,
     private readonly attachmentQuota = DEFAULT_ATTACHMENT_QUOTA_BYTES,
@@ -2246,7 +2248,7 @@ export class ChatStore {
     root: AttributedMessage, bounds: HistoryBounds & { around?: string }): Promise<ChatThreadHistory> {
     const { rows, ...page } = await selectHistoryPage(database, channel.id, root.id, bounds);
     const [parent, ...messages] = await this.projectChatMessages(database, channel, userId, [root, ...rows]);
-    const summaries = await threadSummaries(database, channel.id, userId, [root.id]);
+    const summaries = await this.threadSummaries.read(database, channel.id, userId, [root.id]);
     return { cursor: cursorOf(channel.event_sequence), root: parent, page: { ...page, messages }, summary: summaries[root.id] };
   }
 
@@ -2257,7 +2259,7 @@ export class ChatStore {
       const root = anchor?.thread_id ? await this.historyTarget(database, channel.id, { kind: "threads", id: anchor.thread_id }) : anchor;
       const { rows, ...page } = await selectHistoryPage(database, channel.id, null, { ...bounds, around: root?.sequence });
       const messages = await this.projectChatMessages(database, channel, user.id, rows);
-      const threads = await threadSummaries(database, channel.id, user.id, rows.map(({ id }) => id));
+      const threads = await this.threadSummaries.read(database, channel.id, user.id, rows.map(({ id }) => id));
       const parent = root && (target?.kind === "threads" || anchor?.thread_id) ? rows.find(({ id }) => id === root.id) : undefined;
       const thread = parent && await this.readThreadHistory(database, user.id, channel, parent,
         { around: anchor?.thread_id ? anchor.sequence : undefined });
@@ -2318,7 +2320,7 @@ export class ChatStore {
       const visible = new Set(rows.map(({ id }) => id));
       const messages = await this.projectChatMessages(database, channel, user.id, rows);
       return { ...await this.historyState(database, user, channel), messages, created: [...created].filter((id) => visible.has(id)),
-        removed: [...changed].filter((id) => !visible.has(id)), threads: await threadSummaries(database, channel.id, user.id, [...threadIds]) };
+        removed: [...changed].filter((id) => !visible.has(id)), threads: await this.threadSummaries.read(database, channel.id, user.id, [...threadIds]) };
     });
   }
 
