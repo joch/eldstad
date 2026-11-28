@@ -152,10 +152,10 @@ class FederationPeer {
     }
   }
 
-  private async managedRequest(peerId: string | null, path: string, body: unknown) {
-    if (!this.managed || !peerId) throw new PeerError(503);
+  private async managedRequest(channel: AuthorizedChannel | Outgoing, path: string, body: unknown) {
+    if (!this.managed || !channel.peer_installation_id) throw new PeerError(503);
     try {
-      return await this.managed.request(peerId, path, body);
+      return await this.managed.request({ id: channel.peer_installation_id, origin: channel.home_origin }, path, body);
     } catch (error) {
       if (error instanceof ManagedFederationError) throw new PeerError(error.status, false, error.code);
       throw error;
@@ -163,7 +163,7 @@ class FederationPeer {
   }
 
   private async ended(error: unknown, item: { relationship_id: string | null; grant_id: string | null }) {
-    if (!(error instanceof PeerError) || !item.relationship_id || !item.grant_id
+    if (!(error instanceof PeerError) || error.status !== 404 || !item.relationship_id || !item.grant_id
       || (error.code !== "federation_access_ended" && error.code !== "federation_share_ended")) return false;
     await this.onAccessEnded?.(item.relationship_id, item.grant_id, error.code);
     return true;
@@ -275,7 +275,7 @@ class FederationPeer {
     let result: unknown;
     try {
       result = joined.relationship_id
-        ? await this.managedRequest(joined.peer_installation_id, `/api/federation/v2/remote/${joined.relationship_id}`, { grantId: joined.grant_id })
+        ? await this.managedRequest(joined, `/api/federation/v2/remote/${joined.relationship_id}`, { grantId: joined.grant_id })
         : await this.request(joined.home_origin, `/api/federation/remote/${joined.home_channel_id}`, undefined, this.accessToken(joined.invite_digest));
     } catch (error) {
       if (error instanceof PeerError && error.resourceUnavailable) {
@@ -452,7 +452,7 @@ class FederationPeer {
     const input = { idempotencyKey: item.idempotency_key, body: item.body, threadId: item.thread_id };
     try {
       const result = item.relationship_id
-        ? await this.managedRequest(item.peer_installation_id, `/api/federation/v2/remote/${item.relationship_id}/messages`,
+        ? await this.managedRequest(item, `/api/federation/v2/remote/${item.relationship_id}/messages`,
           { ...input, grantId: item.grant_id })
         : await this.request(item.home_origin, `/api/federation/remote/${item.home_channel_id}/messages`,
           { ...input, author: { id: item.author_id, name: item.author_name } }, this.accessToken(item.invite_digest));
@@ -460,8 +460,8 @@ class FederationPeer {
       await this.pool.query("update shared_channel_outbox set status = 'sent', error = null where id = $1", [item.delivery_id]);
     } catch (error) {
       if (!(error instanceof PeerError)) throw error;
-      const shareEnded = error.resourceUnavailable || error.code === "federation_share_ended";
-      const accessEnded = error.code === "federation_access_ended";
+      const shareEnded = error.status === 404 && (error.resourceUnavailable || error.code === "federation_share_ended");
+      const accessEnded = error.status === 404 && error.code === "federation_access_ended";
       if (shareEnded || accessEnded || [400, 409, 422].includes(error.status)) {
         await this.ended(error, item);
         const reason = shareEnded ? "The channel is no longer shared." : accessEnded ? "Access ended."

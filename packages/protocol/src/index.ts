@@ -184,6 +184,7 @@ export interface FederationRelationship {
   expiresAt: string;
   closedAt?: string;
   closedBy?: string;
+  canInvite: boolean;
   members: FederationParticipant[];
 }
 

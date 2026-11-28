@@ -178,7 +178,7 @@ export function ChannelSharing({ channel, active, workspaceRole, canManageFedera
         </ul>
       </div>
       <form className="channel-form" onSubmit={propose}>
-        <p>Proposing records your workspace’s approval. Once the partner approves, each workspace’s admins can invite their own members.</p>
+        <p>Proposing records your workspace’s approval. Once the partner approves, your workspace owners and admins in this channel can invite host participants.</p>
         <p id={workspaceId + "-history"} className="input-hint">Partner participants can read messages in threads opened since the share became active.</p>
         {containsGuests && <p className="input-hint">Remove channel guests before proposing a share.</p>}
         <label htmlFor={workspaceId}>Partner workspace</label>

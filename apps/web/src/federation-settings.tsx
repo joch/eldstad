@@ -204,7 +204,7 @@ function FederationMembers({ relationship, invitees, pending, act }: {
 
   function invite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected) return;
+    if (!relationship.canInvite || !selected) return;
     void act(async (signal) => {
       await api.inviteFederationMember(relationship.id, selected.id, signal);
       if (!signal.aborted) setSelection("");
@@ -242,7 +242,10 @@ function FederationMembers({ relationship, invitees, pending, act }: {
         })}
       </ul>}
     </div>
-    {options.length > 0 && <form className="channel-form" onSubmit={invite}>
+    {!relationship.canInvite && relationship.side === "host" && <p className="input-hint">
+      A workspace owner or admin who belongs to this channel can invite host participants.
+    </p>}
+    {relationship.canInvite && options.length > 0 && <form className="channel-form" onSubmit={invite}>
       <label htmlFor={selectId}>Invite someone from your workspace</label>
       <select id={selectId} value={selected?.id ?? ""} disabled={pending} onChange={(event) => setSelection(event.currentTarget.value)}>
         <option value="" disabled>Choose a person</option>
@@ -289,7 +292,7 @@ function FederationRelationshipCard({ relationship, invitees, act, pending }: {
     {state === "disconnected" && closedAt && <p className="input-hint">Disconnected{closedBy && ` by ${closedBy}`} on{" "}
       <time dateTime={closedAt}>{dateTime.format(new Date(closedAt))}</time>.</p>}
     {incomingProposal && <>
-      <p>{peerName} proposes sharing this channel with your workspace. After approval, each workspace’s admins can invite their own members.</p>
+      <p>{peerName} proposes sharing this channel with your workspace. After approval, your workspace owners and admins can invite your workspace members.</p>
       <p className="input-hint">{partnerHistory} {hostHistory}</p>
       {confirm === "decline" ? <FederationConfirmation label="Decline proposal" pending={pending}
         onCancel={() => setConfirm(undefined)} onConfirm={() => decide("decline")}>

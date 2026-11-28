@@ -261,9 +261,11 @@ The AWS SDK uses its [standard credential chain](https://docs.aws.amazon.com/sdk
 
 Both operators exchange installation IDs from **Settings → Workspace → Federation** and configure a matching per-pair secret in `ELDSTAD_FEDERATION_TRUST`. Each entry holds the other installation’s HTTPS origin, ID, and a random 32-byte base64url secret. The same secret is configured at both ends. Loopback HTTP is available for local testing.
 
+Managed shares are bound to the approved peer origin and installation ID. Disconnect and approve a new share when moving a peer to a different origin.
+
 1. On the host, a workspace owner or admin who belongs to a private channel opens **Channel settings → Sharing**. Review the host roster and propose the share to a configured partner. Remove any channel guests and outstanding guest invitations first.
 2. An owner or admin at the partner reviews and approves the proposal from **Settings → Workspace → Federation**. The share connects with the approved host roster.
-3. Each side’s owners and admins use **Federation** to invite named members from their workspace. Invitees accept in **Settings → Personal → Invitations**. Partner participants then see the channel under **Shared channels**. They see eligible posts and threads from share activation. New host participants get the channel’s local history.
+3. Each side’s owners and admins use **Federation** to invite named members from their workspace. Host owners and admins must already belong to the channel and can invite other host members. Invitees accept in **Settings → Personal → Invitations**. Partner participants then see the channel under **Shared channels**. They see eligible posts and threads from share activation. New host participants get the channel’s local history.
 4. Admins can remove their own participants, and either side can disconnect. Partner-side removal and disconnection take effect locally right away and show pending until the host confirms. The host retains the conversation and rejects queued sends that arrive after it records revocation.
 
 The host stores and orders shared human text posts and thread replies. This works best for small channels. Existing owner-only link shares continue to use `ELDSTAD_FEDERATION_PEERS`. Configure mutual trust to propose a new admin-approved share. Moving an existing channel to the new model requires disconnecting the old share and approving a new one.

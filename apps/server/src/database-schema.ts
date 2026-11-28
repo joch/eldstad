@@ -177,7 +177,8 @@ export interface Tables {
   channel_groups: { id: Generated<string>; workspace_id: string; creator_id: string; name: string };
   federation_relationships: {
     id: string; workspace_id: string; side: "host" | "partner"; channel_id: string | null; peer_installation_id: string;
-    peer_name: string; expires_at: Date; state: "pending" | "approving" | "active" | "declining" | "declined" | "disconnecting" | "disconnected" | "expired";
+    peer_origin: string; peer_name: string; expires_at: Date;
+    state: "pending" | "approving" | "active" | "declining" | "declined" | "disconnecting" | "disconnected" | "expired";
   };
   federation_participants: {
     id: string; relationship_id: string; side: "host" | "partner"; subject_id: string; name: string;

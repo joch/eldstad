@@ -22,7 +22,7 @@ import type { McpApprovalAction } from "./mcp-agent-approval.js";
 import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, invalidApprovalDraft, missingApprovalDraft, uncertainAction,
   type ApprovalCheckpoint, type ApprovalDecision } from "./mcp-agent-approval-store.js";
 import type { RasterImage } from "./raster-image.js";
-import { ManagedFederationError } from "./managed-federation-transport.js";
+import { ManagedFederationError, requireFederationPeerOrigin, type FederationPeerIdentity } from "./managed-federation-transport.js";
 import { RequestError, unavailable } from "./request-error.js";
 import type { SignInCapabilities, SignInMethod, SignInMethods } from "./sign-in-methods.js";
 import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store-access.js";
@@ -107,7 +107,7 @@ type ChannelLinkKind = "threads" | "messages" | "handoffs";
 type ChannelShareRecord = { id: string; expires_at: Date; peer_name: string | null };
 type ShareClaim = { token: string; peerId: string; peerName: string; accessToken: string };
 type GrantParticipant = { id: string; author: { id: string; name: string } };
-type ManagedReader = { peerId: string; grantId: string };
+type ManagedReader = { peer: FederationPeerIdentity; grantId: string };
 type SharedGrant = {
   id: string; channel_id: string; peer_id: string; peer_name: string; start_sequence: string;
   name: string; description: string; workspace_id: string; workspace_name: string; installation_id: string;
@@ -1634,9 +1634,11 @@ export class ChatStore {
   private async managedShare(database: Database, relationshipId: string, reader: ManagedReader, write = false): Promise<SharedGrant & { participant: GrantParticipant }> {
     const ended = () => new ManagedFederationError(404, "The channel is no longer shared.", "federation_share_ended");
     // Approval, disconnect, participant removal and data operations serialize on the host channel.
-    const relationship = await database.selectFrom("federation_relationships").select("channel_id")
-      .where("id", "=", relationshipId).where("side", "=", "host").where("peer_installation_id", "=", reader.peerId).executeTakeFirst();
-    if (!relationship?.channel_id) throw ended();
+    const relationship = await database.selectFrom("federation_relationships").select(["channel_id", "peer_origin"])
+      .where("id", "=", relationshipId).where("side", "=", "host").where("peer_installation_id", "=", reader.peer.id).executeTakeFirst();
+    if (!relationship) throw unavailable();
+    requireFederationPeerOrigin(relationship.peer_origin, reader.peer.origin);
+    if (!relationship.channel_id) throw ended();
     const channel = database.selectFrom("channels").select("archived_at").where("id", "=", relationship.channel_id);
     const locked = await (write ? channel.forUpdate() : channel.forShare()).executeTakeFirst();
     if (!locked || locked.archived_at) throw ended();
@@ -1644,14 +1646,15 @@ export class ChatStore {
       .innerJoin("federation_relationships as relation", "relation.id", "share.id")
       .where("relation.side", "=", "host").where("relation.state", "=", "active")
       .whereRef("relation.channel_id", "=", "share.channel_id").whereRef("relation.workspace_id", "=", "channel.workspace_id")
-      .where("relation.peer_installation_id", "=", reader.peerId).where("share.peer_id", "=", reader.peerId)
+      .where("relation.peer_installation_id", "=", reader.peer.id).where("share.peer_id", "=", reader.peer.id)
+      .where("relation.peer_origin", "=", reader.peer.origin)
       .where("share.managed", "=", true).where("share.id", "=", relationshipId).executeTakeFirst();
     if (!grant || grant.start_sequence === null || grant.peer_name === null) throw ended();
     const participant = await database.selectFrom("federation_participants").select(["id", "subject_id", "name"])
       .where("id", "=", reader.grantId).where("relationship_id", "=", relationshipId)
       .where("side", "=", "partner").where("state", "=", "active").executeTakeFirst();
     if (!participant) throw new ManagedFederationError(404, "Access ended.", "federation_access_ended");
-    return { ...grant, peer_id: reader.peerId, peer_name: grant.peer_name, start_sequence: grant.start_sequence,
+    return { ...grant, peer_id: reader.peer.id, peer_name: grant.peer_name, start_sequence: grant.start_sequence,
       participant: { id: participant.id, author: { id: participant.subject_id, name: participant.name } } };
   }
 

@@ -5,7 +5,9 @@ import type {
 } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
-import { ManagedFederationError, federationUuid, type FederationEndpoint, type ManagedFederationTransport } from "./managed-federation-transport.js";
+import {
+  ManagedFederationError, federationUuid, requireFederationPeerOrigin, type FederationPeerIdentity, type ManagedFederationTransport,
+} from "./managed-federation-transport.js";
 import { RequestError, unavailable } from "./request-error.js";
 
 type Workspace = { id: string; installation_id: string; name: string; role: WorkspaceRole };
@@ -16,7 +18,7 @@ type Relationship = {
 };
 type Participant = {
   id: string; relationship_id: string; user_id: string | null; subject_id: string; name: string;
-  side: FederationSide; state: FederationParticipantState; expires_at: Date;
+  side: FederationSide; state: FederationParticipantState; expires_at: Date; invited_by: string | null;
 };
 type ControlKind = "propose" | "approve" | "decline" | "disconnect" | "admit" | "remove" | "receipt";
 type RelationshipDecision = "approve" | "decline" | "disconnect";
@@ -124,6 +126,17 @@ async function lockHostChannel(db: PoolClient, share: Relationship) {
   if (share.side === "host" && share.channel_id) await db.query("select id from channels where id = $1 for update", [share.channel_id]);
 }
 
+const hostInviterQuery = `select 1 from channel_members cm join channels c on c.id = cm.channel_id
+  join workspace_members wm on wm.workspace_id = c.workspace_id and wm.user_id = cm.user_id
+  where c.visibility = 'private' and c.archived_at is null and c.direct_user_low is null and c.direct_group_ids is null
+    and wm.revoked_at is null and wm.role in ('owner','admin')`;
+
+async function canInviteToHostChannel(db: PoolClient, share: Relationship, userId: string) {
+  const result = await db.query(`${hostInviterQuery} and cm.channel_id = $1 and cm.user_id = $2 and c.workspace_id = $3`,
+    [share.channel_id, userId, share.workspace_id]);
+  return Boolean(result.rowCount);
+}
+
 async function enqueue(db: PoolClient, id: string, kind: ControlKind, grantId?: string): Promise<void> {
   await db.query("insert into federation_control_outbox (relationship_id, kind, grant_id) values ($1, $2, $3)",
     [id, kind, grantId ?? null]);
@@ -174,10 +187,13 @@ export class ManagedFederation {
 
   async management(userId: string): Promise<FederationManagement> {
     const local = await workspace(this.pool, userId, true);
-    const { rows: shares } = await this.pool.query<Relationship & { closer: string | null }>(`select r.*, u.name as closer,
-      coalesce(c.name, r.channel_name) as channel_name, coalesce(c.description, r.channel_description) as channel_description
-      from federation_relationships r left join channels c on c.id = r.channel_id
-      left join "user" u on u.id = r.closed_by where r.workspace_id = $1 order by r.created_at desc, r.id`, [local.id]);
+    const { rows: shares } = await this.pool.query<Relationship & { closer: string | null; can_invite: boolean }>(`select r.*, u.name as closer,
+      coalesce(c.name, r.channel_name) as channel_name, coalesce(c.description, r.channel_description) as channel_description,
+      r.state = 'active' and (r.side = 'partner' or exists (
+        ${hostInviterQuery} and cm.channel_id = r.channel_id and cm.user_id = $2 and c.workspace_id = r.workspace_id
+      )) as can_invite
+      from federation_relationships r left join channels c on c.id = r.channel_id and c.workspace_id = r.workspace_id
+      left join "user" u on u.id = r.closed_by where r.workspace_id = $1 order by r.created_at desc, r.id`, [local.id, userId]);
     const { rows: participants } = await this.pool.query<Participant & { channel_owner: boolean }>(`select p.*,
       (exists (select 1 from channel_members m where m.channel_id = r.channel_id and m.user_id = p.user_id
         and m.role = 'owner')) as channel_owner
@@ -194,7 +210,7 @@ export class ManagedFederation {
         id: share.id, side: share.side, channelId: share.channel_id ?? undefined,
         state: share.state === "pending" && share.expires_at.getTime() <= Date.now() ? "expired" : share.state,
         channelName: share.channel_name, channelDescription: share.channel_description, peerName: share.peer_name,
-        peerOrigin: share.peer_origin, expiresAt: share.expires_at.toISOString(),
+        peerOrigin: share.peer_origin, expiresAt: share.expires_at.toISOString(), canInvite: share.can_invite,
         ...(share.state === "disconnected" && share.closed_at && {
           closedAt: share.closed_at.toISOString(), closedBy: share.closer ?? share.peer_name,
         }),
@@ -279,6 +295,12 @@ export class ManagedFederation {
       const share = await relationship(db, local.id, id);
       if (share?.state !== "active") throw unavailable();
       await lockHostChannel(db, share);
+      if (share.side === "host") {
+        if (invitee === userId) throw new RequestError(403, "You cannot invite yourself to a host channel.");
+        if (!await canInviteToHostChannel(db, share, userId)) {
+          throw new RequestError(403, "Only workspace owners and admins who belong to this channel can invite members.");
+        }
+      }
       const { rows: [person] } = await db.query<{ id: string; name: string }>(`select u.id, u.name from workspace_members m
         join "user" u on u.id = m.user_id where m.workspace_id = $1 and u.id = $2 and m.revoked_at is null`, [local.id, invitee]);
       if (!person) throw unavailable();
@@ -302,6 +324,9 @@ export class ManagedFederation {
       from federation_participants p join federation_relationships r on r.id = p.relationship_id
       left join channels c on c.id = r.channel_id
       where r.workspace_id = $1 and p.user_id = $2 and r.state = 'active'
+        and (p.side = 'partner' or (p.invited_by <> p.user_id and exists (
+          ${hostInviterQuery} and cm.channel_id = r.channel_id and cm.user_id = p.invited_by and c.workspace_id = r.workspace_id
+        )))
         and (p.state = 'joining' or (p.state = 'invited' and p.expires_at > clock_timestamp())) order by p.expires_at, p.id`, [local.id, userId]);
     return rows;
   }
@@ -321,7 +346,8 @@ export class ManagedFederation {
       if (decision === "decline") {
         await db.query("update federation_participants set state = 'declined' where id = $1", [grantId]);
       } else if (share.side === "host") {
-        if (!share.channel_id) throw unavailable();
+        if (!share.channel_id || !person.invited_by || person.invited_by === userId
+            || !await canInviteToHostChannel(db, share, person.invited_by)) throw unavailable();
         await db.query("insert into channel_members (channel_id,user_id) values ($1,$2) on conflict do nothing", [share.channel_id, userId]);
         await db.query("update federation_participants set state = 'active', accepted_at = clock_timestamp() where id = $1", [grantId]);
       } else {
@@ -360,12 +386,15 @@ export class ManagedFederation {
     });
   }
 
-  async receive(peer: FederationEndpoint, input: ControlInput): Promise<{ committed: boolean } | { channelId: string } | undefined> {
+  async receive(peer: FederationPeerIdentity, input: ControlInput): Promise<{ committed: boolean } | { channelId: string } | undefined> {
     return transact(this.pool, async (db) => {
       const { rows: [local] } = await db.query<Workspace>("select * from workspaces where not demo for update");
       if (!local || peer.id === local.installation_id) throw new ManagedFederationError(503, "The workspace is unavailable.");
       const share = await relationship(db, local.id, input.relationshipId);
-      if (share && (share.peer_installation_id !== peer.id || share.peer_origin !== peer.origin)) throw shareEnded();
+      if (share) {
+        if (share.peer_installation_id !== peer.id) throw unavailable();
+        requireFederationPeerOrigin(share.peer_origin, peer.origin);
+      }
       if (input.kind === "propose") {
         if (share?.side === "partner") return;
         if (share || Date.parse(input.expiresAt) <= Date.now() || Date.parse(input.expiresAt) > Date.now() + 49 * 3_600_000) throw shareEnded();
@@ -479,13 +508,15 @@ export class ManagedFederation {
         join workspaces w on w.id = r.workspace_id where r.id = $1 and r.side = 'partner' for update of w`, [relationshipId]);
       if (!state) return;
       const share = await relationship(db, state.workspace_id, relationshipId);
-      if (!share) return;
+      if (share?.state !== "active") return;
       if (code === "federation_share_ended") {
-        if (share.state !== "disconnected") await closeRelationship(db, share, "disconnected");
+        const pending = await db.query(`select 1 from federation_participants
+          where relationship_id = $1 and state = 'removing' limit 1`, [relationshipId]);
+        if (!pending.rowCount) await closeRelationship(db, share, "disconnected");
       } else {
-        await db.query(`update federation_participants set state = 'removed', removed_at = clock_timestamp()
-          where relationship_id = $1 and id = $2 and state in ('joining','active','removing')`, [relationshipId, grantId]);
-        await stopPartnerOutbox(db, relationshipId, grantId, true);
+        const endedGrant = await db.query(`update federation_participants set state = 'removed', removed_at = clock_timestamp()
+          where relationship_id = $1 and id = $2 and state in ('joining','active')`, [relationshipId, grantId]);
+        if (endedGrant.rowCount) await stopPartnerOutbox(db, relationshipId, grantId, true);
       }
     });
   }
@@ -503,13 +534,16 @@ export class ManagedFederation {
     let response: unknown;
     let denied: string | undefined;
     if (input) {
+      const revoking = input.kind === "remove" || input.kind === "disconnect";
       try {
-        response = await this.transport.request(before.peer_installation_id, wirePath, input);
+        response = await this.transport.request({ id: before.peer_installation_id, origin: before.peer_origin }, wirePath, input);
+        // The remote commits revocation before acknowledging it with HTTP 204.
+        if (revoking && response !== undefined) return true;
         if (input.kind === "receipt" && !(response && typeof response === "object" && "committed" in response
             && typeof response.committed === "boolean")) return true;
       } catch (error) {
         if (!(error instanceof ManagedFederationError)) throw error;
-        if (error.code !== "federation_share_ended" && error.code !== "federation_access_ended") return true;
+        if (revoking || (error.code !== "federation_share_ended" && error.code !== "federation_access_ended")) return true;
         denied = error.code;
       }
     }
@@ -536,12 +570,8 @@ export class ManagedFederation {
       } else if (input?.kind === "disconnect" && current.state === "disconnecting") {
         await closeRelationship(db, current, "disconnected");
       } else if (input?.kind === "admit" && current.state === "active") {
-        if (denied === "federation_share_ended") {
-          await closeRelationship(db, current, "disconnected");
-        } else {
-          await db.query("update federation_participants set state = $2 where id = $1 and state = 'joining'",
-            [input.grantId, denied ? "removed" : "active"]);
-        }
+        await db.query("update federation_participants set state = $2 where id = $1 and state = 'joining'",
+          [input.grantId, denied ? "removed" : "active"]);
       } else if (input?.kind === "remove") {
         await db.query("update federation_participants set state = 'removed' where id = $1 and state = 'removing'", [input.grantId]);
         await stopPartnerOutbox(db, current.id, input.grantId, true);

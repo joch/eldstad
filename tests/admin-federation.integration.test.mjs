@@ -10,6 +10,8 @@ const peerUrl = process.env.ELDSTAD_ADMIN_FEDERATION_PEER_URL;
 // Optional: the host's upstream listener behind a relay on HOME_URL, and the peer's wire credential.
 const homeTarget = process.env.ELDSTAD_ADMIN_FEDERATION_HOME_TARGET;
 const peerSecret = process.env.ELDSTAD_ADMIN_FEDERATION_PEER_SECRET;
+// Optional: a second listener on the host test database with a different configured peer origin.
+const mismatchHomeUrl = process.env.ELDSTAD_ADMIN_FEDERATION_MISMATCH_HOME_URL;
 const api = "/api/federation";
 const management = `${api}/management`;
 const invitations = `${api}/invitations`;
@@ -30,7 +32,7 @@ function loopbackOrigin(input) {
 function client(input) {
   const origin = loopbackOrigin(input);
 
-  async function expect(path, { method = "GET", cookie, body, headers } = {}, status = 200) {
+  async function expect(path, { method = "GET", cookie, body, headers, wire = false } = {}, status = 200) {
     const url = new URL(path, origin);
     assert.equal(url.origin, origin);
     const response = await fetch(url, {
@@ -38,7 +40,7 @@ function client(input) {
       redirect: "error",
       signal: AbortSignal.timeout(8_000),
       headers: {
-        Origin: origin,
+        ...(!wire && { Origin: origin }),
         ...(cookie && { Cookie: cookie }),
         ...(body !== undefined && { "Content-Type": "application/json" }),
         ...headers,
@@ -112,8 +114,12 @@ async function deliveryRelay(publicOrigin, upstreamInput) {
   let fault;
   let blocked = 0;
   let lostAcknowledgements = 0;
+  let refusedGrant;
+  let refusedRemovals = 0;
+  let denySnapshot = false;
+  const confirmedRemovals = new Set();
   const receipts = [];
-  const relay = createServer((incoming, outgoing) => {
+  const relay = createServer(async (incoming, outgoing) => {
     const path = incoming.url;
     if (!path?.startsWith("/") || path.startsWith("//")) {
       outgoing.writeHead(400).end();
@@ -127,9 +133,33 @@ async function deliveryRelay(publicOrigin, upstreamInput) {
       outgoing.writeHead(503).end();
       return;
     }
+    if (denySnapshot && incoming.method === "POST" && /^\/api\/federation\/v2\/remote\/[a-f0-9-]+$/.test(path)) {
+      incoming.resume();
+      outgoing.writeHead(404, { "Content-Type": "application/json" });
+      outgoing.end(JSON.stringify({ code: "federation_share_ended" }));
+      return;
+    }
     const control = incoming.method === "POST" && path === `${api}/v2/control`;
-    const requestBody = [];
-    if (control) incoming.on("data", (chunk) => requestBody.push(chunk));
+    let requestBody;
+    let command;
+    if (control) {
+      try {
+        const chunks = [];
+        for await (const chunk of incoming) chunks.push(chunk);
+        requestBody = Buffer.concat(chunks);
+        command = JSON.parse(requestBody);
+      } catch {
+        outgoing.writeHead(400).end();
+        return;
+      }
+    }
+    if (refusedGrant && command?.kind === "remove" && command.grantId === refusedGrant) {
+      refusedRemovals += 1;
+      const denied = refusedRemovals % 2 === 1;
+      outgoing.writeHead(denied ? 404 : 200, { "Content-Type": "application/json" });
+      outgoing.end(JSON.stringify(denied ? { code: "federation_access_ended" } : {}));
+      return;
+    }
     const request = forwardRequest(upstream + path, { method: incoming.method, headers: incoming.headers }, (response) => {
       const status = response.statusCode ?? 502;
       if (sendFault === "lost acknowledgement" && status >= 200 && status < 300) {
@@ -140,15 +170,14 @@ async function deliveryRelay(publicOrigin, upstreamInput) {
         response.resume();
         return;
       }
-      if (control && status === 200) {
+      if (command?.kind === "remove" && status === 204) confirmedRemovals.add(command.grantId);
+      if (command?.kind === "receipt" && status === 200) {
         const responseBody = [];
         response.on("data", (chunk) => responseBody.push(chunk));
         response.once("end", () => {
-          const input = JSON.parse(Buffer.concat(requestBody));
-          if (input.kind !== "receipt") return;
           const { committed } = JSON.parse(Buffer.concat(responseBody));
           receipts.push({
-            grantId: input.grantId, sendId: input.sendId, relationshipId: input.relationshipId, committed,
+            grantId: command.grantId, sendId: command.sendId, relationshipId: command.relationshipId, committed,
             installationId: incoming.headers["x-eldstad-installation"],
             authenticated: /^Bearer [A-Za-z0-9_-]{43}$/.test(incoming.headers.authorization ?? ""),
           });
@@ -162,7 +191,8 @@ async function deliveryRelay(publicOrigin, upstreamInput) {
       else outgoing.writeHead(502).end();
     });
     outgoing.once("close", () => request.destroy());
-    incoming.pipe(request);
+    if (requestBody) request.end(requestBody);
+    else incoming.pipe(request);
   });
   await new Promise((resolve, reject) => {
     relay.once("error", reject);
@@ -172,6 +202,10 @@ async function deliveryRelay(publicOrigin, upstreamInput) {
     setFault: (next) => { fault = next; },
     blocked: () => blocked,
     lostAcknowledgements: () => lostAcknowledgements,
+    refuseRemoval: (grantId) => { refusedGrant = grantId; },
+    denySnapshot: (denied) => { denySnapshot = denied; },
+    refusedRemovals: () => refusedRemovals,
+    confirmedRemoval: (grantId) => confirmedRemovals.has(grantId),
     receipts: (sendId) => receipts.filter((receipt) => receipt.sendId === sendId),
     close: () => new Promise((resolve) => {
       relay.close(resolve);
@@ -196,6 +230,7 @@ test("approved channel federation gives case access only to named, active partic
     setupWorkspace(peer, process.env.ELDSTAD_ADMIN_FEDERATION_PEER_SETUP_TOKEN, "Support partner"),
   ]);
   const hostMember = await hosting.addMember("Host team member");
+  const hostAdmin = await hosting.addMember("Host workspace admin", "admin");
   const partnerAdmin = await receiving.addMember("Partner admin", "admin");
   const reporter = await receiving.addMember("Partner case reporter");
   const collaborator = await receiving.addMember("Partner case collaborator");
@@ -285,13 +320,32 @@ test("approved channel federation gives case access only to named, active partic
 
   await addOrdinaryMember();
   await home.expect(hostChatPath, { cookie: hostMember.cookie }, 404);
+  await home.expect(hostChatPath, { cookie: hostAdmin.cookie }, 404);
+  const hostAdminShare = async () => findShare(await home.json(management, { cookie: hostAdmin.cookie }));
+  assert.equal((await hostAdminShare()).canInvite, false);
+  for (const person of [hostAdmin, hostMember]) {
+    await home.expect(membersPath, post(hostAdmin.cookie, { userId: person.id }), 403);
+    assert.deepEqual(await listInvitations(person, home), []);
+  }
+  await home.expect(membersPath, post(hostCookie, { userId: hostAdmin.id }), 204);
+  const adminInvite = await waitInvitation(hostAdmin, home);
+  await answerInvitation(hostAdmin, adminInvite.id, "accept", 204, home);
+  assert.equal((await hostAdminShare()).canInvite, true);
+  await home.expect(membersPath, post(hostAdmin.cookie, { userId: hostMember.id }), 204);
+  const staleInvite = await waitInvitation(hostMember, home);
+  await remove(home, hostCookie, adminInvite.id);
+  assert.equal((await hostAdminShare()).canInvite, false);
+  assert.deepEqual(await listInvitations(hostMember, home), []);
+  await answerInvitation(hostMember, staleInvite.id, "accept", 404, home);
+  await remove(home, hostCookie, staleInvite.id);
+
   await home.expect(membersPath, post(hostCookie, { userId: hostMember.id }), 204);
   const hostInvite = await waitInvitation(hostMember, home);
   assert.equal(hostInvite.side, "host");
   await home.expect(hostChatPath, { cookie: hostMember.cookie }, 404);
   await answerInvitation(hostMember, hostInvite.id, "accept", 204, home);
   const admittedHost = await home.json(hostChatPath, { cookie: hostMember.cookie });
-  assert.ok(admittedHost.messages.some(({ id }) => id === sharedRoot.id));
+  assert.ok(admittedHost.messages.some(({ id }) => id === beforeProposal.id));
   await home.expect(ordinaryMemberPath, { method: "DELETE", cookie: hostCookie }, 409);
   await remove(home, hostCookie, hostInvite.id);
   await home.expect(hostChatPath, { cookie: hostMember.cookie }, 404);
@@ -333,6 +387,24 @@ test("approved channel federation gives case access only to named, active partic
   assert.deepEqual(firstSnapshot.messages.map(({ id }) => id), [sharedRoot.id]);
   for (const hidden of [beforeProposal, pendingRoot, hiddenReply, triage]) {
     assert.ok(!firstSnapshot.messages.some(({ id }) => id === hidden.id));
+  }
+  if (mismatchHomeUrl) {
+    assert.ok(peerSecret, "the mismatched host listener test requires the peer credential");
+    const mismatchedHost = client(mismatchHomeUrl);
+    assert.notEqual(mismatchedHost.origin, home.origin);
+    const wire = (body) => ({
+      method: "POST", body, wire: true,
+      headers: { Authorization: `Bearer ${peerSecret}`, "X-Eldstad-Installation": peerConfig.installationId },
+    });
+    const readPath = `${api}/v2/remote/${hostShare.id}`;
+    const controlPath = `${api}/v2/control`;
+    const readGrant = wire({ grantId: reporterGrant });
+    const receipt = wire({ kind: "receipt", relationshipId: hostShare.id, grantId: reporterGrant, sendId: randomUUID() });
+    assert.equal((await mismatchedHost.json(readPath, readGrant, 503)).code, "federation_peer_mismatch");
+    assert.equal((await mismatchedHost.json(controlPath, receipt, 503)).code, "federation_peer_mismatch");
+    assert.equal((await home.json(readPath, readGrant)).channel.id, shared.id);
+    assert.deepEqual(await home.json(controlPath, receipt), { committed: false });
+    assert.ok(activeReporter(findShare(await hostManagement())), "the original host still recognizes the active grant");
   }
   const rejected = messageInput("A partner cannot reply to a root that never entered the share.", pendingRoot.id);
   await peerSend(reporter, rejected);
@@ -377,9 +449,23 @@ test("approved channel federation gives case access only to named, active partic
     assert.ok((await peerSnapshot(reporter)).pending.some(({ idempotencyKey }) => idempotencyKey === queued.idempotencyKey));
   }
   await remove(peer, reporter.cookie, reporterGrant, 403);
+  relay?.refuseRemoval(reporterGrant);
   await remove(peer, adminCookie, reporterGrant);
+  if (relay) {
+    await eventually(relay.refusedRemovals, (count) => count >= 2, "the partner retries after an unconfirmed removal");
+    relay.denySnapshot(true);
+    await peer.expect(mountPath, { cookie: collaborator.cookie }, 404);
+    relay.denySnapshot(false);
+    const pendingRemoval = findShare(await peerManagement()).members.find(({ id }) => id === reporterGrant);
+    assert.equal(pendingRemoval.state, "removing");
+    assert.ok(activeReporter(findShare(await hostManagement())), "the host grant stays active until the removal reaches it");
+    assert.equal(relay.confirmedRemoval(reporterGrant), false);
+    relay.refuseRemoval(undefined);
+    await eventually(() => relay.confirmedRemoval(reporterGrant), Boolean, "the host returns a 204 for the delivered removal");
+  }
   const removedReporter = (share) => share?.members.some(({ id, state }) => id === reporterGrant && state === "removed");
   await eventually(async () => findShare(await hostManagement()), removedReporter, "membership revocation reaches the host");
+  await eventually(async () => findShare(await peerManagement()), removedReporter, "the partner confirms membership revocation");
   assert.deepEqual(await listMounts(reporter), []);
   await peer.expect(mountPath, { cookie: reporter.cookie }, 404);
   await peerSend(reporter, messageInput("An ended grant cannot start a case."), 404);

@@ -9,15 +9,24 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const secretPattern = /^[A-Za-z0-9_-]{43}$/;
 const maxResponseBytes = 4_000_000;
 
-export interface FederationEndpoint {
+export interface FederationPeerIdentity {
   id: string;
   origin: string;
+}
+
+export interface FederationEndpoint extends FederationPeerIdentity {
   secret: string;
 }
 
 export class ManagedFederationError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
+  }
+}
+
+export function requireFederationPeerOrigin(approved: string, configured: string): void {
+  if (approved !== configured) {
+    throw new ManagedFederationError(503, "The configured peer origin differs from the approved share.", "federation_peer_mismatch");
   }
 }
 
@@ -63,9 +72,10 @@ export class ManagedFederationTransport {
     return peer;
   }
 
-  async request(peerId: string, path: string, body: unknown): Promise<unknown> {
-    const peer = this.endpoint(peerId);
+  async request(approved: FederationPeerIdentity, path: string, body: unknown): Promise<unknown> {
+    const peer = this.endpoint(approved.id);
     if (!peer) throw new ManagedFederationError(503, "The peer connection is unavailable.");
+    requireFederationPeerOrigin(approved.origin, peer.origin);
     const { rows: [local] } = await this.pool.query<{ id: string }>("select id from installation");
     if (!local || local.id === peer.id) throw new ManagedFederationError(503, "The peer connection is unavailable.");
     try {

@@ -88,7 +88,7 @@ export function registerFederationHome(
     }, async (request) => {
       const peer = managed.authenticate(request);
       return { ...await store.readSharedChannel(request.params.id.toLowerCase(), {
-        peerId: peer.id, grantId: request.body.grantId.toLowerCase(),
+        peer, grantId: request.body.grantId.toLowerCase(),
       }), origin };
     });
     app.post<{ Params: ChannelParams; Body: SendMessageInput & { grantId: string } }>(`${path}/messages`, {
@@ -101,7 +101,7 @@ export function registerFederationHome(
       const body = request.body.body.trim();
       if (!body || body.includes("\u0000")) throw new RequestError(400, "Enter a valid message.");
       const message = await store.postManagedMessage(request.params.id.toLowerCase(), {
-        peerId: peer.id, grantId: request.body.grantId.toLowerCase(),
+        peer, grantId: request.body.grantId.toLowerCase(),
       }, { body, threadId: request.body.threadId?.toLowerCase() ?? null, idempotencyKey: request.body.idempotencyKey.toLowerCase() });
       return { message };
     });
