@@ -28,11 +28,11 @@ A workspace admin can set up named agents and assign each to one or more local c
 
 The server determines the run identity and destination from the triggering message. It rechecks current access before reading, calling tools, or posting. Removing a grant or the requester’s access stops the run before further reads or delivery. The model receives the context needed for the task, and the worker handles provider and connector authentication.
 
-### Support workflows
+### Workflow buttons
 
-In an active, unshared channel you can manage, open **Channel actions → Support workflows** to create or edit workflows. Choose an enabled channel agent, a button label, and who can start the workflow. Use **Test workflow** to preview a sample form and case, then publish the button to the action ribbon or the Channel actions menu. The ribbon moves buttons that don’t fit into **More**.
+In an active, unshared channel you can manage, open **Channel actions → Workflows**. Choose an enabled channel agent, a button label, a prompt, and who can run it. Add short-text, long-text, or choice fields if the agent needs input. Publish the button to the action ribbon or the Channel actions menu. The ribbon moves buttons that don’t fit into **More**.
 
-Submitting the form creates a case thread attributed to the channel agent. The thread identifies the requester and shows the current case status. Workflow managers can assign and resolve cases from the thread. The **Support cases** menu opens the recent case list.
+Starting a workflow opens a thread under the requester’s name with the submitted form values. Eldstad queues an agent run with the button prompt, submitted values, and thread context. The agent follows its configured instructions, can use its authorized connectors, and replies in the same thread. MCP writes use the usual **Review action** controls. Existing cases remain available under **Support cases**.
 
 Eldstad supplies fixed operating rules and the agent’s configured role before the run input. The input contains the channel, thread link, message authors and timestamps, the request, and the UTC clock at the start of the attempt. Steering arrives as follow-up input. Stable instructions and tool definitions come first so providers that cache shared prompt prefixes can reuse them where supported.
 

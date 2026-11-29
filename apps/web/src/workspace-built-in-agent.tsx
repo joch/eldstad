@@ -182,7 +182,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
         onChange={(event) => edit({ name: event.currentTarget.value })} />
       <AgentChannelPicker legend="Channels" options={channelOptions} value={draft.channelIds} onChange={editChannels}
         pending={Boolean(pending)} limit={maxBuiltInAgentChannels} />
-      {unavailableChannels.length > 0 && draft.enabled && <p className="input-hint">Deselect unavailable channels or disable agent mentions.</p>}
+      {unavailableChannels.length > 0 && draft.enabled && <p className="input-hint">Deselect unavailable channels or disable the agent.</p>}
       {!channelOptions.length && <p className="input-hint">You need a local channel you can manage to set up an agent.</p>}
       <label htmlFor={id + "-instructions"}>Instructions</label>
       <textarea id={id + "-instructions"} rows={3} value={draft.instructions} maxLength={8000} required
@@ -190,7 +190,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       <label className="built-in-agent-toggle">
         <input type="checkbox" checked={draft.enabled} disabled={!providerConfigured && !draft.enabled}
           onChange={(event) => edit({ enabled: event.currentTarget.checked })} />
-        Enable mentions in selected channels
+        Enable the agent in selected channels
       </label>
     </fieldset>
     <fieldset disabled={Boolean(pending)}>
@@ -279,7 +279,7 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
   const channels = new Map(settings.channels.map(({ id, name }) => [id, name]));
   return <div className="settings-panel-stack">
     <div className="built-in-agent-directory-heading">
-      <p className="input-hint">Set up agents that reply when mentioned in a channel.</p>
+      <p className="input-hint">Set up agents that respond to mentions and workflow buttons in their assigned channels.</p>
       <button id={id + "-add"} type="button" className="primary" disabled={!channels.size} onClick={() => openEditor(null)}>
         <ChatIcon name="plus" />Add agent
       </button>

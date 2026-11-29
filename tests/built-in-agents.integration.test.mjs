@@ -15,7 +15,7 @@ import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
   contextFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
   personalOAuthQuestion, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
-  secondConnectorUrl, steeringFixtures, waitForSteeringSignal, writeAnswer, writeArguments, writeQuestion,
+  secondConnectorUrl, steeringFixtures, waitForSteeringSignal, workflowWritePrompt, writeAnswer, writeArguments, writeQuestion,
   draftConnectorUrl, editDraftQuestion, fixtureDraftSent, fixtureMessage,
   writingDraftQuestion, writingDraftRevise, writingDraftConflict, writingDraftIndependent,
   personalHistoryQuestion, personalHistoryRevoked, personalStopQuestion, personalRetryQuestion,
@@ -1292,6 +1292,71 @@ test("channel agents can run independently with separate MCP credentials", {
     const channelChat = await json(`/api/chat?channelId=${channel.id}`, { cookie: administrator });
     assert.equal(channelChat.messages.find(({ id }) => id === reply.replyMessageId)?.body, fixtureDraftSent);
     assert.deepEqual(await app.observedEmail(), [{ ...fixtureMessage, ...final }, { ...fixtureMessage, ...channelDraft.edits }]);
+  });
+
+  await t.test("a workflow button starts its agent with the submitted fields and uses existing MCP approval", async () => {
+    const { agent: followUp } = await json(settingsPath, post({
+      ...setup, name: "sales-workflows", instructions: "Handle sales workflow requests.",
+      connectors: [{ url: connectorUrl, token: connectorToken }],
+    }, restartedOwner), 201);
+    const workflowPath = `${channelPath}/workflows`;
+    const account = randomUUID();
+    const outcome = randomUUID();
+    const input = {
+      agentId: followUp.id, label: "Log sales follow-up", prompt: workflowWritePrompt,
+      enabled: true, placement: "header", audience: "members",
+      fields: [
+        { id: account, label: "Account", kind: "short_text", required: true },
+        { id: outcome, label: "Outcome", kind: "choice", required: true, options: ["Reviewed", "Needs follow-up"] },
+      ],
+    };
+    await write(workflowPath, post(input, requester.cookie), 404);
+    await write(`${channelPath}/members/${requester.id}`, { method: "PUT", cookie: restartedOwner }, 204);
+    await write(workflowPath, post(input, requester.cookie), 403);
+    const created = await json(workflowPath, post(input, restartedOwner), 201);
+    const workflow = created.workflows.find(({ label }) => label === input.label);
+    assert.equal(workflow.prompt, workflowWritePrompt);
+    const memberView = (await json(workflowPath, { cookie: requester.cookie })).workflows.find(({ id }) => id === workflow.id);
+    assert.equal(memberView.canStart, true);
+    assert.equal(memberView.prompt, undefined);
+    const definitionPath = `${workflowPath}/${workflow.id}`;
+    const startPath = `${definitionPath}/runs`;
+    const beforeWrites = await app.observedWrites();
+    const submission = { idempotencyKey: randomUUID(), values: { [account]: "Contoso", [outcome]: "Reviewed" } };
+    await write(definitionPath, put(input, requester.cookie), 403);
+    await json(definitionPath, put({ ...input, audience: "managers" }, restartedOwner));
+    assert.ok(!(await json(workflowPath, { cookie: requester.cookie })).workflows.some(({ id }) => id === workflow.id));
+    await write(startPath, post(submission, requester.cookie), 403);
+    await json(definitionPath, put(input, restartedOwner));
+    await write(startPath, post({ ...submission, values: {} }, requester.cookie), 400);
+    await write(startPath, post({ ...submission, values: { [account]: "Contoso", [outcome]: "Unknown" } }, requester.cookie), 400);
+    const [started, repeated] = await Promise.all([
+      json(startPath, post(submission, requester.cookie), 201),
+      json(startPath, post(submission, requester.cookie), 201),
+    ]);
+    assert.deepEqual(repeated, started);
+    await write(startPath, post({ ...submission, values: { ...submission.values, [account]: "Fabrikam" } }, requester.cookie), 409);
+    const { threadId, runId } = started;
+    const pending = await status(threadId, "waiting_approval", threadId, requester.cookie, followUp.name);
+    assert.equal(pending.id, runId);
+    assert.deepEqual(pending.approval.arguments, writeArguments);
+    assert.deepEqual(await app.observedWrites(), beforeWrites);
+    const approvalPath = action(threadId, runId, "approval");
+    const decision = { approvalId: pending.approval.id, decision: "approve" };
+    await write(approvalPath, post(decision, restartedOwner), 404);
+    await json(approvalPath, post(decision, requester.cookie));
+    const finished = await status(threadId, "succeeded", threadId, requester.cookie, followUp.name);
+    const { messages } = await json(`/api/chat?channelId=${channel.id}`, { cookie: requester.cookie });
+    const root = messages.find(({ id }) => id === threadId);
+    assert.equal(root.author.id, requester.id);
+    for (const item of [input.label, "Contoso", "Reviewed"]) assert.ok(root.body.includes(item));
+    assert.ok(!root.body.includes(workflowWritePrompt));
+    assert.deepEqual(root.references ?? [], []);
+    const reply = messages.find(({ id }) => id === finished.replyMessageId);
+    assert.equal(reply.author.id, followUp.id);
+    assert.equal(reply.threadId, threadId);
+    assert.equal(reply.body, writeAnswer);
+    assert.deepEqual(await app.observedWrites(), [...beforeWrites, writeArguments]);
   });
 
   await t.test("channel support intake keeps one case thread and checks caller permissions", async () => {

@@ -23,6 +23,7 @@ import { createChannelEventListener } from "./channel-event-listener.js";
 import { createChannelEventStreams } from "./channel-event-streams.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerChannelSupportWorkflowRoutes } from "./channel-support-workflows.js";
+import { registerChannelAgentWorkflowRoutes } from "./channel-agent-workflows.js";
 import { createChatReadLimiter } from "./chat-read-limiter.js";
 import { registerComposerDrafts } from "./composer-drafts.js";
 import { registerFederationHome } from "./federation-home.js";
@@ -488,6 +489,7 @@ async function serve(config: Config): Promise<void> {
   const startAttachmentCleanup = registerAttachmentRoutes(app, store, attachmentStorage, requireUser);
   registerChannelRoutes(app, store, requireUser, limitChatRead);
   registerChannelSupportWorkflowRoutes(app, store, requireUser, limitChatRead);
+  registerChannelAgentWorkflowRoutes(app, store, requireUser, limitChatRead);
   registerComposerDrafts(app, store, requireUser);
   registerMessageActions(app, store, requireUser);
   registerLinkPreviews(app, store, config.origin, requireUser);

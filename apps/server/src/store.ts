@@ -4,6 +4,7 @@ import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/pro
 import type {
   AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
+  ChannelAgentWorkflowField, ChannelAgentWorkflowInput, ChannelAgentWorkflowRun, ChannelAgentWorkflowSnapshot, StartChannelAgentWorkflowInput,
   ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflow, ChannelSupportWorkflowInput, ChannelSupportWorkflowSnapshot,
   CreateChannelSupportCaseInput,
   ChatChannelDelta, ChatHandoff, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatThreadHistory, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
@@ -20,7 +21,7 @@ import type { ChannelDeltaReader, ChannelDeltaResult } from "./channel-delta-bat
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
 import type {
   AttachmentRow, BuiltInAgentConnectorRecord, BuiltInAgentOAuthFlow, BuiltInAgentRecord, BuiltInAgentRunRecord,
-  CompanyOidcRecord, Database, MessageReferenceRow, PasswordResetSource, Tables,
+  ChannelWorkflowAgentInput, CompanyOidcRecord, Database, MessageReferenceRow, PasswordResetSource, Tables,
 } from "./database-schema.js";
 import type { McpApprovalAction } from "./mcp-agent-approval.js";
 import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, invalidApprovalDraft, missingApprovalDraft, uncertainAction,
@@ -112,12 +113,30 @@ type ChannelRecord = {
   direct_group_participants?: ChatPerson[] | null;
   direct_latest_body?: string | null; direct_latest_created_at?: Date | null;
 };
-type SupportWorkflowChannel = ChannelRecord & { workspace_id: string; demo: boolean };
+type ChannelWorkflowRoom = ChannelRecord & { workspace_id: string; demo: boolean };
 type SupportWorkflowRow = Selectable<Tables["channel_support_workflows"]> & { agent_name: string };
 type SupportCaseRow = Selectable<Tables["channel_support_cases"]> & {
   requester_name: string; assignee_name: string | null; originating_agent_id: string | null;
 };
 type SupportWorkflowTarget = { kind: "create" } | { kind: "edit"; id: string };
+
+function submittedWorkflowFields(fields: readonly ChannelAgentWorkflowField[], values: Record<string, string>) {
+  const known = new Set(fields.map(({ id }) => id));
+  if (Object.keys(values).some((id) => !known.has(id))) throw new RequestError(400, "The submitted form contains an unknown field.");
+  return fields.flatMap(({ id, label, kind, required, options }) => {
+    const value = values[id];
+    if (!value) {
+      if (required) throw new RequestError(400, `Fill in ${label}.`);
+      return [];
+    }
+    if (kind === "short_text" && (Array.from(value).length > 200 || /[\n\t]/u.test(value))) {
+      throw new RequestError(400, `${label} needs a single line of up to 200 characters.`);
+    }
+    if (kind === "choice" && !options?.includes(value)) throw new RequestError(400, `Choose an available option for ${label}.`);
+    return [{ id, label, value }];
+  });
+}
+
 const supportImpactLabels: Record<ChannelSupportCaseImpact, string> = {
   individual: "One person affected",
   team: "Team blocked",
@@ -192,7 +211,7 @@ function ownsRoom({ role, is_direct }: Pick<ChannelRecord, "role" | "is_direct">
   return role === "owner" && !is_direct;
 }
 
-function supportsWorkflows(channel: SupportWorkflowChannel): boolean {
+function supportsWorkflows(channel: ChannelWorkflowRoom): boolean {
   return !channel.demo && !channel.is_direct && !channel.archived_at && !channel.shared_with && !channel.managed_federation;
 }
 
@@ -3192,6 +3211,8 @@ export class ChatStore {
       }).where("channel_id", "=", channelId).where("id", "=", messageId).execute();
       await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
       await this.updateBuiltInAgentSteering(transaction, channelId, messageId);
+      await transaction.updateTable("built_in_agent_runs").set({ workflow_input: null }).where("channel_id", "=", channelId)
+        .where("trigger_message_id", "=", messageId).where("workflow_input", "is not", null).execute();
       await transaction.deleteFrom("message_mention_recipients").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
       await transaction.deleteFrom("message_reactions").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
       await transaction.deleteFrom("saved_messages").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
@@ -3301,16 +3322,16 @@ export class ChatStore {
       .where("support_case.channel_id", "=", channelId).where("root.deleted_at", "is", null);
   }
 
-  private async canManageSupportWorkflow(database: Database, userId: string, room: SupportWorkflowChannel, agentId?: string) {
+  private async canManageChannelWorkflow(database: Database, userId: string, room: ChannelWorkflowRoom, agentId?: string) {
     if (!ownsRoom(room) || room.workspace_role === "member") return false;
     return agentId === undefined || Boolean(await this.manageableBuiltInAgents(database, room.workspace_id, userId)
       .where("settings.agent_id", "=", agentId).clearSelect().select("settings.agent_id").executeTakeFirst());
   }
 
-  private async supportWorkflowSnapshot(database: Database, userId: string, room: SupportWorkflowChannel): Promise<ChannelSupportWorkflowSnapshot> {
+  private async supportWorkflowSnapshot(database: Database, userId: string, room: ChannelWorkflowRoom): Promise<ChannelSupportWorkflowSnapshot> {
     if (!supportsWorkflows(room)) return { workflow: null, workflows: [], availableAgents: [], canManage: false, canStart: false, cases: [] };
     const configured = await this.configuredSupportWorkflows(database, room.id).execute();
-    const canManage = await this.canManageSupportWorkflow(database, userId, room);
+    const canManage = await this.canManageChannelWorkflow(database, userId, room);
     const managedAgents = canManage ? await this.manageableBuiltInAgents(database, room.workspace_id, userId)
       .clearSelect().select("settings.agent_id").execute() : [];
     const managedIds = new Set(managedAgents.map(({ agent_id }) => agent_id));
@@ -3336,22 +3357,22 @@ export class ChatStore {
       this.supportWorkflowSnapshot(transaction, userId, await this.memberChannel(transaction, userId, channelId)));
   }
 
-  private async lockSupportWorkflowRoom(database: Database, userId: string, channelId: string) {
+  private async lockWorkflowRoom(database: Database, userId: string, channelId: string, label: "Support workflows" | "Agent workflows") {
     // Agent configuration and workspace membership changes take the workspace lock before channels.
     await workspaceForRole(database, userId, "member", { lock: true });
     await this.lockMemberChannel(database, userId, channelId, { roomOnly: true });
     const room = await this.memberChannel(database, userId, channelId);
-    if (!supportsWorkflows(room)) throw new RequestError(409, "Support workflows require an active, unshared channel.");
+    if (!supportsWorkflows(room)) throw new RequestError(409, `${label} require an active, unshared channel.`);
     return room;
   }
 
   async saveChannelSupportWorkflow(userId: string, channelId: string, input: ChannelSupportWorkflowInput,
     target?: SupportWorkflowTarget): Promise<ChannelSupportWorkflowSnapshot> {
     return this.db.transaction().execute(async (transaction) => {
-      const room = await this.lockSupportWorkflowRoom(transaction, userId, channelId);
+      const room = await this.lockWorkflowRoom(transaction, userId, channelId, "Support workflows");
       const existing = target?.kind === "create" ? undefined : await this.configuredSupportWorkflow(transaction, channelId, target?.id);
       if (!existing && target?.kind === "edit") throw unavailable();
-      if (!await this.canManageSupportWorkflow(transaction, userId, room, existing?.agent_id)) {
+      if (!await this.canManageChannelWorkflow(transaction, userId, room, existing?.agent_id)) {
         throw new RequestError(403, "You cannot manage this channel's support workflow.");
       }
       const agent = await this.managedBuiltInAgent(transaction, room.workspace_id, userId, input.agentId);
@@ -3384,10 +3405,10 @@ export class ChatStore {
     return message.id;
   }
 
-  private async supportCaseForViewer(database: Database, userId: string, room: SupportWorkflowChannel, row: SupportCaseRow) {
+  private async supportCaseForViewer(database: Database, userId: string, room: ChannelWorkflowRoom, row: SupportCaseRow) {
     const agentId = row.originating_agent_id;
     const canManage = Boolean(row.workflow_id && agentId
-      && await this.canManageSupportWorkflow(database, userId, room, agentId)
+      && await this.canManageChannelWorkflow(database, userId, room, agentId)
       && await this.configuredSupportWorkflow(database, room.id, row.workflow_id)
       && await this.builtInAgentChannel(database, room.id).where("agent.id", "=", agentId).select("agent.id").executeTakeFirst());
     return supportCaseOf(row, canManage);
@@ -3395,7 +3416,7 @@ export class ChatStore {
 
   async createChannelSupportCase(userId: string, channelId: string, input: CreateChannelSupportCaseInput): Promise<ChannelSupportCase> {
     return this.db.transaction().execute(async (transaction) => {
-      const room = await this.lockSupportWorkflowRoom(transaction, userId, channelId);
+      const room = await this.lockWorkflowRoom(transaction, userId, channelId, "Support workflows");
       const existing = await transaction.selectFrom("channel_support_cases").selectAll().where("channel_id", "=", channelId)
         .where("requester_id", "=", userId).where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
       if (existing) {
@@ -3412,7 +3433,7 @@ export class ChatStore {
       if (!workflow && input.workflowId) throw unavailable();
       if (!workflow?.enabled || !await this.builtInAgentChannel(transaction, channelId).where("agent.id", "=", workflow.agent_id)
         .select("agent.id").executeTakeFirst()) throw new RequestError(409, "This channel does not have an active support workflow.");
-      if (workflow.audience === "managers" && !await this.canManageSupportWorkflow(transaction, userId, room, workflow.agent_id)) {
+      if (workflow.audience === "managers" && !await this.canManageChannelWorkflow(transaction, userId, room, workflow.agent_id)) {
         throw new RequestError(403, "You cannot start this support workflow.");
       }
       if (workflow.ask_impact !== Boolean(input.impact)) throw new RequestError(400, "The support form changed. Check the requested fields and try again.");
@@ -3430,8 +3451,8 @@ export class ChatStore {
 
   async transitionChannelSupportCase(userId: string, channelId: string, threadId: string, action: "assign" | "resolve"): Promise<ChannelSupportCase> {
     return this.db.transaction().execute(async (transaction) => {
-      const room = await this.lockSupportWorkflowRoom(transaction, userId, channelId);
-      if (!await this.canManageSupportWorkflow(transaction, userId, room)) {
+      const room = await this.lockWorkflowRoom(transaction, userId, channelId, "Support workflows");
+      if (!await this.canManageChannelWorkflow(transaction, userId, room)) {
         throw new RequestError(403, "You cannot manage this channel's support cases.");
       }
       const current = await this.selectSupportCases(transaction, channelId).where("support_case.thread_id", "=", threadId).executeTakeFirst();
@@ -3440,7 +3461,7 @@ export class ChatStore {
       if (!current.workflow_id || !agentId || !await this.configuredSupportWorkflow(transaction, channelId, current.workflow_id)) {
         throw new RequestError(409, "The support case's original workflow is unavailable.");
       }
-      if (!await this.canManageSupportWorkflow(transaction, userId, room, agentId)) {
+      if (!await this.canManageChannelWorkflow(transaction, userId, room, agentId)) {
         throw new RequestError(403, "You cannot manage this support case.");
       }
       if ((action === "assign" && current.status === "in_progress" && current.assignee_id === userId)
@@ -3456,6 +3477,115 @@ export class ChatStore {
       await this.postSupportMessage(transaction, channelId, agentId, threadId, update);
       return supportCaseOf(await this.selectSupportCases(transaction, channelId)
         .where("support_case.thread_id", "=", threadId).executeTakeFirstOrThrow(), true);
+    });
+  }
+
+  private channelAgentWorkflowRows(database: Database, channelId: string) {
+    return database.selectFrom("channel_agent_workflows as workflow").innerJoin("agents as agent", "agent.id", "workflow.agent_id")
+      .selectAll("workflow").select("agent.name as agent_name").where("workflow.channel_id", "=", channelId).orderBy("workflow.position");
+  }
+
+  private async agentWorkflowSnapshot(database: Database, userId: string, room: ChannelWorkflowRoom): Promise<ChannelAgentWorkflowSnapshot> {
+    if (!supportsWorkflows(room)) return { workflows: [], availableAgents: [], canManage: false };
+    const configured = await this.channelAgentWorkflowRows(database, room.id).execute();
+    const canManage = await this.canManageChannelWorkflow(database, userId, room);
+    const managed = canManage ? await this.manageableBuiltInAgents(database, room.workspace_id, userId)
+      .clearSelect().select("settings.agent_id").execute() : [];
+    const managedIds = new Set(managed.map(({ agent_id }) => agent_id));
+    const available = canManage || configured.length > 0 ? await this.availableBuiltInAgents(database, room.id) : [];
+    const availableIds = new Set(available.map(({ id }) => id));
+    const workflows = configured.flatMap((row) => {
+      const canManage = managedIds.has(row.agent_id);
+      const canStart = row.enabled && availableIds.has(row.agent_id) && (row.audience === "members" || canManage);
+      if (!canManage && !canStart) return [];
+      return [{
+        id: row.id, label: row.label, agentId: row.agent_id, agentName: row.agent_name, placement: row.placement,
+        audience: row.audience, enabled: row.enabled, fields: row.fields, canStart, canManage,
+        ...(canManage && { prompt: row.prompt }),
+      }];
+    });
+    return { workflows, availableAgents: available.filter(({ id }) => managedIds.has(id)), canManage };
+  }
+
+  async channelAgentWorkflows(userId: string, channelId: string): Promise<ChannelAgentWorkflowSnapshot> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) =>
+      this.agentWorkflowSnapshot(transaction, userId, await this.memberChannel(transaction, userId, channelId)));
+  }
+
+  async saveChannelAgentWorkflow(userId: string, channelId: string, input: ChannelAgentWorkflowInput,
+    workflowId?: string): Promise<ChannelAgentWorkflowSnapshot> {
+    return this.db.transaction().execute(async (transaction) => {
+      const room = await this.lockWorkflowRoom(transaction, userId, channelId, "Agent workflows");
+      if (!await this.canManageChannelWorkflow(transaction, userId, room)) {
+        throw new RequestError(403, "You cannot manage this channel's workflows.");
+      }
+      const existing = workflowId ? await this.channelAgentWorkflowRows(transaction, channelId)
+        .where("workflow.id", "=", workflowId).executeTakeFirst() : undefined;
+      if (workflowId && !existing) throw unavailable();
+      if (existing && !await this.canManageChannelWorkflow(transaction, userId, room, existing.agent_id)) {
+        throw new RequestError(403, "You cannot manage this workflow.");
+      }
+      const agent = await this.managedBuiltInAgent(transaction, room.workspace_id, userId, input.agentId);
+      const pausingSameAgent = !input.enabled && existing?.agent_id === agent.agent_id;
+      if (!pausingSameAgent && !await this.builtInAgentChannel(transaction, channelId).where("agent.id", "=", agent.agent_id)
+        .select("agent.id").executeTakeFirst()) {
+        throw new RequestError(409, "Choose an enabled agent assigned to this channel.");
+      }
+      const record = {
+        agent_id: agent.agent_id, label: input.label, placement: input.placement, audience: input.audience,
+        enabled: input.enabled, prompt: input.prompt, fields: JSON.stringify(input.fields),
+      };
+      if (existing) {
+        await transaction.updateTable("channel_agent_workflows").set(record)
+          .where("channel_id", "=", channelId).where("id", "=", existing.id).execute();
+      } else {
+        await transaction.insertInto("channel_agent_workflows").values({ channel_id: channelId, ...record }).execute();
+      }
+      await this.recordChannelUpdate(transaction, channelId);
+      return this.agentWorkflowSnapshot(transaction, userId, room);
+    });
+  }
+
+  async startChannelAgentWorkflow(userId: string, channelId: string, workflowId: string,
+    input: StartChannelAgentWorkflowInput): Promise<ChannelAgentWorkflowRun> {
+    const valuesDigest = createHash("sha256").update(JSON.stringify(Object.entries(input.values)
+      .filter(([, value]) => value !== "").sort(([left], [right]) => left.localeCompare(right)))).digest("hex");
+    return this.db.transaction().execute(async (transaction) => {
+      const room = await this.lockWorkflowRoom(transaction, userId, channelId, "Agent workflows");
+      const prior = await transaction.selectFrom("channel_agent_workflow_starts as submission")
+        .innerJoin("built_in_agent_runs as run", "run.id", "submission.run_id")
+        .innerJoin("messages as root", (join) => join.onRef("root.channel_id", "=", "run.channel_id").onRef("root.id", "=", "run.thread_id"))
+        .where("submission.channel_id", "=", channelId).where("submission.workflow_id", "=", workflowId)
+        .where("submission.requester_id", "=", userId).where("submission.idempotency_key", "=", input.idempotencyKey)
+        .select(["submission.values_digest", "submission.run_id", "run.thread_id", "root.deleted_at"]).executeTakeFirst();
+      if (prior) {
+        if (prior.deleted_at) throw unavailable();
+        if (prior.values_digest !== valuesDigest) throw new RequestError(409, "This submission ID is already associated with another request.");
+        return { threadId: prior.thread_id, runId: prior.run_id };
+      }
+
+      const workflow = await this.channelAgentWorkflowRows(transaction, channelId).where("workflow.id", "=", workflowId).executeTakeFirst();
+      if (!workflow?.enabled) throw unavailable();
+      if (workflow.audience === "managers" && !await this.canManageChannelWorkflow(transaction, userId, room, workflow.agent_id)) {
+        throw new RequestError(403, "You cannot start this workflow.");
+      }
+      const fields = submittedWorkflowFields(workflow.fields, input.values);
+      const body = [workflow.label, ...fields.map(({ label, value }) => `${label}: ${value}`)].join("\n\n");
+      if (Array.from(body).length > 8_000) throw new RequestError(400, "Shorten the form responses to fit in one channel message.");
+      const sequence = await this.nextSequence(transaction, channelId);
+      // Form text does not create mentions. The selected agent is queued explicitly below.
+      const { id: threadId } = await transaction.insertInto("messages").values({
+        channel_id: channelId, author_id: userId, thread_id: null, idempotency_key: randomUUID(), body, sequence,
+      }).returning("id").executeTakeFirstOrThrow();
+      const runId = await this.enqueueChannelWorkflowAgent(transaction, userId, channelId, workflow.agent_id, threadId, {
+        workflowId, label: workflow.label, prompt: workflow.prompt, fields,
+      });
+      await transaction.insertInto("channel_agent_workflow_starts").values({
+        channel_id: channelId, workflow_id: workflowId, requester_id: userId, idempotency_key: input.idempotencyKey,
+        values_digest: valuesDigest, run_id: runId,
+      }).execute();
+      await this.recordPost(transaction, channelId, sequence, threadId, { authorId: userId });
+      return { threadId, runId };
     });
   }
 
@@ -3762,9 +3892,25 @@ export class ChatStore {
         .onRef("trigger.id", "=", "run.trigger_message_id"))
       .where("run.channel_id", "=", channelId).where("run.thread_id", "=", threadId).where("run.requester_id", "=", userId)
       .where("run.status", "in", ["queued", "running"]).where("trigger.deleted_at", "is", null)
-      .where((eb) => eb.exists(eb.selectFrom("message_references as mention").select("mention.agent_id")
-        .whereRef("mention.channel_id", "=", "run.channel_id").whereRef("mention.message_id", "=", "run.trigger_message_id")
-        .whereRef("mention.agent_id", "=", "run.agent_id")));
+      .where((eb) => eb.or([
+        eb.and([eb("run.workflow_input", "is not", null), eb("trigger.author_id", "=", userId), eb("trigger.thread_id", "is", null)]),
+        eb.exists(eb.selectFrom("message_references as mention").select("mention.agent_id")
+          .whereRef("mention.channel_id", "=", "run.channel_id").whereRef("mention.message_id", "=", "run.trigger_message_id")
+          .whereRef("mention.agent_id", "=", "run.agent_id")),
+      ]));
+  }
+
+  private async enqueueChannelWorkflowAgent(database: Database, userId: string, channelId: string, agentId: string,
+    threadId: string, input: ChannelWorkflowAgentInput) {
+    const agent = await this.builtInAgentChannel(database, channelId).where("agent.id", "=", agentId)
+      .select("settings.revision").executeTakeFirst();
+    if (!agent) throw new RequestError(409, "This workflow’s agent is unavailable in the channel.");
+    const run = await database.insertInto("built_in_agent_runs").values({
+      agent_id: agentId, channel_id: channelId, thread_id: threadId, trigger_message_id: threadId,
+      requester_id: userId, revision: agent.revision, workflow_input: input,
+      error: null, claim_id: null, claim_until: null, reply_message_id: null,
+    }).returning("id").executeTakeFirstOrThrow();
+    return run.id;
   }
 
   private async enqueueOrSteerBuiltInAgents(database: Database, userId: string, channelId: string,
@@ -3868,7 +4014,8 @@ export class ChatStore {
       if (action === "retry") {
         if (await this.hasStartedBuiltInAgentAction(transaction, run.id)) throw new RequestError(409, uncertainAction);
         if (!await this.authorizedBuiltInAgentRun(transaction, run)) {
-          throw new RequestError(409, "This agent or its original mention is no longer available.");
+          throw new RequestError(409, run.workflow_input ? "This agent or its workflow submission is no longer available."
+            : "This agent or its original mention is no longer available.");
         }
         const active = await this.activeBuiltInAgentConversation(transaction, userId, channelId, threadId)
           .where("run.agent_id", "=", run.agent_id).where("run.revision", "=", run.revision).select("run.id").executeTakeFirst();
@@ -3914,8 +4061,10 @@ export class ChatStore {
       .where("agent.id", "=", run.agent_id).where("settings.revision", "=", run.revision)
       .where("trigger.deleted_at", "is", null).where("root.deleted_at", "is", null)
       .where("requester.revoked_at", "is", null)
-      .where((eb) => eb.exists(eb.selectFrom("message_references").select("agent_id")
-        .where("message_id", "=", run.trigger_message_id).where("agent_id", "=", run.agent_id)))
+      .where((eb) => run.workflow_input
+        ? eb.and([eb("trigger.author_id", "=", run.requester_id), eb("trigger.thread_id", "is", null)])
+        : eb.exists(eb.selectFrom("message_references").select("agent_id")
+          .where("message_id", "=", run.trigger_message_id).where("agent_id", "=", run.agent_id)))
       .selectAll("settings").select(["agent.name", "trigger.sequence as trigger_sequence", "channel.name as channel_name", "channel.visibility"])
       .executeTakeFirst();
   }
@@ -4040,7 +4189,7 @@ export class ChatStore {
         .map((reply) => builtInAgentMessageOf(reply)), channelAgentHistoryLimit);
       const request = builtInAgentMessageOf(trigger, 8_000);
       const connectors = await this.builtInAgentConnectors(transaction).where("agent_id", "=", run.agent_id).execute();
-      return { agent, thread, precedingReplies, request, connectors, steeringVersion: run.steering_version };
+      return { agent, thread, precedingReplies, request, connectors, workflow: run.workflow_input, steeringVersion: run.steering_version };
     });
   }
 

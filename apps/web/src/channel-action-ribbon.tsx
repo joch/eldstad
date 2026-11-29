@@ -1,13 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { ChannelSupportWorkflow } from "@eldstad/protocol";
 import { ActionMenu } from "./action-menu";
 import { ChatIcon } from "./chat-icons";
 import "./channel-action-ribbon.css";
 
-export function ChannelActionRibbon({ actions, disabled, onSelect }: {
-  actions: ChannelSupportWorkflow[];
+export function ChannelActionRibbon<Action extends { id: string; label: string }>({ actions, disabled, onSelect }: {
+  actions: Action[];
   disabled: boolean;
-  onSelect: (action: ChannelSupportWorkflow, opener: HTMLElement) => void;
+  onSelect: (action: Action, opener: HTMLElement) => void;
 }) {
   const row = useRef<HTMLDivElement>(null);
   const measurements = useRef<HTMLDivElement>(null);

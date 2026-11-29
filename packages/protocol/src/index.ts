@@ -118,6 +118,48 @@ export interface ChatChannel {
   };
 }
 
+export interface ChannelAgentWorkflowField {
+  id: string;
+  label: string;
+  kind: "short_text" | "long_text" | "choice";
+  required: boolean;
+  options?: string[];
+}
+
+export interface ChannelAgentWorkflowInput {
+  agentId: string;
+  label: string;
+  placement: "header" | "menu";
+  audience: "members" | "managers";
+  enabled: boolean;
+  prompt: string;
+  fields: ChannelAgentWorkflowField[];
+}
+
+export interface ChannelAgentWorkflow extends Omit<ChannelAgentWorkflowInput, "prompt"> {
+  id: string;
+  agentName: string;
+  canStart: boolean;
+  canManage: boolean;
+  prompt?: string;
+}
+
+export interface ChannelAgentWorkflowSnapshot {
+  workflows: ChannelAgentWorkflow[];
+  availableAgents: { id: string; name: string }[];
+  canManage: boolean;
+}
+
+export interface StartChannelAgentWorkflowInput {
+  idempotencyKey: string;
+  values: Record<string, string>;
+}
+
+export interface ChannelAgentWorkflowRun {
+  threadId: string;
+  runId: string;
+}
+
 export type ChannelSupportCaseImpact = "individual" | "team" | "service";
 
 export interface ChannelSupportWorkflowInput {

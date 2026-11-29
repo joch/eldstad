@@ -1,0 +1,84 @@
+.channel-details-dialog.channel-workflow-dialog { width: min(500px, calc(100% - 32px)); }
+.channel-details-dialog.channel-workflow-dialog-wide { width: min(600px, calc(100% - 32px)); }
+
+.channel-workflow-panel {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-height: 0;
+  padding: 14px 18px 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.channel-workflow-form { display: grid; gap: 13px; min-width: 0; }
+.channel-workflow-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
+.channel-workflow-form label { min-width: 0; display: grid; gap: 5px; font-size: 13px; font-weight: 650; }
+.channel-workflow-form :is(input:not([type="checkbox"]), textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 400;
+}
+.channel-workflow-form textarea { resize: vertical; }
+.channel-workflow-form .search-scope-trigger { min-height: 44px; }
+.channel-workflow-form .search-scope-options { position: static; margin-block-start: 4px; max-height: min(40dvh, 220px); }
+.channel-workflow-form .search-scope-options [role="option"] > span { overflow: visible; white-space: normal; }
+.channel-workflow-form label.channel-workflow-check { display: flex; align-items: center; gap: 7px; min-height: 32px; }
+.channel-workflow-check input { accent-color: var(--accent); }
+.channel-workflow-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.channel-workflow-field-hint { margin-block-start: -7px; }
+
+.channel-workflow-fields, .channel-workflow-field {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.channel-workflow-fields > legend, .channel-workflow-field > legend { padding: 0; font-size: 13px; font-weight: 650; }
+.channel-workflow-field-list { display: grid; gap: 10px; margin-block-start: 5px; }
+.channel-workflow-field {
+  display: grid;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+}
+.channel-workflow-field > legend { padding-inline: 4px; color: var(--quiet); }
+.channel-workflow-field-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.channel-workflow-field-heading button { width: 44px; height: 44px; }
+
+.channel-workflow-list { list-style: none; margin: 0; padding: 0; }
+.channel-workflow-list li + li { border-top: 1px solid var(--hair); }
+.channel-workflow-list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 46px;
+  gap: 10px;
+  padding: 8px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: start;
+}
+.channel-workflow-list button:not(:disabled):hover { background: var(--panel); }
+.channel-workflow-list button > span:first-child { display: grid; gap: 1px; min-width: 0; }
+.channel-workflow-status {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  color: var(--quiet);
+  background: var(--paper);
+  font-size: 12px;
+}
