@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyChannelDirectoryState } from "./channel-directory.ts";
+import { applyChannelDirectoryState, applyRoomUnread } from "./channel-directory.ts";
 
 const room = (id, fields = {}) => ({ id, name: id, visibility: "private", unread: false, ...fields });
 const archivedAt = "2026-11-29T00:00:00Z";
@@ -63,4 +63,18 @@ test("requests metadata for an added room and withholds an invalid default", () 
   assert.deepEqual(applyChannelDirectoryState(directory, state([
     added, { id: general.id, unread: false, archived: false },
   ], [], added.id)), { directory: undefined, structureChanged: true });
+});
+
+test("room deltas preserve a newer unread state across stale pushes and snapshots", () => {
+  const next = applyRoomUnread(directory, [{ id: "private", unread: true, cursor: 20 }]);
+  assert.deepEqual(next.channels[1], { ...privateRoom, unread: true, unreadCursor: 20 });
+  assert.equal(applyRoomUnread(next, [{ id: "private", unread: false, cursor: 19 }]), next);
+  assert.equal(applyRoomUnread(next, [{ id: "removed", unread: true, cursor: 23 }]), next);
+
+  const caughtUp = applyChannelDirectoryState(next, state([
+    { id: general.id, unread: false, archived: false, unreadCursor: 5 },
+    { id: privateRoom.id, unread: false, archived: false, unreadCursor: 19 },
+    { id: archived.id, unread: false, archived: true, unreadCursor: 10 },
+  ]));
+  assert.equal(caughtUp.directory.channels[1], next.channels[1]);
 });

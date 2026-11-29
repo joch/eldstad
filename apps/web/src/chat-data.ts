@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatChannelDelta, ChatChannelDirectory, ChatHistory, ChatMessage } from "@eldstad/protocol";
-import { api, ApiError, channelEventsUrl } from "./api";
+import type { ChatChannelDelta, ChatChannelDirectory, ChatHistory, ChatMessage, ChatWorkspaceUpdate } from "@eldstad/protocol";
+import { api, ApiError, channelEventsUrl, workspaceEventsUrl } from "./api";
 import type { ConversationHistoryTarget } from "./api";
-import { applyChannelDirectoryState } from "./channel-directory";
+import { applyChannelDirectoryState, applyRoomUnread } from "./channel-directory";
 import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta } from "./chat-history";
 import type { HistoryDirection } from "./chat-history";
+import type { WorkspaceLive } from "./workspace-live";
 
-export function useChannelDirectory(onSessionExpired: () => void) {
+const liveReconciliationInterval = 60_000;
+const pushRefreshDelay = 250;
+
+export function useChannelDirectory(onSessionExpired: () => void, live: WorkspaceLive) {
   const [directory, setDirectory] = useState<ChatChannelDirectory>();
   const [failed, setFailed] = useState(false);
   const refreshRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
@@ -19,19 +23,25 @@ export function useChannelDirectory(onSessionExpired: () => void) {
     let refreshing = false;
     let stateUnsupported = false;
     let metadataDue = 0;
+    let lastMetadataRequest = 0;
     let lastRequest = 0;
     let lastResume = 0;
+    let lastSucceeded = false;
+    let pendingDirectory: ChatWorkspaceUpdate["directory"];
+    let pushTimer: number | undefined;
+    const pendingRooms = new Map<string, NonNullable<ChatWorkspaceUpdate["rooms"]>[number]>();
     const waiting: ((refreshed: boolean) => void)[] = [];
     const stateInterval = 5_000;
     const metadataInterval = 30_000;
 
     function publish(next?: ChatChannelDirectory) {
-      current = next;
-      setDirectory(next);
+      current = next && applyRoomUnread(next, [...pendingRooms.values()]);
+      setDirectory(current);
     }
 
     function fail(error: unknown) {
       if (signal.aborted) return;
+      lastSucceeded = false;
       if (error instanceof ApiError && error.status === 401) onSessionExpired();
       else {
         if (error instanceof ApiError && error.status === 403) publish();
@@ -49,7 +59,10 @@ export function useChannelDirectory(onSessionExpired: () => void) {
             const update = applyChannelDirectoryState(current, state);
             publish(update.directory);
             if (update.structureChanged) loadMetadata = true;
-            else setFailed(false);
+            else {
+              lastSucceeded = true;
+              setFailed(false);
+            }
           }
         } catch (error) {
           // A cached web bundle can outlive a server rollback.
@@ -65,13 +78,14 @@ export function useChannelDirectory(onSessionExpired: () => void) {
       while (!signal.aborted && (loadMetadata || waiting.length > 0)) {
         loadMetadata = false;
         const requests = waiting.splice(0);
-        lastRequest = Date.now();
+        lastRequest = lastMetadataRequest = Date.now();
         let refreshed = false;
         try {
           const next = await api.listChannels(signal);
           if (!signal.aborted) {
             publish(next);
             metadataDue = Date.now() + metadataInterval;
+            lastSucceeded = true;
             setFailed(false);
             refreshed = true;
           }
@@ -83,6 +97,8 @@ export function useChannelDirectory(onSessionExpired: () => void) {
       }
       for (const resolve of waiting.splice(0)) resolve(false);
       refreshing = false;
+      pendingRooms.clear();
+      schedulePush();
     }
 
     function reload() {
@@ -92,6 +108,33 @@ export function useChannelDirectory(onSessionExpired: () => void) {
         if (!refreshing) void drain(true);
       });
     }
+
+    function schedulePush() {
+      if (signal.aborted || !pendingDirectory || refreshing || pushTimer !== undefined) return;
+      pushTimer = window.setTimeout(() => {
+        pushTimer = undefined;
+        if (refreshing) return;
+        const full = pendingDirectory === "full";
+        pendingDirectory = undefined;
+        void drain(full || !current || stateUnsupported);
+      }, pushRefreshDelay);
+    }
+
+    const unsubscribe = live.subscribe(({ rooms, directory }) => {
+      if (rooms?.length && current) {
+        const previous = current;
+        current = applyRoomUnread(previous, rooms);
+        // Keep the cursor for reconciliation without rendering when the badge is unchanged.
+        if (current !== previous && current.channels.some((channel, index) => channel.unread !== previous.channels[index].unread)) {
+          setDirectory(current);
+        }
+      }
+      if (refreshing) for (const room of rooms ?? []) {
+        if ((pendingRooms.get(room.id)?.cursor ?? -1) <= room.cursor) pendingRooms.set(room.id, room);
+      }
+      if (pendingDirectory !== "full") pendingDirectory = directory ?? pendingDirectory;
+      schedulePush();
+    });
 
     const resume = () => {
       const now = Date.now();
@@ -103,7 +146,9 @@ export function useChannelDirectory(onSessionExpired: () => void) {
     const tickDelay = () => stateInterval * (0.9 + Math.random() * 0.2);
     const tick = () => {
       const now = Date.now();
-      if (document.visibilityState === "visible" && !refreshing && now - lastRequest >= 1_000) {
+      if (document.visibilityState === "visible" && !refreshing && live.ready() && lastSucceeded) {
+        if (now - lastMetadataRequest >= liveReconciliationInterval) void drain(true);
+      } else if (document.visibilityState === "visible" && !refreshing && now - lastRequest >= 1_000) {
         // Substitute the full snapshot for a nearby state poll.
         void drain(stateUnsupported || !current || metadataDue - now <= stateInterval / 2);
       }
@@ -118,32 +163,49 @@ export function useChannelDirectory(onSessionExpired: () => void) {
     void reload();
     return () => {
       controller.abort();
+      unsubscribe();
       window.clearTimeout(timer);
+      window.clearTimeout(pushTimer);
       document.removeEventListener("visibilitychange", resumeWhileVisible);
       window.removeEventListener("focus", resume);
       window.removeEventListener("online", resume);
     };
-  }, [onSessionExpired]);
+  }, [onSessionExpired, live]);
 
   return { directory, failed, refresh };
 }
 
-export function useActivity(open: boolean, onSessionExpired: () => void) {
-  const { data: summary, refresh: refreshSummary } = useVisibleQuery(api.activitySummary, onSessionExpired, 5_000, { stagger: true });
-  const { data, failed, refresh: refreshFeed } = useVisibleQuery(api.activity, onSessionExpired, 30_000, { enabled: open, stagger: true });
+export function useActivity(open: boolean, onSessionExpired: () => void, live: WorkspaceLive) {
+  const { data: summary, refresh: refreshSummary } = useVisibleQuery(api.activitySummary, onSessionExpired, 5_000, { stagger: true, live });
+  const { data, failed, refresh: refreshFeed } = useVisibleQuery(api.activity, onSessionExpired, 30_000, { enabled: open, stagger: true, live });
   const unreadCount = summary?.unreadCount;
   const previousUnread = useRef<number>(undefined);
 
   useEffect(() => {
     const previous = previousUnread.current;
     previousUnread.current = unreadCount;
-    if (open && previous !== undefined && unreadCount !== undefined && unreadCount !== previous) void refreshFeed();
-  }, [open, unreadCount, refreshFeed]);
+    if (open && !live.ready() && previous !== undefined && unreadCount !== undefined && unreadCount !== previous) void refreshFeed();
+  }, [open, unreadCount, refreshFeed, live]);
 
   const refresh = useCallback(() => {
     void refreshSummary();
     void refreshFeed();
   }, [refreshSummary, refreshFeed]);
+
+  useEffect(() => {
+    let timer: number | undefined;
+    const unsubscribe = live.subscribe(({ activity }) => {
+      if (!activity || timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        refresh();
+      }, pushRefreshDelay);
+    });
+    return () => {
+      unsubscribe();
+      window.clearTimeout(timer);
+    };
+  }, [live, refresh]);
 
   return { data, summary, failed, refresh, refreshFeed };
 }
@@ -153,7 +215,7 @@ export function useSavedMessages(onSessionExpired: () => void) {
 }
 
 export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>, onSessionExpired: () => void,
-  refreshInterval = 5_000, { enabled = true, stagger = false } = {}) {
+  refreshInterval = 5_000, { enabled = true, stagger = false, live }: { enabled?: boolean; stagger?: boolean; live?: WorkspaceLive } = {}) {
   const [data, setData] = useState<Result>();
   const [failed, setFailed] = useState(false);
   const refreshRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
@@ -169,6 +231,7 @@ export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<R
     const controller = new AbortController();
     let refreshing = false;
     let lastRequest = 0;
+    let lastSucceeded = false;
     const waiting: ((refreshed: boolean) => void)[] = [];
 
     async function drain() {
@@ -195,6 +258,7 @@ export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<R
             }
           }
         }
+        lastSucceeded = refreshed;
         for (const resolve of requests) resolve(refreshed);
       }
       refreshing = false;
@@ -214,7 +278,7 @@ export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<R
     const refreshOnResume = stagger ? refreshWhileVisible : reload;
     const tickDelay = () => refreshInterval * (1 + Math.random() * 0.2);
     const tick = () => {
-      refreshWhileVisible();
+      if (!live?.ready() || !lastSucceeded || Date.now() - lastRequest >= liveReconciliationInterval) refreshWhileVisible();
       timer = window.setTimeout(tick, tickDelay());
     };
     refreshRef.current = reload;
@@ -231,7 +295,7 @@ export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<R
       window.removeEventListener("focus", refreshOnResume);
       window.removeEventListener("online", refreshOnResume);
     };
-  }, [load, onSessionExpired, refreshInterval, enabled, stagger]);
+  }, [load, onSessionExpired, refreshInterval, enabled, stagger, live]);
 
   return { data: enabled ? data : undefined, failed: enabled && failed, refresh };
 }
@@ -255,7 +319,7 @@ function isUnavailable(error: unknown) {
 }
 
 export function useChatData(channelId: string | undefined, target: ConversationHistoryTarget | undefined, targetVisit: object | undefined,
-  onSessionExpired: () => void, onUnavailable: () => void) {
+  onSessionExpired: () => void, onUnavailable: () => void, live: WorkspaceLive) {
   const [state, setState] = useState<ChannelState>();
   const controls = useRef<{
     select: (target?: ConversationHistoryTarget) => void;
@@ -271,14 +335,46 @@ export function useChatData(channelId: string | undefined, target: ConversationH
   const targetKind = target?.kind;
   const targetId = target?.id;
   const targetKey = targetKind && targetId ? `${targetKind}:${targetId}` : undefined;
+  const accountOnly = !channelId || (state?.channelId === channelId && state.status === "unavailable");
+
+  useEffect(() => {
+    if (!accountOnly) return;
+    let timer: number | undefined;
+    let dispose: (() => void) | undefined;
+    let retryDelay = 5_000;
+    function connect() {
+      const source = new EventSource(workspaceEventsUrl());
+      const detach = live.attach(source);
+      source.addEventListener("workspace-ready", () => { retryDelay = 5_000; });
+      dispose = () => {
+        detach();
+        source.close();
+      };
+      source.onerror = () => {
+        if (source.readyState !== EventSource.CLOSED) return;
+        dispose?.();
+        // Rollbacks and transient capacity responses both close the EventSource.
+        timer = window.setTimeout(connect, retryDelay * (1 + Math.random() * 0.2));
+        retryDelay = Math.min(60_000, retryDelay * 2);
+      };
+    }
+    connect();
+    return () => {
+      window.clearTimeout(timer);
+      dispose?.();
+    };
+  }, [accountOnly, live]);
 
   useEffect(() => {
     if (!channelId) return;
     const selected = channelId;
     const controller = new AbortController();
     let connection: EventSource | undefined;
+    let detachWorkspace: (() => void) | undefined;
+    let legacyStream = false;
     let reconnectTimer: number | undefined;
     let negotiationTimer: number | undefined;
+    let upgradeTimer: number | undefined;
     let deltaReady = false;
     let refreshQueued = false;
     let reloadQueued = false;
@@ -332,11 +428,18 @@ export function useChatData(channelId: string | undefined, target: ConversationH
         const notify = current.status !== "unavailable";
         cancelReconnect();
         cancelNegotiation();
-        connection?.close();
-        connection = undefined;
+        closeConnection();
         update({ snapshot: undefined, targetMessage: undefined, status: "unavailable" });
         if (notify) onUnavailable();
       } else update({ status: "offline" });
+    }
+
+    function closeConnection() {
+      window.clearTimeout(upgradeTimer);
+      detachWorkspace?.();
+      detachWorkspace = undefined;
+      connection?.close();
+      connection = undefined;
     }
 
     async function historyForTarget(revision: number, replace: boolean) {
@@ -421,8 +524,15 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     }
 
     function connect(cursor: number) {
-      const source = new EventSource(channelEventsUrl(selected, cursor));
+      const source = new EventSource(legacyStream ? channelEventsUrl(selected, cursor) : workspaceEventsUrl(selected, cursor));
       connection = source;
+      if (!legacyStream) detachWorkspace = live.attach(source);
+      else upgradeTimer = window.setTimeout(() => {
+        if (controller.signal.aborted || connection !== source || !current.snapshot) return;
+        legacyStream = false;
+        closeConnection();
+        connect(current.snapshot.cursor);
+      }, 30_000 + Math.random() * 10_000);
       deltaReady = false;
       const isCurrent = () => !controller.signal.aborted && connection === source;
       function reconcile() {
@@ -469,6 +579,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
         deltaReady = false;
         update({ status: "offline" });
         if (source.readyState === EventSource.CLOSED) {
+          legacyStream = true;
           // Check authorization and recover when automatic EventSource reconnect stops.
           if (reconnectTimer === undefined) reconnectTimer = window.setTimeout(retry, 5_000);
           requestRefresh();
@@ -489,8 +600,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     function retry(replace = false) {
       cancelReconnect();
       if (connection?.readyState === EventSource.CLOSED) {
-        connection.close();
-        connection = undefined;
+        closeConnection();
       }
       requestRefresh(replace);
     }
@@ -553,12 +663,12 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       controls.current = undefined;
       cancelReconnect();
       cancelNegotiation();
-      connection?.close();
+      closeConnection();
       window.removeEventListener("online", retryOnFocus);
       window.removeEventListener("focus", retryOnFocus);
       window.removeEventListener("offline", offline);
     };
-  }, [channelId, onSessionExpired, onUnavailable]);
+  }, [channelId, onSessionExpired, onUnavailable, live]);
 
   useEffect(() => {
     controls.current?.select(targetKind && targetId ? { kind: targetKind, id: targetId } : undefined);

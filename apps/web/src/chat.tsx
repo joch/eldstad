@@ -16,6 +16,7 @@ import { ChannelDetails } from "./channel-details";
 import { JoinSharedChannel } from "./channel-sharing";
 import { Composer, DraftMarker } from "./chat-composer";
 import { useActivity, useChannelDirectory, useChatData, useSavedMessages } from "./chat-data";
+import { createWorkspaceLive } from "./workspace-live";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { Message, canChangeMessage, messageAnchor } from "./chat-message";
 import { chatPath, currentRoute, linkedConversation, openModerationEvent, useChannelLinkResolution } from "./chat-navigation";
@@ -64,7 +65,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   onSignInOptionsChanged: (session: BrowserSession) => void;
 }) {
   const { time, dateTime, date } = useTimeFormatters();
-  const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut);
+  const [workspaceLive] = useState(createWorkspaceLive);
+  const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut, workspaceLive);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
   const [route, setRoute] = useState(currentRoute);
   const { resolution, retry: retryLinkResolution } = useChannelLinkResolution(route, onSignOut);
@@ -90,10 +92,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const localTarget = link?.kind === "messages" || link?.kind === "threads" || link?.kind === "handoffs"
     ? { kind: link.kind, id: link.id } : undefined;
   const local = useChatData(selectedLocalId, localTarget,
-    localTarget ? route : undefined, onSignOut, refreshDirectory);
+    localTarget ? route : undefined, onSignOut, refreshDirectory, workspaceLive);
   const shared = useSharedChatData(sharedLink?.id, onSignOut, refreshSharedDirectory);
   const { data: activityData, summary: activitySummary, failed: activityFailed, refresh: refreshActivity,
-    refreshFeed: refreshActivityFeed } = useActivity(activityOpen, onSignOut);
+    refreshFeed: refreshActivityFeed } = useActivity(activityOpen, onSignOut, workspaceLive);
   const { data: savedData, failed: savedFailed, refresh: refreshSaved } = useSavedMessages(onSignOut);
   const savedMessageIds = new Set(savedData?.messages.map(({ messageId }) => messageId));
   const directMessages = directory?.directMessages ?? [];

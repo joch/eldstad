@@ -21,6 +21,7 @@ import { createChannelDeltaBatches, type ChannelDeltaResult } from "./channel-de
 import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
 import { createChannelEventListener } from "./channel-event-listener.js";
 import { createChannelEventStreams } from "./channel-event-streams.js";
+import { createWorkspaceEventUpdates } from "./workspace-event-updates.js";
 import { registerChannelRoutes } from "./channels.js";
 import { createChatReadLimiter } from "./chat-read-limiter.js";
 import { registerComposerDrafts } from "./composer-drafts.js";
@@ -227,7 +228,10 @@ async function serve(config: Config): Promise<void> {
   const streams = createChannelEventStreams({ instanceLimit: config.maxLiveStreams });
   const limitChatRead = createChatReadLimiter();
   const channelDelta = createChannelDeltaBatches((channelId, readers) => store.channelDeltas(channelId, readers, config.demo));
+  const workspaceEvents = createWorkspaceEventUpdates(store, streams.workspaceMemberIds, streams.publishWorkspace,
+    (error) => app.log.warn(error, "Could not project workspace live updates"));
   const eventListener = createChannelEventListener(config.connection, streams.wake,
+    (scope) => scope ? workspaceEvents.wake(scope) : workspaceEvents.reconcile(),
     () => app.log.warn("PostgreSQL live chat listener unavailable. Retrying."));
   const pushShutdown = new AbortController();
   const agentShutdown = new AbortController();
@@ -248,6 +252,7 @@ async function serve(config: Config): Promise<void> {
 
   app.addHook("preClose", async () => {
     streams.close();
+    workspaceEvents.close();
     pushShutdown.abort();
     agentShutdown.abort();
     await Promise.all([eventListener.close(), pushWorker, agentWorker, personalAgentWorker,
@@ -523,22 +528,34 @@ async function serve(config: Config): Promise<void> {
     });
   }
 
-  app.get<{ Querystring: ChannelQuery & { after?: unknown; deltas?: string } }>("/api/chat/events", {
-    schema: { querystring: channelQuerySchema },
-  }, async (request, reply) => {
+  type LiveRequest = { Querystring: ChannelQuery & { after?: unknown; deltas?: string } };
+
+  async function chatEvents(request: FastifyRequest<LiveRequest>, reply: FastifyReply) {
+    const workspaceLive = request.routeOptions.url === "/api/chat/live";
     const channelId = selectedChannel(request);
-    const deltaChannel = request.query.deltas === "1" ? channelId : undefined;
-    const session = deltaChannel ? await signedSession(request) : undefined;
-    if (deltaChannel && !session) throw new RequestError(401, "Sign in to continue.");
+    const deltaChannel = workspaceLive || request.query.deltas === "1" ? channelId : undefined;
+    const needsSession = workspaceLive || Boolean(deltaChannel);
+    const session = needsSession ? await signedSession(request) : undefined;
+    if (needsSession && !session) throw new RequestError(401, "Sign in to continue.");
     const memberId = session?.user.id ?? (await requireUser(request)).id;
     let after = parseCursor(request.headers["last-event-id"] ?? request.query.after);
     let scanned = after;
     if (reply.raw.destroyed) return;
-    const stream = streams.reserve(memberId, channelId, Boolean(deltaChannel));
+    const stream = streams.reserve(memberId, channelId, workspaceLive || Boolean(deltaChannel), workspaceLive);
     const { controller, release, waitForChange } = stream;
     const onClose = () => controller.abort();
     reply.raw.once("close", onClose);
     try {
+      let workspaceAccess = stream.accessRevision;
+      async function workspaceUser() {
+        while (!controller.signal.aborted) {
+          workspaceAccess = stream.accessRevision;
+          const user = await currentUser(request);
+          if (user?.id !== memberId || controller.signal.aborted) return null;
+          if (workspaceAccess === stream.accessRevision) return user;
+        }
+        return null;
+      }
       // Subscribe before reading the cursor so a concurrent commit can wake this stream.
       const readDelta = deltaChannel && session ? async () => {
         const revision = stream.accessRevision;
@@ -553,8 +570,14 @@ async function serve(config: Config): Promise<void> {
         await requireUser(request);
         throw unavailable();
       }
-      const initial = !readDelta ? await store.eventCursor(memberId, after, channelId) : undefined;
-      if (!readDelta && (await currentUser(request))?.id !== memberId) throw new RequestError(401, "Sign in to continue.");
+      if (initialDelta) workspaceAccess = initialDelta.revision;
+      if (workspaceLive && !readDelta) {
+        const user = await workspaceUser();
+        if (!user) throw new RequestError(401, "Sign in to continue.");
+        if (user.guest) throw new RequestError(403, "This action requires workspace membership.");
+      }
+      const initial = !readDelta && !workspaceLive ? await store.eventCursor(memberId, after, channelId) : undefined;
+      if (initial && (await currentUser(request))?.id !== memberId) throw new RequestError(401, "Sign in to continue.");
       if (reply.raw.destroyed) return;
       if (controller.signal.aborted) throw new RequestError(503, "Live chat is shutting down.");
 
@@ -589,6 +612,7 @@ async function serve(config: Config): Promise<void> {
         }
       };
       await write(": connected\n\n");
+      if (workspaceLive) await write("event: workspace-ready\ndata: {}\n\n");
       if (initialDelta) {
         await write("event: ready\ndata: {}\n\n");
         await writeDelta(initialDelta);
@@ -597,16 +621,34 @@ async function serve(config: Config): Promise<void> {
       while (!controller.signal.aborted) {
         const changed = await waitForChange(Math.max(0, heartbeat - Date.now()));
         if (controller.signal.aborted) break;
+        const heartbeatDue = Date.now() >= heartbeat;
+        const channelChanged = stream.takeChannelChange();
         if (readDelta) {
           // Heartbeats also catch up across listener outages and expire idle sessions.
-          const next = await readDelta();
-          if (next.result.kind === "denied" || controller.signal.aborted) break;
-          await writeDelta(next);
-        } else {
+          if (channelChanged || heartbeatDue || workspaceAccess !== stream.accessRevision) {
+            const next = await readDelta();
+            if (next.result.kind === "denied" || controller.signal.aborted) break;
+            workspaceAccess = next.revision;
+            await writeDelta(next);
+          }
+        } else if (!workspaceLive) {
           // Requests without a channel still follow the current default.
           const result = changed || !eventListener.listening || !channelId ? await store.eventCursor(memberId, after, channelId) : undefined;
           if ((await currentUser(request))?.id !== memberId || controller.signal.aborted) break;
           if (result) await writeChange(result);
+        }
+        if (workspaceLive) {
+          if (!readDelta && (heartbeatDue || workspaceAccess !== stream.accessRevision)) {
+            const user = await workspaceUser();
+            if (!user || user.guest) break;
+          }
+          if (workspaceAccess !== stream.accessRevision) continue;
+          const update = stream.takeWorkspaceUpdate();
+          if (update) {
+            const data = JSON.stringify(update);
+            // Only channel events advance Last-Event-ID.
+            await write(`event: workspace\ndata: ${Buffer.byteLength(data) <= maxDeltaBytes ? data : '{"directory":"full","activity":true}'}\n\n`);
+          }
         }
         if (Date.now() >= heartbeat) {
           await write(": keep-alive\n\n");
@@ -621,7 +663,10 @@ async function serve(config: Config): Promise<void> {
       release();
       if (reply.sent && !reply.raw.destroyed) reply.raw.end();
     }
-  });
+  }
+
+  app.get<LiveRequest>("/api/chat/events", { schema: { querystring: channelQuerySchema } }, chatEvents);
+  app.get<LiveRequest>("/api/chat/live", { schema: { querystring: channelQuerySchema } }, chatEvents);
 
   if (config.assets) {
     app.register(fastifyStatic, { root: resolve(config.assets), maxAge: 0 });

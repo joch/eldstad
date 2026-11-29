@@ -1,4 +1,16 @@
-import type { ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState } from "@eldstad/protocol";
+import type { ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatWorkspaceUpdate } from "@eldstad/protocol";
+
+export function applyRoomUnread(directory: ChatChannelDirectory, rooms: NonNullable<ChatWorkspaceUpdate["rooms"]>) {
+  const byId = new Map(rooms.map((room) => [room.id, room]));
+  let changed = false;
+  const channels = directory.channels.map((channel) => {
+    const next = byId.get(channel.id);
+    if (!next || next.cursor <= (channel.unreadCursor ?? -1)) return channel;
+    changed = true;
+    return { ...channel, unread: next.unread, unreadCursor: next.cursor };
+  });
+  return changed ? { ...directory, channels } : directory;
+}
 
 export function applyChannelDirectoryState(directory: ChatChannelDirectory, state: ChatChannelDirectoryState) {
   const rooms = new Map(state.rooms.map((room) => [room.id, room]));
@@ -7,7 +19,10 @@ export function applyChannelDirectoryState(directory: ChatChannelDirectory, stat
     return channels.flatMap((channel) => {
       const room = rooms.get(channel.id);
       if (!room || room.archived !== archived) return [];
-      return [channel.unread === room.unread ? channel : { ...channel, unread: room.unread }];
+      if (room.unreadCursor !== undefined && room.unreadCursor < (channel.unreadCursor ?? -1)) return [channel];
+      return [channel.unread === room.unread && channel.unreadCursor === room.unreadCursor ? channel : {
+        ...channel, unread: room.unread, ...(room.unreadCursor !== undefined && { unreadCursor: room.unreadCursor }),
+      }];
     });
   }
 

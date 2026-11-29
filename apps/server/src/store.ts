@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
-  AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription,
+  AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription, ChatWorkspaceUpdate,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChatChannelDelta, ChatHandoff, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatThreadHistory, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
@@ -1152,9 +1152,10 @@ export class ChatStore {
       const first = channels.find((channel) => channel.id === channel.default_channel_id) ?? channels[0];
       if (!first) throw new RequestError(403, "You do not have access to a channel.");
       const directMessages = await this.listDirectMessageDirectory(transaction, userId);
+      const listRoom = (channel: typeof first) => ({ ...channelOf(channel), unreadCursor: cursorOf(channel.event_sequence) });
       return {
-        workspace: workspaceOfChannel(first), channels: channels.map(channelOf), defaultChannelId: first.id,
-        ...(archivedChannels.length > 0 && { archivedChannels: archivedChannels.map(channelOf) }),
+        workspace: workspaceOfChannel(first), channels: channels.map(listRoom), defaultChannelId: first.id,
+        ...(archivedChannels.length > 0 && { archivedChannels: archivedChannels.map(listRoom) }),
         canCreateChannel: canCreateChannel(first.workspace_role, first.channel_creation_policy, first.community_mode),
         channelGroups: await this.channelGroups(transaction, userId, { id: first.workspace_id, role: first.workspace_role }).execute(),
         directMessages, profileVersion: first.profile_version,
@@ -1166,19 +1167,95 @@ export class ChatStore {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const rooms = await this.visibleChannelMemberships(transaction)
         .where("membership.user_id", "=", userId).where(isRoomChannel)
-        .select(["channel.id", "channel.archived_at", "workspace.profile_version", "workspace.default_channel_id"])
+        .select(["channel.id", "channel.archived_at", "channel.event_sequence", "workspace.profile_version", "workspace.default_channel_id"])
         .select(unreadRoom(userId).as("room_unread"))
         .orderBy("channel.name").orderBy("channel.id").execute();
       const first = rooms.find((room) => room.archived_at === null && room.id === room.default_channel_id)
         ?? rooms.find((room) => room.archived_at === null);
       if (!first) throw new RequestError(403, "You do not have access to a channel.");
       return {
-        rooms: rooms.map((room) => ({ id: room.id, unread: room.room_unread, archived: room.archived_at !== null })),
+        rooms: rooms.map((room) => ({ id: room.id, unread: room.room_unread, archived: room.archived_at !== null,
+          unreadCursor: cursorOf(room.event_sequence) })),
         directMessages: await this.listDirectMessageDirectory(transaction, userId),
         defaultChannelId: first.id,
         profileVersion: first.profile_version,
       };
     });
+  }
+
+  async workspaceRoomUpdates(scopes: { channelId: string; memberId?: string; directOnly: boolean }[], members: string[]) {
+    const { rows } = await sql<{ memberId: string; id: string; direct: boolean; unread: boolean; sequence: string }>`
+      select distinct membership.user_id as "memberId", channel.id, ${isDirectChannel} as direct,
+        case when ${isRoomChannel} then ${unreadRoom(sql.ref("membership.user_id"))} else false end as unread,
+        channel.event_sequence as sequence
+      from jsonb_to_recordset(${JSON.stringify(scopes)}::jsonb) as scope("channelId" uuid, "memberId" text, "directOnly" boolean)
+      join channels channel on channel.id = scope."channelId"
+      join channel_members membership on membership.channel_id = channel.id
+        and (scope."memberId" is null or scope."memberId" = membership.user_id)
+      join workspace_members member on member.workspace_id = channel.workspace_id and member.user_id = membership.user_id
+      where member.revoked_at is null and membership.user_id = any(${members}::text[])
+        and (not scope."directOnly" or ${isDirectChannel})
+        and (channel.direct_user_low is null or membership.user_id in (channel.direct_user_low, channel.direct_user_high))
+        and (channel.direct_group_ids is null or membership.user_id = any(channel.direct_group_ids))`.execute(this.db);
+    return rows.map(({ memberId, id, direct, unread, sequence }): { memberId: string; update: ChatWorkspaceUpdate } => ({
+      memberId, update: direct ? { directory: "state" } : { rooms: [{ id, unread, cursor: cursorOf(sequence) }] },
+    }));
+  }
+
+  async workspaceUpdateMembers(scopes: { workspaceId?: string; channelId?: string; threadId?: string;
+    messageId?: string; memberId?: string; excludedMemberId?: string; afterSequence?: string; throughSequence?: string;
+    directory: boolean; moderation: boolean }[], members: string[]) {
+    const { rows } = await sql<{ memberId: string; directory: boolean }>`
+      select distinct member.user_id as "memberId", scope.directory
+      from jsonb_to_recordset(${JSON.stringify(scopes)}::jsonb)
+        as scope("workspaceId" uuid, "channelId" uuid, "threadId" uuid, "messageId" uuid, "memberId" text,
+          "excludedMemberId" text, "afterSequence" bigint, "throughSequence" bigint, directory boolean, moderation boolean)
+      left join channels channel on channel.id = scope."channelId"
+      join workspace_members member on member.workspace_id = coalesce(scope."workspaceId", channel.workspace_id)
+        and member.revoked_at is null and member.user_id = any(${members}::text[])
+        and (scope."memberId" is null or scope."memberId" = member.user_id)
+        and member.user_id is distinct from scope."excludedMemberId"
+      left join channel_members membership on membership.channel_id = channel.id and membership.user_id = member.user_id
+      left join thread_follows follow on follow.channel_id = channel.id and follow.thread_id = scope."threadId" and follow.user_id = member.user_id
+      where (not scope.moderation or member.role in ('owner', 'admin'))
+        and (scope."channelId" is null or (membership.user_id is not null
+          and (channel.direct_user_low is null or member.user_id in (channel.direct_user_low, channel.direct_user_high))
+          and (channel.direct_group_ids is null or member.user_id = any(channel.direct_group_ids))))
+        and (
+          scope.directory or scope."channelId" is null
+          or (scope."threadId" <> channel.id and follow.following is distinct from false and (
+            follow.following or exists (
+              select 1 from messages own where own.channel_id = channel.id and own.author_id = member.user_id
+                and (own.id = scope."threadId" or (own.thread_id = scope."threadId"
+                  and (own.deleted_at is null or own.id = scope."messageId")))
+            )
+          ) and (scope."afterSequence" is null or exists (
+            select 1 from messages reply where reply.channel_id = channel.id and reply.thread_id = scope."threadId"
+              and reply.sequence > scope."afterSequence" and reply.sequence <= scope."throughSequence"
+              and reply.author_id is distinct from member.user_id and reply.deleted_at is null
+          )))
+          or exists (
+            select 1 from message_mention_recipients mention join messages message
+              on message.channel_id = mention.channel_id and message.id = mention.message_id
+            where mention.channel_id = channel.id and mention.user_id = member.user_id and mention.active
+              and (message.id = scope."messageId"
+                or (scope."messageId" is null and coalesce(message.thread_id, channel.id) = scope."threadId"))
+              and (scope."afterSequence" is null or (not mention.activity_read and not mention.unread_edit
+                and message.sequence > scope."afterSequence" and message.sequence <= scope."throughSequence"
+                and message.author_id is distinct from member.user_id and message.deleted_at is null))
+          )
+          or exists (
+            select 1 from agent_handoffs handoff join messages message
+              on message.channel_id = handoff.channel_id and message.id = handoff.message_id
+            where handoff.channel_id = channel.id and handoff.recipient_id = member.user_id
+              and (handoff.message_id = scope."messageId" or (scope."messageId" is null and handoff.thread_id = scope."threadId"))
+              and (scope."afterSequence" is null or (not handoff.activity_read and message.sequence > scope."afterSequence"
+                and message.sequence <= scope."throughSequence" and message.deleted_at is null))
+          )
+        )`.execute(this.db);
+    return rows.map(({ memberId, directory }): { memberId: string; update: ChatWorkspaceUpdate } => ({
+      memberId, update: directory ? { directory: "full", activity: true } : { activity: true },
+    }));
   }
 
   private async listDirectMessageDirectory(database: Database, userId: string) {
