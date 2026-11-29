@@ -190,6 +190,13 @@ export interface ChatChannelDirectory {
   profileVersion: string;
 }
 
+export interface ChatChannelDirectoryState {
+  rooms: { id: string; unread: boolean; archived: boolean }[];
+  directMessages?: ChatChannel[];
+  defaultChannelId: string;
+  profileVersion: string;
+}
+
 export interface ChannelMemberChoice {
   id: string;
   name: string;

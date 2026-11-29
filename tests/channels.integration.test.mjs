@@ -97,6 +97,53 @@ test("channel readers can see only the people with active access", async () => {
   assert.equal((await request(people(direct.id), { cookie: owner })).status, 404);
 });
 
+test("channel directory state keeps badges current and honors room access", async () => {
+  const [owner, member] = await signInDemo();
+  const { user } = await snapshot(member);
+  const state = (cookie) => json(`${directory}/state`, { cookie });
+  const { channel } = await json(directory, { method: "POST", cookie: owner, body: {
+    name: `state-${randomUUID().slice(0, 12)}`, visibility: "private",
+  } }, 201);
+  const room = async (cookie = member) => (await state(cookie)).rooms.find(({ id }) => id === channel.id);
+  const expected = (unread, archived = false) => ({ id: channel.id, unread, archived });
+  const grant = `${roster(channel.id)}/${user.id}`;
+
+  assert.equal((await request(`${directory}/state`)).status, 401);
+  assert.equal(await room(), undefined);
+  assert.equal((await request(grant, { method: "PUT", cookie: owner })).status, 204);
+  assert.deepEqual(await room(), expected(false));
+
+  const root = await send(owner, channel.id, "This should add a badge without opening the room.");
+  assert.deepEqual(await room(), expected(true));
+  assert.deepEqual(await room(owner), expected(false));
+  await json(scoped(`${chat}/read`, channel.id), {
+    method: "POST", cookie: member, body: { threadId: null, through: root.sequence },
+  });
+  await send(owner, channel.id, "A reply should not change the room badge.", root.id);
+  assert.deepEqual(await room(), expected(false));
+
+  const next = await send(owner, channel.id, "A deleted root should stop counting.");
+  assert.deepEqual(await room(), expected(true));
+  assert.equal((await request(`${directory}/${channel.id}/messages/${next.id}`, { method: "DELETE", cookie: owner })).status, 204);
+  assert.deepEqual(await room(), expected(false));
+  await send(owner, channel.id, "Archived rooms should not show unread badges.");
+  const archive = (archived) => request(`${directory}/${channel.id}/archive`, { method: "PATCH", cookie: owner, body: { archived } });
+  assert.equal((await archive(true)).status, 200);
+  assert.deepEqual(await room(), expected(false, true));
+  assert.equal((await archive(false)).status, 200);
+  assert.equal((await request(grant, { method: "DELETE", cookie: owner })).status, 204);
+  assert.equal(await room(), undefined);
+
+  const { channel: direct } = await json(`${chat}/direct-messages`, { method: "POST", cookie: owner, body: { userId: user.id } });
+  await send(owner, direct.id, "A direct conversation should keep its preview and unread state.");
+  const full = await json(directory, { cookie: member });
+  const latest = await state(member);
+  assert.equal(latest.defaultChannelId, full.defaultChannelId);
+  assert.equal(latest.profileVersion, full.profileVersion);
+  assert.deepEqual(latest.directMessages, full.directMessages);
+  assert.equal(latest.directMessages.find(({ id }) => id === direct.id).direct.unread, true);
+});
+
 test("removing a private channel member closes their idle live stream", async (t) => {
   const [owner, member] = await signInDemo();
   const { user } = await snapshot(member);

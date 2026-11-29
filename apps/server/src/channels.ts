@@ -71,6 +71,8 @@ export function registerChannelRoutes(
 ) {
   app.get("/api/chat/channels", (request, reply) =>
     limitChatRead(reply.raw, async () => store.listChannels((await requireUser(request)).id)));
+  app.get("/api/chat/channels/state", (request, reply) =>
+    limitChatRead(reply.raw, async () => store.listChannelDirectoryState((await requireUser(request)).id)));
   app.post<{ Body: { name: string } }>("/api/chat/channel-groups", {
     schema: { body: groupNameSchema },
   }, async (request, reply) => {
