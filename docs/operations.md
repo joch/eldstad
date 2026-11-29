@@ -70,8 +70,6 @@ Use a new version for each release. If publishing fails, rerun the workflow for 
 
 Deploy the verified digest as `ELDSTAD_IMAGE=ghcr.io/joch/eldstad@sha256:…`. Keep database credentials, the authentication secret, and provider keys in the deployment environment. Maintain one app container per workspace. On a managed host such as Dokploy, preserve the app and database volumes and route HTTPS to port 3000 through a private ingress network attached to the app. Keep PostgreSQL on the internal Compose network.
 
-Live chat reserves one PostgreSQL connection for `LISTEN`. Use a direct database connection or a session-mode pooler for `DATABASE_URL`. When the listener reconnects, open streams catch up from the stored channel cursor. The app allows 384 live streams per instance and eight per account. Each open chat tab uses a stream. Up to 64 of the instance's streams can use the older cursor-only protocol.
-
 For each upgrade, restore the backup to a disposable stack and verify that the candidate image starts with the restored state. Keep the previous verified digest and backup available. When deploying to the live stack, stop the app before recreating it with the new image so there is one active writer during the upgrade.
 
 ```sh
@@ -83,3 +81,34 @@ docker compose --env-file .env.workspace -f compose.production.yaml up -d --no-d
 Check `/healthz` and `/version` over public HTTPS and verify that a signed-in user can open a conversation and an attachment. The version response contains the Git commit baked into the image. If recovery requires undoing migrations, restore the matching backup alongside the previous image.
 
 Versioned images show their installed version in **Settings → About Eldstad**. Opening that panel checks the version of the public `stable` image on GHCR. Eldstad caches the result and sends no workspace data. When a newer version is available, use the release and deploy steps above to install it.
+
+## Live chat capacity
+
+Count each tab or app session with live chat active, including multiple sessions for the same person. An app instance accepts 384 streams by default, with up to eight per account and at most 64 using the older cursor-only protocol. When the instance is full, new streams receive HTTP 503 until a slot is available. Use a direct PostgreSQL connection or a session-mode pooler so Eldstad can keep its `LISTEN` connection. When the listener reconnects, open streams catch up from their stored cursors.
+
+Choose a positive whole number for `ELDSTAD_MAX_LIVE_STREAMS` in `.env.workspace`. Leave it empty to use the default. On a managed host, set it in the app container's environment and redeploy the app. For Compose, apply it by recreating the app with the same project and pinned image.
+
+```dotenv
+ELDSTAD_MAX_LIVE_STREAMS=600
+```
+
+```sh
+docker compose --env-file .env.workspace -f compose.production.yaml \
+  up -d --no-deps --no-build --pull never --wait app
+```
+
+For a source-build workspace, use `-f compose.yaml -f compose.pilot.yaml` in place of `-f compose.production.yaml`. After the app is ready, check `/healthz` through the public origin and confirm a message sent from one signed-in session appears live in another.
+
+### Tested 600-stream setup
+
+The local ARM64 benchmark used 300 accounts with two open streams each, four channels, and 22,000 existing messages. It ran at two posts per second for five minutes, burst at six per second for two minutes, and checked reconnect and replay after restarting the app. It used these resources.
+
+| Component | Benchmark resources |
+| --- | --- |
+| Eldstad | 2 vCPUs, 1 GiB RAM |
+| PostgreSQL 18 | 4 vCPUs, 1 GiB RAM |
+| Traefik 3.7 | 2 vCPUs, 1 GiB RAM and 1,024 idle connections per upstream host |
+
+On a dedicated Traefik proxy, set `--serverstransport.maxidleconnsperhost=1024`. On a shared Traefik proxy, set `maxIdleConnsPerHost: 1024` on a named transport and attach it to Eldstad's service. Forward server-sent events without response buffering. [Traefik ServersTransport](https://doc.traefik.io/traefik/reference/routing-configuration/http/load-balancing/serverstransport/)
+
+Treat these values as the tested setup for this workload. Load-test through your own ingress before raising the limit and include a burst plus a reconnect test with your expected number of sessions.

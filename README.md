@@ -41,11 +41,15 @@ Stop the demo with `docker compose down`. The database volume retains messages a
 
 ## Run a workspace
 
-The workspace configuration starts a separate Compose project with its own database and uploads. Install Docker with the Compose plugin and run the following commands from the repository root. Start by copying the [example environment file](.env.example) to a private file.
+Install Docker with the Compose plugin and clone the repository using a GitHub account with access. The workspace gets its own PostgreSQL and uploads volumes.
 
 ```sh
+git clone https://github.com/joch/eldstad.git
+cd eldstad
 (umask 077; cp -n .env.example .env.workspace)
 ```
+
+Edit `.env.workspace` with these values. Run `openssl rand -hex 32` separately for each of the three secrets.
 
 | Setting | Value |
 | --- | --- |
@@ -55,17 +59,17 @@ The workspace configuration starts a separate Compose project with its own datab
 | `ELDSTAD_DB_PASSWORD` | A random URL-safe database password |
 | `ELDSTAD_SETUP_TOKEN` | A random owner setup token of 32 to 256 characters |
 
-Generate distinct values for the three secrets with `openssl rand -hex 32`. To build the workspace from your checkout, run the source-build stack.
-
-```sh
-docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml up --build -d --wait
-```
-
-To use a prebuilt container image, run the image stack. It defaults to `ghcr.io/joch/eldstad:stable`. For repeatable deployments, set `ELDSTAD_IMAGE` in `.env.workspace` to the verified digest from the release notes. Authenticate to GHCR with package read access if the image is private. [Tagged releases](https://github.com/joch/eldstad/releases)
+Start the workspace with the prebuilt image. It defaults to `ghcr.io/joch/eldstad:stable`. To pin a release, check out its Git tag for the matching Compose files and set `ELDSTAD_IMAGE` in `.env.workspace` to the verified image digest from its release notes. Authenticate to GHCR with package read access if the image is private. [Tagged releases](https://github.com/joch/eldstad/releases)
 
 ```sh
 docker compose --env-file .env.workspace -f compose.production.yaml pull
 docker compose --env-file .env.workspace -f compose.production.yaml up -d --wait
+```
+
+To build from your checkout, use this command in place of the two image commands.
+
+```sh
+docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml up --build -d --wait
 ```
 
 Use the same Compose project for later operations so it keeps using the workspace's database and uploads volumes.
@@ -73,6 +77,8 @@ Use the same Compose project for later operations so it keeps using the workspac
 The app binds to loopback and PostgreSQL stays on the Compose network. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and forward `text/event-stream` responses without buffering. Avoid recording secret webhook URLs in reverse proxy access logs.
 
 Open the configured origin and create the owner account using the setup token. Eldstad creates `#general` as the default channel. Open the account menu and choose **Settings → Workspace → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
+
+Eldstad defaults to 384 simultaneous live chat streams per instance. For larger workspaces, configure `ELDSTAD_MAX_LIVE_STREAMS` and size your reverse proxy and database for the expected load. [Live chat capacity](docs/operations.md#live-chat-capacity)
 
 Back up PostgreSQL, uploads, and the private environment file before upgrading. Keep the authentication secret with the backup because Eldstad also uses it to encrypt credentials stored in PostgreSQL. See [Backups and upgrades](docs/operations.md).
 

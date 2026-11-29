@@ -56,6 +56,16 @@ import { readSignupChallenge } from "./signup-challenge.js";
 
 const demoPassword = "eldstad-demo-password";
 
+function readPositiveInteger(name: string): number | undefined {
+  const value = process.env[name]?.trim();
+  if (!value) return undefined;
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number <= 0) {
+    throw new Error(`${name} must be a positive integer.`);
+  }
+  return number;
+}
+
 function getConfig() {
   const { DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL, APP_ASSET_DIR, ELDSTAD_DEMO, ELDSTAD_SETUP_TOKEN } = process.env;
   if (!DATABASE_URL) throw new Error("DATABASE_URL is required.");
@@ -72,20 +82,14 @@ function getConfig() {
   const host = process.env.HOST ?? "127.0.0.1";
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("PORT must be between 0 and 65535.");
-  const quotaSetting = process.env.ELDSTAD_UPLOAD_QUOTA_BYTES?.trim();
-  let uploadQuota: number | undefined;
-  if (quotaSetting) {
-    uploadQuota = Number(quotaSetting);
-    if (!/^\d+$/.test(quotaSetting) || !Number.isSafeInteger(uploadQuota) || uploadQuota <= 0) {
-      throw new Error("ELDSTAD_UPLOAD_QUOTA_BYTES must be a positive integer.");
-    }
-  }
   return {
     connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
     revision: process.env.ELDSTAD_REVISION || null,
     version: releaseVersion(process.env.ELDSTAD_VERSION),
     aiProviders: demo ? undefined : readAiProviders(process.env),
-    secure: base.protocol === "https:", demo, host, port, uploadQuota, setupToken: ELDSTAD_SETUP_TOKEN,
+    secure: base.protocol === "https:", demo, host, port, setupToken: ELDSTAD_SETUP_TOKEN,
+    uploadQuota: readPositiveInteger("ELDSTAD_UPLOAD_QUOTA_BYTES"),
+    maxLiveStreams: readPositiveInteger("ELDSTAD_MAX_LIVE_STREAMS"),
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, isLoopback(base.hostname)),
     federationTrust: readFederationTrust(process.env.ELDSTAD_FEDERATION_TRUST, base.origin),
     passwordResetMail: demo ? undefined : readPasswordResetMailConfig(process.env, base),
@@ -220,7 +224,7 @@ async function serve(config: Config): Promise<void> {
     () => app.log.warn("Could not send workspace verification email."));
   const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send guest verification email."));
-  const streams = createChannelEventStreams();
+  const streams = createChannelEventStreams({ instanceLimit: config.maxLiveStreams });
   const limitChatRead = createChatReadLimiter();
   const channelDelta = createChannelDeltaBatches((channelId, readers) => store.channelDeltas(channelId, readers, config.demo));
   const eventListener = createChannelEventListener(config.connection, streams.wake,
