@@ -1,6 +1,6 @@
 import type {
   ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, CreateChannelInput,
-  ChannelPeople, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatUser, EditMessageInput, FederationChannel, FederationPending,
+  ChannelPeople, ChatActivitySummary, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
@@ -557,6 +557,7 @@ export const api = {
   },
   markRead: (channelId: string, input: MarkReadInput) => post<{ through: number }>(inChannel("/api/chat/read", channelId), input),
   activity: (signal: AbortSignal) => request<{ threads: ThreadActivityEntry[]; mentions: MentionActivityEntry[]; handoffs: HandoffActivityEntry[]; scheduledTasks: PersonalAgentTaskActivity[] }>("/api/chat/activity", { signal }),
+  activitySummary: (signal: AbortSignal) => request<ChatActivitySummary>("/api/chat/activity/summary", { signal }),
   markPersonalAgentTaskRead: async (id: string, signal: AbortSignal) => {
     await requestResponse(`/api/chat/activity/scheduled-tasks/${encodeURIComponent(id)}/read`, { method: "POST", signal });
   },

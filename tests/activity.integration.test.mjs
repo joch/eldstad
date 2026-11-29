@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { json, request, signInDemo } from "./demo-api.mjs";
+import { activity, json, request, signInDemo } from "./demo-api.mjs";
 
 const chat = "/api/chat";
-const activity = (cookie) => json(`${chat}/activity`, { cookie });
 const follow = (cookie, threadId, following, status) =>
   json(`${chat}/threads/${threadId}/follow`, { method: "POST", cookie, body: { following } }, status);
 const snapshot = (cookie, channelId) => json(`${chat}?channelId=${channelId}`, { cookie });
@@ -31,6 +30,7 @@ test("Activity surfaces followed replies and keeps read threads available", asyn
   const [owner, member] = await signInDemo();
   const channel = await createChannel(owner, "workspace");
   assert.equal((await request(`${chat}/activity`)).status, 401);
+  assert.equal((await request(`${chat}/activity/summary`)).status, 401);
 
   const root = await send(owner, channel.id, "Followed root");
   assert.deepEqual((await snapshot(owner, channel.id)).followedThreadIds, [root.id]);
@@ -89,6 +89,9 @@ test("Activity surfaces followed replies and keeps read threads available", asyn
   const afterFirst = (await activity(owner)).threads.find(({ threadId }) => threadId === root.id);
   assert.equal(afterFirst.unreadCount, 1);
   assert.equal(afterFirst.firstUnreadReplyId, otherUnread.id);
+
+  assert.equal((await request(`${chat}/channels/${channel.id}/messages/${root.id}`, { method: "DELETE", cookie: owner })).status, 204);
+  assert.equal((await activity(owner)).threads.find(({ threadId }) => threadId === root.id)?.firstUnreadReplyId, otherUnread.id);
 });
 
 test("Activity and follow changes respect private channel access", async () => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { assertActivitySummary } from "./demo-api.mjs";
 
 const url = process.env.ELDSTAD_DM_TEST_URL;
 const setupToken = process.env.ELDSTAD_DM_TEST_SETUP_TOKEN;
@@ -180,8 +181,9 @@ test("pair and group DMs keep conversation history private and reuse the same pa
     "thread replies affect activity and unread status while the preview shows the latest top-level message");
   assert.equal((await listed(alice, channel.id)).direct.unread, true);
   assert.equal((await listed(alice, channel.id)).direct.sidebarClosed, undefined, "new replies bring the conversation back");
-  const { threads } = await json("/api/chat/activity", alice);
-  assert.ok(threads.some((thread) => thread.threadId === message.id && thread.direct && thread.channelName === "Bob C"));
+  const pairActivity = await json("/api/chat/activity", alice);
+  assert.ok(pairActivity.threads.some((thread) => thread.threadId === message.id && thread.direct && thread.channelName === "Bob C"));
+  assertActivitySummary(pairActivity, await json("/api/chat/activity/summary", alice));
   await request(`/api/chat/resolve/threads/${message.id}`, owner, 404);
   await request(read, { method: "POST", cookie: alice.cookie, body: { through: reply.sequence, threadId: message.id } });
   assert.equal((await listed(alice, channel.id)).direct.unread, false);
@@ -263,6 +265,7 @@ test("pair and group DMs keep conversation history private and reuse the same pa
   assert.equal((await listed(bob, group.id)).direct.sidebarClosed, undefined);
   const activity = await json("/api/chat/activity", alice);
   assert.ok(activity.threads.some((thread) => thread.threadId === groupRoot.id && thread.direct));
+  assertActivitySummary(activity, await json("/api/chat/activity/summary", alice));
   assert.equal((await json(groupSnapshot, alice)).messages.find(({ id }) => id === groupReply.id)?.threadId, groupRoot.id);
 
   const temporaryFile = randomUUID();

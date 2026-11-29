@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { json, request, signInDemo } from "./demo-api.mjs";
+import { activity, json, request, signInDemo } from "./demo-api.mjs";
 
 const chat = "/api/chat";
 const channelPath = (id) => `${chat}/channels/${id}`;
 const snapshot = (cookie, id) => json(`${chat}?channelId=${id}`, { cookie });
-const activity = (cookie) => json(`${chat}/activity`, { cookie });
 const choices = (cookie, id, status) => json(channelPath(id) + "/references", { cookie }, status);
 const markRead = (cookie, channelId, threadId, through) => json(`${chat}/read?channelId=${channelId}`, {
   cookie, method: "POST", body: { threadId, through },

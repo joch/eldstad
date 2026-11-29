@@ -10,23 +10,47 @@ export function useChannelDirectory(onSessionExpired: () => void) {
   return { directory, failed, refresh };
 }
 
-export function useActivity(onSessionExpired: () => void) {
-  return useVisibleQuery(api.activity, onSessionExpired);
+export function useActivity(open: boolean, onSessionExpired: () => void) {
+  const { data: summary, refresh: refreshSummary } = useVisibleQuery(api.activitySummary, onSessionExpired, 5_000, { stagger: true });
+  const { data, failed, refresh: refreshFeed } = useVisibleQuery(api.activity, onSessionExpired, 30_000, { enabled: open, stagger: true });
+  const unreadCount = summary?.unreadCount;
+  const previousUnread = useRef<number>(undefined);
+
+  useEffect(() => {
+    const previous = previousUnread.current;
+    previousUnread.current = unreadCount;
+    if (open && previous !== undefined && unreadCount !== undefined && unreadCount !== previous) void refreshFeed();
+  }, [open, unreadCount, refreshFeed]);
+
+  const refresh = useCallback(() => {
+    void refreshSummary();
+    void refreshFeed();
+  }, [refreshSummary, refreshFeed]);
+
+  return { data, summary, failed, refresh, refreshFeed };
 }
 
 export function useSavedMessages(onSessionExpired: () => void) {
   return useVisibleQuery(api.savedMessages, onSessionExpired, 15_000);
 }
 
-export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>, onSessionExpired: () => void, refreshInterval = 5_000) {
+export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<Result>, onSessionExpired: () => void,
+  refreshInterval = 5_000, { enabled = true, stagger = false } = {}) {
   const [data, setData] = useState<Result>();
   const [failed, setFailed] = useState(false);
   const refreshRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
   const refresh = useCallback(() => refreshRef.current(), []);
 
   useEffect(() => {
+    if (!enabled) {
+      refreshRef.current = () => Promise.resolve(false);
+      setData(undefined);
+      setFailed(false);
+      return;
+    }
     const controller = new AbortController();
     let refreshing = false;
+    let lastRequest = 0;
     const waiting: ((refreshed: boolean) => void)[] = [];
 
     async function drain() {
@@ -35,6 +59,7 @@ export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<R
         const requests = waiting.splice(0);
         let refreshed = false;
         if (!controller.signal.aborted) {
+          lastRequest = Date.now();
           try {
             const next = await load(controller.signal);
             if (!controller.signal.aborted) {
@@ -65,23 +90,32 @@ export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<R
       });
     }
 
-    const refreshWhileVisible = () => { if (document.visibilityState === "visible") void reload(); };
+    const refreshWhileVisible = () => {
+      if (document.visibilityState === "visible" && (!stagger || (!refreshing && Date.now() - lastRequest >= 250))) void reload();
+    };
+    const refreshOnResume = stagger ? refreshWhileVisible : reload;
+    const tickDelay = () => refreshInterval * (1 + Math.random() * 0.2);
+    const tick = () => {
+      refreshWhileVisible();
+      timer = window.setTimeout(tick, tickDelay());
+    };
     refreshRef.current = reload;
-    const timer = window.setInterval(refreshWhileVisible, refreshInterval);
+    let timer = stagger ? window.setTimeout(tick, tickDelay()) : window.setInterval(refreshWhileVisible, refreshInterval);
     document.addEventListener("visibilitychange", refreshWhileVisible);
-    window.addEventListener("focus", reload);
-    window.addEventListener("online", reload);
+    window.addEventListener("focus", refreshOnResume);
+    window.addEventListener("online", refreshOnResume);
     void reload();
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      if (stagger) window.clearTimeout(timer);
+      else window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshWhileVisible);
-      window.removeEventListener("focus", reload);
-      window.removeEventListener("online", reload);
+      window.removeEventListener("focus", refreshOnResume);
+      window.removeEventListener("online", refreshOnResume);
     };
-  }, [load, onSessionExpired, refreshInterval]);
+  }, [load, onSessionExpired, refreshInterval, enabled, stagger]);
 
-  return { data, failed, refresh };
+  return { data: enabled ? data : undefined, failed: enabled && failed, refresh };
 }
 
 type HistoryScope = "channel" | "thread";

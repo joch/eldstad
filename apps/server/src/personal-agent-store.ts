@@ -82,6 +82,14 @@ export type PersonalAgentOAuthBinding = { userId: string; url: string } &
 type OAuthChange<T> = { value: T; secret?: string; reconnect?: true };
 
 const historyLimit = 50;
+const recentScheduledActivity = `
+  from personal_agent_runs run join (
+    select workspace_id, user_id from workspace_members
+    where user_id = $1 and revoked_at is null and role in ('owner', 'admin', 'member')
+    order by workspace_id limit 1
+  ) member using (workspace_id, user_id)
+  where run.task_notify and run.status = 'succeeded'
+  order by run.task_finished_at desc, run.id desc limit $2`;
 const pendingLimit = 3;
 const taskLimit = 12;
 const connectorFields = "url, position, tools, token, oauth_state, oauth_needs_reconnect, revision";
@@ -710,18 +718,20 @@ export class PersonalAgentStore {
   async taskActivity(userId: string): Promise<PersonalAgentTaskActivity[]> {
     const { rows } = await this.pool.query<{ id: string; task_name: string; task_finished_at: Date; answer: string; unread: boolean }>(
       `select run.id, run.task_name, run.task_finished_at, left(run.answer, 240) as answer, run.task_activity_read_at is null as unread
-       from personal_agent_runs run join (
-         select workspace_id, user_id from workspace_members
-         where user_id = $1 and revoked_at is null and role in ('owner', 'admin', 'member')
-         order by workspace_id limit 1
-       ) member using (workspace_id, user_id)
-       where run.task_notify and run.status = 'succeeded'
-       order by run.task_finished_at desc, run.id desc limit $2`, [userId, historyLimit],
+       ${recentScheduledActivity}`, [userId, historyLimit],
     );
     return rows.map(({ id, task_name, task_finished_at, answer, unread }) => {
       const preview = activityPreview(answer, 160);
       return { runId: id, name: task_name, ...(preview && { preview }), createdAt: task_finished_at.toISOString(), unread };
     });
+  }
+
+  async unreadTaskActivityRunIds(userId: string): Promise<string[]> {
+    const { rows } = await this.pool.query<{ id: string }>(
+      `select id from (select run.id, run.task_activity_read_at ${recentScheduledActivity}) recent
+       where task_activity_read_at is null`, [userId, historyLimit],
+    );
+    return rows.map(({ id }) => id);
   }
 
   async markTaskActivityRead(userId: string, runId: string): Promise<void> {

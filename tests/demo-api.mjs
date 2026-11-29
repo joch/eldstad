@@ -26,6 +26,21 @@ export async function json(path, options, status = 200) {
   return response.json();
 }
 
+export function assertActivitySummary(inbox, summary) {
+  const unreadScheduledRunIds = inbox.scheduledTasks.filter(({ unread }) => unread).map(({ runId }) => runId).sort();
+  const unreadCount = inbox.threads.filter(({ unreadCount }) => unreadCount > 0).length
+    + inbox.mentions.filter(({ unread }) => unread).length
+    + inbox.handoffs.filter(({ unread }) => unread).length + unreadScheduledRunIds.length;
+  assert.deepEqual({ ...summary, unreadScheduledRunIds: [...summary.unreadScheduledRunIds].sort() },
+    { unreadCount, unreadScheduledRunIds });
+}
+
+export async function activity(cookie) {
+  const inbox = await json("/api/chat/activity", { cookie });
+  assertActivitySummary(inbox, await json("/api/chat/activity/summary", { cookie }));
+  return inbox;
+}
+
 async function signIn(email) {
   const response = await request("/api/auth/sign-in/email", {
     method: "POST", body: { email, password: "eldstad-demo-password" },

@@ -1,5 +1,6 @@
-import type { ChatUser } from "@eldstad/protocol";
+import type { ChatActivitySummary, ChatUser } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { ChatReadLimiter } from "./chat-read-limiter.js";
 import type { PersonalAgentStore } from "./personal-agent-store.js";
 import type { ChatStore } from "./store.js";
 
@@ -8,12 +9,20 @@ export function registerActivityRoutes(
   store: ChatStore,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
   personalAgents: PersonalAgentStore,
+  limitChatRead: ChatReadLimiter,
 ): void {
-  app.get("/api/chat/activity", async (request) => {
+  app.get("/api/chat/activity", (request, reply) => limitChatRead(reply.raw, async () => {
     const { id } = await requireUser(request);
-    const [activity, scheduledTasks] = await Promise.all([store.activity(id), personalAgents.taskActivity(id)]);
+    const activity = await store.activity(id);
+    const scheduledTasks = await personalAgents.taskActivity(id);
     return { ...activity, scheduledTasks };
-  });
+  }));
+  app.get("/api/chat/activity/summary", (request, reply) => limitChatRead(reply.raw, async () => {
+    const { id } = await requireUser(request);
+    const unreadCount = await store.activityUnreadCount(id);
+    const unreadScheduledRunIds = await personalAgents.unreadTaskActivityRunIds(id);
+    return { unreadCount: unreadCount + unreadScheduledRunIds.length, unreadScheduledRunIds } satisfies ChatActivitySummary;
+  }));
   app.post<{ Params: { runId: string } }>("/api/chat/activity/scheduled-tasks/:runId/read", {
     schema: {
       params: {
