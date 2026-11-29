@@ -995,6 +995,13 @@ export class ChatStore {
     return moderationStore.listReports(this.db, moderatorId, status, before);
   }
 
+  async getModerationReportReview(moderatorId: string, reportId: string, before?: string) {
+    return moderationStore.getReportReview(this.db, moderatorId, reportId, before, (transaction, workspaceId) =>
+      this.visibleChannelMemberships(transaction).where("membership.user_id", "=", moderatorId)
+        .where("channel.workspace_id", "=", workspaceId).where(isRoomChannel)
+        .select(["channel.id", "channel.name"]).as("review_room"));
+  }
+
   async resolveModerationReport(moderator: ChatUser, reportId: string, input: ModerationResolutionInput) {
     return moderationStore.resolveReport(this.db, moderator, reportId, input, {
       hideMessage: (transaction, workspaceId, channelId, messageId, authorId) =>

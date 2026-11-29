@@ -1,18 +1,20 @@
-import type { ChatUser, ModerationReport, ModerationReportInput, ModerationReportStatus, ModerationReportsResponse,
+import type { ChatUser, ModerationReport, ModerationReportInput, ModerationReportReview, ModerationReportStatus, ModerationReportsResponse,
   ModerationResolutionInput, WorkspaceRole } from "@eldstad/protocol";
-import { sql, type Selectable } from "kysely";
+import { sql, type AliasedExpression, type Selectable } from "kysely";
 import type { Database, Tables } from "./database-schema.js";
 import { RequestError, unavailable } from "./request-error.js";
 import { workspaceForRole } from "./store-access.js";
 
 const reportsTable = "workspace_moderation_reports";
 const pageSize = 40;
+const reviewPostPageSize = 15;
 const maxReportsPerHour = 10;
 type Evidence = Pick<Selectable<Tables[typeof reportsTable]>,
   "target_user_id" | "target_user_name" | "message_channel_id" | "message_id" | "message_body" | "message_created_at"
   | "message_has_attachments" | "profile_title" | "profile_team" | "profile_about">;
 type ReportRow = Selectable<Tables[typeof reportsTable]> & { target_role: WorkspaceRole | null; can_hide: boolean };
 type RequireVisibleChannel = (database: Database, workspaceId: string, channelId: string) => Promise<void>;
+type VisibleReviewRooms = (database: Database, workspaceId: string) => AliasedExpression<{ id: string; name: string }, "review_room">;
 type ModerationActions = {
   hideMessage: (database: Database, workspaceId: string, channelId: string, messageId: string, authorId: string) => Promise<boolean>;
   revokeMember: (database: Database, workspaceId: string, role: WorkspaceRole, memberId: string) => Promise<void>;
@@ -150,6 +152,42 @@ export async function listReports(
     const rows = await (cursor ? queue.where(sql<boolean>`(report.created_at, report.id) < ${cursor}`) : queue).execute();
     const reports = rows.slice(0, pageSize).map((row) => reportOf(row, role));
     return { reports, ...(rows.length > pageSize && { nextCursor: rows[pageSize - 1]!.id }) };
+  });
+}
+
+export async function getReportReview(
+  database: Database, moderatorId: string, reportId: string, before: string | undefined, visibleRooms: VisibleReviewRooms,
+): Promise<ModerationReportReview> {
+  return database.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+    const { id: workspaceId, role } = await workspaceForRole(transaction, moderatorId, "admin");
+    const rooms = visibleRooms(transaction, workspaceId);
+    const report = await reportWithCapabilities(transaction, workspaceId, moderatorId)
+      .leftJoin(rooms, "review_room.id", "report.message_channel_id")
+      .select("review_room.name as reported_channel_name")
+      .where("report.id", "=", reportId).executeTakeFirst();
+    if (!report) throw unavailable();
+    const byMember = transaction.selectFrom("messages")
+      .innerJoin(rooms, "review_room.id", "messages.channel_id")
+      .where("messages.author_id", "=", report.target_user_id)
+      .where("messages.agent_id", "is", null).where("messages.channel_share_id", "is", null);
+    let page = byMember.where("messages.deleted_at", "is", null);
+    if (report.message_id) page = page.where("messages.id", "!=", report.message_id);
+    if (before) {
+      // A deleted post can still anchor the next page without returning its content.
+      const cursor = byMember.where("messages.id", "=", before).select(["messages.created_at", "messages.id"]);
+      page = page.where(sql<boolean>`(messages.created_at, messages.id) < ${cursor}`);
+    }
+    const rows = await page.select(["messages.id", "messages.channel_id", "messages.body", "messages.created_at", "review_room.name"])
+      .orderBy("messages.created_at", "desc").orderBy("messages.id", "desc").limit(reviewPostPageSize + 1).execute();
+    const posts = rows.slice(0, reviewPostPageSize).map((row) => ({
+      id: row.id, channelId: row.channel_id, channelName: row.name, body: row.body, createdAt: row.created_at.toISOString(),
+    }));
+    return {
+      report: reportOf(report, role),
+      ...(report.reported_channel_name && { reportedChannelName: report.reported_channel_name }),
+      posts,
+      ...(rows.length > reviewPostPageSize && { nextCursor: rows[reviewPostPageSize - 1]!.id }),
+    };
   });
 }
 

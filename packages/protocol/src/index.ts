@@ -117,6 +117,21 @@ export interface ModerationReportsResponse {
   nextCursor?: string;
 }
 
+export interface ModerationReviewPost {
+  id: string;
+  channelId: string;
+  channelName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface ModerationReportReview {
+  report: ModerationReport;
+  reportedChannelName?: string;
+  posts: ModerationReviewPost[];
+  nextCursor?: string;
+}
+
 export type WorkspaceSignupMode = "invite" | "open" | "domains";
 export const workspaceSignupChallengeAction = "signup";
 export const maxWorkspaceInviteDays = 365;

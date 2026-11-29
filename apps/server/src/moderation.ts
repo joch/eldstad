@@ -46,6 +46,14 @@ export function registerModerationRoutes(
     return store.listModerationReports(moderator.id, status, before?.toLowerCase());
   });
 
+  app.get<{ Params: { reportId: string }; Querystring: { before?: string } }>("/api/workspace/moderation/reports/:reportId", {
+    schema: { params: object({ reportId: uuid }), querystring: object({ before: uuid }, []) },
+  }, async (request, reply) => {
+    const moderator = await requireUser(request);
+    reply.header("Cache-Control", "no-store");
+    return store.getModerationReportReview(moderator.id, request.params.reportId.toLowerCase(), request.query.before?.toLowerCase());
+  });
+
   app.post<{ Params: { reportId: string }; Body: ModerationResolutionInput }>("/api/workspace/moderation/reports/:reportId/resolve", {
     schema: { params: object({ reportId: uuid }), body: object({ action: { type: "string", enum: moderationResolutionActions }, reason }) },
   }, async (request) => {
