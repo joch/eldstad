@@ -9,6 +9,7 @@ import type {
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SavedMessage, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
   CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceEmoji, WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
+  ModerationReportInput, ModerationReportStatus, ModerationResolutionInput,
 } from "@eldstad/protocol";
 import { type Expression, type ExpressionBuilder, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
@@ -30,6 +31,7 @@ import type { SignInCapabilities, SignInMethod, SignInMethods } from "./sign-in-
 import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store-access.js";
 import { conversationName, isDirectChannel, isRoomChannel, unreadConversation, unreadRoom } from "./store-channel-queries.js";
 import { selectHistoryPage, type HistoryBounds } from "./store-chat-history.js";
+import { checkCommunityMessage, consumeCommunityPost, restrictsCommunityMember } from "./store-community.js";
 import {
   activityPreview, agentAuthor, attachmentOf, builtInAgentMessageOf, chatPerson, cursorOf, federatedAuthor, followedThreads,
   handoffOf, handoffState, messageOf, pendingHandoff, personalAgentContextLimit, personalAgentMessageOf, projectMessages,
@@ -38,6 +40,7 @@ import {
   type PersonalAgentContextMessage,
 } from "./store-messages.js";
 import { ThreadSummaryReader } from "./store-thread-summaries.js";
+import * as moderationStore from "./store-moderation.js";
 import * as pushStore from "./store-push.js";
 import type { PushJob, PushKind, PushOutcome, TargetedPush } from "./store-push.js";
 import * as signInStore from "./store-sign-in.js";
@@ -104,7 +107,7 @@ type WorkspaceMemberRecord = Pick<WorkspaceMember, "id" | "name" | "email" | "ro
 type ProfileChange = { name: string } | { avatar: RasterImage | null };
 type ChannelRecord = {
   id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member";
-  workspace_role: WorkspaceRole; archived_at?: Date | null;
+  workspace_role: WorkspaceRole; community_mode: boolean; archived_at?: Date | null;
   shared_with?: string | null; is_direct?: boolean; direct_peer_id?: string | null; direct_peer_avatar_id?: string | null; direct_unread?: boolean;
   room_unread?: boolean; direct_sidebar_closed?: boolean; managed_federation?: boolean;
   direct_group_participants?: ChatPerson[] | null;
@@ -183,7 +186,7 @@ function requireWritableChannel({ archived_at }: { archived_at: Date | null }): 
   if (archived_at) throw new RequestError(409, "This channel is archived and read-only.");
 }
 
-function channelOf({ id, name, description, visibility, role, workspace_role, archived_at, shared_with, managed_federation,
+function channelOf({ id, name, description, visibility, role, workspace_role, community_mode, archived_at, shared_with, managed_federation,
   is_direct, direct_peer_id, direct_peer_avatar_id, direct_group_participants, direct_unread, room_unread,
   direct_sidebar_closed, direct_latest_body, direct_latest_created_at }: ChannelRecord): ChatChannel {
   const isOwner = ownsRoom({ role, is_direct });
@@ -198,9 +201,9 @@ function channelOf({ id, name, description, visibility, role, workspace_role, ar
   return {
     id, name, description, visibility,
     canManageSettings: isOwner,
-    canManageWebhooks: isOwner && !archived_at,
+    canManageWebhooks: isOwner && !archived_at && !community_mode,
     canManageMembers: isOwner && !archived_at && visibility === "private" && !managed_federation,
-    canShare: !is_direct && !archived_at && (workspace_role === "owner" || (workspace_role === "admin" && visibility === "private")),
+    canShare: !community_mode && !is_direct && !archived_at && (workspace_role === "owner" || (workspace_role === "admin" && visibility === "private")),
     ...(archived_at && { archivedAt: archived_at.toISOString() }),
     ...(shared_with && { sharedWith: shared_with }),
     ...(room_unread !== undefined && !archived_at && { unread: room_unread }),
@@ -208,8 +211,9 @@ function channelOf({ id, name, description, visibility, role, workspace_role, ar
   };
 }
 
-function workspaceSummary({ id, name, demo, role }: Pick<WorkspaceRecord, "id" | "name" | "demo" | "role">, logoId?: string | null): WorkspaceSummary {
-  return { id, name, role, ...(logoId && { logoId }),
+function workspaceSummary({ id, name, demo, role, community_mode }: Pick<WorkspaceRecord, "id" | "name" | "demo" | "role" | "community_mode">,
+  logoId?: string | null): WorkspaceSummary {
+  return { id, name, role, ...(logoId && { logoId }), ...(community_mode && { communityMode: true as const }),
     canManageMembers: !demo && (role === "owner" || role === "admin"), canManageSettings: !demo && role === "owner" };
 }
 
@@ -220,13 +224,15 @@ function handleGroupNameConflict(error: unknown): never {
   throw error;
 }
 
-function canCreateChannel(role: WorkspaceRole, policy: ChannelCreationPolicy): boolean {
+function canCreateChannel(role: WorkspaceRole, policy: ChannelCreationPolicy, communityMode: boolean): boolean {
+  if (restrictsCommunityMember(communityMode, role)) return false;
   return role === "owner" || policy === "everyone" || (role === "admin" && policy === "admins");
 }
 
 function workspaceOfChannel(channel: { workspace_id: string; workspace_name: string; workspace_logo_id: string | null;
-  demo: boolean; workspace_role: WorkspaceRole }): WorkspaceSummary {
-  return workspaceSummary({ id: channel.workspace_id, name: channel.workspace_name, demo: channel.demo, role: channel.workspace_role },
+  demo: boolean; workspace_role: WorkspaceRole; community_mode: boolean }): WorkspaceSummary {
+  return workspaceSummary({ id: channel.workspace_id, name: channel.workspace_name, demo: channel.demo, role: channel.workspace_role,
+    community_mode: channel.community_mode },
     channel.workspace_logo_id);
 }
 
@@ -635,7 +641,9 @@ export class ChatStore {
     });
   }
 
-  async updateWorkspaceSettings(userId: string, input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy }): Promise<WorkspaceSettings> {
+  async updateWorkspaceSettings(userId: string,
+    input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy; communityMode?: boolean },
+  ): Promise<WorkspaceSettings> {
     return this.db.transaction().execute(async (transaction) => {
       const workspace = await workspaceForRole(transaction, userId, "owner", { lock: true });
       const settings = await this.settingsForWorkspace(transaction, workspace);
@@ -643,12 +651,27 @@ export class ChatStore {
         throw new RequestError(400, "Choose a channel visible to everyone in the workspace.");
       }
       const channelCreationPolicy = input.channelCreationPolicy ?? workspace.channel_creation_policy;
-      if (workspace.name !== input.name || workspace.default_channel_id !== input.defaultChannelId || workspace.channel_creation_policy !== channelCreationPolicy) {
+      const communityMode = input.communityMode ?? workspace.community_mode;
+      if (communityMode && !workspace.community_mode) {
+        const existing = await sql`select 1 where
+          exists (select 1 from channel_shares s join channels c on c.id = s.channel_id
+            where c.workspace_id = ${workspace.id} and s.revoked_at is null
+              and (s.peer_id is not null or s.expires_at > clock_timestamp()))
+          or exists (select 1 from joined_channels where workspace_id = ${workspace.id} and revoked_at is null)
+          or exists (select 1 from federation_relationships where workspace_id = ${workspace.id}
+            and (state in ('active', 'approving') or (state = 'pending' and expires_at > clock_timestamp())))
+        `.execute(transaction);
+        if (existing.rows.length) throw new RequestError(409, "Disconnect shared channels and cancel federation invitations before turning on Community safeguards.");
+      }
+      if (workspace.name !== input.name || workspace.default_channel_id !== input.defaultChannelId
+        || workspace.channel_creation_policy !== channelCreationPolicy || workspace.community_mode !== communityMode) {
         await transaction.updateTable("workspaces")
-          .set({ name: input.name, default_channel_id: input.defaultChannelId, channel_creation_policy: channelCreationPolicy })
+          .set({ name: input.name, default_channel_id: input.defaultChannelId, channel_creation_policy: channelCreationPolicy,
+            community_mode: communityMode })
           .where("id", "=", workspace.id).execute();
       }
-      return { ...settings, workspace: { ...settings.workspace, name: input.name }, defaultChannelId: input.defaultChannelId, channelCreationPolicy };
+      return { ...settings, workspace: workspaceSummary({ ...workspace, name: input.name, community_mode: communityMode }, settings.workspace.logoId),
+        defaultChannelId: input.defaultChannelId, channelCreationPolicy };
     });
   }
 
@@ -901,18 +924,25 @@ export class ChatStore {
   async revokeWorkspaceMember(userId: string, memberId: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
       const { id: workspaceId, role } = await workspaceForRole(transaction, userId, "admin", { lock: true });
-      const member = await transaction.selectFrom("workspace_members").select(["role", "revoked_at"])
-        .where("workspace_id", "=", workspaceId).where("user_id", "=", memberId).executeTakeFirst();
-      if (!member) throw unavailable();
-      if (role === "admin" && member.role !== "member") throw new RequestError(403, "Admins can only revoke access for members.");
-      if (member.role === "owner") throw new RequestError(409, "Demote this workspace owner before revoking access.");
-      if (member.revoked_at) return;
+      await this.revokeWorkspaceMemberAccess(transaction, workspaceId, role, userId, memberId);
+    });
+  }
 
-      await transaction.selectFrom("channels").select("id").where("workspace_id", "=", workspaceId).orderBy("id").forUpdate().execute();
-      const workspaceChannels = transaction.selectFrom("channels").select("id").where("workspace_id", "=", workspaceId);
-      await transaction.updateTable("workspace_members").set({ revoked_at: sql<Date>`clock_timestamp()` })
-        .where("workspace_id", "=", workspaceId).where("user_id", "=", memberId).execute();
-      await sql`with affected as (
+  private async revokeWorkspaceMemberAccess(
+    transaction: Database, workspaceId: string, role: WorkspaceRole, userId: string, memberId: string,
+  ): Promise<void> {
+    const member = await transaction.selectFrom("workspace_members").select(["role", "revoked_at"])
+      .where("workspace_id", "=", workspaceId).where("user_id", "=", memberId).executeTakeFirst();
+    if (!member) throw unavailable();
+    if (role === "admin" && member.role !== "member") throw new RequestError(403, "Admins can only revoke access for members.");
+    if (member.role === "owner") throw new RequestError(409, "Demote this workspace owner before revoking access.");
+    if (member.revoked_at) return;
+
+    await transaction.selectFrom("channels").select("id").where("workspace_id", "=", workspaceId).orderBy("id").forUpdate().execute();
+    const workspaceChannels = transaction.selectFrom("channels").select("id").where("workspace_id", "=", workspaceId);
+    await transaction.updateTable("workspace_members").set({ revoked_at: sql<Date>`clock_timestamp()` })
+      .where("workspace_id", "=", workspaceId).where("user_id", "=", memberId).execute();
+    await sql`with affected as (
         update federation_participants p set
           state = case when r.side = 'partner' and r.state = 'active' and p.state in ('joining','active')
                        then 'removing' else 'removed' end,
@@ -926,17 +956,36 @@ export class ChatStore {
         from affected a where o.grant_id = a.id and o.status = 'pending'
       ) insert into federation_control_outbox (relationship_id, kind, grant_id)
         select relationship_id, 'remove', id from affected where state = 'removing'`.execute(transaction);
-      await transaction.deleteFrom("workspace_custom_role_members").where("workspace_id", "=", workspaceId)
-        .where("user_id", "=", memberId).execute();
-      await transaction.deleteFrom("channel_members").where("channel_id", "in", workspaceChannels)
-        .where("user_id", "=", memberId).execute();
-      // An owner can have a live credential with no grants in this installation.
-      await transaction.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
-        .where("owner_id", "=", memberId).where("revoked_at", "is", null).execute();
-      await transaction.updateTable("agent_channel_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
-        .where("agent_id", "in", transaction.selectFrom("agents").select("id").where("owner_id", "=", memberId).where("built_in", "=", false))
-        .where("channel_id", "in", workspaceChannels).where("revoked_at", "is", null).execute();
-      await transaction.deleteFrom("session").where("userId", "=", memberId).execute();
+    await transaction.deleteFrom("workspace_custom_role_members").where("workspace_id", "=", workspaceId)
+      .where("user_id", "=", memberId).execute();
+    await transaction.deleteFrom("channel_members").where("channel_id", "in", workspaceChannels)
+      .where("user_id", "=", memberId).execute();
+    // An owner can have a live credential with no grants in this installation.
+    await transaction.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
+      .where("owner_id", "=", memberId).where("revoked_at", "is", null).execute();
+    await transaction.updateTable("agent_channel_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
+      .where("agent_id", "in", transaction.selectFrom("agents").select("id").where("owner_id", "=", memberId).where("built_in", "=", false))
+      .where("channel_id", "in", workspaceChannels).where("revoked_at", "is", null).execute();
+    await transaction.deleteFrom("session").where("userId", "=", memberId).execute();
+  }
+
+  async createModerationReport(reporter: ChatUser, input: ModerationReportInput) {
+    return moderationStore.createReport(this.db, reporter, input, async (transaction, workspaceId, channelId) => {
+      const membership = await this.lockMemberChannel(transaction, reporter.id, channelId, { allowArchived: true });
+      if (membership.workspaceId !== workspaceId) throw unavailable();
+    });
+  }
+
+  async listModerationReports(moderatorId: string, status: ModerationReportStatus, before?: string) {
+    return moderationStore.listReports(this.db, moderatorId, status, before);
+  }
+
+  async resolveModerationReport(moderator: ChatUser, reportId: string, input: ModerationResolutionInput) {
+    return moderationStore.resolveReport(this.db, moderator, reportId, input, {
+      hideMessage: (transaction, workspaceId, channelId, messageId, authorId) =>
+        this.hideReportedMessage(transaction, workspaceId, channelId, messageId, authorId),
+      revokeMember: (transaction, workspaceId, role, memberId) =>
+        this.revokeWorkspaceMemberAccess(transaction, workspaceId, role, moderator.id, memberId),
     });
   }
 
@@ -984,7 +1033,7 @@ export class ChatStore {
         "channel.direct_group_ids", "direct_peer_avatar.id as direct_peer_avatar_id", "direct_group.participants as direct_group_participants",
         "workspace.id as workspace_id", "workspace.name as workspace_name", "workspace.demo", "workspace.default_channel_id",
         "workspace_logo.id as workspace_logo_id",
-        "workspace.profile_version", "workspace.channel_creation_policy", "workspace_membership.role as workspace_role", "membership.role", "share.peer_name as shared_with"])
+        "workspace.profile_version", "workspace.channel_creation_policy", "workspace.community_mode", "workspace_membership.role as workspace_role", "membership.role", "share.peer_name as shared_with"])
       .select([conversationName.as("name"), isDirectChannel.as("is_direct"), sql<boolean>`exists (
         select 1 from federation_relationships r where r.channel_id = channel.id and
           (r.state = 'active' or (r.state = 'pending' and r.expires_at > clock_timestamp()))
@@ -1097,7 +1146,7 @@ export class ChatStore {
       return {
         workspace: workspaceOfChannel(first), channels: channels.map(channelOf), defaultChannelId: first.id,
         ...(archivedChannels.length > 0 && { archivedChannels: archivedChannels.map(channelOf) }),
-        canCreateChannel: canCreateChannel(first.workspace_role, first.channel_creation_policy),
+        canCreateChannel: canCreateChannel(first.workspace_role, first.channel_creation_policy, first.community_mode),
         channelGroups: await this.channelGroups(transaction, userId, { id: first.workspace_id, role: first.workspace_role }).execute(),
         directMessages: directMessages.map(channelOf), profileVersion: first.profile_version,
       };
@@ -1136,7 +1185,7 @@ export class ChatStore {
   async createChannelGroup(userId: string, name: string): Promise<WorkspaceChannelGroup> {
     return this.db.transaction().execute(async (transaction) => {
       const workspace = await workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
-      if (!canCreateChannel(workspace.role, workspace.channel_creation_policy)) {
+      if (!canCreateChannel(workspace.role, workspace.channel_creation_policy, workspace.community_mode)) {
         throw new RequestError(403, "Your workspace role cannot create channel groups.");
       }
       const group = await transaction.insertInto("channel_groups").values({ workspace_id: workspace.id, creator_id: userId, name })
@@ -1205,9 +1254,9 @@ export class ChatStore {
       || new Set(peers).size !== peers.length) throw new RequestError(400, "Choose distinct workspace teammates.");
     const ids = [userId, ...peers];
     return this.db.transaction().execute(async (transaction) => {
-      const { workspace_id: workspaceId } = await this.memberChannel(transaction, userId);
       // Workspace changes and conversation creation share the lock before any channel locks.
-      await transaction.selectFrom("workspaces").select("id").where("id", "=", workspaceId).forUpdate().executeTakeFirstOrThrow();
+      const workspace = await workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
+      const workspaceId = workspace.id;
       const participants = await this.activeWorkspaceMembers(transaction, workspaceId)
         .select("person.id").where("person.id", "in", ids)
         .orderBy(sql`person.id collate "C"`).execute();
@@ -1219,6 +1268,9 @@ export class ChatStore {
       let channel = await (pair
         ? channels.where("direct_user_low", "=", low).where("direct_user_high", "=", high)
         : channels.where("direct_group_ids", "=", sql<string[]>`${participantIds}::text[]`)).executeTakeFirst();
+      if (restrictsCommunityMember(workspace.community_mode, workspace.role) && !await this.startedCommunityDirectMessage(transaction, channel?.id)) {
+        throw new RequestError(403, "Only staff can start a direct message in this community.");
+      }
       if (!channel) {
         channel = await transaction.insertInto("channels").values({
           workspace_id: workspaceId, name: "dm:" + randomUUID(), visibility: "private",
@@ -1233,6 +1285,11 @@ export class ChatStore {
       }
       return channelOf(await this.memberChannel(transaction, userId, channel.id));
     });
+  }
+
+  private async startedCommunityDirectMessage(database: Database, channelId: string | undefined) {
+    return channelId !== undefined && Boolean(await database.selectFrom("messages").select("id")
+      .where("channel_id", "=", channelId).limit(1).executeTakeFirst());
   }
 
   async setDirectMessageSidebarClosed(userId: string, channelId: string, closed: boolean): Promise<void> {
@@ -1299,7 +1356,8 @@ export class ChatStore {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, userId, channelId);
       const { users, channels, roleAudiences, agents } = await this.referenceChoices(transaction, userId, channel);
-      const roles = [...roleAudiences.values()].map(({ id, name, handle, recipients }) => ({ id, name, handle, memberCount: recipients.length }));
+      const roles = restrictsCommunityMember(channel.community_mode, channel.workspace_role) ? []
+        : [...roleAudiences.values()].map(({ id, name, handle, recipients }) => ({ id, name, handle, memberCount: recipients.length }));
       return { users, channels, ...(roles.length && { roles }), ...(agents.length && { agents }) };
     });
   }
@@ -1307,7 +1365,7 @@ export class ChatStore {
   async createChannel(userId: string, { groupId, ...input }: CreateChannelInput & { description: string }): Promise<ChatChannel> {
     return this.db.transaction().execute(async (transaction) => {
       const workspace = await workspaceForRole(transaction, userId, "member", { lock: true, allowDemo: true });
-      if (!canCreateChannel(workspace.role, workspace.channel_creation_policy)) {
+      if (!canCreateChannel(workspace.role, workspace.channel_creation_policy, workspace.community_mode)) {
         throw new RequestError(403, "Your workspace role cannot create channels.");
       }
       if (groupId) await this.requireGroupManager(transaction, userId, workspace, groupId);
@@ -1323,7 +1381,7 @@ export class ChatStore {
             .where("workspace_id", "=", workspace.id).where("user_id", "!=", userId).where("revoked_at", "is", null),
         ).execute();
       }
-      return channelOf({ ...channel, role: "owner", workspace_role: workspace.role });
+      return channelOf({ ...channel, role: "owner", workspace_role: workspace.role, community_mode: workspace.community_mode });
     });
   }
 
@@ -1497,6 +1555,8 @@ export class ChatStore {
 
   async createChannelGuestInvitation(userId: string, channelId: string, email: string) {
     return this.db.transaction().execute(async (transaction) => {
+      const workspace = await workspaceForRole(transaction, userId, "member", { lock: true });
+      if (workspace.community_mode) throw new RequestError(403, "Guest invitations are unavailable in this community.");
       const channel = await this.lockGuestManager(transaction, userId, channelId);
       requireWritableChannel(channel);
       await this.ensureGuestChannelUnshared(transaction, channelId);
@@ -1621,7 +1681,8 @@ export class ChatStore {
   async createChannelShare(userId: string, channelId: string): Promise<{ share: FederationShare; token: string }> {
     const token = randomBytes(32).toString("base64url");
     return this.db.transaction().execute(async (transaction) => {
-      await this.lockShareOwner(transaction, userId, channelId);
+      const channel = await this.lockShareOwner(transaction, userId, channelId);
+      if (channel.community_mode) throw new RequestError(403, "Federation is unavailable in this community.");
       if (await this.hasManagedShare(transaction, channelId)) throw new RequestError(409, "This channel already has a federation proposal or share.");
       if (await transaction.selectFrom("guest_channel_access").select("user_id").where("channel_id", "=", channelId)
         .where("revoked_at", "is", null).executeTakeFirst()
@@ -1657,14 +1718,16 @@ export class ChatStore {
     }
   }
 
-  private async lockShareOwner(database: Database, userId: string, channelId: string): Promise<void> {
+  private async lockShareOwner(database: Database, userId: string, channelId: string) {
     const channel = await this.memberChannel(database, userId, channelId);
     this.requireShareOwner(channel);
     await database.selectFrom("workspaces").select("id").where("id", "=", channel.workspace_id).forShare().executeTakeFirstOrThrow();
     const locked = await this.lockChannel(database, channelId);
     // Both workspace demotion and channel removal can change sharing authority while we wait.
-    this.requireShareOwner(await this.memberChannel(database, userId, channel.id));
+    const current = await this.memberChannel(database, userId, channel.id);
+    this.requireShareOwner(current);
     requireWritableChannel(locked);
+    return current;
   }
 
   async acceptChannelShare(input: ShareClaim) {
@@ -1685,6 +1748,7 @@ export class ChatStore {
         .where("share.managed", "=", false).where("share.channel_id", "=", invitation.channel_id).where("share.invite_digest", "=", inviteDigest)
         .where(isRoomChannel)
         .where("share.revoked_at", "is", null).where("share.expires_at", ">", sql<Date>`clock_timestamp()`)
+        .where("workspace.community_mode", "=", false)
         .executeTakeFirst();
       if (!grant || grant.installation_id === input.peerId) throw unavailable();
       if (grant.peer_id === null) {
@@ -1712,7 +1776,8 @@ export class ChatStore {
       .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
       .select(["share.id", "share.channel_id", "share.peer_id", "share.peer_name", "share.start_sequence",
         "channel.name", "channel.description", "channel.workspace_id", "workspace.name as workspace_name", "workspace.installation_id"])
-      .where(isRoomChannel).where("channel.archived_at", "is", null).where("share.revoked_at", "is", null);
+      .where(isRoomChannel).where("channel.archived_at", "is", null).where("share.revoked_at", "is", null)
+      .where("workspace.community_mode", "=", false);
   }
 
   private async sharedChannel(database: Database, channelId: string, accessDigest: string, lock = false): Promise<SharedGrant> {
@@ -2688,6 +2753,8 @@ export class ChatStore {
     return this.db.transaction().execute(async (transaction) => {
       const grant = await this.guestGrant(transaction, user.id, true);
       requireWritableChannel(grant);
+      const workspace = await transaction.selectFrom("workspaces").select("community_mode").where("id", "=", grant.workspace_id).executeTakeFirstOrThrow();
+      if (workspace.community_mode) throw new RequestError(403, "Guest posting is unavailable in this community.");
       const existing = await transaction.selectFrom("messages").selectAll()
         .where("channel_id", "=", grant.id).where("author_id", "=", user.id)
         .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
@@ -2743,8 +2810,8 @@ export class ChatStore {
     });
   }
 
-  private async lockChannel(database: Database, channelId: string): Promise<{ archived_at: Date | null }> {
-    const channel = await database.selectFrom("channels").select("archived_at").where("id", "=", channelId).forUpdate().executeTakeFirst();
+  private async lockChannel(database: Database, channelId: string): Promise<{ archived_at: Date | null; workspace_id: string }> {
+    const channel = await database.selectFrom("channels").select(["archived_at", "workspace_id"]).where("id", "=", channelId).forUpdate().executeTakeFirst();
     if (!channel) throw unavailable();
     return channel;
   }
@@ -2753,11 +2820,15 @@ export class ChatStore {
     const channel = await this.memberChannel(database, userId, channelId);
     if (roomOnly && channel.is_direct) throw unavailable();
     const locked = await this.lockChannel(database, channel.id);
-    const membership = await database.selectFrom("channel_members").select(["channel_id", "role"])
-      .where("channel_id", "=", channel.id).where("user_id", "=", userId).forShare().executeTakeFirst();
+    const membership = await database.selectFrom("channel_members as membership")
+      .innerJoin("workspaces as workspace", (join) => join.on("workspace.id", "=", channel.workspace_id))
+      .innerJoin("workspace_members as member", (join) => join.onRef("member.workspace_id", "=", "workspace.id")
+        .onRef("member.user_id", "=", "membership.user_id").on("member.revoked_at", "is", null))
+      .select(["membership.channel_id", "membership.role", "workspace.community_mode", "member.role as workspaceRole"])
+      .where("membership.channel_id", "=", channel.id).where("membership.user_id", "=", userId).forShare("membership").executeTakeFirst();
     if (!membership) throw channelId === undefined ? new RequestError(403, "You do not have access to this channel.") : unavailable();
     if (!allowArchived) requireWritableChannel(locked);
-    return { ...membership, role: channel.is_direct ? "member" as const : membership.role,
+    return { ...membership, role: channel.is_direct ? "member" as const : membership.role, isDirect: channel.is_direct,
       directPeerId: channel.direct_peer_id, directGroupIds: channel.direct_group_ids, workspaceId: channel.workspace_id };
   }
 
@@ -2874,6 +2945,9 @@ export class ChatStore {
   private async uploadChannel(database: Database, userId: string, channelId: string) {
     const channel = await this.memberChannel(database, userId, channelId);
     requireWritableChannel(channel);
+    if (restrictsCommunityMember(channel.community_mode, channel.workspace_role)) {
+      throw new RequestError(403, "Only staff can upload attachments in this community.");
+    }
     if (channel.shared_with !== null) {
       throw new RequestError(409, "Attachments are unavailable in shared channels.");
     }
@@ -3004,7 +3078,8 @@ export class ChatStore {
     const references = checkedReferenceRanges(input.body, input.references ?? []);
     const referenceDigest = references.length ? createHash("sha256").update(JSON.stringify(references)).digest("hex") : null;
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId, directPeerId, directGroupIds, workspaceId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
+      const { channel_id: channelId, directPeerId, directGroupIds, isDirect, workspaceId, community_mode, workspaceRole } =
+        await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       const existing = await transaction.selectFrom("messages").selectAll().select(steeredAgent)
         .where("channel_id", "=", channelId).where("author_id", "=", user.id)
         .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
@@ -3025,6 +3100,13 @@ export class ChatStore {
         return withMessageDetails(messageOf(existing, chatPerson(user.id, user.name, user.avatarId)), attachments, saved);
       }
 
+      if (restrictsCommunityMember(community_mode, workspaceRole)) {
+        if (isDirect && !await this.startedCommunityDirectMessage(transaction, channelId)) {
+          throw new RequestError(403, "Only staff can start a direct message in this community.");
+        }
+        checkCommunityMessage(input.body, references);
+        await consumeCommunityPost(transaction, workspaceId, user.id);
+      }
       if (directPeerId && !await this.activeWorkspaceMembers(transaction, workspaceId)
         .select("person.id").where("person.id", "=", directPeerId).executeTakeFirst()) {
         throw new RequestError(409, "This teammate is no longer in the workspace.");
@@ -3085,7 +3167,8 @@ export class ChatStore {
 
   async editMessage(user: ChatUser, selectedChannelId: string, messageId: string, input: EditMessageInput): Promise<ChatMessage> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId);
+      const { channel_id: channelId, workspaceId, community_mode, workspaceRole } =
+        await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       let message = await transaction.selectFrom("messages").selectAll().select(steeredAgent)
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("author_id", "=", user.id)
         .where("deleted_at", "is", null)
@@ -3108,6 +3191,10 @@ export class ChatStore {
       if (!input.body && attachments.length === 0) throw new RequestError(400, "Enter a message or add an attachment.");
 
       if (changed) {
+        if (restrictsCommunityMember(community_mode, workspaceRole)) {
+          checkCommunityMessage(input.body, references);
+          await consumeCommunityPost(transaction, workspaceId, user.id);
+        }
         const resolved = referencesChanged ? await this.resolveReferences(transaction, user.id, channelId, input.body, references,
           { body: message.body, rows: previousRows }) : undefined;
         const edited = await transaction.updateTable("messages").set({
@@ -3149,27 +3236,43 @@ export class ChatStore {
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("author_id", "=", userId)
         .executeTakeFirst();
       if (!message) throw unavailable();
-      if (message.deleted_at) return;
-
-      await transaction.updateTable("messages").set({
-        body: "", slack_content: null, deleted_at: sql<Date>`clock_timestamp()`, pinned_at: null,
-        edited_at: null, edit_version: 0, original_body_digest: null, original_reference_digest: null,
-      }).where("channel_id", "=", channelId).where("id", "=", messageId).execute();
-      await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
-      await this.updateBuiltInAgentSteering(transaction, channelId, messageId);
-      await transaction.deleteFrom("message_mention_recipients").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
-      await transaction.deleteFrom("message_reactions").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
-      await transaction.deleteFrom("saved_messages").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
-      await transaction.deleteFrom("mention_push_jobs").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
-      // Unpublish immediately and let attachment cleanup retry physical removal as needed.
-      await transaction.updateTable("message_attachments").set({
-        message_id: null, position: null, expires_at: sql<Date>`'-infinity'::timestamptz`, cleanup_after: sql<Date>`clock_timestamp()`,
-      }).where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
-      const sequence = await this.nextSequence(transaction, channelId);
-      await transaction.insertInto("channel_events").values({
-        channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
-      }).execute();
+      if (!message.deleted_at) await this.removeMessageContents(transaction, channelId, messageId);
     });
+  }
+
+  private async hideReportedMessage(
+    transaction: Database, workspaceId: string, channelId: string, messageId: string, authorId: string,
+  ): Promise<boolean> {
+    const channel = await transaction.selectFrom("channels").select("id").where("id", "=", channelId)
+      .where("workspace_id", "=", workspaceId).forUpdate().executeTakeFirst();
+    if (!channel) return false;
+    const message = await transaction.selectFrom("messages").select("id")
+      .where("channel_id", "=", channel.id).where("id", "=", messageId).where("author_id", "=", authorId)
+      .where("deleted_at", "is", null).executeTakeFirst();
+    if (!message) return false;
+    await this.removeMessageContents(transaction, channel.id, message.id);
+    return true;
+  }
+
+  private async removeMessageContents(transaction: Database, channelId: string, messageId: string): Promise<void> {
+    await transaction.updateTable("messages").set({
+      body: "", slack_content: null, deleted_at: sql<Date>`clock_timestamp()`, pinned_at: null,
+      edited_at: null, edit_version: 0, original_body_digest: null, original_reference_digest: null,
+    }).where("channel_id", "=", channelId).where("id", "=", messageId).execute();
+    await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+    await this.updateBuiltInAgentSteering(transaction, channelId, messageId);
+    await transaction.deleteFrom("message_mention_recipients").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+    await transaction.deleteFrom("message_reactions").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+    await transaction.deleteFrom("saved_messages").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+    await transaction.deleteFrom("mention_push_jobs").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+    // Unpublish immediately and let attachment cleanup retry physical removal as needed.
+    await transaction.updateTable("message_attachments").set({
+      message_id: null, position: null, expires_at: sql<Date>`'-infinity'::timestamptz`, cleanup_after: sql<Date>`clock_timestamp()`,
+    }).where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
+    const sequence = await this.nextSequence(transaction, channelId);
+    await transaction.insertInto("channel_events").values({
+      channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
+    }).execute();
   }
 
   private async recordPost(database: Database, channelId: string, sequence: string, messageId: string,
@@ -3202,8 +3305,10 @@ export class ChatStore {
       .innerJoin("agent_channel_grants as grant", "grant.agent_id", "agent.id")
       .innerJoin("channels as channel", (join) => join.onRef("channel.id", "=", "grant.channel_id")
         .onRef("channel.workspace_id", "=", "settings.workspace_id"))
+      .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
       .where("channel.id", "=", channelId).where("settings.enabled", "=", true)
       .where("channel.archived_at", "is", null).where("grant.revoked_at", "is", null)
+      .where("workspace.community_mode", "=", false)
       .where(this.unsharedChannel(sql<string>`channel.id`));
   }
 
@@ -3330,6 +3435,11 @@ export class ChatStore {
     const settings = await this.db.selectFrom("workspaces").where("demo", "=", false)
       .select(["personal_agent_provider_kind as kind", "personal_agent_model as model"]).executeTakeFirst();
     return settings?.kind && settings.model ? { kind: settings.kind, model: settings.model } : null;
+  }
+
+  async workspaceInCommunityMode(): Promise<boolean> {
+    const workspace = await this.db.selectFrom("workspaces").select("community_mode").where("demo", "=", false).executeTakeFirst();
+    return workspace?.community_mode ?? false;
   }
 
   async setPersonalAgentModel(userId: string, provider: BuiltInAgentProviderInput): Promise<void> {
@@ -3461,7 +3571,8 @@ export class ChatStore {
 
   async setBuiltInAgent(userId: string, input: BuiltInAgentConfigInput & { channelIds: string[] }, updateId?: string): Promise<BuiltInAgentConfig> {
     return this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId } = await workspaceForRole(transaction, userId, "admin", { lock: true });
+      const { id: workspaceId, community_mode } = await workspaceForRole(transaction, userId, "admin", { lock: true });
+      if (community_mode && input.enabled) throw new RequestError(403, "Built-in agents are unavailable in this community.");
       const previous = updateId ? await this.managedBuiltInAgent(transaction, workspaceId, userId, updateId) : undefined;
       const [primary, ...additional] = input.channelIds;
       const channelIds = [primary, ...additional.sort()];
@@ -3946,6 +4057,7 @@ export class ChatStore {
   async createManagedAgent(ownerId: string, name: string, channelIds: string[]): Promise<IssuedAgent> {
     return this.db.transaction().execute(async (transaction) => {
       const channels = await this.lockAgentChannels(transaction, ownerId, channelIds);
+      await this.requireCommunityAgentStaff(transaction, ownerId);
       for (const channel of channels) requireWritableChannel(channel);
       const token = newAgentToken();
       const row = await transaction.insertInto("agents").values({ owner_id: ownerId, name, secret_digest: digestSecret(token) })
@@ -3966,6 +4078,7 @@ export class ChatStore {
   async setAgentChannels(ownerId: string, agentId: string, channelIds: string[]): Promise<ManagedAgentConnection> {
     return this.db.transaction().execute(async (transaction) => {
       const channels = await this.lockAgentChannels(transaction, ownerId, channelIds);
+      await this.requireCommunityAgentStaff(transaction, ownerId);
       const agent = await this.lockOwnedAgent(transaction, ownerId, agentId);
       const added = channels.filter(({ id }) => !agent.channel_ids.includes(id));
       for (const channel of added) requireWritableChannel(channel);
@@ -3996,6 +4109,7 @@ export class ChatStore {
   async rotateManagedAgent(ownerId: string, agentId: string, channelId?: string): Promise<IssuedAgent> {
     return this.db.transaction().execute(async (transaction) => {
       const agent = await this.lockAgentCredential(transaction, ownerId, agentId, channelId);
+      await this.requireCommunityAgentStaff(transaction, ownerId);
       const token = newAgentToken();
       await transaction.updateTable("agents").set({ secret_digest: digestSecret(token), revoked_at: null })
         .where("id", "=", agentId).execute();
@@ -4011,11 +4125,26 @@ export class ChatStore {
     });
   }
 
+  private async requireCommunityAgentStaff(database: Database, userId: string) {
+    const workspace = await workspaceForRole(database, userId, "member", { allowDemo: true });
+    if (restrictsCommunityMember(workspace.community_mode, workspace.role)) {
+      throw new RequestError(403, "Only staff can manage agent credentials in this community.");
+    }
+  }
+
+  private communityAgentAllowed() {
+    return sql<boolean>`not exists (
+      select 1 from workspace_members wm join workspaces w on w.id = wm.workspace_id
+      where wm.user_id = agents.owner_id and wm.revoked_at is null and wm.role = 'member' and w.community_mode
+    )`;
+  }
+
   async authenticateAgent(token: string): Promise<AgentPrincipal> {
     if (!agentTokenPattern.test(token)) throw new RequestError(401, "Invalid agent credential.");
     const credentialDigest = digestSecret(token);
     const agent = await this.db.selectFrom("agents").select(["id", "owner_id", "scopes"])
-      .where("secret_digest", "=", credentialDigest).where("revoked_at", "is", null).executeTakeFirst();
+      .where("secret_digest", "=", credentialDigest).where("revoked_at", "is", null)
+      .where(this.communityAgentAllowed()).executeTakeFirst();
     if (!agent) throw new RequestError(401, "Invalid agent credential.");
     return { id: agent.id, ownerId: agent.owner_id, scopes: agent.scopes, credentialDigest };
   }
@@ -4032,6 +4161,7 @@ export class ChatStore {
       .select(["agents.id", "agents.name", "agents.scopes", "owner.id as owner_id", "owner.name as owner_name"])
       .where("agents.id", "=", agent.id).where("agents.owner_id", "=", agent.ownerId)
       .where("agents.secret_digest", "=", agent.credentialDigest).where("agents.revoked_at", "is", null)
+      .where(this.communityAgentAllowed())
       .where("grant.channel_id", "=", channelId).where("grant.revoked_at", "is", null).where(isRoomChannel);
     const locked = writing ? await this.lockChannel(database, channelId) : undefined;
     // Serialize writes by this agent across channels for its per-agent idempotency keys.
@@ -4200,6 +4330,7 @@ export class ChatStore {
     return this.db.transaction().execute(async (transaction) => {
       const membership = await this.lockMemberChannel(transaction, userId, channelId);
       this.requireOwner(membership.role);
+      if (membership.community_mode) throw new RequestError(403, "Webhooks are unavailable in this community.");
       const secret = randomBytes(32).toString("base64url");
       const row = await transaction.insertInto("channel_webhooks")
         .values({ channel_id: membership.channel_id, name, secret_digest: digestSecret(secret) })
@@ -4212,6 +4343,7 @@ export class ChatStore {
     return this.db.transaction().execute(async (transaction) => {
       const membership = await this.lockMemberChannel(transaction, userId, channelId);
       this.requireOwner(membership.role);
+      if (membership.community_mode) throw new RequestError(403, "Webhooks are unavailable in this community.");
       const secret = randomBytes(32).toString("base64url");
       const row = await transaction.updateTable("channel_webhooks")
         .set({ secret_digest: digestSecret(secret), rotated_at: new Date() })
@@ -4253,6 +4385,8 @@ export class ChatStore {
       const current = await transaction.selectFrom("channel_webhooks").select("id")
         .where("id", "=", webhookId).where("secret_digest", "=", digest).where("deleted_at", "is", null).executeTakeFirst();
       if (!current) throw new RequestError(403, "invalid_token");
+      const workspace = await transaction.selectFrom("workspaces").select("community_mode").where("id", "=", channel.workspace_id).executeTakeFirstOrThrow();
+      if (workspace.community_mode) throw new RequestError(403, "invalid_token");
       if (channel.archived_at) throw new RequestError(409, "channel_archived");
 
       if (input.deliveryKey !== null) {

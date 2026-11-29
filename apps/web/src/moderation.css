@@ -1,0 +1,32 @@
+.moderation-dialog {
+  width: min(440px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 20px;
+  border: 1px solid var(--hair);
+  border-radius: 16px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.moderation-dialog::backdrop { background: rgb(31 24 20 / .55); }
+.moderation-dialog-content, .moderation-queue, .moderation-report { display: grid; gap: 12px; }
+.moderation-dialog-content h2, .moderation-report h3 { font-size: 16px; }
+.moderation-dialog-content p:not(.form-error) { color: var(--quiet); font-size: 14px; }
+.moderation-dialog textarea, .moderation-report textarea {
+  width: 100%;
+  min-height: 74px;
+  padding: 8px 10px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  resize: vertical;
+}
+.moderation-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.moderation-report {
+  border: 1px solid var(--hair);
+  border-radius: 12px;
+  padding: 12px;
+}
+.moderation-evidence { white-space: pre-wrap; overflow-wrap: anywhere; }
+blockquote.moderation-evidence { margin: 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--hair); }

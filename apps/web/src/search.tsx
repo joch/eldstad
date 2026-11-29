@@ -26,7 +26,7 @@ type SearchOption = { key: string } & (
 type SearchGroup = { label: string; entries: SearchOption[] };
 
 export function Search({ channels, targets, recentKeys, drafts = [], initialRecipients, initialChannelId, viewer, restore,
-  onClose, onOpenConversation, onOpenMessage, onOpenDraft, onSessionExpired }: {
+  onClose, onOpenConversation, onOpenMessage, onOpenDraft, onOpenProfile, onSessionExpired }: {
   channels: ChatChannel[];
   targets: SearchDestination[];
   recentKeys: readonly string[];
@@ -39,6 +39,7 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
   onOpenConversation: (kind: "channels" | "shared", id: string, restore?: SearchView) => void;
   onOpenMessage: (messageId: string, restore: SearchView) => void;
   onOpenDraft?: (draft: SearchDraft, restore: SearchView) => void;
+  onOpenProfile?: (person: ChatPerson, opener: HTMLElement) => void;
   onSessionExpired: () => void;
 }) {
   const { dateTime } = useTimeFormatters();
@@ -202,6 +203,10 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
       onOpenConversation("channels", target.conversationId, view);
       return;
     }
+    if (onOpenProfile && input.current) {
+      onOpenProfile(target, input.current);
+      return;
+    }
     await openDirect([target.id], view);
   }
 
@@ -342,7 +347,8 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
                 data-active={directMode && option === active || undefined}
                 tabIndex={-1} disabled={opening || (directMode && selectedRecipients.length >= maxDirectMessageRecipients
                   && !selectedRecipient)} onClick={() => void open(option)}>
-                {option.destination ? <Destination result={option.destination} /> : <DraftDestination draft={option.draft} />}
+                {option.destination ? <Destination result={option.destination} openProfiles={Boolean(onOpenProfile) && !directMode} />
+                  : <DraftDestination draft={option.draft} />}
               </button>;
             })}
           </div>)}
@@ -387,8 +393,8 @@ function DraftDestination({ draft }: { draft: SearchDraft }) {
   </>;
 }
 
-function Destination({ result }: { result: SearchDestination }) {
-  const detail = result.kind === "person" ? "Direct message" : result.detail;
+function Destination({ result, openProfiles }: { result: SearchDestination; openProfiles: boolean }) {
+  const detail = result.kind === "person" ? openProfiles && !result.conversationId ? "Member profile" : "Direct message" : result.detail;
   return <>
     {result.kind === "person" ? <Avatar name={result.name} avatarId={result.avatarId} />
       : result.kind === "group" ? <GroupAvatar />

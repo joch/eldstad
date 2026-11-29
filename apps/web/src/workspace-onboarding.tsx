@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
@@ -7,16 +7,18 @@ import { Brand } from "./chat";
 import { CompanySsoAction } from "./company-sso";
 import { GoogleAction } from "./google-auth";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
+import { SignupChallenge } from "./signup-challenge";
 
 type OnboardingMode = { kind: "setup" } | { kind: "join" | "verified"; token: string };
 
-export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, googleError, companySso, ssoResult }: {
+export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, googleError, companySso, ssoResult, challengeSiteKey }: {
   inviteToken?: string;
   allowEmail: boolean;
   googleSignIn: boolean;
   googleError?: string;
   companySso?: CompanySso;
   ssoResult?: CompanySsoResult;
+  challengeSiteKey?: string;
 }) {
   const submitting = useRef(false);
   const title = useRef<HTMLHeadingElement>(null);
@@ -27,9 +29,25 @@ export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, 
   const [googlePending, setGooglePending] = useState(false);
   const [ssoPending, setSsoPending] = useState(false);
   const [error, setError] = useState("");
+  const [challengeToken, setChallengeToken] = useState<string>();
+  const [challengeAttempt, setChallengeAttempt] = useState(0);
   const canUseEmail = allowEmail && !companySso?.required;
   const canUseGoogle = googleSignIn && !companySso?.required;
   const busy = pending || googlePending || ssoPending;
+  const needsChallenge = Boolean(challengeSiteKey && !challengeToken);
+
+  const resetChallenge = useCallback(() => {
+    setChallengeToken(undefined);
+    setChallengeAttempt((value) => value + 1);
+  }, []);
+  const googlePendingChanged = useCallback((value: boolean) => {
+    setGooglePending(value);
+    if (!value) resetChallenge();
+  }, [resetChallenge]);
+  const ssoPendingChanged = useCallback((value: boolean) => {
+    setSsoPending(value);
+    if (!value) resetChallenge();
+  }, [resetChallenge]);
 
   useEffect(() => {
     if (sent) title.current?.focus();
@@ -37,18 +55,19 @@ export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, 
 
   async function requestLink(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current || busy) return;
+    if (submitting.current || busy || needsChallenge) return;
     const address = email.trim();
     submitting.current = true;
     setPending(true);
     setError("");
     try {
-      await api.requestWorkspaceSignup({ email: address, inviteToken });
+      await api.requestWorkspaceSignup({ email: address, inviteToken, challengeToken });
       setEmail(address);
       setSent(true);
     } catch (cause) {
       setError(messageForError(cause, "Could not request a verification link. Try again."));
     } finally {
+      resetChallenge();
       submitting.current = false;
       setPending(false);
     }
@@ -68,17 +87,19 @@ export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, 
         setSent(false);
         requestAnimationFrame(() => emailField.current?.focus());
       }}>Change email</button> : <>
-        {companySso && <CompanySsoAction intent="join" token={inviteToken} name={companySso.name} result={ssoResult} primary={!canUseEmail && !canUseGoogle}
-          disabled={pending || googlePending} onPendingChange={setSsoPending} />}
-        {canUseGoogle && <GoogleAction intent="join" token={inviteToken} callbackError={googleError} alternate={canUseEmail}
-          disabled={pending || ssoPending} onPendingChange={setGooglePending} />}
+        {challengeSiteKey && <SignupChallenge key={challengeAttempt} siteKey={challengeSiteKey} onToken={setChallengeToken} />}
+        {companySso && <CompanySsoAction intent="join" token={inviteToken} challengeToken={challengeToken}
+          name={companySso.name} result={ssoResult} primary={!canUseEmail && !canUseGoogle}
+          disabled={pending || googlePending || needsChallenge} onPendingChange={ssoPendingChanged} />}
+        {canUseGoogle && <GoogleAction intent="join" token={inviteToken} challengeToken={challengeToken} callbackError={googleError} alternate={canUseEmail}
+          disabled={pending || ssoPending || needsChallenge} onPendingChange={googlePendingChanged} />}
         {companySso && canUseEmail && !canUseGoogle && <div className="google-action-divider" aria-hidden="true">or</div>}
         {canUseEmail && <form onSubmit={(event) => void requestLink(event)}>
           <label htmlFor="workspace-signup-email">Email</label>
           <input id="workspace-signup-email" ref={emailField} type="email" autoComplete="email"
             maxLength={254} required readOnly={busy} value={email} onChange={(event) => setEmail(event.target.value)} />
           {error && <p role="alert" className="form-error">{error}</p>}
-          <button className="primary" disabled={busy}>{pending ? "Requesting link…" : "Send verification link"}</button>
+          <button className="primary" disabled={busy || needsChallenge}>{pending ? "Requesting link…" : "Send verification link"}</button>
         </form>}
       </>}
       <a className="gate-link" href="/">Already a member? Sign in</a>

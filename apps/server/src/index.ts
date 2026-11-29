@@ -34,6 +34,7 @@ import { registerGuestInviteRoutes } from "./guest-invites.js";
 import { registerMessageActions } from "./message-actions.js";
 import { registerLinkPreviews } from "./link-previews.js";
 import { messageReferenceSchema } from "./message-reference-schema.js";
+import { registerModerationRoutes } from "./moderation.js";
 import { createGuestSignupMailer, createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
 import { bindPasswordProof, confirmTwoFactorSetupPath, passwordAttempt, passwordProofField, passwordTwoFactor,
   registerPasswordTwoFactor, verifyRecoveryCodePath, verifyTotpPath, type PasswordAttempt } from "./password-two-factor.js";
@@ -51,6 +52,7 @@ import { readPushConfig, registerPushRoutes, runPushWorker } from "./web-push.js
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
 import { browserSignInMethod } from "./sign-in-methods.js";
+import { readSignupChallenge } from "./signup-challenge.js";
 
 const demoPassword = "eldstad-demo-password";
 
@@ -88,6 +90,7 @@ function getConfig() {
     federationTrust: readFederationTrust(process.env.ELDSTAD_FEDERATION_TRUST, base.origin),
     passwordResetMail: demo ? undefined : readPasswordResetMailConfig(process.env, base),
     google: demo ? undefined : readGoogleConfig(process.env),
+    signupChallenge: demo ? undefined : readSignupChallenge(process.env, hostname),
     passkeys: !demo && (hostname === "localhost" || (base.protocol === "https:" && isIP(hostname) === 0)) ? hostname : undefined,
     push: readPushConfig(process.env),
   };
@@ -228,7 +231,7 @@ async function serve(config: Config): Promise<void> {
   const fallbackPersonalProvider = readPersonalAgentProvider(config.aiProviders, process.env);
   const hasPersonalAgentCredentials = Object.values(config.aiProviders ?? {}).some(({ configured }) => configured);
   const readPersonalProvider = async () => {
-    if (!config.aiProviders || !hasPersonalAgentCredentials) return;
+    if (!config.aiProviders || !hasPersonalAgentCredentials || await store.workspaceInCommunityMode()) return;
     const selected = await store.personalAgentModel();
     if (!selected) return fallbackPersonalProvider;
     const { baseUrl, apiKey } = config.aiProviders[selected.kind];
@@ -365,7 +368,7 @@ async function serve(config: Config): Promise<void> {
   registerBrowserSecurity(app, store, requireBrowserSession, authHandler,
     { passkeys: Boolean(config.passkeys), google: Boolean(config.google) });
   registerPasswordTwoFactor(app, store, requireBrowserSession, async (request) => Boolean(await currentSession(request)), authHandler, !config.demo);
-  registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser);
+  registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser, config.signupChallenge);
   const signInCapabilities = { passkey: Boolean(config.passkeys), google: Boolean(config.google) };
   if (!config.demo) registerCompanyOidc(app, store, { ...config, ...signInCapabilities }, requireBrowserSession, authHandler);
   app.get("/api/session", async (request) => {
@@ -378,6 +381,7 @@ async function serve(config: Config): Promise<void> {
       googleSignIn: googleSignIn && !setupRequired, passkeySignIn: passkeySignIn && !setupRequired,
       passwordResetByEmail: Boolean(passwordResetMailer) && passwordSignIn,
       openSignup: !user && Boolean(emailSignup || googleSignIn || companySso) && await store.hasOpenWorkspaceSignup(),
+      ...(!user && config.signupChallenge && { signupChallengeSiteKey: config.signupChallenge.siteKey }),
     };
   });
   app.get("/healthz", async (_request, reply) => {
@@ -494,6 +498,7 @@ async function serve(config: Config): Promise<void> {
   registerSearchRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser, signInCapabilities, passwordResetMailer?.enqueue, signupMailer?.enqueue);
   if (!config.demo) {
+    registerModerationRoutes(app, store, requireUser);
     registerGuestInviteRoutes(app, store, config.origin, requireUser, signInCapabilities, guestMailer?.enqueue);
     registerGuestChatRoutes(app, store, attachmentStorage, requireGuest);
   }

@@ -27,6 +27,7 @@ import { threadReplyPreview } from "./conversation-timeline";
 import { GroupParticipants } from "./direct-participants";
 import { useDraftDestinations } from "./draft-destinations";
 import { MemberProfileCard } from "./member-profile-card";
+import { ModerationReportDialog } from "./moderation";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, MessageReactionsDialog, ReactionList } from "./message-actions";
 import { MobileNavigation } from "./mobile-navigation";
@@ -46,6 +47,7 @@ import { phoneLayoutQuery, useSidebarSwipe } from "./sidebar-swipe";
 import { ThreadAgentRuns } from "./thread-agent-runs";
 import { useTimeFormatters } from "./time-format";
 import { WorkspaceLogo } from "./workspace-logo";
+import type { ModerationReportInput } from "@eldstad/protocol";
 
 type ConversationTarget = { kind: "channels" | "shared"; id: string };
 type DeleteTarget = { messageId: string; threadId: string | null; channelId: string; opener?: HTMLElement };
@@ -107,6 +109,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const unreadActivityCount = activitySummary?.unreadCount ?? 0;
   const activityBadgeLabel = `${unreadActivityCount} unread ${unreadActivityCount === 1 ? "item" : "items"}`;
   const workspace = directory?.workspace;
+  const communityMode = Boolean(workspace?.communityMode);
+  const communityMember = communityMode && workspace?.role === "member";
   const { collapsedGroups, toggleGroup } = useCollapsedChannelGroups(user.id, workspace?.id);
   const [ownershipChange, setOwnershipChange] = useState<{
     route: ChatRoute; previous: ChatChannel; channel: ChatChannel; newOwnerName?: string;
@@ -155,6 +159,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const canOpenDetails = !sharedLink || shared.status === "online";
   const detailsOpen = canOpenDetails && detailsRoute === route;
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
+  const [reportTarget, setReportTarget] = useState<{ target: ModerationReportInput["target"]; opener: HTMLElement; visit: ChatRoute }>();
+  const activeReport = reportTarget?.visit === route ? reportTarget : undefined;
   const [reactionTarget, setReactionTarget] = useState<{
     channelId: string; messageId: string; opener: HTMLElement; visit: ChatRoute;
   }>();
@@ -164,7 +170,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const mobileBack = useRef<() => void>(undefined);
   const swipeBack = useCallback(() => mobileBack.current?.(), []);
   const sidebarSwipeRef = useSidebarSwipe(phoneLayout && !activityOpen && !searchOpen && !accountPanel && !joinOpen && !deleteTarget
-    && !detailsOpen && !activeReactionTarget && !activeProfile, swipeBack);
+    && !detailsOpen && !activeReactionTarget && !activeProfile && !activeReport, swipeBack);
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment,
     resolveDraft, syncState, acceptAgentThreadDraft } = useComposerDrafts(onSignOut, user.id);
   const { destinations: draftDestinations, unlistedDirectMessages } = useDraftDestinations(
@@ -233,7 +239,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const acknowledgeTarget = scheduledToAcknowledge ? agentRunAnchor : focusId;
   const acknowledgeActivity = mentionToAcknowledge ? api.markMentionRead
     : handoffToAcknowledge ? api.markHandoffRead : api.markPersonalAgentTaskRead;
-  const activityCovered = searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || detailsOpen
+  const activityCovered = searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || Boolean(activeReport) || detailsOpen
     || Boolean(activeReactionTarget) || Boolean(activeProfile)
     || explicitUnread?.visit === route;
 
@@ -656,7 +662,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     setProfileTarget({ person, opener, visit: route });
   }
 
-  function renderMemberProfile() {
+  function renderMemberDialogs() {
+    if (activeReport) return <ModerationReportDialog target={activeReport.target} opener={activeReport.opener}
+      onClose={() => setReportTarget(undefined)} onSessionExpired={onSignOut} />;
     if (!activeProfile) return null;
     const { person, opener } = activeProfile;
     const localMember = !person.guest && !person.workspaceName && (!person.kind || person.kind === "person");
@@ -670,7 +678,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       onClose={() => setProfileTarget(undefined)} onEdit={ownProfile ? () => {
         leaveProfile();
         openSettings({ section: "profile" }, activeReactionTarget?.opener ?? opener);
-      } : undefined} onMessage={localMember && !ownProfile ? async (signal) => {
+      } : undefined} onReport={!demo && localMember && !ownProfile ? () => {
+        setProfileTarget(undefined);
+        setReportTarget({ target: { kind: "profile", memberId: person.id }, opener, visit: route });
+      } : undefined} onMessage={localMember && !ownProfile && !communityMember ? async (signal) => {
         const { channel } = await api.openDirectMessage(person.id, signal);
         if (signal.aborted) return;
         leaveProfile();
@@ -990,18 +1001,18 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             ref={savedOpen ? activeChannel : undefined} onClick={selectSaved}>
             <ChatIcon name="bookmark" /><span>Saved</span>
           </button>
-          <button type="button" className="channel-entry" aria-current={personalAgentLink ? "page" : undefined}
+          {!communityMode && <button type="button" className="channel-entry" aria-current={personalAgentLink ? "page" : undefined}
             ref={personalAgentLink ? activeChannel : undefined} onClick={() => selectPersonalAgent()}>
             <ChatIcon name="sparkles" /><span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
-          </button>
+          </button>}
         </div>
         {renderChannelSections(unreadChannel)}
         {directory?.directMessages && <nav aria-label="Direct messages" className="channel-nav">
           <div className="channel-nav-heading">
             <h2>Direct messages</h2>
-            <button type="button" className="text-button add-channel" aria-label="New direct message"
+            {!communityMember && <button type="button" className="text-button add-channel" aria-label="New direct message"
               title="New direct message" aria-haspopup="dialog" ref={directMessageButton}
-              onClick={(event) => openSearch(event.currentTarget, [])}>+</button>
+              onClick={(event) => openSearch(event.currentTarget, [])}>+</button>}
           </div>
           {sidebarError && <p className="form-error" role="alert">{sidebarError}</p>}
           {renderDirectMessages()}
@@ -1076,6 +1087,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
     return <Search channels={channels} targets={targets} recentKeys={recentKeys} initialRecipients={searchRecipients} viewer={user}
       restore={searchRestore} initialChannelId={searchChannelId}
+      onOpenProfile={communityMember ? openMemberProfile : undefined}
       drafts={[...draftDestinations.values()]} onOpenDraft={(draft, restore) => resumeDraft(draft, { restore })}
       onClose={closeSearch} onSessionExpired={onSignOut}
       onOpenConversation={(kind, id, restore) => {
@@ -1119,17 +1131,17 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           <div className="section-title">
             <h1 id="mobile-list-title" tabIndex={-1} ref={mobileListHeading}>{mobileHome ? directory.workspace.name : "DMs"}</h1>
           </div>
-          {mobileHome ? renderAccountMenu(true) : <button type="button" className="text-button mobile-new-message"
+          {mobileHome ? renderAccountMenu(true) : !communityMember && <button type="button" className="text-button mobile-new-message"
             aria-haspopup="dialog" ref={phoneLayout ? directMessageButton : undefined}
             onClick={(event) => openSearch(event.currentTarget, [])}><ChatIcon name="edit" /> New message</button>}
         </header>
         <div className="mobile-list-scroll" ref={mobileListScroll} onScroll={(event) => rememberMobileScroll(event.currentTarget.scrollTop)}>
           {mobileHome ? <>
             <nav className="channel-nav mobile-home-shortcuts" aria-label="Workspace shortcuts">
-              <button type="button" className="channel-entry" onClick={() => selectPersonalAgent()}>
+              {!communityMode && <button type="button" className="channel-entry" onClick={() => selectPersonalAgent()}>
                 <span className="channel-entry-mark"><ChatIcon name="sparkles" /></span>
                 <span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
-              </button>
+              </button>}
               <button type="button" className="channel-entry" onClick={selectSaved}>
                 <span className="channel-entry-mark"><ChatIcon name="bookmark" /></span>
                 <span className="channel-label">Saved</span>
@@ -1146,7 +1158,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       {renderJoinChannel()}
       {renderSearch()}
       {renderAccountPanel()}
-      {renderMemberProfile()}
+      {renderMemberDialogs()}
     </div>;
   }
 
@@ -1182,7 +1194,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         {renderJoinChannel()}
         {renderSearch()}
         {renderAccountPanel()}
-        {renderMemberProfile()}
+        {renderMemberDialogs()}
       </div>
     );
   }
@@ -1213,7 +1225,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         {renderJoinChannel()}
         {renderSearch()}
         {renderAccountPanel()}
-        {renderMemberProfile()}
+        {renderMemberDialogs()}
       </div>
     );
   }
@@ -1234,14 +1246,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const unreadChannel = firstUnread(roots, channelReadThrough);
   const autoReadScope = parentMessage?.id ?? channel.id;
   const autoRead = !sharedLink && !unavailableLink && !targetPending && !targetOffline && !searchOpen
-    && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen && !activeReactionTarget && !activeProfile
+    && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen && !activeReactionTarget && !activeProfile && !activeReport
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
   const sharedWith = local.snapshot?.channel.sharedWith;
   const archived = Boolean(!sharedLink && local.snapshot?.channel.archivedAt);
-  const canAskAgent = Boolean(personalAgent.data?.available && !archived);
+  const canAskAgent = Boolean(!communityMode && personalAgent.data?.available && !archived);
   const pinsSupported = Boolean(selectedLocalId && !direct && !sharedWith);
   const attachmentChannelId = selectedLocalId;
-  const allowAttachments = Boolean(attachmentChannelId && !sharedWith);
+  const allowAttachments = Boolean(!communityMember && attachmentChannelId && !sharedWith);
   const sharingLabel = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
     : sharedWith ? `Shared with ${sharedWith}` : "";
   const channelSharing = shared.snapshot ? "incoming" : sharedWith ? "outgoing" : undefined;
@@ -1289,9 +1301,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const scope = draftScope(origin.kind, channelId, parent);
     const draft = drafts[scope] ?? EMPTY_DRAFT;
     const feedback = personalDraftFeedback?.scope === scope ? personalDraftFeedback : undefined;
-    const privateOpen = personalAgent.data?.available && sameAgentOrigin(personalPrompt, origin);
+    const privateOpen = !communityMode && personalAgent.data?.available && sameAgentOrigin(personalPrompt, origin);
     const recentRun = [...(personalAgent.data?.runs ?? [])].reverse().find((run) => sameAgentOrigin(run.origin, origin));
-    const preview = recentRun && !usedAgentRuns.has(recentRun.id) ? recentRun : undefined;
+    const preview = !communityMode && recentRun && !usedAgentRuns.has(recentRun.id) ? recentRun : undefined;
 
     function startPrompt() {
       setPersonalDraftFeedback(undefined);
@@ -1337,7 +1349,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         channelId={selectedLocalId} onSessionExpired={onSignOut} draftNotice={feedback?.message} conflict={syncState(scope)?.conflict}
         onResolveDraft={(useOtherDevice) => resolveDraft(scope, useOtherDevice)}
         focusAtEnd={route.resumeDraft === scope ? route : Boolean(feedback?.message)}
-        personalAgent={personalAgent.data?.available ? { name: personalAgentName, onSelect: startPrompt } : undefined}
+        personalAgent={!communityMode && personalAgent.data?.available ? { name: personalAgentName, onSelect: startPrompt } : undefined}
         onChange={(text, references) => {
           if (feedback) setPersonalDraftFeedback(undefined);
           updateDraft(scope, (previous) => ({ ...previous, text, references, error: undefined }));
@@ -1418,6 +1430,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       setDeleteTarget({ messageId: message.id, threadId: message.threadId, channelId: selectedLocalId, opener });
     } : undefined;
     const onReply = inThread || archived ? undefined : () => openThread(message.id);
+    const onReport = !demo && selectedLocalId && !message.deleted && message.author.id !== user.id
+      && !message.author.workspaceName && (!message.author.kind || message.author.kind === "person") ? (opener: HTMLElement) => {
+        setReportTarget({ target: { kind: "message", channelId: selectedLocalId, messageId: message.id }, opener, visit: route });
+      } : undefined;
     const onAskAgent = canAskAgent && !message.deleted && !message.handoff ? () => askAgent(message.threadId ?? message.id, message.id) : undefined;
     const pinKey = "pin:" + message.id;
     const saved = savedMessageIds.has(message.id);
@@ -1441,7 +1457,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       onViewReactions={selectedLocalId && message.reactions?.length ? (opener) => {
         setReactionTarget({ channelId: selectedLocalId, messageId: message.id, opener, visit: route });
       } : undefined}
-      onMarkUnread={markUnread} onReply={onReply} replyTrigger={replyTrigger} onEdit={onEdit} onDelete={onDelete} onAskAgent={onAskAgent} />;
+      onMarkUnread={markUnread} onReply={onReply} replyTrigger={replyTrigger} onEdit={onEdit} onDelete={onDelete}
+      onReport={onReport} onAskAgent={onAskAgent} />;
   }
 
   function renderReactions(message: ChatMessage) {
@@ -1473,7 +1490,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 : direct ? channel.name : <span className="channel-title-name">{channel.name}</span>}
             </h1>
             {groupParticipants && <GroupParticipants key={channel.id} participants={groupParticipants} ownId={user.id}
-              onAddPeople={(recipients, opener) => openSearch(opener, recipients)} />}
+              onAddPeople={communityMember ? undefined : (recipients, opener) => openSearch(opener, recipients)} />}
             {channelDetail && <p title={channelDetail}>{channelDetail}</p>}
           </div>
           {renderSearchButton("channel")}
@@ -1599,7 +1616,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               renderControls={(message, onEdit) => renderMessageControls(message, onEdit, true)} renderActions={renderReactions}
               onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
               onRead={(through, automatic) => markRead(parentMessage.id, parentMessage.id, through, automatic)} />
-            {selectedLocalId && !direct && <ThreadAgentRuns key={`${selectedLocalId}:${parentMessage.id}`}
+            {!communityMode && selectedLocalId && !direct && <ThreadAgentRuns key={`${selectedLocalId}:${parentMessage.id}`}
               channelId={selectedLocalId} threadId={parentMessage.id}
               latestReply={localThread ? `${localThread.summary.replyCount}:${localThread.summary.latest ?? ""}` : parentMessage.id}
               onSessionExpired={onSignOut} />}
@@ -1623,7 +1640,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         }} />}
       {activeReactionTarget && <MessageReactionsDialog opener={activeReactionTarget.opener} loadPeople={loadSelectedReactionPeople}
         onClose={() => setReactionTarget(undefined)} onOpenProfile={openMemberProfile} />}
-      {renderMemberProfile()}
+      {renderMemberDialogs()}
       {deleteTarget && <DeleteMessageDialog
         hasReplies={replyCount(deleteTarget.messageId) > 0} onConfirm={() => deleteMessage(deleteTarget)}
         onCancel={() => {

@@ -52,8 +52,9 @@ export function activeGuestInvites(database: Database) {
 export function activeGuestInvitation(database: Database, token: string, verified = false) {
   let query = activeGuestInvites(database)
     .innerJoin("channels as channel", "channel.id", "invite.channel_id")
+    .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
     .select(["invite.id", "invite.email", "channel.id as channelId", "channel.name", "channel.workspace_id", "channel.event_sequence"])
-    .where("channel.visibility", "=", "private").where("channel.archived_at", "is", null);
+    .where("channel.visibility", "=", "private").where("channel.archived_at", "is", null).where("workspace.community_mode", "=", false);
   if (verified) query = query.where("invite.verification_expires_at", ">", sql<Date>`clock_timestamp()`);
   return query.where(verified ? "invite.verification_digest" : "invite.secret_digest", "=", digestSecret(token)).executeTakeFirst();
 }

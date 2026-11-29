@@ -214,6 +214,7 @@ function App() {
   const [demo, setDemo] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
   const [openSignup, setOpenSignup] = useState(false);
+  const [signupChallengeSiteKey, setSignupChallengeSiteKey] = useState<string>();
   const [emailSignup, setEmailSignup] = useState(true);
   const [passwordSignIn, setPasswordSignIn] = useState(true);
   const [googleSignIn, setGoogleSignIn] = useState(false);
@@ -240,13 +241,14 @@ function App() {
 
   const updateSignInOptions = useCallback(({ demo: isDemo, setupRequired: needsSetup, openSignup: acceptsSignup,
     passwordSignIn: allowsPassword, googleSignIn: allowsGoogle, passkeySignIn: allowsPasskeys, emailSignup: allowsEmail,
-    companySso: companyProvider }: BrowserSession) => {
+    companySso: companyProvider, signupChallengeSiteKey: challengeSiteKey }: BrowserSession) => {
     setOpenSignup(!isDemo && !needsSetup && Boolean(acceptsSignup));
     setPasswordSignIn(allowsPassword ?? true);
     setGoogleSignIn(!isDemo && !needsSetup && Boolean(allowsGoogle));
     setPasskeySignIn(!isDemo && !needsSetup && Boolean(allowsPasskeys));
     setEmailSignup(allowsEmail ?? true);
     setCompanySso(!isDemo && !needsSetup ? companyProvider : undefined);
+    setSignupChallengeSiteKey(challengeSiteKey);
   }, []);
 
   useEffect(() => {
@@ -325,7 +327,7 @@ function App() {
   if (joinPage?.kind === "open") {
     if (user || !openSignup) return <InvitationGate user={user ?? undefined} onSignOut={signedOut} signup />;
     return <WorkspaceSignupRequest allowEmail={emailSignup} googleSignIn={googleSignIn} googleError={authReturn.googleError}
-      companySso={companySso} ssoResult={authReturn.ssoResult} />;
+      companySso={companySso} ssoResult={authReturn.ssoResult} challengeSiteKey={signupChallengeSiteKey} />;
   }
   if (joinPage) {
     if (user) return <InvitationGate user={user} onSignOut={signedOut} signup={joinPage.kind === "verified"} />;
@@ -336,7 +338,8 @@ function App() {
     }
     if (joinPage.kind === "shareable") return emailSignup || googleSignIn || companySso
       ? <WorkspaceSignupRequest key={joinPage.token} inviteToken={joinPage.token} allowEmail={emailSignup}
-        googleSignIn={googleSignIn} googleError={authReturn.googleError} companySso={companySso} ssoResult={authReturn.ssoResult} />
+        googleSignIn={googleSignIn} googleError={authReturn.googleError} companySso={companySso} ssoResult={authReturn.ssoResult}
+        challengeSiteKey={signupChallengeSiteKey} />
       : <InvitationGate onSignOut={signedOut} />;
     return <WorkspaceOnboarding key={joinPage.token}
       mode={{ kind: joinPage.kind === "verified" ? "verified" : "join", token: joinPage.token }}

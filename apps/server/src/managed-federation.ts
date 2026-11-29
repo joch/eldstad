@@ -10,7 +10,7 @@ import {
 } from "./managed-federation-transport.js";
 import { RequestError, unavailable } from "./request-error.js";
 
-type Workspace = { id: string; installation_id: string; name: string; role: WorkspaceRole };
+type Workspace = { id: string; installation_id: string; name: string; role: WorkspaceRole; community_mode: boolean };
 type Relationship = {
   id: string; workspace_id: string; channel_id: string | null; side: FederationSide; peer_installation_id: string;
   peer_origin: string; peer_name: string; channel_name: string; channel_description: string;
@@ -106,7 +106,7 @@ async function transact<T>(pool: Pool, run: (db: PoolClient) => Promise<T>): Pro
 }
 
 async function workspace(db: Pool | PoolClient, userId: string, admin: boolean, lock = false): Promise<Workspace> {
-  const query = `select w.id, w.installation_id, w.name, m.role
+  const query = `select w.id, w.installation_id, w.name, w.community_mode, m.role
     from workspaces w join workspace_members m on m.workspace_id = w.id
     where m.user_id = $1 and m.revoked_at is null and not w.demo
       and (not $2::boolean or m.role in ('admin','owner'))`;
@@ -226,6 +226,7 @@ export class ManagedFederation {
   async propose(userId: string, channelId: string, peerId: string, memberIds: string[]) {
     await transact(this.pool, async (db) => {
       const local = await workspace(db, userId, true, true);
+      if (local.community_mode) throw new RequestError(403, "Federation is unavailable in this community.");
       const peer = this.transport.endpoint(peerId);
       if (!peer) throw new RequestError(422, "Select a configured federation peer.");
       if (peerId === local.installation_id) throw new RequestError(422, "Select another workspace.");
@@ -390,6 +391,7 @@ export class ManagedFederation {
     return transact(this.pool, async (db) => {
       const { rows: [local] } = await db.query<Workspace>("select * from workspaces where not demo for update");
       if (!local || peer.id === local.installation_id) throw new ManagedFederationError(503, "The workspace is unavailable.");
+      if (local.community_mode && input.kind === "propose") throw shareEnded();
       const share = await relationship(db, local.id, input.relationshipId);
       if (share) {
         if (share.peer_installation_id !== peer.id) throw unavailable();

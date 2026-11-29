@@ -173,7 +173,7 @@ class FederationPeer {
     const { rows } = await this.pool.query<WorkspaceIdentity>(
       `select w.id, w.name, w.installation_id
        from workspace_members m join workspaces w on w.id = m.workspace_id
-       where m.user_id = $1 and m.role = 'owner' and m.revoked_at is null`, [userId]);
+       where m.user_id = $1 and m.role = 'owner' and m.revoked_at is null and not w.community_mode`, [userId]);
     return rows[0];
   }
 
@@ -211,7 +211,7 @@ class FederationPeer {
 
     const { rows } = await this.pool.query<JoinedChannel>(
       `insert into joined_channels (workspace_id, owner_id, home_origin, home_channel_id, invite_digest, name, description, home_workspace_name)
-       values ($1, $2, $3, $4, $5, $6, $7, $8)
+       select w.id, $2, $3, $4, $5, $6, $7, $8 from workspaces w where w.id = $1 and not w.community_mode for share
        on conflict (workspace_id, home_origin, invite_digest) do update set invite_digest = excluded.invite_digest
        where joined_channels.relationship_id is null and joined_channels.owner_id = excluded.owner_id and joined_channels.revoked_at is null
        returning *`,
@@ -224,7 +224,7 @@ class FederationPeer {
     const { rows } = await db.query<AuthorizedChannel>(
       `select j.*, w.installation_id, a.grant_id, a.subject_id, a.peer_installation_id
        from joined_channels j join joined_channel_access a on a.joined_channel_id = j.id
-       join workspaces w on w.id = j.workspace_id where j.id = $1 and a.user_id = $2`, [id, userId]);
+       join workspaces w on w.id = j.workspace_id where j.id = $1 and a.user_id = $2 and not w.community_mode`, [id, userId]);
     if (!rows[0]) throw unavailable();
     return rows[0];
   }

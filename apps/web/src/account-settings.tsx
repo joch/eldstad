@@ -56,11 +56,13 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   const channel = directory?.channels.find(({ id }) => id === channelId)
     ?? directory?.archivedChannels?.find(({ id }) => id === channelId);
   const workspace = directory?.workspace;
-  const canViewInvitations = !demo && !user.guest;
+  const canViewInvitations = !demo && !user.guest && !workspace?.communityMode;
+  const canManageAgents = !workspace?.communityMode || workspace.role !== "member";
   const active = section === "invitations" && !canViewInvitations ? "profile"
+    : section === "agents" && !canManageAgents ? "profile"
     : (section === "general" || section === "signin") && !workspace?.canManageSettings
     || section === "signin" && workspace?.role !== "owner"
-    || (section === "people" || section === "roles" || section === "built-in-agent" || section === "ai-providers" || section === "federation" || section === "custom-emoji")
+    || (section === "people" || section === "roles" || section === "built-in-agent" || section === "ai-providers" || section === "federation" || section === "custom-emoji" || section === "moderation")
       && !workspace?.canManageMembers ? "channels" : section;
   const personalActive = active === "profile" || active === "security" || active === "appearance" || active === "notifications" || active === "agents";
   const profile = useProfileSettings({ user, channels: directory?.channels ?? [], archivedChannels: directory?.archivedChannels ?? [],
@@ -103,7 +105,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   }
 
   const sections: SettingsSection<AccountSection>[] = [
-    ...profile.sections.map((item) => ({ ...item, group: "Personal" })),
+    ...profile.sections.filter(({ id }) => id !== "agents" || canManageAgents).map((item) => ({ ...item, group: "Personal" })),
     ...(canViewInvitations ? [{ id: "invitations", label: "Invitations", icon: "inbox", group: "Personal",
       panel: active === "invitations" && <FederationInvitations active onChanged={onFederationChanged}
         onPendingChange={setInvitationsPending} onSessionExpired={onSignedOut} /> } satisfies SettingsSection<AccountSection>] : []),
@@ -127,7 +129,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
     onSelect={(next) => { setSection(next); showChannels(false); }}
     detail={showingCreate ? <CreateChannel channelGroups={directory.channelGroups} onBack={showChannels} onCreated={onChannelCreated}
       onPendingChange={setDetailPending} onSessionExpired={onSignedOut} />
-      : showingChannel && workspace ? <ChannelSettings key={channel.id} channel={channel} workspaceRole={workspace.role}
+      : showingChannel && workspace ? <ChannelSettings key={channel.id} channel={channel} workspaceRole={workspace.role} communityMode={workspace.communityMode}
       canManageFederation={workspace.canManageMembers} isDefault={directory?.defaultChannelId === channel.id}
       onBack={showChannels} onSessionExpired={onSignedOut} onPendingChange={setDetailPending} onSaved={onChannelSaved}
       onSharingChanged={onFederationChanged} onOpenFederation={() => {

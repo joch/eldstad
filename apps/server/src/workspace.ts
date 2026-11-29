@@ -9,15 +9,16 @@ import { registerWorkspaceEmojiRoutes } from "./workspace-emoji.js";
 import { registerWorkspaceRoleRoutes } from "./workspace-roles.js";
 import { signInMethods, type SignInCapabilities, type SignInMethods } from "./sign-in-methods.js";
 import { normalizeSignupDomain } from "./signup-domains.js";
+import type { SignupChallenge } from "./signup-challenge.js";
 
 type JoinInput = { token: string; name: string; email: string; password: string };
 type SetupInput = JoinInput & { workspaceName: string };
 type PasswordResetInput = Pick<JoinInput, "token" | "password">;
-type WorkspaceConfig = { demo: boolean; origin: string; setupToken?: string };
-type SettingsInput = { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy };
+type WorkspaceConfig = { demo: boolean; origin: string; setupToken?: string; signupChallenge?: SignupChallenge };
+type SettingsInput = { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy; communityMode?: boolean };
 type MemberParams = { memberId: string };
 type MemberRoleInput = { role: WorkspaceRole };
-type SignupRequest = { email: string; inviteToken?: string };
+type SignupRequest = { email: string; inviteToken?: string; challengeToken?: string };
 type SignupCompletion = Omit<JoinInput, "email">;
 type InviteLinkInput = { expiresInDays: number; maxJoins: number };
 
@@ -114,9 +115,10 @@ export function registerWorkspaceRoutes(
   });
 
   app.post<{ Body: SignupRequest }>("/api/workspace/signup/request", {
-    bodyLimit: 2_048,
+    bodyLimit: 4_096,
     schema: { body: { type: "object", additionalProperties: false, required: ["email"], properties: {
       email, inviteToken: { type: "string", pattern: "^eld_link_[A-Za-z0-9_-]{43}$" },
+      challengeToken: { type: "string", minLength: 1, maxLength: 2048 },
     } } },
     onResponse: (request, reply, done) => {
       if (reply.statusCode === 202) queueSignupEmail?.(request.body.email.toLowerCase(), request.body.inviteToken);
@@ -127,6 +129,7 @@ export function registerWorkspaceRoutes(
     if (!(await store.publicSignInMethods(signInCapabilities)).passwordSignup) throw new RequestError(403, "Password sign-up is disabled for the workspace.");
     if (!queueSignupEmail) throw new RequestError(404, "Email sign-up is unavailable.");
     await store.requireWorkspaceSignupEmail(request.body.email, request.body.inviteToken);
+    await config.signupChallenge?.verify(request.body.challengeToken);
     return reply.code(202).send();
   });
 
@@ -181,6 +184,7 @@ export function registerWorkspaceRoutes(
       properties: {
         name, defaultChannelId: uuid,
         channelCreationPolicy: { type: "string", enum: ["everyone", "admins", "owners"] },
+        communityMode: { type: "boolean" },
       },
     } },
   }, async (request) => {
@@ -189,6 +193,7 @@ export function registerWorkspaceRoutes(
       name: validName(request.body.name, "Enter a valid workspace name."),
       defaultChannelId: request.body.defaultChannelId.toLowerCase(),
       channelCreationPolicy: request.body.channelCreationPolicy,
+      communityMode: request.body.communityMode,
     });
   });
 

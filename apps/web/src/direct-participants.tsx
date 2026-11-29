@@ -6,7 +6,7 @@ import { ChatIcon } from "./chat-icons";
 export function GroupParticipants({ participants, ownId, onAddPeople }: {
   participants: ChatPerson[];
   ownId: string;
-  onAddPeople: (recipients: string[], opener: HTMLButtonElement | null) => void;
+  onAddPeople?: (recipients: string[], opener: HTMLButtonElement | null) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
@@ -28,10 +28,10 @@ export function GroupParticipants({ participants, ownId, onAddPeople }: {
             <Avatar name={name} avatarId={avatarId} own={id === ownId} /><span>{name}{id === ownId && " (you)"}</span>
           </li>)}
         </ul>
-        <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => {
+        {onAddPeople && <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => {
           dialog.current?.close();
           onAddPeople(participants.filter(({ id }) => id !== ownId).map(({ id }) => id), opener.current);
-        }}>Add people…</button>
+        }}>Add people…</button>}
       </div>
     </dialog>
   </>;
