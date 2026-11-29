@@ -21,11 +21,12 @@ type GuestChange = { kind: "invitations"; entry: Invitation } | { kind: "members
 type GuestAccessControls = {
   active: boolean;
   blocked: boolean;
+  paused?: boolean;
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 };
 
-export function WorkspaceGuestAccess({ channels, pending, ...controls }: GuestAccessControls & {
+export function WorkspaceGuestAccess({ channels, pending, paused, ...controls }: GuestAccessControls & {
   channels: readonly ChatChannel[];
   pending: boolean;
 }) {
@@ -38,7 +39,7 @@ export function WorkspaceGuestAccess({ channels, pending, ...controls }: GuestAc
     <header className="people-section-header">
       <div>
         <h3 id={headingId}>Guests</h3>
-        <p className="members-notice">{eligible.length
+        <p className="members-notice">{paused ? "New guest invitations and guest posting are paused in this community." : eligible.length
           ? "Guests can read and post in one private channel from the time they join."
           : "You can invite guests to private channels you own with sharing turned off."}</p>
       </div>
@@ -46,11 +47,11 @@ export function WorkspaceGuestAccess({ channels, pending, ...controls }: GuestAc
         options={eligible.map(({ id, name }) => ({ id, label: `#${name}` }))} onChange={setChannelId} />}
     </header>
     {channel && <ManageGuestAccess key={channel.id} channelId={channel.id} channelName={channel.name}
-      shared={false} embedded {...controls} />}
+      shared={false} paused={paused} embedded {...controls} />}
   </section>;
 }
 
-export function ManageGuestAccess({ channelId, channelName, shared, active, blocked, embedded = false, onPendingChange, onSessionExpired }: GuestAccessControls & {
+export function ManageGuestAccess({ channelId, channelName, shared, active, blocked, paused, embedded = false, onPendingChange, onSessionExpired }: GuestAccessControls & {
   channelId: string;
   channelName: string;
   shared: boolean;
@@ -149,7 +150,7 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
   async function invite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const address = email.trim();
-    if (!address || !editing) return;
+    if (!address || !editing || paused) return;
     await update(async (signal) => {
       const result = await post<IssuedInvitation>(path, { email: address }, signal);
       if (signal.aborted) return;
@@ -229,7 +230,7 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
     <div className="guest-access-heading">
       {!embedded && <h3 id={headingId}>Guests</h3>}
       {embedded && empty && !loadError && <p className="members-notice">No guests or pending guest invitations.</p>}
-      {!shared && <button ref={inviteButton} type="button" className="secondary" disabled={busy || !access || Boolean(confirmation)}
+      {!shared && !paused && <button ref={inviteButton} type="button" className="secondary" disabled={busy || !access || Boolean(confirmation)}
         onClick={() => {
           if (editing) closeEditor();
           else {
@@ -240,8 +241,9 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
         }} aria-expanded={editing}>{editing ? "Close invite form" : "Invite a guest"}</button>}
     </div>
     {shared ? <p className="input-hint">Guest invitations are available in private channels with sharing turned off.</p> : <>
-      {!embedded && <p className="input-hint">Guests can read and post in this channel from the time they join.</p>}
-      {editing && <form className={embedded ? "members-form people-invite-editor" : "members-form"} onSubmit={(event) => void invite(event)}>
+      {!embedded && <p className="input-hint">{paused ? "New guest invitations and guest posting are paused in this community."
+        : "Guests can read and post in this channel from the time they join."}</p>}
+      {editing && !paused && <form className={embedded ? "members-form people-invite-editor" : "members-form"} onSubmit={(event) => void invite(event)}>
         <label htmlFor={inputId}>Guest email</label>
         <div className="members-input-row">
           <input id={inputId} ref={inviteField} type="email" maxLength={254} autoComplete="email" required
@@ -251,7 +253,7 @@ export function ManageGuestAccess({ channelId, channelName, shared, active, bloc
       </form>}
       {!confirmation && error && <p className="form-error" role="alert">{error}</p>}
       {notice && <p className="members-notice" role="status">{notice}</p>}
-      {issued && <div className="guest-issued">
+      {issued && !paused && <div className="guest-issued">
         <p>Share this one-time link with <strong>{issued.invitation.email}</strong>.</p>
         <ShareInviteLink key={issued.invitation.id} url={issued.url} />
       </div>}

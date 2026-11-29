@@ -6,13 +6,14 @@ import type {
 } from "@eldstad/protocol";
 import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices, PersonalAgentModelSettings } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft,
-  PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
+  PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, ModerationReport, ModerationReportInput, ModerationResolutionInput,
+  ModerationReportsResponse, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
-export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
+export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string; challengeToken?: string };
 export type CompanySso = { name: string; required: boolean };
 export type CompanySsoResult = "linked" | "tested" | "failed" | "domain_not_allowed";
-export type CompanySsoInput = { intent: "signin" | "link" | "test"; returnTo: string } | { intent: "join"; token?: string };
+export type CompanySsoInput = { intent: "signin" | "link" | "test"; returnTo: string } | { intent: "join"; token?: string; challengeToken?: string };
 export type CompanySsoConfiguration = {
   callbackUrl: string;
   provider?: CompanySso & { issuer: string; clientId: string; hasClientSecret: boolean; tested: boolean; emergencyOwnerId?: string };
@@ -25,6 +26,7 @@ export type WorkspaceSignInPolicy = { allowed: SignInMethods; available: SignInM
 export type BrowserSession = {
   user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean; openSignup?: boolean;
   passwordSignIn?: boolean; googleSignIn?: boolean; passkeySignIn?: boolean; emailSignup?: boolean; companySso?: CompanySso;
+  signupChallengeSiteKey?: string;
 };
 export type SecuritySession = { id: string; userAgent: string | null; createdAt: string; expiresAt: string; current: boolean };
 export type TwoFactorStatus = { available: boolean; enabled: boolean };
@@ -334,7 +336,7 @@ export const api = {
   },
   setupWorkspace: (input: NewAccount & { workspaceName: string }) => post<{ created: true }>("/api/workspace/setup", input),
   joinWorkspace: (input: NewAccount) => post<{ created: true }>("/api/workspace/join", input),
-  requestWorkspaceSignup: async (input: { email: string; inviteToken?: string }): Promise<void> => {
+  requestWorkspaceSignup: async (input: { email: string; inviteToken?: string; challengeToken?: string }): Promise<void> => {
     await requestResponse("/api/workspace/signup/request", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
       credentials: "omit", referrerPolicy: "no-referrer",
@@ -357,6 +359,15 @@ export const api = {
     await requestResponse(`/api/workspace/invite-links/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
+  submitModerationReport: (input: ModerationReportInput, signal: AbortSignal) =>
+    post<{ id: string }>("/api/workspace/reports", input, signal),
+  moderationReports: (status: "open" | "resolved", before: string | undefined, signal: AbortSignal) => {
+    const query = new URLSearchParams({ status });
+    if (before) query.set("before", before);
+    return request<ModerationReportsResponse>(`/api/workspace/moderation/reports?${query}`, { signal });
+  },
+  resolveModerationReport: (id: string, input: ModerationResolutionInput) =>
+    post<{ report: ModerationReport }>(`/api/workspace/moderation/reports/${encodeURIComponent(id)}/resolve`, input),
   uploadWorkspaceLogo: (logo: Blob, signal: AbortSignal) => request<{ logoId: string | null }>(workspaceLogoPath, {
     method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: logo, signal,
   }),
@@ -398,7 +409,7 @@ export const api = {
     }),
   removeBuiltInAgentAvatar: (agentId: string, signal: AbortSignal) =>
     request<{ avatarId?: string }>(`${builtInAgentSettingsPath}/${encodeURIComponent(agentId)}/avatar`, { method: "DELETE", signal }),
-  updateWorkspaceSettings: (input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy }, signal: AbortSignal) =>
+  updateWorkspaceSettings: (input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy; communityMode?: boolean }, signal: AbortSignal) =>
     request<WorkspaceSettings>("/api/workspace/settings", {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
     }),

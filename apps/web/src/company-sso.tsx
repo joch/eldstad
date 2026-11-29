@@ -11,9 +11,10 @@ const startError: Record<Intent, string> = {
   join: "Could not start company sign-in. Check your invitation and try again.",
 };
 
-export function CompanySsoAction({ intent, token, name, result, disabled, primary, onPendingChange, onSessionExpired }: {
+export function CompanySsoAction({ intent, token, challengeToken, name, result, disabled, primary, onPendingChange, onSessionExpired }: {
   intent: Intent;
   token?: string;
+  challengeToken?: string;
   name?: string;
   result?: CompanySsoResult;
   disabled?: boolean;
@@ -59,7 +60,7 @@ export function CompanySsoAction({ intent, token, name, result, disabled, primar
       const location = new URL(window.location.href);
       location.searchParams.delete("settings");
       location.searchParams.delete("sso");
-      const input: CompanySsoInput = intent === "join" ? { intent, token } : {
+      const input: CompanySsoInput = intent === "join" ? { intent, token, challengeToken } : {
         intent, returnTo: location.pathname + location.search,
       };
       const { url } = await api.startCompanySso(input, controller.signal);

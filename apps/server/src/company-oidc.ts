@@ -6,6 +6,7 @@ import { z } from "zod";
 import { discoverOidcProvider, finishOidcAuthorization, normalizeOidcIssuer, startOidcAuthorization } from "./oidc-provider.js";
 import { chatReturnDestination } from "./public-origin.js";
 import type { SignInCapabilities } from "./sign-in-methods.js";
+import type { SignupChallenge } from "./signup-challenge.js";
 import { guestInvitePattern, RequestError, SignupDomainError, type ChatStore, type CompanyOidcRecord } from "./store.js";
 
 const providerPath = "/api/workspace/company-sso";
@@ -15,13 +16,14 @@ const callbackPath = "/api/auth/company-sso/callback";
 const invitePattern = /^eld_(?:inv|link|guest)_[A-Za-z0-9_-]{43}$/;
 const startSchema = z.strictObject({
   intent: z.enum(["signin", "join", "link", "test"]), token: z.string().regex(invitePattern).optional(), returnTo: z.string().max(2048).optional(),
+  challengeToken: z.string().min(1).max(2048).optional(),
 });
 
 type PendingOidc = Pick<z.infer<typeof startSchema>, "intent" | "token"> & {
   revision: string; nonce: string; verifier: string; returnTo: string;
   source?: { userId: string; sessionId: string };
 };
-type Config = { origin: string; secret: string } & SignInCapabilities;
+type Config = { origin: string; secret: string; signupChallenge?: SignupChallenge } & SignInCapabilities;
 type CallbackResult = "linked" | "tested" | "failed" | "domain_not_allowed";
 
 function companyCookie(context: Parameters<typeof getSessionFromCtx>[0]["context"]) {
@@ -79,6 +81,14 @@ export function companyOidcPlugin(store: ChatStore, config: Config) {
         }
         if (intent === "join" && !await store.canJoinWithExternalIdentity(token)) {
           throw new APIError("NOT_FOUND", { message: "This invitation is unavailable or the workspace requires an invitation." });
+        }
+        if (intent === "join" && (!token || token.startsWith("eld_link_")) && config.signupChallenge) {
+          try {
+            await config.signupChallenge.verify(ctx.body.challengeToken);
+          } catch (error) {
+            if (!(error instanceof RequestError)) throw error;
+            throw new APIError(error.statusCode === 403 ? "FORBIDDEN" : "SERVICE_UNAVAILABLE", { message: error.message });
+          }
         }
         let authorization;
         try {

@@ -1,5 +1,6 @@
 import { codeBlockSpans, inlineCodeSpans } from "./message-code.js";
 import { inlineFormatSpans, webUrl } from "./message-format.js";
+import type { MessageReference } from "./index.js";
 
 const bareUrl = /(?<![\p{L}\p{N}_/])https?:\/\/[^\s<>"'\x60]+/giu;
 const closingDelimiters: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
@@ -32,27 +33,42 @@ export function httpLinkSpans(text: string) {
   });
 }
 
-export function firstPreviewLink(body: string, eligible: (url: string) => boolean = () => true): string | undefined {
-  const canPreview = (href: string) => {
-    const url = new URL(href);
-    return href.length <= 2048 && !url.port && !href.split("#", 1)[0]?.includes("?") && eligible(href);
-  };
+export function firstMessageLink(body: string, references: readonly MessageReference[] = [],
+  eligible: (url: string) => boolean = () => true): string | undefined {
+  const bareLink = (start: number, end: number) =>
+    httpLinkSpans(body.slice(start, end)).find(({ url }) => eligible(url))?.url;
   for (const block of codeBlockSpans(body)) {
     if (block.kind === "code") continue;
     const code = inlineCodeSpans(body.slice(block.start, block.end))
       .filter((span) => span.kind === "code")
       .map((span) => ({ start: block.start + span.start, end: block.start + span.end }));
-    for (const span of inlineFormatSpans(body, block.start, block.end, [], code)) {
+    for (const span of inlineFormatSpans(body, block.start, block.end, references, code)) {
       if (span.href) {
-        if (canPreview(span.href)) return span.href;
+        if (eligible(span.href)) return span.href;
         continue;
       }
       const part = body.slice(span.start, span.end);
       for (const segment of inlineCodeSpans(part)) {
         if (segment.kind === "code") continue;
-        const link = httpLinkSpans(part.slice(segment.start, segment.end)).find(({ url }) => canPreview(url));
-        if (link) return link.url;
+        let start = span.start + segment.start;
+        const end = span.start + segment.end;
+        // References render separately, so a URL can start immediately after one.
+        for (const reference of references) {
+          if (reference.start < start || reference.end > end || reference.end <= reference.start) continue;
+          const link = bareLink(start, reference.start);
+          if (link) return link;
+          start = reference.end;
+        }
+        const link = bareLink(start, end);
+        if (link) return link;
       }
     }
   }
+}
+
+export function firstPreviewLink(body: string, eligible: (url: string) => boolean = () => true): string | undefined {
+  return firstMessageLink(body, [], (href) => {
+    const url = new URL(href);
+    return href.length <= 2048 && !url.port && !href.split("#", 1)[0]?.includes("?") && eligible(href);
+  });
 }

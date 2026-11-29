@@ -132,6 +132,24 @@ Workspace owners can enable **Open sign-up** under **Settings → Workspace → 
 
 Choose **Approved email domains** to limit self-service sign-up to verified addresses on the domains you enter. Enter each domain explicitly, for example `example.com` and `team.example.com`. The rule also applies to shareable invite links. Use a one-time invitation tied to an email address to invite a guest from another domain.
 
+### Run an open community
+
+Use a dedicated workspace and create the channels and initial messages you want new members to see. In **Settings → Workspace → General**, a workspace owner can turn on **Community safeguards**. Close any active or pending federation relationships and disconnect legacy channel shares before enabling them. Choose how people join separately under **Sign-in**.
+
+With safeguards on, regular members can post in channels and reply in existing direct conversations. Owners and admins can start direct conversations and create channels, subject to the workspace’s channel creation policy. Regular members can mention up to three people in a message. Links, attachments, role and agent mentions, and MCP connections are reserved for staff. A member can send or edit eight messages in a burst and regains one posting credit every ten seconds, across all conversations.
+
+The workspace pauses guest invitations and guest posting, federation, incoming webhooks, and built-in and personal AI. Existing guests retain read access until removed. Integration configuration and credentials stay stored. Review them before turning safeguards off if you want them to stay inactive.
+
+For public or shareable-link sign-ups, set `ELDSTAD_TURNSTILE_SITE_KEY` and `ELDSTAD_TURNSTILE_SECRET_KEY` to a Cloudflare Turnstile widget pair for the hostname of your public origin. Recreate the app container to apply the settings. Eldstad requires the challenge before sending a signup email or starting Google or company sign-up. Email-bound invitations and ordinary sign-ins follow their existing flows.
+
+### Review member reports
+
+Use **Report message** in another member’s message menu or **Report profile** on their profile. Workspace owners and admins can see the report reason and a snapshot of the reported content in **Settings → Workspace → Moderation**. A direct-message report shares the reported message and author with moderators. Other messages and conversation details stay private.
+
+Moderators can dismiss or resolve reports, remove the reported message and its attachments, and revoke access where their workspace role permits. The queue records the moderator, decision, reason, and time. Revocation ends the member’s sessions and keeps their other messages. Resolved reports retain the captured evidence.
+
+Before advertising an open workspace, publish its rules, privacy notice and abuse contact. Assign someone to check the queue and handle appeals and deletion requests. Decide how long to retain reports and backups, and test sign-up, report handling, session revocation, and backup recovery on a separate workspace. If you need to pause public sign-ups, switch to **Invite only** and revoke any shareable links you no longer want to accept.
+
 ### Enable Google sign-in
 
 Create a [Google OAuth web application client](https://better-auth.com/docs/authentication/google). Register your instance origin followed by `/api/auth/callback/google` as the authorized redirect URI, for example `https://chat.example.com/api/auth/callback/google`. Add both settings below to `.env.workspace` and recreate the app container. For other installations, set them in the app process environment.

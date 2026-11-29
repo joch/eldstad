@@ -144,12 +144,13 @@ export function ReactionList({ reactions, disabled, onReaction, loadPeople }: {
 }
 
 export function MessageControls({ url, reactions, canUseCustomEmoji, disabled, unreadDisabled, pinned, pinDisabled, saved, saveDisabled,
-  onReaction, onMarkUnread, onTogglePin, onToggleSave, onReply, replyTrigger, onEdit, onDelete, onViewReactions, onAskAgent }: {
+  onReaction, onMarkUnread, onTogglePin, onToggleSave, onReply, replyTrigger, onEdit, onDelete, onReport, onViewReactions, onAskAgent }: {
   url: string; reactions: MessageReaction[]; canUseCustomEmoji: boolean; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
   pinned?: boolean; pinDisabled?: boolean; onTogglePin?: () => void;
   saved?: boolean; saveDisabled?: boolean; onToggleSave?: () => void;
   onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void; onDelete?: () => void;
   onViewReactions?: (opener: HTMLElement) => void;
+  onReport?: (opener: HTMLElement) => void;
   onAskAgent?: () => void;
   replyTrigger?: { id: string; expanded: boolean };
 }) {
@@ -176,6 +177,10 @@ export function MessageControls({ url, reactions, canUseCustomEmoji, disabled, u
         <ChatIcon name="pin" /> {pinned ? "Unpin from channel" : "Pin to channel"}
       </button>}
       {onMarkUnread && <button type="button" disabled={unreadDisabled} onClick={() => { close(); onMarkUnread(); }}><ChatIcon name="unread" /> Mark unread</button>}
+      {onReport && <button type="button" aria-haspopup="dialog" onClick={() => {
+        close();
+        if (menuTrigger.current) onReport(menuTrigger.current);
+      }}><ChatIcon name="info" /> Report message</button>}
       {onDelete && <button type="button" className="delete-message-action" aria-haspopup="dialog"
         onClick={() => { close(); onDelete(); }}>
         <ChatIcon name="trash" /> Delete message
