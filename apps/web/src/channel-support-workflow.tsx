@@ -6,6 +6,7 @@ import type {
 } from "@eldstad/protocol";
 import { ApiError, messageForError, post, request } from "./api";
 import { ChatIcon } from "./chat-icons";
+import { OptionPicker } from "./search-channel-picker";
 import "./channel-support-workflow.css";
 
 type CaseAction = "assign" | "resolve";
@@ -18,6 +19,10 @@ const caseStatus: Record<ChannelSupportCase["status"], string> = {
 const impactLabels: Record<ChannelSupportCaseImpact, string> = {
   individual: "One person affected", team: "Team blocked", service: "Service unavailable",
 };
+const impactOptions = [
+  { id: "", label: "Select impact" },
+  ...Object.entries(impactLabels).map(([id, label]) => ({ id: id as ChannelSupportCaseImpact, label })),
+] as const;
 const pathForChannel = (channelId: string) => `/api/chat/channels/${encodeURIComponent(channelId)}/support-workflow`;
 
 export function useChannelSupportWorkflow(channel: ChatChannel | undefined, cursor: number | undefined, onSessionExpired: () => void) {
@@ -163,11 +168,10 @@ function CaseIntake({ workflow, initial = emptyDetails, preview, busy, onSubmit 
       onChange={(event) => setDetails({ ...details, subject: event.currentTarget.value })} /></label>
     <label>Description<textarea value={details.description} rows={4} maxLength={2_000} required disabled={busy}
       onChange={(event) => setDetails({ ...details, description: event.currentTarget.value })} /></label>
-    {workflow.askImpact && <label>Impact<select value={details.impact} required disabled={busy}
-      onChange={(event) => setDetails({ ...details, impact: event.currentTarget.value as typeof details.impact })}>
-      <option value="">Select impact</option>
-      {Object.entries(impactLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-    </select></label>}
+    {workflow.askImpact && <div className="support-workflow-impact">
+      <OptionPicker label="Impact" options={impactOptions} value={details.impact} stacked disabled={busy}
+        onChange={(impact) => setDetails({ ...details, impact })} />
+    </div>}
     <div className="support-workflow-actions"><button type="submit" className="primary" disabled={!complete || busy}>
       {busy ? "Opening case…" : preview ? "Preview case" : "Submit case"}
     </button></div>

@@ -28,6 +28,12 @@
   font-weight: 400;
 }
 .support-workflow-form textarea { resize: vertical; }
+.support-workflow-impact .search-scope-trigger { min-height: 44px; font-size: 16px; }
+.support-workflow-impact .search-scope-options {
+  inset-block-start: auto;
+  inset-block-end: calc(100% + 6px);
+  max-height: min(40dvh, 220px);
+}
 .support-workflow-form label.support-workflow-check { display: flex; align-items: center; gap: 7px; min-height: 32px; }
 .support-workflow-check input { accent-color: var(--accent); }
 .support-workflow-actions { display: flex; flex-wrap: wrap; gap: 7px; }
