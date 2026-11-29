@@ -261,7 +261,7 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }
   if (workspace?.canManageMembers) {
-    sections.push({ id: "moderation", label: "Moderation", icon: "inbox",
+    sections.push({ id: "moderation", label: "Moderation", icon: "inbox", hideHeading: true,
       panel: active === "moderation" && <WorkspaceModeration onChanged={onChanged}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
     sections.push({ id: "custom-emoji", label: "Custom emoji", icon: "smile",

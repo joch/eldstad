@@ -156,6 +156,8 @@ Use **Report message** in another member’s message menu or **Report profile** 
 
 The **Moderation** shortcut shows how many reports are open for you to review. To receive an alert for new reports, enable **New moderation reports** in **Settings → Personal → Notifications**. Alerts go to your devices with push notifications turned on and open the queue. The notification contains no report details.
 
+Open a report from the queue to see its reason, the evidence captured when it was filed, and the reported member's recent posts from channels you already have access to. The review also shows the available actions or the recorded decision.
+
 Moderators can dismiss or resolve reports, remove the reported message and its attachments, and revoke access where their workspace role permits. The queue records the moderator, decision, reason, and time. Revocation ends the member’s sessions and keeps their other messages. Resolved reports retain the captured evidence.
 
 Before advertising an open workspace, publish its rules, privacy notice and abuse contact. Assign someone to check the queue and handle appeals and deletion requests. Decide how long to retain reports and backups, and test sign-up, report handling, session revocation, and backup recovery on a separate workspace. If you need to pause public sign-ups, switch to **Invite only** and revoke any shareable links you no longer want to accept.

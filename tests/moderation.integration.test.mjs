@@ -48,7 +48,8 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
   const messageTarget = (channelId, messageId) => ({ kind: "message", channelId, messageId });
   const profileTarget = (memberId) => ({ kind: "profile", memberId });
   const decide = (person, action, reason = "Evidence reviewed.") => post(person.cookie, { action, reason });
-  const decisionPath = (id) => `${queue}/${id}/resolve`;
+  const reviewPath = (id) => `${queue}/${id}`;
+  const decisionPath = (id) => `${reviewPath(id)}/resolve`;
   async function signIn({ email, password }) {
     const path = "/api/auth/sign-in/email";
     const options = post(undefined, { email, password });
@@ -146,6 +147,12 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
     assert.equal(open[0].canRevokeMember, true);
     assert.equal(open[0].reason, "Please review this direct message.");
     assert.doesNotMatch(JSON.stringify(open), /surrounding chat|private-evidence.txt/);
+    await expect(reviewPath(id), undefined, 401);
+    await expect(reviewPath(id), reporter, 403);
+    await expect(reviewPath(randomUUID()), moderator, 404);
+    const review = await expect(reviewPath(id), moderator);
+    assert.match(review.headers.get("cache-control"), /no-store/);
+    assert.deepEqual(await review.json(), { report: open[0], posts: [] });
     assert.equal((await json(`${queue}?before=${id}`, moderator)).reports.length, 0);
     await expect(decisionPath(id), decide(reporter, "hide_message"), 403);
     await expect(decisionPath(id), decide(moderator, "hide_message", " "), 400);
@@ -164,6 +171,7 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
     assert.equal((await json(queue, owner)).reports.length, 0);
     assert.equal(await pendingReports(owner), 0);
     assert.deepEqual((await json(`${queue}?status=resolved`, owner)).reports, [report]);
+    assert.deepEqual((await json(reviewPath(id), owner)).report, report);
     const messages = (await json(`${chat}?channelId=${dm.id}`, reporter)).messages;
     assert.deepEqual(messages.map(({ id }) => id), [root.id, reply.id]);
     assert.equal(messages[0].deleted, true);
@@ -174,7 +182,7 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
     await expect(`${chat}?channelId=${dm.id}`, moderator, 404);
   });
 
-  await t.test("profile reports, role scope, unavailable evidence, and reporter limits", async () => {
+  await t.test("profile reports, role scope, unavailable evidence, and reporter limits", async (profileTest) => {
     await expect(`${channelPath(privateRoom.id)}/members/${reporter.id}`, { ...author, method: "PUT" }, 204);
     const { id: deletedId } = await json(reports, submit(reporter, messageTarget(privateRoom.id, privateMessage.id)), 201);
     await expect(messagePath(privateRoom.id, privateMessage.id), { ...author, method: "DELETE" }, 204);
@@ -183,6 +191,7 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
     await expect(chat, author);
     const deleted = (await json(queue, moderator)).reports.find(({ id }) => id === deletedId);
     assert.equal(deleted.target.message.canHide, false);
+    assert.equal((await json(reviewPath(deletedId), moderator)).reportedChannelName, undefined);
     await json(decisionPath(deletedId), decide(moderator, "resolve"));
 
     const details = { title: "Moderator", team: "Test group", about: "Reported profile text", phone: "", email: "profile-contact@example.test" };
@@ -211,7 +220,51 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
     assert.notEqual(anotherOwnerReport, ownerReport, "a resolved report does not prevent reporting again");
     assert.ok((await json(queue, owner)).reports.find(({ id }) => id === moderatorReport).canRevokeMember);
 
-    const channelId = (await json(chat, owner)).channel.id;
+    const { channel } = await json(chat, owner);
+    const channelId = channel.id;
+    await profileTest.test("review context follows room access, never includes direct messages, and pages by post", async () => {
+      await expect(reviewPath(moderatorReport), moderator, 404);
+      await expect(reviewPath(ownerReport), owner, 404);
+      await expect(`${reviewPath(authorReport)}?before=invalid`, moderator, 400);
+
+      const publicPosts = [];
+      for (let index = 0; index < 16; index++) {
+        publicPosts.push(await send(author, channelId, `Reasonable room post ${index}`));
+      }
+      const deletedPost = await send(author, channelId, "A deleted workspace post");
+      await expect(messagePath(channelId, deletedPost.id), { ...author, method: "DELETE" }, 204);
+      await send(reporter, channelId, "A different member's post");
+      const privatePost = await send(author, privateRoom.id, "A post in a private room");
+      const { channel: dm } = await json(`${chat}/direct-messages`, post(moderator.cookie, { userId: author.id }));
+      const directPost = await send(author, dm.id, "A direct message visible to the reviewer");
+      await expect(`${chat}?channelId=${dm.id}`, moderator);
+
+      const firstPage = await json(reviewPath(authorReport), moderator);
+      assert.equal(firstPage.report.id, authorReport);
+      assert.deepEqual(firstPage.posts, publicPosts.slice(1).reverse().map(({ id, body, createdAt }) =>
+        ({ id, body, createdAt, channelId, channelName: channel.name })));
+      assert.equal(firstPage.nextCursor, publicPosts[1].id);
+      await expect(messagePath(channelId, firstPage.nextCursor), { ...author, method: "DELETE" }, 204);
+      const older = await json(`${reviewPath(authorReport)}?before=${firstPage.nextCursor}`, moderator);
+      assert.deepEqual(older.posts.map(({ id }) => id), [publicPosts[0].id]);
+      assert.equal(older.nextCursor, undefined);
+      assert.deepEqual((await json(`${reviewPath(authorReport)}?before=${directPost.id}`, moderator)).posts, []);
+
+      const markPrivateMembership = `${channelPath(privateRoom.id)}/members/${moderator.id}`;
+      await expect(markPrivateMembership, { ...author, method: "PUT" }, 204);
+      const { posts } = await json(reviewPath(authorReport), moderator);
+      assert.equal(posts[0].id, privatePost.id);
+      assert.equal(posts[0].channelName, privateRoom.name);
+      const archive = (archived) => json(`${channelPath(privateRoom.id)}/archive`, { ...author, method: "PATCH", body: { archived } });
+      await archive(true);
+      await expect(`${chat}?channelId=${privateRoom.id}`, moderator);
+      assert.equal((await json(reviewPath(authorReport), moderator)).posts[0].id, privatePost.id);
+      await archive(false);
+      await expect(markPrivateMembership, { ...author, method: "DELETE" }, 204);
+      assert.deepEqual((await json(`${reviewPath(authorReport)}?before=${privatePost.id}`, moderator)).posts, []);
+      assert.ok(!(await json(reviewPath(authorReport), moderator)).posts.some(({ id }) => id === privatePost.id));
+    });
+
     const targets = [];
     for (let index = 0; index < 8; index++) {
       targets.push(messageTarget(channelId, (await send(author, channelId, `Report quota message ${index}`)).id));
@@ -230,6 +283,10 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
 
     const combinedMessage = await send(moderator, channelId, "Repeated abuse from a moderator");
     const { id: combinedReport } = await json(reports, submit(owner, messageTarget(channelId, combinedMessage.id)), 201);
+    const combinedReview = await json(reviewPath(combinedReport), owner);
+    assert.equal(combinedReview.report.target.message.id, combinedMessage.id);
+    assert.equal(combinedReview.reportedChannelName, channel.name);
+    assert.ok(!combinedReview.posts.some(({ id }) => id === combinedMessage.id));
     const combined = decide(owner, "hide_message_and_revoke_member", "Both actions are required");
     const { report: combinedResult } = await json(decisionPath(combinedReport), combined);
     assert.equal(combinedResult.resolution.action, combined.body.action);

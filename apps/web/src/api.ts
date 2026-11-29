@@ -8,7 +8,7 @@ import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentC
 import type { UpdateChatPushPreferences } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft,
   PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, ModerationReport, ModerationReportInput, ModerationResolutionInput,
-  ModerationReportsResponse, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
+  ModerationReportReview, ModerationReportsResponse, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 import type { WorkspaceCommunityJoinPage, WorkspaceCommunityLinks } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
@@ -375,6 +375,10 @@ export const api = {
     const query = new URLSearchParams({ status });
     if (before) query.set("before", before);
     return request<ModerationReportsResponse>(`/api/workspace/moderation/reports?${query}`, { signal });
+  },
+  moderationReportReview: (id: string, before: string | undefined, signal: AbortSignal) => {
+    const query = before ? `?${new URLSearchParams({ before })}` : "";
+    return request<ModerationReportReview>(`/api/workspace/moderation/reports/${encodeURIComponent(id)}${query}`, { signal });
   },
   resolveModerationReport: (id: string, input: ModerationResolutionInput) =>
     post<{ report: ModerationReport }>(`/api/workspace/moderation/reports/${encodeURIComponent(id)}/resolve`, input),
