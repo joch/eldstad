@@ -1,12 +1,130 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatChannelDelta, ChatHistory, ChatMessage } from "@eldstad/protocol";
+import type { ChatChannelDelta, ChatChannelDirectory, ChatHistory, ChatMessage } from "@eldstad/protocol";
 import { api, ApiError, channelEventsUrl } from "./api";
 import type { ConversationHistoryTarget } from "./api";
+import { applyChannelDirectoryState } from "./channel-directory";
 import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta } from "./chat-history";
 import type { HistoryDirection } from "./chat-history";
 
 export function useChannelDirectory(onSessionExpired: () => void) {
-  const { data: directory, failed, refresh } = useVisibleQuery(api.listChannels, onSessionExpired);
+  const [directory, setDirectory] = useState<ChatChannelDirectory>();
+  const [failed, setFailed] = useState(false);
+  const refreshRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
+  const refresh = useCallback(() => refreshRef.current(), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let current: ChatChannelDirectory | undefined;
+    let refreshing = false;
+    let stateUnsupported = false;
+    let metadataDue = 0;
+    let lastRequest = 0;
+    let lastResume = 0;
+    const waiting: ((refreshed: boolean) => void)[] = [];
+    const stateInterval = 5_000;
+    const metadataInterval = 30_000;
+
+    function publish(next?: ChatChannelDirectory) {
+      current = next;
+      setDirectory(next);
+    }
+
+    function fail(error: unknown) {
+      if (signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) onSessionExpired();
+      else {
+        if (error instanceof ApiError && error.status === 403) publish();
+        setFailed(true);
+      }
+    }
+
+    async function drain(loadMetadata: boolean) {
+      refreshing = true;
+      if (!loadMetadata && current) {
+        lastRequest = Date.now();
+        try {
+          const state = await api.channelDirectoryState(signal);
+          if (!signal.aborted) {
+            const update = applyChannelDirectoryState(current, state);
+            publish(update.directory);
+            if (update.structureChanged) loadMetadata = true;
+            else setFailed(false);
+          }
+        } catch (error) {
+          // A cached web bundle can outlive a server rollback.
+          if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+            stateUnsupported = true;
+            loadMetadata = true;
+          } else fail(error);
+        }
+      }
+
+      // A manual refresh requested in flight runs after that response and can
+      // share the full read already needed for a membership change.
+      while (!signal.aborted && (loadMetadata || waiting.length > 0)) {
+        loadMetadata = false;
+        const requests = waiting.splice(0);
+        lastRequest = Date.now();
+        let refreshed = false;
+        try {
+          const next = await api.listChannels(signal);
+          if (!signal.aborted) {
+            publish(next);
+            metadataDue = Date.now() + metadataInterval;
+            setFailed(false);
+            refreshed = true;
+          }
+        } catch (error) {
+          metadataDue = 0;
+          fail(error);
+        }
+        for (const resolve of requests) resolve(refreshed);
+      }
+      for (const resolve of waiting.splice(0)) resolve(false);
+      refreshing = false;
+    }
+
+    function reload() {
+      if (signal.aborted) return Promise.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        waiting.push(resolve);
+        if (!refreshing) void drain(true);
+      });
+    }
+
+    const resume = () => {
+      const now = Date.now();
+      if (now - lastResume < 250) return;
+      lastResume = now;
+      void reload();
+    };
+    const resumeWhileVisible = () => { if (document.visibilityState === "visible") resume(); };
+    const tickDelay = () => stateInterval * (0.9 + Math.random() * 0.2);
+    const tick = () => {
+      const now = Date.now();
+      if (document.visibilityState === "visible" && !refreshing && now - lastRequest >= 1_000) {
+        // Substitute the full snapshot for a nearby state poll.
+        void drain(stateUnsupported || !current || metadataDue - now <= stateInterval / 2);
+      }
+      timer = window.setTimeout(tick, tickDelay());
+    };
+
+    refreshRef.current = reload;
+    let timer = window.setTimeout(tick, tickDelay());
+    document.addEventListener("visibilitychange", resumeWhileVisible);
+    window.addEventListener("focus", resume);
+    window.addEventListener("online", resume);
+    void reload();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resumeWhileVisible);
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("online", resume);
+    };
+  }, [onSessionExpired]);
+
   return { directory, failed, refresh };
 }
 

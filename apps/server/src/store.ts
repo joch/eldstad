@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { isDeepStrictEqual } from "node:util";
 import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
-  AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatPushPreferences, ChatPushSubscription,
+  AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChatChannelDelta, ChatHandoff, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatThreadHistory, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
@@ -1144,28 +1144,52 @@ export class ChatStore {
       const archivedChannels = rooms.filter((channel) => channel.archived_at !== null);
       const first = channels.find((channel) => channel.id === channel.default_channel_id) ?? channels[0];
       if (!first) throw new RequestError(403, "You do not have access to a channel.");
-      const directMessages = await visible.where(isDirectChannel)
-        .innerJoinLateral((join) => join.selectFrom("messages as recent").select(["recent.created_at", "recent.id"])
-          .whereRef("recent.channel_id", "=", "channel.id").where("recent.deleted_at", "is", null)
-          .orderBy("recent.sequence", "desc").limit(1).as("recent"), (join) => join.onTrue())
-        .leftJoinLateral((join) => join.selectFrom("messages as root").select(["root.body", "root.created_at"])
-          .whereRef("root.channel_id", "=", "channel.id").where("root.thread_id", "is", null).where("root.deleted_at", "is", null)
-          .orderBy("root.sequence", "desc").limit(1).as("preview"), (join) => join.onTrue())
-        .select(["preview.body as direct_latest_body", "preview.created_at as direct_latest_created_at"])
-        .select(unreadConversation(userId).as("direct_unread"))
-        .select(sql<boolean>`membership.dm_closed_through is not null and not exists (
-          select 1 from messages as incoming where incoming.channel_id = channel.id
-            and incoming.sequence > membership.dm_closed_through
-        )`.as("direct_sidebar_closed"))
-        .orderBy("recent.created_at", "desc").orderBy("recent.id", "desc").execute();
+      const directMessages = await this.listDirectMessageDirectory(transaction, userId);
       return {
         workspace: workspaceOfChannel(first), channels: channels.map(channelOf), defaultChannelId: first.id,
         ...(archivedChannels.length > 0 && { archivedChannels: archivedChannels.map(channelOf) }),
         canCreateChannel: canCreateChannel(first.workspace_role, first.channel_creation_policy, first.community_mode),
         channelGroups: await this.channelGroups(transaction, userId, { id: first.workspace_id, role: first.workspace_role }).execute(),
-        directMessages: directMessages.map(channelOf), profileVersion: first.profile_version,
+        directMessages, profileVersion: first.profile_version,
       };
     });
+  }
+
+  async listChannelDirectoryState(userId: string): Promise<ChatChannelDirectoryState> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      const rooms = await this.visibleChannelMemberships(transaction)
+        .where("membership.user_id", "=", userId).where(isRoomChannel)
+        .select(["channel.id", "channel.archived_at", "workspace.profile_version", "workspace.default_channel_id"])
+        .select(unreadRoom(userId).as("room_unread"))
+        .orderBy("channel.name").orderBy("channel.id").execute();
+      const first = rooms.find((room) => room.archived_at === null && room.id === room.default_channel_id)
+        ?? rooms.find((room) => room.archived_at === null);
+      if (!first) throw new RequestError(403, "You do not have access to a channel.");
+      return {
+        rooms: rooms.map((room) => ({ id: room.id, unread: room.room_unread, archived: room.archived_at !== null })),
+        directMessages: await this.listDirectMessageDirectory(transaction, userId),
+        defaultChannelId: first.id,
+        profileVersion: first.profile_version,
+      };
+    });
+  }
+
+  private async listDirectMessageDirectory(database: Database, userId: string) {
+    const channels = await this.visibleChannels(database, userId).where(isDirectChannel)
+      .innerJoinLateral((join) => join.selectFrom("messages as recent").select(["recent.created_at", "recent.id"])
+        .whereRef("recent.channel_id", "=", "channel.id").where("recent.deleted_at", "is", null)
+        .orderBy("recent.sequence", "desc").limit(1).as("recent"), (join) => join.onTrue())
+      .leftJoinLateral((join) => join.selectFrom("messages as root").select(["root.body", "root.created_at"])
+        .whereRef("root.channel_id", "=", "channel.id").where("root.thread_id", "is", null).where("root.deleted_at", "is", null)
+        .orderBy("root.sequence", "desc").limit(1).as("preview"), (join) => join.onTrue())
+      .select(["preview.body as direct_latest_body", "preview.created_at as direct_latest_created_at"])
+      .select(unreadConversation(userId).as("direct_unread"))
+      .select(sql<boolean>`membership.dm_closed_through is not null and not exists (
+        select 1 from messages as incoming where incoming.channel_id = channel.id
+          and incoming.sequence > membership.dm_closed_through
+      )`.as("direct_sidebar_closed"))
+      .orderBy("recent.created_at", "desc").orderBy("recent.id", "desc").execute();
+    return channels.map(channelOf);
   }
 
   // The caller has verified active workspace membership in the same directory snapshot or write transaction.

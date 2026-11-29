@@ -1,5 +1,5 @@
 import type {
-  ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, CreateChannelInput,
+  ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, CreateChannelInput,
   ChannelPeople, ChatActivitySummary, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
@@ -449,6 +449,7 @@ export const api = {
     request<{ role: CustomWorkspaceRole }>(`${workspaceRolePath(roleId)}/members/${encodeURIComponent(memberId)}`,
       { method: assigned ? "PUT" : "DELETE", signal }),
   listChannels: (signal: AbortSignal) => request<ChatChannelDirectory>("/api/chat/channels", { signal }),
+  channelDirectoryState: (signal: AbortSignal) => request<ChatChannelDirectoryState>("/api/chat/channels/state", { signal }),
   createChannelGroup: (name: string, signal: AbortSignal) =>
     post<{ group: WorkspaceChannelGroup }>("/api/chat/channel-groups", { name }, signal),
   renameChannelGroup: (id: string, name: string, signal: AbortSignal) =>
