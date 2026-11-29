@@ -2,7 +2,7 @@ import { RequestError } from "./request-error.js";
 
 export type ChannelWake = { channelId?: string; memberId?: string; access?: boolean };
 
-export function createChannelEventStreams(perMemberLimit = 8, instanceLimit = 384, legacyLimit = 64) {
+export function createChannelEventStreams({ instanceLimit = 384, perMemberLimit = 8, legacyLimit = 64 } = {}) {
   const active = new Map<AbortController, ChannelWake & { wake: (access: boolean) => void }>();
   const memberCounts = new Map<string, number>();
   let closing = false;
