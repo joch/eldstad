@@ -87,6 +87,21 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
   const author = await join(account("Reported member", "author"));
   const moderator = await join(account("Community moderator", "moderator"));
   await json(`${members}/${moderator.id}/role`, { cookie: owner.cookie, method: "PATCH", body: { role: "admin" } });
+  const pendingReports = async (person) => (await json(`${chat}/activity/summary`, person)).openModerationReports;
+  const pushConfig = (person) => json("/api/push/config", person);
+  const updatePush = (person, body, status = 204) => expect("/api/push/preferences", { ...person, method: "PATCH", body }, status);
+  assert.equal(await pendingReports(moderator), 0);
+  assert.equal(await pendingReports(reporter), undefined);
+  assert.equal((await pushConfig(moderator)).moderationReports, false);
+  assert.equal((await pushConfig(reporter)).moderationReports, undefined);
+  await updatePush(reporter, { moderationReports: true }, 403);
+  await updatePush(moderator, {}, 400);
+  await updatePush(moderator, { moderationReports: true });
+  assert.equal((await pushConfig(moderator)).followedThreads, false);
+  await updatePush(moderator, { followedThreads: true });
+  assert.equal((await pushConfig(moderator)).moderationReports, true);
+  await updatePush(moderator, { moderationReports: false });
+  assert.equal((await pushConfig(moderator)).followedThreads, true);
 
   const { channel: privateRoom } = await json(`${chat}/channels`, post(author.cookie, { name: "private-evidence", visibility: "private" }), 201);
   const privateMessage = await send(author, privateRoom.id, "A private room message");
@@ -121,6 +136,8 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
     assert.match(staffQueue.headers.get("cache-control"), /no-store/);
     const { reports: open } = await staffQueue.json();
     assert.equal(open.length, 1);
+    assert.equal(await pendingReports(moderator), 1);
+    assert.equal(await pendingReports(reporter), undefined);
     assert.deepEqual(open[0].target, {
       kind: "message", member: { id: author.id, name: author.name },
       message: { id: root.id, body: root.body, createdAt: root.createdAt, hasAttachments: true, canHide: true },
@@ -145,6 +162,7 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
     assert.equal(report.canRevokeMember, false);
     await expect(decisionPath(id), decide(owner, "dismiss"), 409);
     assert.equal((await json(queue, owner)).reports.length, 0);
+    assert.equal(await pendingReports(owner), 0);
     assert.deepEqual((await json(`${queue}?status=resolved`, owner)).reports, [report]);
     const messages = (await json(`${chat}?channelId=${dm.id}`, reporter)).messages;
     assert.deepEqual(messages.map(({ id }) => id), [root.id, reply.id]);
@@ -187,6 +205,8 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
     await expect(decisionPath(authorReport), decide(moderator, "hide_message"), 400);
     await expect(decisionPath(authorReport), decide(moderator, "hide_message_and_revoke_member"), 400);
     assert.equal((await json(decisionPath(ownerReport), decide(moderator, "dismiss"))).report.resolution.action, "dismiss");
+    assert.equal(await pendingReports(moderator), 1, "a report about the moderator is excluded");
+    assert.equal(await pendingReports(owner), 2);
     const { id: anotherOwnerReport } = await json(reports, submit(reporter, profileTarget(owner.id), "New issue since the last report."), 201);
     assert.notEqual(anotherOwnerReport, ownerReport, "a resolved report does not prevent reporting again");
     assert.ok((await json(queue, owner)).reports.find(({ id }) => id === moderatorReport).canRevokeMember);

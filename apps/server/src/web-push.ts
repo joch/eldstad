@@ -1,6 +1,6 @@
 import { createECDH, ECDH } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ChatPushConfig, ChatPushPreferences, ChatPushSubscription, ChatUser } from "@eldstad/protocol";
+import type { ChatPushConfig, ChatPushSubscription, ChatUser, UpdateChatPushPreferences } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { generateRequestDetails } from "web-push";
 import { RequestError, type ChatStore, type PushOutcome } from "./store.js";
@@ -13,6 +13,7 @@ const pushBodies = {
   direct: "You have a new direct message.",
   mention: "You were mentioned.",
   thread: "New reply in a thread you follow.",
+  moderation: "A new moderation report is ready for review.",
 };
 
 const endpointPaths = new Map([
@@ -96,9 +97,10 @@ export function registerPushRoutes(app: FastifyInstance, store: ChatStore, confi
     return { publicKey: config?.publicKey ?? null, ...await store.getPushPreferences(user.id) };
   });
 
-  app.patch<{ Body: ChatPushPreferences }>("/api/push/preferences", {
-    schema: { body: { type: "object", additionalProperties: false, required: ["followedThreads"], properties: {
+  app.patch<{ Body: UpdateChatPushPreferences }>("/api/push/preferences", {
+    schema: { body: { type: "object", additionalProperties: false, minProperties: 1, properties: {
       followedThreads: { type: "boolean" },
+      moderationReports: { type: "boolean" },
     } } },
   }, async (request, reply) => {
     const user = await requireUser(request);
@@ -157,7 +159,8 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
   const delivery = await store.authorizedPush(job);
   let outcome: PushOutcome = "done";
   if (delivery) {
-    const url = "/messages/" + job.message_id;
+    const moderation = delivery.kind === "moderation";
+    const url = moderation ? "/?settings=moderation" : "/messages/" + job.message_id;
     const payload = JSON.stringify({
       // Workers that predate Declarative Web Push still use these fields.
       url,
@@ -168,10 +171,10 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
         body: pushBodies[delivery.kind],
         navigate: new URL(url, origin).href,
         icon: new URL("/icons/icon-192.png", origin).href,
-        tag: "message:" + url,
+        tag: moderation ? "moderation-queue" : "message:" + url,
       },
     });
-    const topic = job.id.replaceAll("-", "");
+    const topic = moderation ? "moderation-queue" : job.id.replaceAll("-", "");
     try {
       outcome = await transport(delivery.subscription, payload, topic, signal);
     } catch {

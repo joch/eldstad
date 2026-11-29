@@ -19,9 +19,9 @@ export function registerActivityRoutes(
   }));
   app.get("/api/chat/activity/summary", (request, reply) => limitChatRead(reply.raw, async () => {
     const { id } = await requireUser(request);
-    const unreadCount = await store.activityUnreadCount(id);
+    const activity = await store.activityCounts(id);
     const unreadScheduledRunIds = await personalAgents.unreadTaskActivityRunIds(id);
-    return { unreadCount: unreadCount + unreadScheduledRunIds.length, unreadScheduledRunIds } satisfies ChatActivitySummary;
+    return { ...activity, unreadCount: activity.unreadCount + unreadScheduledRunIds.length, unreadScheduledRunIds } satisfies ChatActivitySummary;
   }));
   app.post<{ Params: { runId: string } }>("/api/chat/activity/scheduled-tasks/:runId/read", {
     schema: {

@@ -4,6 +4,9 @@ import type { ActivityReturn } from "./activity-inbox";
 import { api, ApiError } from "./api";
 import type { ConversationLinkKind } from "./api";
 
+export const moderationNotificationPath = "/?settings=moderation";
+export const openModerationEvent = "eldstad-open-moderation";
+
 export type ChatLink = { kind: "activity" }
   | { kind: "dms" }
   | { kind: "saved" }

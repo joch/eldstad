@@ -60,8 +60,8 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   const canManageAgents = !workspace?.communityMode || workspace.role !== "member";
   const active = section === "invitations" && !canViewInvitations ? "profile"
     : section === "agents" && !canManageAgents ? "profile"
-    : (section === "general" || section === "signin") && !workspace?.canManageSettings
-    || section === "signin" && workspace?.role !== "owner"
+    : (section === "general" || section === "signin" || section === "community-join") && !workspace?.canManageSettings
+    || (section === "signin" || section === "community-join") && workspace?.role !== "owner"
     || (section === "people" || section === "roles" || section === "built-in-agent" || section === "ai-providers" || section === "federation" || section === "custom-emoji" || section === "moderation")
       && !workspace?.canManageMembers ? "channels" : section;
   const personalActive = active === "profile" || active === "security" || active === "appearance" || active === "notifications" || active === "agents";

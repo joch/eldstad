@@ -4,6 +4,7 @@ import type { ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { CompanySso, CompanySsoResult } from "./api";
 import { Brand } from "./chat";
+import { CommunityJoinLinks, useCommunityJoinPage } from "./community-join";
 import { CompanySsoAction } from "./company-sso";
 import { GoogleAction } from "./google-auth";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
@@ -31,6 +32,7 @@ export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, 
   const [error, setError] = useState("");
   const [challengeToken, setChallengeToken] = useState<string>();
   const [challengeAttempt, setChallengeAttempt] = useState(0);
+  const { loading, page } = useCommunityJoinPage(inviteToken);
   const canUseEmail = allowEmail && !companySso?.required;
   const canUseGoogle = googleSignIn && !companySso?.required;
   const busy = pending || googlePending || ssoPending;
@@ -73,16 +75,19 @@ export function WorkspaceSignupRequest({ inviteToken, allowEmail, googleSignIn, 
     }
   }
 
+  if (loading) return <main className="gate"><p role="status">Opening workspace…</p></main>;
+
   return <main className="gate">
     <div className="sign-in workspace-onboarding">
       <Brand />
       <div className="gate-heading">
-        <h1 ref={title} tabIndex={-1}>{sent ? "Check your email" : "Join workspace"}</h1>
+        <h1 ref={title} tabIndex={-1}>{sent ? "Check your email" : page ? `Join ${page.name}` : "Join workspace"}</h1>
         {sent ? <p>If this address can join, we’ll send a verification link to <strong>{email}</strong>.</p>
           : <p>{companySso?.required ? "Use your company account to join this workspace."
             : inviteToken ? "You’ve been invited. Verify your email to accept the invitation."
             : "Create your account with a verified email address."}</p>}
       </div>
+      <CommunityJoinLinks page={page} />
       {sent ? <button type="button" className="secondary" onClick={() => {
         setSent(false);
         requestAnimationFrame(() => emailField.current?.focus());
@@ -124,6 +129,7 @@ export function WorkspaceOnboarding({ mode, passwordSignIn = true, googleSignIn,
   const [setupFinished, setSetupFinished] = useState(false);
   const setup = mode.kind === "setup";
   const verified = mode.kind === "verified";
+  const { loading, page } = useCommunityJoinPage(mode.kind === "setup" ? undefined : mode.token, !setup);
   const canUsePassword = setup || (passwordSignIn && !companySso?.required);
   const canUseGoogle = googleSignIn && !companySso?.required;
   const busy = pending || googlePending || ssoPending;
@@ -157,18 +163,21 @@ export function WorkspaceOnboarding({ mode, passwordSignIn = true, googleSignIn,
     }
   }
 
+  if (loading) return <main className="gate"><p role="status">Opening workspace…</p></main>;
+
   return (
     <main className="gate">
       <div className="sign-in workspace-onboarding">
         <Brand />
         <div className="gate-heading">
-          <h1>{setup ? "Create your workspace" : verified ? "Finish creating your account" : "Join workspace"}</h1>
+          <h1>{setup ? "Create your workspace" : verified ? "Finish creating your account" : page ? `Join ${page.name}` : "Join workspace"}</h1>
           <p>{setup ? "Set up the first owner account."
-            : verified ? canUsePassword ? "Choose a name and password to join the workspace."
+            : verified ? canUsePassword ? `Choose a name and password to join ${page?.name ?? "the workspace"}.`
               : "This sign-up link is unavailable. Reopen your invitation or ask a workspace owner for a new link."
             : canUsePassword || canUseGoogle || companySso ? "Use the email address your invitation was created for."
               : "Ask a workspace owner how to join."}</p>
         </div>
+        <CommunityJoinLinks page={page} />
         {companySso && mode.kind === "join" && <CompanySsoAction intent="join" token={mode.token} name={companySso.name}
           result={ssoResult} primary={!canUsePassword} disabled={pending || googlePending} onPendingChange={setSsoPending} />}
         {canUseGoogle && mode.kind === "join" && <GoogleAction intent="join" token={mode.token} callbackError={googleError}

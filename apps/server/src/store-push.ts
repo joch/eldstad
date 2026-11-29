@@ -1,4 +1,4 @@
-import type { ChatPushPreferences, ChatPushSubscription } from "@eldstad/protocol";
+import type { ChatPushPreferences, ChatPushSubscription, UpdateChatPushPreferences } from "@eldstad/protocol";
 import { sql } from "kysely";
 import type { Database } from "./database-schema.js";
 import { RequestError, unavailable } from "./request-error.js";
@@ -9,28 +9,38 @@ export interface PushJob {
   id: string;
   subscription_id: string;
   binding_id: string;
-  message_id: string;
+  message_id: string | null;
   attempts: number;
 }
 
 export type PushOutcome = "done" | "gone" | "retry";
-export type PushKind = "direct" | "mention" | "thread" | "channel";
+export type PushKind = "direct" | "mention" | "thread" | "channel" | "moderation";
 export type TargetedPush = { recipients?: string[]; threadRecipients?: string[] };
 
 const PUSH_RETRY_SECONDS = [5, 30, 120, 300];
 const PUSH_SUBSCRIPTION_LIMIT = 16;
 
 export async function getPushPreferences(database: Database, userId: string): Promise<ChatPushPreferences> {
-  const membership = await database.selectFrom("workspace_members").select("followed_thread_push")
-    .where("user_id", "=", userId).where("revoked_at", "is", null).executeTakeFirst();
+  const membership = await database.selectFrom("workspace_members as member")
+    .innerJoin("workspaces as workspace", "workspace.id", "member.workspace_id")
+    .select(["member.followed_thread_push", "member.moderation_report_push", "member.role", "workspace.demo"])
+    .where("member.user_id", "=", userId).where("member.revoked_at", "is", null).executeTakeFirst();
   if (!membership) throw unavailable();
-  return { followedThreads: membership.followed_thread_push };
+  return { followedThreads: membership.followed_thread_push, ...(!membership.demo && membership.role !== "member"
+    && { moderationReports: membership.moderation_report_push }) };
 }
 
-export async function setPushPreferences(database: Database, userId: string, { followedThreads }: ChatPushPreferences): Promise<void> {
-  const membership = await database.updateTable("workspace_members").set({ followed_thread_push: followedThreads })
-    .where("user_id", "=", userId).where("revoked_at", "is", null).returning("user_id").executeTakeFirst();
-  if (!membership) throw unavailable();
+export async function setPushPreferences(database: Database, userId: string,
+  { followedThreads, moderationReports }: UpdateChatPushPreferences): Promise<void> {
+  let update = database.updateTable("workspace_members").set({ followed_thread_push: followedThreads,
+    moderation_report_push: moderationReports }).where("user_id", "=", userId).where("revoked_at", "is", null);
+  if (moderationReports !== undefined) {
+    update = update.where("role", "in", ["owner", "admin"]).where("workspace_id", "in",
+      database.selectFrom("workspaces").select("id").where("demo", "=", false));
+  }
+  if (await update.returning("user_id").executeTakeFirst()) return;
+  if (moderationReports !== undefined) throw new RequestError(403, "Only workspace owners and admins can receive moderation alerts.");
+  throw unavailable();
 }
 
 export async function subscribePush(database: Database, userId: string, { endpoint, keys }: ChatPushSubscription): Promise<void> {
@@ -86,6 +96,20 @@ export async function claimPush(database: Database): Promise<PushJob | undefined
 }
 
 export async function authorizedPush(database: Database, job: PushJob): Promise<{ subscription: ChatPushSubscription; kind: PushKind } | undefined> {
+  if (job.message_id === null) {
+    const row = await database.selectFrom("mention_push_jobs as job")
+      .innerJoin("workspace_moderation_reports as report", "report.id", "job.report_id")
+      .innerJoin("push_subscriptions as device", (join) => join.onRef("device.id", "=", "job.subscription_id")
+        .onRef("device.binding_id", "=", "job.binding_id"))
+      .innerJoin("workspace_members as member", (join) => join.onRef("member.workspace_id", "=", "report.workspace_id")
+        .onRef("member.user_id", "=", "device.user_id"))
+      .where("job.id", "=", job.id).where("job.attempts", "=", job.attempts).where("job.expires_at", ">", sql<Date>`clock_timestamp()`)
+      .where("report.resolved_at", "is", null).whereRef("report.target_user_id", "!=", "device.user_id")
+      .where("member.revoked_at", "is", null).where("member.role", "in", ["owner", "admin"]).where("member.moderation_report_push", "=", true)
+      .select(["device.endpoint", "device.p256dh", "device.auth"]).executeTakeFirst();
+    if (!row) return;
+    return { kind: "moderation", subscription: { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } } };
+  }
   const row = await database.selectFrom("mention_push_jobs as job")
     .innerJoin("push_subscriptions as device", (join) => join.onRef("device.id", "=", "job.subscription_id")
       .onRef("device.binding_id", "=", "job.binding_id"))
@@ -207,4 +231,15 @@ export async function queuePush(database: Database, channelId: string, messageId
     channel_id: channelId, message_id: messageId, user_id, push_queued: true,
   }))).onConflict((conflict) => conflict.columns(["channel_id", "message_id", "user_id"])
     .doUpdateSet({ push_queued: true })).execute();
+}
+
+export async function queueModerationPush(database: Database, workspaceId: string, reportId: string, targetUserId: string) {
+  await database.insertInto("mention_push_jobs").columns(["subscription_id", "binding_id", "report_id"])
+    .expression(database.selectFrom("push_subscriptions as device")
+      .innerJoin("workspace_members as member", (join) => join.onRef("member.user_id", "=", "device.user_id")
+        .on("member.workspace_id", "=", workspaceId))
+      .where("member.revoked_at", "is", null).where("member.role", "in", ["owner", "admin"])
+      .where("member.moderation_report_push", "=", true).where("member.user_id", "!=", targetUserId)
+      .select(["device.id", "device.binding_id", sql<string>`${reportId}::uuid`.as("report_id")]).forKeyShare("device"))
+    .onConflict((conflict) => conflict.columns(["subscription_id", "report_id"]).doNothing()).execute();
 }

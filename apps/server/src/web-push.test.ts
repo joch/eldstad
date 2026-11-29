@@ -73,3 +73,30 @@ test("Web Push gives the browser an exact destination and keeps the legacy paylo
     });
   }
 });
+
+test("moderation Web Push links to the queue without carrying report details", async () => {
+  const origin = "https://eldstad.example";
+  const path = "/?settings=moderation";
+  const job = { id: "41cf32c4-834b-42b4-9391-ca5981168c9f", message_id: null,
+    subscription_id: "subscription", binding_id: "binding", attempts: 1 };
+  const subscription = { endpoint: "https://web.push.apple.com/test", keys: { p256dh: "key", auth: "auth" } };
+  const delivered = await deliverNextPush({
+    claimPush: async () => job,
+    authorizedPush: async () => ({ subscription, kind: "moderation" }),
+    finishPush: async () => {},
+  }, async (device, payload, topic) => {
+    assert.deepEqual(device, subscription);
+    assert.equal(topic, "moderation-queue");
+    assert.deepEqual(JSON.parse(payload), {
+      url: path,
+      kind: "moderation",
+      web_push: 8030,
+      notification: {
+        title: "Eldstad", body: "A new moderation report is ready for review.",
+        navigate: origin + path, icon: origin + "/icons/icon-192.png", tag: "moderation-queue",
+      },
+    });
+    return "done";
+  }, origin, new AbortController().signal);
+  assert.equal(delivered, true);
+});

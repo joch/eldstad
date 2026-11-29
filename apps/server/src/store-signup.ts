@@ -159,6 +159,13 @@ export async function canUseWorkspaceInviteLink(database: Database, token: strin
   return Boolean(await activeWorkspaceInviteLink(database, token));
 }
 
+export async function communityInviteWorkspace(database: Database, token: string): Promise<string | undefined> {
+  const invite = workspaceInvitePattern.test(token) ? await activeWorkspaceInvite(database, token)
+    : workspaceSignupVerificationPattern.test(token) ? await activeWorkspaceSignupVerification(database, token)
+    : await activeWorkspaceInviteLink(database, token);
+  return invite?.workspace_id;
+}
+
 export async function canJoinWithExternalIdentity(database: Database, token?: string): Promise<boolean> {
   if (token === undefined) return hasOpenWorkspaceSignup(database);
   if (guestInvitePattern.test(token)) return Boolean(await activeGuestInvitation(database, token));

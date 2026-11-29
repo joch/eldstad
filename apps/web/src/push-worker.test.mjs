@@ -6,6 +6,7 @@ import { MessageChannel } from "node:worker_threads";
 
 const origin = "https://eldstad.example";
 const messagePath = "/messages/f0b20685-d019-4062-9d36-bc0d2a87b5ed";
+const moderationPath = "/?settings=moderation";
 const script = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 
 function worker({ windows = [], openWindow } = {}) {
@@ -97,6 +98,37 @@ test("the service worker ignores absent, malformed and non-message push destinat
 });
 
 const notice = (url, close = () => {}) => ({ data: { url }, close });
+
+test("moderation push keeps the report private and opens the queue with one notification tag", async () => {
+  const { dispatch, notifications, opened } = worker();
+  const payload = { kind: "moderation", url: moderationPath, reporter: "Private name", body: "Private report" };
+  await dispatch("push", { data: { json: () => payload } });
+  await dispatch("push", { data: { json: () => payload } });
+  await dispatch("push", { data: { json: () => ({ ...payload, url: messagePath }) } });
+  await dispatch("push", { data: { json: () => ({ ...payload, url: moderationPath + "&report=private" }) } });
+  assert.equal(notifications.length, 2);
+  const [notification, repeat] = notifications;
+  assert.equal(notification.body, "A new moderation report is ready for review.");
+  assert.equal(notification.tag, repeat.tag);
+  assert.equal(notification.navigate, origin + moderationPath);
+  assert.deepEqual(Object.keys(notification.data), ["url"]);
+  await dispatch("notificationclick", { notification: notice(notification.data.url) });
+  assert.deepEqual(opened, [origin + moderationPath]);
+});
+
+test("a moderation alert can open settings without navigating away from the current page", async () => {
+  let routed;
+  const resumed = {
+    url: origin + "/saved",
+    focus: async () => resumed,
+    postMessage: (data, [port]) => { routed = { ...data }; port.postMessage(true); },
+    navigate: async () => assert.fail("An open chat can open moderation without reloading"),
+  };
+  const existing = worker({ windows: [resumed] });
+  await existing.dispatch("notificationclick", { notification: notice(moderationPath) });
+  assert.deepEqual(routed, { type: "open-notification-moderation", path: moderationPath });
+  assert.deepEqual(existing.opened, []);
+});
 
 test("tapping an alert routes inside an open chat without reloading its drafts", async () => {
   let focused = false;

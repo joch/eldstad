@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import type { ChatChannel, CustomWorkspaceRole, WorkspaceSettings as SettingsData, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import type { BrowserSession, CompanySsoResult } from "./api";
+import { CommunityJoinSettings } from "./community-join-settings";
 import { WorkspaceFederation } from "./federation-settings";
 import { WorkspacePeople } from "./manage-members";
 import { WorkspaceModeration } from "./moderation";
@@ -22,7 +23,8 @@ type SettingsCallbacks = {
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 };
-export type WorkspaceSection = "general" | "people" | "moderation" | "roles" | "signin" | "ai-providers" | "built-in-agent" | "federation" | "custom-emoji";
+export type WorkspaceSection = "general" | "people" | "moderation" | "roles" | "signin" | "community-join"
+  | "ai-providers" | "built-in-agent" | "federation" | "custom-emoji";
 type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & { name: string; communityMode: boolean };
 type GeneralChange = "settings" | "upload-logo" | "remove-logo";
 const channelCreationOptions = [
@@ -254,6 +256,9 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
       panel: (visited.has("signin") || active === "signin") && <WorkspaceCompanySso active={active === "signin"}
         result={companySsoResult} onPendingChange={setPending} onSessionExpired={onSessionExpired}
         onSignInOptionsChanged={onSignInOptionsChanged} /> });
+    sections.push({ id: "community-join", label: "Community join page", icon: "link",
+      panel: (visited.has("community-join") || active === "community-join") && <CommunityJoinSettings
+        onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }
   if (workspace?.canManageMembers) {
     sections.push({ id: "moderation", label: "Moderation", icon: "inbox",
