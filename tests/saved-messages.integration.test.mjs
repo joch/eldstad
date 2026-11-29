@@ -68,6 +68,35 @@ test("saved posts and replies are private, idempotent, and separate from channel
   await save(owner, room.id, root.id, false);
 });
 
+test("saved messages preserve save order across rooms and retain integration authors", async () => {
+  const [owner, member] = await signInDemo();
+  const integrationRoom = await createChannel(owner, "workspace");
+  const conversationRoom = await createChannel(owner, "workspace");
+  const name = "Build notifications";
+  const { webhook, discordUrl } = await json(`${chat}/webhooks?channelId=${integrationRoom.id}`, {
+    method: "POST", cookie: owner, body: { name },
+  }, 201);
+  const delivery = new URL(discordUrl);
+  delivery.searchParams.set("wait", "true");
+  const content = "Build complete";
+  const { id: integrationPostId } = await json(delivery, { method: "POST", body: { content } });
+  const conversationPost = await send(owner, conversationRoom.id, "Ready to review");
+
+  const { message: conversationSave } = await save(member, conversationRoom.id, conversationPost.id);
+  const { message: integrationSave } = await save(member, integrationRoom.id, integrationPostId);
+  assert.deepEqual(integrationSave, {
+    author: { id: webhook.id, name, kind: "integration" }, channelId: integrationRoom.id,
+    channelName: integrationRoom.name, direct: false, messageId: integrationPostId,
+    preview: content, savedAt: integrationSave.savedAt, threadId: null,
+  });
+  const { messages } = await json(savedMessages, { cookie: member });
+  const roomIds = new Set([integrationRoom.id, conversationRoom.id]);
+  assert.deepEqual(messages.filter(({ channelId }) => roomIds.has(channelId)), [integrationSave, conversationSave]);
+
+  await save(member, integrationRoom.id, integrationPostId, false);
+  await save(member, conversationRoom.id, conversationPost.id, false);
+});
+
 test("saved messages reflect edits, deletion, archive, and current access to private conversations", async () => {
   const [owner, member] = await signInDemo();
   const { user } = await json("/api/session", { cookie: member });
