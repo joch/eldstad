@@ -49,6 +49,18 @@ export interface WorkspaceSettings {
   channels: { id: string; name: string }[];
 }
 
+export interface WorkspaceCommunityLinks {
+  rulesUrl?: string;
+  privacyUrl?: string;
+  abuseContactUrl?: string;
+}
+
+export interface WorkspaceCommunityJoinPage extends WorkspaceCommunityLinks {
+  name: string;
+}
+
+export { communityLinkLimit, normalizeCommunityLink } from "./community-links.js";
+
 export interface WorkspaceMember {
   id: string;
   name: string;
@@ -616,6 +628,7 @@ export type ChatChannelDelta = Pick<Exclude<ChatHistoryChanges, { reset: true }>
 export interface ChatActivitySummary {
   unreadCount: number;
   unreadScheduledRunIds: string[];
+  openModerationReports?: number;
 }
 
 export interface ThreadActivityEntry {
@@ -656,7 +669,12 @@ export interface HandoffActivityEntry {
 
 export interface ChatPushPreferences {
   followedThreads: boolean;
+  moderationReports?: boolean;
 }
+
+export type UpdateChatPushPreferences =
+  | { followedThreads: boolean; moderationReports?: boolean }
+  | { followedThreads?: boolean; moderationReports: boolean };
 
 export const channelPushModes = ["default", "all", "mentions", "muted"] as const;
 export type ChannelPushMode = typeof channelPushModes[number];

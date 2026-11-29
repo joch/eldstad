@@ -53,6 +53,7 @@ async function profileEvidence(database: Database, workspaceId: string, reporter
 
 export async function createReport(
   database: Database, reporter: ChatUser, { reason, target }: ModerationReportInput, requireVisibleChannel: RequireVisibleChannel,
+  queueAlert?: (database: Database, workspaceId: string, reportId: string, targetUserId: string) => Promise<void>,
 ): Promise<{ id: string }> {
   return database.transaction().execute(async (transaction) => {
     // Serialize issuance for this reporter without locking the workspace or other reporters.
@@ -75,10 +76,22 @@ export async function createReport(
     const recent = await history.where("created_at", ">", sql<Date>`clock_timestamp() - interval '1 hour'`)
       .offset(maxReportsPerHour - 1).limit(1).executeTakeFirst();
     if (recent) throw new RequestError(429, "You have sent too many reports. Try again later.");
-    return transaction.insertInto(reportsTable)
+    const report = await transaction.insertInto(reportsTable)
       .values({ ...evidence, workspace_id: workspaceId, reporter_id: reporter.id, reporter_name: reporter.name, reason })
       .returning("id").executeTakeFirstOrThrow();
+    await queueAlert?.(transaction, workspaceId, report.id, evidence.target_user_id);
+    return report;
   });
+}
+
+export function openReportCount(database: Database, userId: string) {
+  return database.selectFrom("workspace_members as moderator")
+    .innerJoin("workspaces as workspace", "workspace.id", "moderator.workspace_id")
+    .leftJoin(`${reportsTable} as report`, (join) => join.onRef("report.workspace_id", "=", "workspace.id")
+      .on("report.resolved_at", "is", null).on("report.target_user_id", "!=", userId))
+    .where("moderator.user_id", "=", userId).where("moderator.revoked_at", "is", null)
+    .where("moderator.role", "in", ["owner", "admin"]).where("workspace.demo", "=", false)
+    .groupBy("workspace.id").limit(1).select(sql<number>`count(report.id)::int`.as("count"));
 }
 
 function reportQueue(database: Database, workspaceId: string, moderatorId: string) {

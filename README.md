@@ -136,6 +136,8 @@ Choose **Approved email domains** to limit self-service sign-up to verified addr
 
 Use a dedicated workspace and create the channels and initial messages you want new members to see. In **Settings → Workspace → General**, a workspace owner can turn on **Community safeguards**. Close any active or pending federation relationships and disconnect legacy channel shares before enabling them. Choose how people join separately under **Sign-in**.
 
+Under **Settings → Workspace → Community join page**, the owner can add links to the workspace’s rules, privacy notice, and abuse or appeal contact. With Community safeguards on, Eldstad shows the workspace name and configured links before visitors create an account. For an invite-only workspace, visitors need a valid invitation to see this information. Use HTTPS links for rules and privacy. The contact can also be a mailto link.
+
 With safeguards on, regular members can post in channels and reply in existing direct conversations. Owners and admins can start direct conversations and create channels, subject to the workspace’s channel creation policy. Regular members can mention up to three people in a message. Links, attachments, role and agent mentions, and MCP connections are reserved for staff. A member can send or edit eight messages in a burst and regains one posting credit every ten seconds, across all conversations.
 
 The workspace pauses guest invitations and guest posting, federation, incoming webhooks, and built-in and personal AI. Existing guests retain read access until removed. Integration configuration and credentials stay stored. Review them before turning safeguards off if you want them to stay inactive.
@@ -145,6 +147,8 @@ For public or shareable-link sign-ups, set `ELDSTAD_TURNSTILE_SITE_KEY` and `ELD
 ### Review member reports
 
 Use **Report message** in another member’s message menu or **Report profile** on their profile. Workspace owners and admins can see the report reason and a snapshot of the reported content in **Settings → Workspace → Moderation**. A direct-message report shares the reported message and author with moderators. Other messages and conversation details stay private.
+
+The **Moderation** shortcut shows how many reports are open for you to review. To receive an alert for new reports, enable **New moderation reports** in **Settings → Personal → Notifications**. Alerts go to your devices with push notifications turned on and open the queue. The notification contains no report details.
 
 Moderators can dismiss or resolve reports, remove the reported message and its attachments, and revoke access where their workspace role permits. The queue records the moderator, decision, reason, and time. Revocation ends the member’s sessions and keeps their other messages. Resolved reports retain the captured evidence.
 

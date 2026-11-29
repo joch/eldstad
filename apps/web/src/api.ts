@@ -5,9 +5,11 @@ import type {
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices, PersonalAgentModelSettings } from "@eldstad/protocol";
+import type { UpdateChatPushPreferences } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft,
   PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, ModerationReport, ModerationReportInput, ModerationResolutionInput,
   ModerationReportsResponse, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
+import type { WorkspaceCommunityJoinPage, WorkspaceCommunityLinks } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string; challengeToken?: string };
@@ -319,9 +321,9 @@ export const api = {
     });
   },
   pushConfig: (signal: AbortSignal) => request<ChatPushConfig>("/api/push/config", { signal }),
-  updatePushPreferences: async (followedThreads: boolean, signal: AbortSignal) => {
+  updatePushPreferences: async (preferences: UpdateChatPushPreferences, signal: AbortSignal) => {
     await requestResponse("/api/push/preferences", {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ followedThreads }), signal,
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(preferences), signal,
     });
   },
   addPushSubscription: async (input: ChatPushSubscription, signal: AbortSignal) => {
@@ -359,6 +361,14 @@ export const api = {
     await requestResponse(`/api/workspace/invite-links/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
+  communityJoinPage: (token: string | undefined, signal: AbortSignal) =>
+    post<{ page?: WorkspaceCommunityJoinPage }>("/api/workspace/community-join", { token }, signal),
+  communityJoinLinks: (signal: AbortSignal) =>
+    request<WorkspaceCommunityLinks>("/api/workspace/community-join/settings", { signal }),
+  saveCommunityJoinLinks: (links: WorkspaceCommunityLinks, signal: AbortSignal) =>
+    request<WorkspaceCommunityLinks>("/api/workspace/community-join/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(links), signal,
+    }),
   submitModerationReport: (input: ModerationReportInput, signal: AbortSignal) =>
     post<{ id: string }>("/api/workspace/reports", input, signal),
   moderationReports: (status: "open" | "resolved", before: string | undefined, signal: AbortSignal) => {

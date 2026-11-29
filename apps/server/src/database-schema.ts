@@ -139,6 +139,9 @@ export interface Tables {
     default_channel_id: string | null;
     channel_creation_policy: Generated<ChannelCreationPolicy>;
     community_mode: Generated<boolean>;
+    community_rules_url: Generated<string | null>;
+    community_privacy_url: Generated<string | null>;
+    community_abuse_contact_url: Generated<string | null>;
     signup_mode: Generated<WorkspaceSignupMode>;
     signup_domains: Generated<string[]>;
     sign_in_methods: Generated<SignInMethod[]>;
@@ -158,6 +161,7 @@ export interface Tables {
     joined_at: Generated<Date>;
     revoked_at: Date | null;
     followed_thread_push: Generated<boolean>;
+    moderation_report_push: Generated<boolean>;
     profile_title: Generated<string>;
     profile_team: Generated<string>;
     profile_email: Generated<string>;
@@ -321,8 +325,9 @@ export interface Tables {
     id: Generated<string>;
     subscription_id: string;
     binding_id: string;
-    channel_id: string;
-    message_id: string;
+    channel_id: string | null;
+    message_id: string | null;
+    report_id: string | null;
     followed_thread_eligible: Generated<boolean>;
     channel_message_eligible: Generated<boolean>;
     run_after: Generated<Date>;

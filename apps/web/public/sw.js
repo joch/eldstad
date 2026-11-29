@@ -7,6 +7,8 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+const moderationPath = "/?settings=moderation";
+
 function messagePath(value) {
   return typeof value === "string" && /^\/messages\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
     ? value.toLowerCase() : undefined;
@@ -19,9 +21,11 @@ self.addEventListener("push", (event) => {
   } catch {
     return;
   }
-  const path = messagePath(payload?.url);
+  const moderation = payload?.kind === "moderation";
+  const path = moderation ? (payload.url === moderationPath ? moderationPath : undefined) : messagePath(payload?.url);
   if (!path) return;
-  const body = payload.kind === "direct" ? "You have a new direct message."
+  const body = moderation ? "A new moderation report is ready for review."
+    : payload.kind === "direct" ? "You have a new direct message."
     : payload.kind === "thread" ? "New reply in a thread you follow."
     : payload.kind === "channel" ? "You have a new channel message."
     : "You were mentioned.";
@@ -29,7 +33,7 @@ self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification("Eldstad", {
     body,
     icon: "/icons/icon-192.png",
-    tag: "message:" + path,
+    tag: moderation ? "moderation-queue" : "message:" + path,
     navigate: new URL(path, self.location.origin).href,
     data: { url: path },
   }));
@@ -38,7 +42,7 @@ self.addEventListener("push", (event) => {
 function isChatWindow(client) {
   const url = new URL(client.url);
   return url.origin === self.location.origin
-    && /^\/(?:activity\/?|(?:channels|messages|threads|handoffs|shared)\/.*)?$/.test(url.pathname);
+    && /^\/(?:(?:activity|dms|saved|personal-agent)\/?|(?:channels|messages|threads|handoffs|shared)\/.*)?$/.test(url.pathname);
 }
 
 async function routeInPage(client, path) {
@@ -48,7 +52,8 @@ async function routeInPage(client, path) {
     return await new Promise((resolve) => {
       timeout = setTimeout(() => resolve(false), 750);
       port1.onmessage = ({ data }) => resolve(data === true);
-      client.postMessage({ type: "open-notification-message", path }, [port2]);
+      const type = path === moderationPath ? "open-notification-moderation" : "open-notification-message";
+      client.postMessage({ type, path }, [port2]);
     });
   } catch {
     return false;
@@ -73,7 +78,8 @@ async function openInChatWindow(client, path, destination) {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const path = messagePath(event.notification.data?.url);
+  const url = event.notification.data?.url;
+  const path = url === moderationPath ? moderationPath : messagePath(url);
   if (!path) return;
 
   event.waitUntil((async () => {

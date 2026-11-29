@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDomains } from "@eldstad/protocol";
-import type { ChannelCreationPolicy, ChatUser, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
+import { communityLinkLimit, maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDomains } from "@eldstad/protocol";
+import type { ChannelCreationPolicy, ChatUser, WorkspaceCommunityLinks, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { maxRasterImageBytes, rasterImageContentType, rawImageContentType, sendRasterImage } from "./raster-image.js";
@@ -26,6 +26,7 @@ const name = { type: "string", minLength: 1, maxLength: 80 };
 const email = { type: "string", maxLength: 254, format: "email" };
 const uuid = { type: "string", format: "uuid" };
 const workspaceLogoPath = "/api/workspace/logo";
+const communityJoinPath = "/api/workspace/community-join";
 const maxConcurrentLogoUploads = 8;
 const memberId = { type: "string", minLength: 1, maxLength: 128 };
 const account = {
@@ -84,6 +85,27 @@ export function registerWorkspaceRoutes(
     return { emailConfigured: passwordSignup && Boolean(queueSignupEmail), googleConfigured: googleSignIn,
       companySsoConfigured: Boolean(companySso) };
   }
+
+  app.post<{ Body: { token?: string } }>(communityJoinPath, {
+    bodyLimit: 1_024,
+    schema: { body: { type: "object", additionalProperties: false, properties: {
+      token: { type: "string", pattern: "^eld_(?:inv|link|verify)_[A-Za-z0-9_-]{43}$" },
+    } } },
+  }, async (request, reply) => {
+    const { token } = request.body;
+    const page = config.demo ? undefined : await store.communityJoinPage(token);
+    const available = page && (token || Object.values(await signupMethods()).some(Boolean));
+    return reply.header("Cache-Control", "no-store").send(available ? { page } : {});
+  });
+  app.get(`${communityJoinPath}/settings`, async (request, reply) => {
+    const user = await requirePrivateUser(request);
+    return reply.header("Cache-Control", "no-store").send(await store.communityJoinLinks(user.id));
+  });
+  const joinLink = { type: "string", maxLength: communityLinkLimit };
+  app.put<{ Body: WorkspaceCommunityLinks }>(`${communityJoinPath}/settings`, {
+    schema: { body: { type: "object", additionalProperties: false,
+      properties: { rulesUrl: joinLink, privacyUrl: joinLink, abuseContactUrl: joinLink } } },
+  }, async (request) => store.updateCommunityJoinLinks((await requirePrivateUser(request)).id, request.body));
 
   app.post<{ Body: SetupInput }>("/api/workspace/setup", {
     schema: { body: object({ ...account, workspaceName: name }) },

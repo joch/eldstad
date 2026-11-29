@@ -6,6 +6,7 @@ import { api, messageForError } from "./api";
 import type { BrowserSession, CompanySso, CompanySsoResult } from "./api";
 import { initializeAppearance } from "./appearance";
 import { Brand, Chat } from "./chat";
+import { moderationNotificationPath, openModerationEvent } from "./chat-navigation";
 import { ShareInviteLink } from "./channel-sharing";
 import { CompanySsoAction } from "./company-sso";
 import { GoogleAction } from "./google-auth";
@@ -46,10 +47,15 @@ function currentJoinPage(): JoinPage | undefined {
   }
 }
 
-function openNotificationMessage(event: MessageEvent<{ type?: unknown; path?: unknown } | null>) {
+function openNotification(event: MessageEvent<{ type?: unknown; path?: unknown } | null>) {
   const { data, source } = event;
-  if (!source || !("scriptURL" in source) || source.scriptURL !== new URL("/sw.js", window.location.origin).href
-    || data?.type !== "open-notification-message" || typeof data.path !== "string"
+  if (!source || !("scriptURL" in source) || source.scriptURL !== new URL("/sw.js", window.location.origin).href) return;
+  if (data?.type === "open-notification-moderation" && data.path === moderationNotificationPath) {
+    const opened = !window.dispatchEvent(new Event(openModerationEvent, { cancelable: true }));
+    if (opened) event.ports[0]?.postMessage(true);
+    return;
+  }
+  if (data?.type !== "open-notification-message" || typeof data.path !== "string"
     || !/^\/messages\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(data.path)) return;
 
   const path = data.path.toLowerCase();
@@ -221,7 +227,7 @@ function App() {
   const [passkeySignIn, setPasskeySignIn] = useState(false);
   const [companySso, setCompanySso] = useState<CompanySso>();
   const [authReturn, setAuthReturn] = useState<{
-    section?: "security" | "signin";
+    section?: "security" | "signin" | "moderation";
     googleError?: string;
     ssoResult?: CompanySsoResult;
   }>(() => {
@@ -229,7 +235,7 @@ function App() {
     const section = query.get("settings");
     const ssoResult = query.get("sso");
     return {
-      section: section === "security" || section === "signin" ? section : undefined,
+      section: section === "security" || section === "signin" || section === "moderation" ? section : undefined,
       googleError: query.get("googleError") ?? undefined,
       ssoResult: ssoResult === "linked" || ssoResult === "tested" || ssoResult === "failed" || ssoResult === "domain_not_allowed" ? ssoResult : undefined,
     };
@@ -250,6 +256,14 @@ function App() {
     setCompanySso(!isDemo && !needsSetup ? companyProvider : undefined);
     setSignupChallengeSiteKey(challengeSiteKey);
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("settings") !== "moderation") return;
+    url.searchParams.delete("settings");
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  }, [user]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -377,8 +391,8 @@ if (/^\/reset-password\/?$/.test(path)) {
 }
 
 if ("serviceWorker" in navigator) {
-  if (!/^\/(?:reset-password|join|signup|share)\/?$/.test(path)) {
-    navigator.serviceWorker.addEventListener("message", openNotificationMessage);
+  if (!/^\/(?:reset-password|guest-join|join|signup|share)\/?$/.test(path)) {
+    navigator.serviceWorker.addEventListener("message", openNotification);
   }
   void navigator.serviceWorker.register("/sw.js").catch(() => {
     // The web app still works in browsers that block service worker registration.

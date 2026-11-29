@@ -18,7 +18,7 @@ import { Composer, DraftMarker } from "./chat-composer";
 import { useActivity, useChannelDirectory, useChatData, useSavedMessages } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { Message, canChangeMessage, messageAnchor } from "./chat-message";
-import { chatPath, currentRoute, linkedConversation, useChannelLinkResolution } from "./chat-navigation";
+import { chatPath, currentRoute, linkedConversation, openModerationEvent, useChannelLinkResolution } from "./chat-navigation";
 import type { ChatHistoryState, ChatLink, ChatRoute } from "./chat-navigation";
 import { Timeline, splitConversationMessages } from "./chat-timeline";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
@@ -59,7 +59,7 @@ export function Brand() {
 export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, googleLinkError, demo, companySsoResult,
   onSignInOptionsChanged, onProfileUpdated, onSignOut }: {
   user: ChatUser; onProfileUpdated: (user: ChatUser) => void; onSignOut: () => void;
-  googleSignIn: boolean; passkeySignIn: boolean; openSettingsSection?: "security" | "signin"; googleLinkError?: string;
+  googleSignIn: boolean; passkeySignIn: boolean; openSettingsSection?: "security" | "signin" | "moderation"; googleLinkError?: string;
   demo: boolean; companySsoResult?: CompanySsoResult;
   onSignInOptionsChanged: (session: BrowserSession) => void;
 }) {
@@ -109,6 +109,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const unreadActivityCount = activitySummary?.unreadCount ?? 0;
   const activityBadgeLabel = `${unreadActivityCount} unread ${unreadActivityCount === 1 ? "item" : "items"}`;
   const workspace = directory?.workspace;
+  const canModerate = workspace?.canManageMembers;
+  const openReportCount = activitySummary?.openModerationReports ?? 0;
   const communityMode = Boolean(workspace?.communityMode);
   const communityMember = communityMode && workspace?.role === "member";
   const { collapsedGroups, toggleGroup } = useCollapsedChannelGroups(user.id, workspace?.id);
@@ -148,8 +150,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [searchRecipients, setSearchRecipients] = useState<readonly string[]>();
   const [searchChannelId, setSearchChannelId] = useState<string>();
   const [searchRestore, setSearchRestore] = useState<SearchView>();
-  const [accountPanel, setAccountPanel] = useState<SettingsEntry | undefined>(() => openSettingsSection
+  const [accountPanel, setAccountPanel] = useState<SettingsEntry | undefined>(() => openSettingsSection && openSettingsSection !== "moderation"
     ? { section: openSettingsSection } : undefined);
+  const [accountPanelRevision, setAccountPanelRevision] = useState(0);
+  const openModerationOnLoad = useRef(openSettingsSection === "moderation");
+  const moderationButton = useRef<HTMLButtonElement>(null);
   const [securityError, setSecurityError] = useState(googleLinkError);
   const [ssoResult, setSsoResult] = useState(companySsoResult);
   const [closingDirect, setClosingDirect] = useState<string>();
@@ -206,6 +211,27 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState("");
   const settingsOpener = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (canModerate === undefined) return;
+    function openQueue() {
+      settingsOpener.current = moderationButton.current;
+      setAccountPanel({ section: "moderation" });
+      setAccountPanelRevision((revision) => revision + 1);
+      refreshActivity();
+    }
+    if (openModerationOnLoad.current) {
+      openModerationOnLoad.current = false;
+      if (canModerate) openQueue();
+    }
+    if (!canModerate) return;
+    function handleNotification(event: Event) {
+      event.preventDefault();
+      openQueue();
+    }
+    window.addEventListener(openModerationEvent, handleNotification);
+    return () => window.removeEventListener(openModerationEvent, handleNotification);
+  }, [canModerate, refreshActivity]);
   const channelMenuButton = useRef<HTMLElement>(null);
   const channelDetailsButton = useRef<HTMLButtonElement>(null);
   const joinButton = useRef<HTMLButtonElement>(null);
@@ -978,6 +1004,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (mobileList) mobileListPositions.current[mobileList] = scrollTop;
   }
 
+  function renderModerationShortcut() {
+    if (!canModerate) return null;
+    const label = openReportCount ? `Moderation, ${openReportCount} open ${openReportCount === 1 ? "report" : "reports"}` : "Moderation";
+    return <button type="button" className="channel-entry" aria-label={label} aria-haspopup="dialog" ref={moderationButton}
+      onClick={(event) => openSettings({ section: "moderation" }, event.currentTarget)}>
+      <span className="channel-entry-mark"><ChatIcon name="inbox" /></span><span>Moderation</span>
+      {openReportCount > 0 && <span className="activity-badge" aria-hidden="true">{openReportCount}</span>}
+    </button>;
+  }
+
   function renderRail(unreadChannel?: boolean) {
     const workspaceName = workspace?.name ?? "Eldstad";
     return (
@@ -1002,6 +1038,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             ref={savedOpen ? activeChannel : undefined} onClick={selectSaved}>
             <ChatIcon name="bookmark" /><span>Saved</span>
           </button>
+          {renderModerationShortcut()}
           {!communityMode && <button type="button" className="channel-entry" aria-current={personalAgentLink ? "page" : undefined}
             ref={personalAgentLink ? activeChannel : undefined} onClick={() => selectPersonalAgent()}>
             <ChatIcon name="sparkles" /><span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
@@ -1025,7 +1062,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
 
   function renderAccountPanel() {
     if (!accountPanel) return null;
-    return <AccountSettings entry={accountPanel} user={user} directory={directory} sharedChannels={sharedChannels}
+    return <AccountSettings key={accountPanelRevision} entry={accountPanel} user={user} directory={directory} sharedChannels={sharedChannels}
       googleSignIn={googleSignIn} passkeySignIn={passkeySignIn} googleLinkError={securityError}
       demo={demo} signingOut={signingOut} companySsoResult={ssoResult} onSignInOptionsChanged={onSignInOptionsChanged}
       refreshFailed={directoryFailed} onRefresh={refreshDirectory} onSignedOut={onSignOut} onClose={closeAccountPanel}
@@ -1147,6 +1184,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 <span className="channel-entry-mark"><ChatIcon name="bookmark" /></span>
                 <span className="channel-label">Saved</span>
               </button>
+              {renderModerationShortcut()}
             </nav>
             {renderChannelSections()}
           </> : <>

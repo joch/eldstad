@@ -9,7 +9,9 @@ import type {
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SavedMessage, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
   CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceEmoji, WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
+  WorkspaceCommunityLinks,
   ModerationReportInput, ModerationReportStatus, ModerationResolutionInput,
+  ChatActivitySummary, UpdateChatPushPreferences,
 } from "@eldstad/protocol";
 import { type Expression, type ExpressionBuilder, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
@@ -32,6 +34,7 @@ import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store
 import { conversationName, isDirectChannel, isRoomChannel, unreadConversation, unreadRoom } from "./store-channel-queries.js";
 import { selectHistoryPage, type HistoryBounds } from "./store-chat-history.js";
 import { checkCommunityMessage, consumeCommunityPost, restrictsCommunityMember } from "./store-community.js";
+import * as communityJoinStore from "./store-community-join.js";
 import {
   activityPreview, agentAuthor, attachmentOf, builtInAgentMessageOf, chatPerson, cursorOf, federatedAuthor, followedThreads,
   handoffOf, handoffState, messageOf, pendingHandoff, personalAgentContextLimit, personalAgentMessageOf, projectMessages,
@@ -641,6 +644,18 @@ export class ChatStore {
     });
   }
 
+  communityJoinLinks(userId: string) {
+    return communityJoinStore.communityJoinLinks(this.db, userId);
+  }
+
+  updateCommunityJoinLinks(userId: string, links: WorkspaceCommunityLinks) {
+    return communityJoinStore.updateCommunityJoinLinks(this.db, userId, links);
+  }
+
+  communityJoinPage(token?: string) {
+    return communityJoinStore.communityJoinPage(this.db, token);
+  }
+
   async updateWorkspaceSettings(userId: string,
     input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy; communityMode?: boolean },
   ): Promise<WorkspaceSettings> {
@@ -973,7 +988,7 @@ export class ChatStore {
     return moderationStore.createReport(this.db, reporter, input, async (transaction, workspaceId, channelId) => {
       const membership = await this.lockMemberChannel(transaction, reporter.id, channelId, { allowArchived: true });
       if (membership.workspaceId !== workspaceId) throw unavailable();
-    });
+    }, this.pushEnabled ? pushStore.queueModerationPush : undefined);
   }
 
   async listModerationReports(moderatorId: string, status: ModerationReportStatus, before?: string) {
@@ -2263,7 +2278,7 @@ export class ChatStore {
     }));
   }
 
-  async activityUnreadCount(userId: string): Promise<number> {
+  async activityCounts(userId: string): Promise<Pick<ChatActivitySummary, "unreadCount" | "openModerationReports">> {
     return this.readActivity(async (database) => {
       const visible = this.visibleChannelMemberships(database).where("membership.user_id", "=", userId).select("channel.id");
       const threads = this.activityThreadRoots(database, userId)
@@ -2287,8 +2302,10 @@ export class ChatStore {
         .where("handoff.recipient_id", "=", userId).where("messages.deleted_at", "is", null)
         .where("handoff.channel_id", "in", visible).where(unreadActivityHandoff)
         .select(({ fn }) => fn.countAll<string>().as("count"));
-      const counts = await database.selectNoFrom([threads.as("threads"), mentions.as("mentions"), handoffs.as("handoffs")]).executeTakeFirstOrThrow();
-      return cursorOf(counts.threads ?? "0") + cursorOf(counts.mentions ?? "0") + cursorOf(counts.handoffs ?? "0");
+      const counts = await database.selectNoFrom([threads.as("threads"), mentions.as("mentions"), handoffs.as("handoffs"),
+        moderationStore.openReportCount(database, userId).as("openModerationReports")]).executeTakeFirstOrThrow();
+      const unreadCount = cursorOf(counts.threads ?? "0") + cursorOf(counts.mentions ?? "0") + cursorOf(counts.handoffs ?? "0");
+      return { unreadCount, ...(counts.openModerationReports !== null && { openModerationReports: counts.openModerationReports }) };
     });
   }
 
@@ -2310,7 +2327,7 @@ export class ChatStore {
     return pushStore.getPushPreferences(this.db, userId);
   }
 
-  async setPushPreferences(userId: string, preferences: ChatPushPreferences): Promise<void> {
+  async setPushPreferences(userId: string, preferences: UpdateChatPushPreferences): Promise<void> {
     return pushStore.setPushPreferences(this.db, userId, preferences);
   }
 
