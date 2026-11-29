@@ -178,6 +178,7 @@ export interface ChatChannel {
   canManageMembers: boolean;
   canShare: boolean;
   unread?: boolean;
+  unreadCursor?: number;
   archivedAt?: string;
   sharedWith?: string;
   direct?: ({ peerId: string; avatarId?: string } | { participants: ChatPerson[] }) & {
@@ -206,7 +207,7 @@ export interface ChatChannelDirectory {
 }
 
 export interface ChatChannelDirectoryState {
-  rooms: { id: string; unread: boolean; archived: boolean }[];
+  rooms: { id: string; unread: boolean; archived: boolean; unreadCursor?: number }[];
   directMessages?: ChatChannel[];
   defaultChannelId: string;
   profileVersion: string;
@@ -646,6 +647,12 @@ export type ChatChannelDelta = Pick<Exclude<ChatHistoryChanges, { reset: true }>
   from: number;
   readThrough?: number;
 };
+
+export interface ChatWorkspaceUpdate {
+  rooms?: { id: string; unread: boolean; cursor: number }[];
+  directory?: "state" | "full";
+  activity?: true;
+}
 
 export interface ChatActivitySummary {
   unreadCount: number;

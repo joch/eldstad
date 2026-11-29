@@ -104,7 +104,13 @@ test("channel directory state keeps badges current and honors room access", asyn
   const { channel } = await json(directory, { method: "POST", cookie: owner, body: {
     name: `state-${randomUUID().slice(0, 12)}`, visibility: "private",
   } }, 201);
-  const room = async (cookie = member) => (await state(cookie)).rooms.find(({ id }) => id === channel.id);
+  const room = async (cookie = member) => {
+    const entry = (await state(cookie)).rooms.find(({ id }) => id === channel.id);
+    if (!entry) return;
+    const { unreadCursor, ...badge } = entry;
+    assert.ok(Number.isSafeInteger(unreadCursor));
+    return badge;
+  };
   const expected = (unread, archived = false) => ({ id: channel.id, unread, archived });
   const grant = `${roster(channel.id)}/${user.id}`;
 

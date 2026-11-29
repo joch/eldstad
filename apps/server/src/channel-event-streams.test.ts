@@ -62,3 +62,29 @@ test("live wake-ups reach the selected channel and viewer and coalesce while a s
   streams.close();
   assert.equal(await closing, false);
 });
+
+test("workspace updates share a stream without waking its selected-channel reader", async () => {
+  const streams = createChannelEventStreams();
+  const combined = streams.reserve("member", "general", true, true);
+  const account = streams.reserve("member", undefined, true, true);
+  const legacy = streams.reserve("member", "general", true);
+  const stranger = streams.reserve("stranger", undefined, true, true);
+
+  streams.publishWorkspace("member", { rooms: [{ id: "room", cursor: 12, unread: true }] });
+  streams.publishWorkspace("member", { rooms: [{ id: "room", cursor: 11, unread: false }], activity: true });
+  for (const stream of [combined, account]) {
+    assert.equal(await stream.waitForChange(0), true);
+    assert.equal(stream.takeChannelChange(), false);
+    assert.deepEqual(stream.takeWorkspaceUpdate()?.rooms, [{ id: "room", cursor: 12, unread: true }]);
+  }
+  assert.equal(await stranger.waitForChange(0), false);
+  assert.equal(await legacy.waitForChange(0), false);
+  streams.wake({ channelId: "general" });
+  assert.equal(await combined.waitForChange(0), true);
+  assert.equal(combined.takeChannelChange(), true);
+  assert.equal(await account.waitForChange(0), false);
+  account.release();
+  combined.release();
+  assert.deepEqual(streams.workspaceMemberIds(), ["stranger"]);
+  streams.close();
+});
