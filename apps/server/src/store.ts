@@ -4515,19 +4515,23 @@ export class ChatStore {
     });
   }
 
-  private selectSavedMessages(database: Database, userId: string) {
+  private selectSavedMessages(database: Database, userId: string, target?: { channelId: string; messageId: string }) {
     const visible = this.visibleChannelLabels(database, userId);
-    return selectMessages(database)
-      .innerJoin("saved_messages as saved", (join) => join.onRef("saved.channel_id", "=", "messages.channel_id")
-        .onRef("saved.message_id", "=", "messages.id").on("saved.user_id", "=", userId))
-      .innerJoin(visible.as("saved_channel"), "saved_channel.id", "messages.channel_id")
-      .select(["saved.saved_at", "saved_channel.name as channel_name", "saved_channel.is_direct"])
-      .where("messages.deleted_at", "is", null);
+    const saved = database.selectFrom("saved_messages as saved").where("saved.user_id", "=", userId);
+    const scoped = target ? saved.where("saved.channel_id", "=", target.channelId).where("saved.message_id", "=", target.messageId) : saved;
+    // Keep the unique message lookup correlated so PostgreSQL can start from the viewer's bookmarks.
+    return scoped.innerJoinLateral(selectMessages(database)
+      .where("messages.channel_id", "=", sql.ref<string>("saved.channel_id"))
+      .where("messages.id", "=", sql.ref<string>("saved.message_id"))
+      .where("messages.deleted_at", "is", null).limit(1).as("message"), (join) => join.onTrue())
+      .innerJoin(visible.as("saved_channel"), "saved_channel.id", "saved.channel_id")
+      .selectAll("message")
+      .select(["saved.saved_at", "saved_channel.name as channel_name", "saved_channel.is_direct"]);
   }
 
   async listSavedMessages(userId: string): Promise<SavedMessage[]> {
     const rows = await this.selectSavedMessages(this.db, userId)
-      .orderBy("saved.saved_at", "desc").orderBy("messages.id", "desc").execute();
+      .orderBy("saved.saved_at", "desc").orderBy("saved.message_id", "desc").execute();
     return rows.map(savedMessageOf);
   }
 
@@ -4547,8 +4551,7 @@ export class ChatStore {
       await transaction.insertInto("saved_messages").values({ user_id: userId, channel_id: channelId, message_id: messageId })
         .onConflict((conflict) => conflict.columns(["user_id", "channel_id", "message_id"])
           .doUpdateSet((update) => ({ saved_at: update.ref("saved_messages.saved_at") }))).execute();
-      const row = await this.selectSavedMessages(transaction, userId)
-        .where("messages.channel_id", "=", channelId).where("messages.id", "=", messageId).executeTakeFirst();
+      const row = await this.selectSavedMessages(transaction, userId, { channelId, messageId }).executeTakeFirst();
       if (!row) throw unavailable();
       return savedMessageOf(row);
     });
