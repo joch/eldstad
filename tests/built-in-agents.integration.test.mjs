@@ -1317,6 +1317,8 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.deepEqual(saved.availableAgents, [{ id: intakeBot.id, name: intakeBot.name }]);
     assert.equal(saved.canManage, true);
     assert.equal(saved.canStart, true);
+    const originalWorkflowId = saved.workflow.id;
+    assert.deepEqual(saved.workflows, [saved.workflow]);
     assert.equal((await json(workflowPath, { cookie: requesterCookie })).canStart, false);
     await write(casesPath, post(submission, requesterCookie), 403);
 
@@ -1332,6 +1334,8 @@ test("channel agents can run independently with separate MCP credentials", {
     const { supportCase } = created;
     assert.equal(supportCase.status, "open");
     assert.equal(supportCase.requester.id, requester.id);
+    assert.equal(supportCase.workflowId, originalWorkflowId);
+    assert.equal(supportCase.canManage, false);
     const transitionPath = casesPath + "/" + supportCase.threadId;
     await write(casesPath, post({ ...submission, subject: "Changed subject" }, requesterCookie), 409);
     await write(transitionPath, statusChange("assign", requesterCookie), 403);
@@ -1349,9 +1353,57 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.equal(messages.filter(({ threadId }) => threadId === null).length, 1);
     assert.deepEqual(messages.filter(({ threadId }) => threadId === supportCase.threadId).map(({ body }) => body),
       ["Support is looking into this case.", "Support marked this case resolved."]);
-    assert.deepEqual((await json(workflowPath, { cookie: requesterCookie })).cases, [resolved.supportCase]);
+    const resolvedForRequester = { supportCase: { ...resolved.supportCase, canManage: false } };
+    assert.deepEqual((await json(workflowPath, { cookie: requesterCookie })).cases, [resolvedForRequester.supportCase]);
     await json(workflowPath, put({ ...memberWorkflow, enabled: false }, restartedOwner));
     await write(casesPath, post({ ...submission, idempotencyKey: randomUUID() }, requesterCookie), 409);
-    assert.deepEqual(await json(casesPath, post(submission, requesterCookie), 201), resolved);
+    assert.deepEqual(await json(casesPath, post(submission, requesterCookie), 201), resolvedForRequester);
+
+    const outageBotConfig = { ...botConfig, name: "support-outage" };
+    const { agent: outageBot } = await json(settingsPath, post(outageBotConfig, restartedOwner), 201);
+    const outageWorkflow = { ...workflow, agentId: outageBot.id, label: "Report outage", placement: "menu", askImpact: false };
+    await write(workflowPath, post(outageWorkflow, requesterCookie), 403);
+    const both = await json(workflowPath, post(outageWorkflow, restartedOwner), 201);
+    const outageWorkflowId = both.workflows[1].id;
+    const outagePath = workflowPath + "/" + outageWorkflowId;
+    assert.notEqual(outageWorkflowId, originalWorkflowId);
+    assert.equal(both.workflow.id, originalWorkflowId, "the legacy workflow still refers to the original entry");
+    assert.deepEqual(both.workflows.map(({ label, placement, canStart }) => ({ label, placement, canStart })), [
+      { label: "Open a support case", placement: "header", canStart: false },
+      { label: "Report outage", placement: "menu", canStart: true },
+    ]);
+    const outageSubmission = { ...submission, workflowId: outageWorkflowId, idempotencyKey: randomUUID(), impact: undefined };
+    await write(casesPath, post(outageSubmission, requesterCookie), 403);
+    await write(channelPath + "/support-workflow/" + outageWorkflowId, put(outageWorkflow, restartedOwner), 404);
+    await write(channelPath + "/support-workflow/cases", post(outageSubmission, restartedOwner), 404);
+
+    const memberOutageWorkflow = { ...outageWorkflow, audience: "members" };
+    await json(outagePath, put(memberOutageWorkflow, restartedOwner));
+    const forRequester = await json(workflowPath, { cookie: requesterCookie });
+    assert.deepEqual(forRequester.workflows.map(({ canStart, canManage }) => ({ canStart, canManage })), [
+      { canStart: false, canManage: false }, { canStart: true, canManage: false },
+    ]);
+    await write(casesPath, post({ ...outageSubmission, impact: "service" }, requesterCookie), 400);
+    await write(casesPath, post({ ...submission, workflowId: outageWorkflowId }, requesterCookie), 409);
+    const outageCase = await json(casesPath, post(outageSubmission, requesterCookie), 201);
+    assert.equal(outageCase.supportCase.workflowId, outageWorkflowId);
+    assert.equal(outageCase.supportCase.workflowLabel, "Report outage");
+    assert.deepEqual(await json(casesPath, post(outageSubmission, requesterCookie), 201), outageCase);
+
+    await json(outagePath, put({ ...memberOutageWorkflow, agentId: intakeBot.id, label: "Outage response" }, restartedOwner));
+    const outageTransitionPath = casesPath + "/" + outageCase.supportCase.threadId;
+    const outageBotPath = settingsPath + "/" + outageBot.id;
+    await json(outageBotPath, put({ ...outageBotConfig, enabled: false }, restartedOwner));
+    const outageOwnerView = await json(workflowPath, { cookie: restartedOwner });
+    assert.equal(outageOwnerView.workflows[1].canStart, true, "the edited workflow can run as its new agent");
+    assert.equal(outageOwnerView.cases.find(({ threadId }) => threadId === outageCase.supportCase.threadId).canManage, false);
+    await write(outageTransitionPath, statusChange("assign", restartedOwner), 409);
+    await json(outageBotPath, put(outageBotConfig, restartedOwner));
+    const outageAssigned = await json(outageTransitionPath, statusChange("assign", restartedOwner));
+    assert.equal(outageAssigned.supportCase.workflowLabel, "Report outage", "historical case labels survive workflow edits");
+    const outageChat = await json("/api/chat?channelId=" + intakeRoom.id, { cookie: requesterCookie });
+    const outagePosts = outageChat.messages.filter(({ id, threadId }) =>
+      id === outageCase.supportCase.threadId || threadId === outageCase.supportCase.threadId);
+    assert.deepEqual(outagePosts.map(({ author }) => author.id), [outageBot.id, outageBot.id]);
   });
 });

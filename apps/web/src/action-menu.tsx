@@ -5,6 +5,7 @@ import { ChatIcon } from "./chat-icons";
 const menus = {
   message: { container: "message-menu", trigger: "message-action", panel: "message-menu-items", label: "Message actions", icon: "more" },
   channel: { container: "channel-menu", trigger: "icon-button channel-menu-trigger", panel: "message-menu-items channel-menu-items", label: "Channel actions", icon: "more" },
+  workflowRibbon: { container: "channel-action-overflow", trigger: "channel-menu-trigger channel-action-ribbon-button channel-action-ribbon-more", panel: "message-menu-items channel-action-ribbon-menu", label: "More workflow actions", icon: "chevronDown" },
   thread: { container: "channel-menu", trigger: "icon-button channel-menu-trigger", panel: "message-menu-items channel-menu-items", label: "Thread actions", icon: "more" },
   personalAgent: { container: "channel-menu", trigger: "icon-button channel-menu-trigger", panel: "message-menu-items channel-menu-items", label: "Agent options", icon: "more" },
   account: { container: "account-menu", trigger: "account-name", panel: "message-menu-items account-menu-items", label: "Account menu", icon: "chevronDown" },

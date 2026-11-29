@@ -30,7 +30,7 @@ The server determines the run identity and destination from the triggering messa
 
 ### Support workflows
 
-In an active, unshared channel you can manage, open **Channel actions → Support workflow**. Choose an enabled channel agent, a button label, and who can start the workflow. Use **Test workflow** to preview a sample form and case, then publish the button in the channel header or actions menu.
+In an active, unshared channel you can manage, open **Channel actions → Support workflows** to create or edit workflows. Choose an enabled channel agent, a button label, and who can start the workflow. Use **Test workflow** to preview a sample form and case, then publish the button to the action ribbon or the Channel actions menu. The ribbon moves buttons that don’t fit into **More**.
 
 Submitting the form creates a case thread attributed to the channel agent. The thread identifies the requester and shows the current case status. Workflow managers can assign and resolve cases from the thread. The **Support cases** menu opens the recent case list.
 

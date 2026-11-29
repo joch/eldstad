@@ -35,17 +35,6 @@
 .support-workflow-preview p { white-space: pre-wrap; }
 .support-workflow-preview .support-case-status { justify-self: start; }
 
-.support-workflow-start-row { flex: none; max-width: min(42%, 18rem); }
-.support-workflow-start {
-  display: block;
-  max-width: 100%;
-  min-height: 34px;
-  padding: 5px 9px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 13px;
-}
 .support-case-card {
   display: grid;
   gap: 5px;
@@ -93,7 +82,5 @@
 .support-case-list button > span:first-child { display: grid; gap: 1px; min-width: 0; }
 
 @media (max-width: 680px) {
-  .channel .room-header:has(.support-workflow-start-row) { flex-wrap: wrap; }
-  .support-workflow-start-row { flex-basis: 100%; max-width: 100%; }
-  .support-workflow-start, .support-case-card .secondary { min-height: 44px; }
+  .support-case-card .secondary { min-height: 44px; }
 }

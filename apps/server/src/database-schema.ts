@@ -230,7 +230,9 @@ export interface Tables {
     deleted_at: Date | null;
   };
   channel_support_workflows: {
+    id: Generated<string>;
     channel_id: string;
+    position: Generated<number>;
     agent_id: string;
     label: string;
     placement: ChannelSupportWorkflowInput["placement"];
@@ -241,6 +243,8 @@ export interface Tables {
   channel_support_cases: {
     channel_id: string;
     thread_id: string;
+    workflow_id: string | null;
+    workflow_label: string | null;
     number: Generated<number>;
     requester_id: string;
     assignee_id: string | null;

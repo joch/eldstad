@@ -130,11 +130,17 @@ export interface ChannelSupportWorkflowInput {
 }
 
 export interface ChannelSupportWorkflow extends ChannelSupportWorkflowInput {
+  id: string;
   agentName: string;
+  canStart: boolean;
+  canManage?: boolean;
 }
 
 export interface ChannelSupportCase {
   threadId: string;
+  workflowId?: string;
+  workflowLabel?: string;
+  canManage?: boolean;
   number: number;
   subject: string;
   description: string;
@@ -146,6 +152,7 @@ export interface ChannelSupportCase {
 }
 
 export interface CreateChannelSupportCaseInput {
+  workflowId?: string;
   subject: string;
   description: string;
   impact?: ChannelSupportCaseImpact;
@@ -154,6 +161,7 @@ export interface CreateChannelSupportCaseInput {
 
 export interface ChannelSupportWorkflowSnapshot {
   workflow: ChannelSupportWorkflow | null;
+  workflows: ChannelSupportWorkflow[];
   availableAgents: { id: string; name: string }[];
   canManage: boolean;
   canStart: boolean;

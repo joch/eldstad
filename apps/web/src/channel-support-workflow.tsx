@@ -9,7 +9,7 @@ import { ChatIcon } from "./chat-icons";
 import "./channel-support-workflow.css";
 
 type CaseAction = "assign" | "resolve";
-type IntakeDetails = Omit<CreateChannelSupportCaseInput, "idempotencyKey">;
+type IntakeDetails = Omit<CreateChannelSupportCaseInput, "idempotencyKey" | "workflowId">;
 type ChannelWorkflowState = { channelId: string; data?: ChannelSupportWorkflowSnapshot; error?: string };
 
 const caseStatus: Record<ChannelSupportCase["status"], string> = {
@@ -26,7 +26,7 @@ export function useChannelSupportWorkflow(channel: ChatChannel | undefined, curs
   const reading = useRef<{ channelId: string; controller: AbortController }>(undefined);
   const lastView = useRef<{ channel: ChatChannel; cursor: number | undefined }>(undefined);
   const stateForChannel = state?.channelId === channelId ? state : undefined;
-  const hasWorkflow = Boolean(stateForChannel?.data?.workflow || stateForChannel?.data?.cases.length);
+  const hasWorkflow = Boolean(stateForChannel?.data?.workflows.length || stateForChannel?.data?.cases.length);
 
   const refresh = useCallback(() => {
     if (!channelId) return;
@@ -70,15 +70,15 @@ export function useChannelSupportWorkflow(channel: ChatChannel | undefined, curs
     return () => window.clearTimeout(timer);
   }, [channel, cursor, hasWorkflow, refresh]);
 
-  async function replaceSnapshot(input: ChannelSupportWorkflowInput): Promise<ChannelSupportWorkflowSnapshot> {
+  async function saveWorkflow(input: ChannelSupportWorkflowInput, workflowId?: string): Promise<void> {
     if (!channelId) throw new Error("This workflow is unavailable.");
-    const data = await request<ChannelSupportWorkflowSnapshot>(pathForChannel(channelId), {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+    const path = pathForChannel(channelId);
+    const data = await request<ChannelSupportWorkflowSnapshot>(workflowId ? `${path}/${encodeURIComponent(workflowId)}` : path, {
+      method: workflowId ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
       signal: AbortSignal.timeout(10_000),
     });
     if (reading.current?.channelId === channelId) reading.current.controller.abort();
     setState((current) => current?.channelId === channelId ? { channelId, data } : current);
-    return data;
   }
 
   function acceptCase(supportCase: ChannelSupportCase) {
@@ -109,7 +109,7 @@ export function useChannelSupportWorkflow(channel: ChatChannel | undefined, curs
     acceptCase(supportCase);
   }
 
-  return { data: stateForChannel?.data, error: stateForChannel?.error, refresh, openCase, replaceSnapshot, transitionCase };
+  return { data: stateForChannel?.data, error: stateForChannel?.error, refresh, openCase, saveWorkflow, transitionCase };
 }
 
 export function ChannelSupportDialog({ title, channelName, busy, onClose, children }: {
@@ -191,7 +191,7 @@ export function OpenSupportCaseDialog({ workflow, channelName, onClose, onSubmit
     setBusy(true);
     setError("");
     try {
-      await onSubmit({ ...input, idempotencyKey: requestKey.current.value });
+      await onSubmit({ ...input, workflowId: workflow.id, idempotencyKey: requestKey.current.value });
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
       else setError(messageForError(cause, "Could not open the support case. Try again."));
@@ -208,28 +208,26 @@ export function OpenSupportCaseDialog({ workflow, channelName, onClose, onSubmit
   </ChannelSupportDialog>;
 }
 
-export function SupportWorkflowEditor({ snapshot, channelName, onSave, onOpenAgents, onClose, onSessionExpired }: {
-  snapshot: ChannelSupportWorkflowSnapshot; channelName: string;
-  onSave: (input: ChannelSupportWorkflowInput) => Promise<ChannelSupportWorkflowSnapshot>;
-  onOpenAgents: () => void; onClose: () => void; onSessionExpired: () => void;
+function SupportWorkflowEditor({ workflow, availableAgents, channelName, onSave, onSaved, onBack, onClose, onSessionExpired }: {
+  workflow?: ChannelSupportWorkflow; availableAgents: ChannelSupportWorkflowSnapshot["availableAgents"]; channelName: string;
+  onSave: (input: ChannelSupportWorkflowInput, workflowId?: string) => Promise<void>;
+  onSaved: (enabled: boolean) => void; onBack: () => void; onClose: () => void; onSessionExpired: () => void;
 }) {
-  const [draft, setDraft] = useState<ChannelSupportWorkflowInput>(() => snapshot.workflow
-    ? { agentId: snapshot.workflow.agentId, label: snapshot.workflow.label, placement: snapshot.workflow.placement,
-      audience: snapshot.workflow.audience, askImpact: snapshot.workflow.askImpact, enabled: snapshot.workflow.enabled }
-    : { agentId: snapshot.availableAgents[0]?.id ?? "", label: "Open support case", placement: "header",
+  const [draft, setDraft] = useState<ChannelSupportWorkflowInput>(() => workflow
+    ? { agentId: workflow.agentId, label: workflow.label, placement: workflow.placement,
+      audience: workflow.audience, askImpact: workflow.askImpact, enabled: workflow.enabled }
+    : { agentId: availableAgents[0]?.id ?? "", label: "Open support case", placement: "header",
       audience: "members", askImpact: true, enabled: true });
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState(false);
   const [testCase, setTestCase] = useState<IntakeDetails>();
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
-  const agent = snapshot.availableAgents.find(({ id }) => id === draft.agentId);
+  const agent = availableAgents.find(({ id }) => id === draft.agentId);
   const formReady = Boolean(agent && draft.label.trim());
 
   function change(update: Partial<ChannelSupportWorkflowInput>) {
     setDraft((current) => ({ ...current, ...update }));
-    setNotice("");
     setError("");
   }
 
@@ -240,11 +238,8 @@ export function SupportWorkflowEditor({ snapshot, channelName, onSave, onOpenAge
     setBusy(true);
     setError("");
     try {
-      const saved = await onSave({ ...draft, label: draft.label.trim() });
-      if (saved.workflow) {
-        setDraft((current) => ({ ...current, label: saved.workflow!.label }));
-        setNotice(saved.workflow.enabled ? "Workflow published." : "Workflow saved and paused.");
-      }
+      await onSave({ ...draft, label: draft.label.trim() }, workflow?.id);
+      onSaved(draft.enabled);
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
       else setError(messageForError(cause, "Could not save the support workflow. Try again."));
@@ -254,14 +249,14 @@ export function SupportWorkflowEditor({ snapshot, channelName, onSave, onOpenAge
     }
   }
 
-  return <ChannelSupportDialog title={preview ? "Support workflow preview" : "Support workflow"}
+  return <ChannelSupportDialog title={preview ? "Support workflow preview" : workflow ? "Edit workflow" : "New workflow"}
     channelName={channelName} busy={busy} onClose={onClose}>
     {preview ? <>
       <div className="support-workflow-preview">
-        <p>{draft.enabled ? `“${draft.label.trim()}” · ${draft.placement === "header" ? "Channel header" : "Channel actions menu"}`
+        <p>{draft.enabled ? `“${draft.label.trim()}” · ${draft.placement === "header" ? "Action ribbon" : "Channel actions menu"}`
           : "This workflow is paused."}</p>
-        <p className="input-hint">{draft.audience === "members" ? "Channel members can start this workflow."
-          : "Workflow managers can start this workflow."} Preview cases stay here.</p>
+        {draft.enabled && <p className="input-hint">{draft.audience === "members" ? "Channel members can start this workflow."
+          : "Workflow managers can start this workflow."} Preview cases stay here.</p>}
       </div>
       {draft.enabled && (testCase ? <div className="support-workflow-preview">
         <span className="support-case-status" data-status="open">Open</span>
@@ -272,20 +267,19 @@ export function SupportWorkflowEditor({ snapshot, channelName, onSave, onOpenAge
         onSubmit={setTestCase} />)}
       <div className="support-workflow-actions"><button type="button" className="secondary" onClick={() => setPreview(false)}>Back to setup</button></div>
     </> : <>
-      {!snapshot.availableAgents.length ? <>
-        <p>Assign an enabled agent to this channel to publish a support workflow.</p>
-        <div className="support-workflow-actions"><button type="button" className="secondary" onClick={onOpenAgents}>Open agent settings</button></div>
-      </> : <form className="support-workflow-form" onSubmit={(event) => void save(event)}>
+      <form className="support-workflow-form" onSubmit={(event) => void save(event)}>
         <label>Channel agent<select value={draft.agentId} required disabled={busy} onChange={(event) => change({ agentId: event.currentTarget.value })}>
           <option value="">Select an agent</option>
-          {snapshot.availableAgents.map(({ id, name }) => <option key={id} value={id}>@{name}</option>)}
+          {!agent && workflow?.agentId === draft.agentId &&
+            <option value={workflow.agentId} disabled>@{workflow.agentName} (unavailable)</option>}
+          {availableAgents.map(({ id, name }) => <option key={id} value={id}>@{name}</option>)}
         </select></label>
         <label>Button label<input value={draft.label} maxLength={44} required disabled={busy}
           onChange={(event) => change({ label: event.currentTarget.value })} /></label>
         <div className="support-workflow-fields">
           <label>Show it in<select value={draft.placement} disabled={busy}
             onChange={(event) => change({ placement: event.currentTarget.value as ChannelSupportWorkflowInput["placement"] })}>
-            <option value="header">Channel header</option><option value="menu">Actions menu</option>
+            <option value="header">Action ribbon</option><option value="menu">Channel actions menu</option>
           </select></label>
           <label>Who can start<select value={draft.audience} disabled={busy}
             onChange={(event) => change({ audience: event.currentTarget.value as ChannelSupportWorkflowInput["audience"] })}>
@@ -298,13 +292,55 @@ export function SupportWorkflowEditor({ snapshot, channelName, onSave, onOpenAge
           onChange={(event) => change({ enabled: event.currentTarget.checked })} /> Allow new cases</label>
         <p className="input-hint">The form collects a subject and description. Each submission starts a case thread in this channel.</p>
         {error && <p className="form-error" role="alert">{error}</p>}
-        {notice && <p className="members-notice" role="status">{notice}</p>}
         <div className="support-workflow-actions">
           <button className="primary" type="submit" disabled={!formReady || busy}>{busy ? "Saving…" : draft.enabled ? "Publish workflow" : "Save workflow"}</button>
           <button className="secondary" type="button" disabled={!formReady || busy} onClick={() => { setTestCase(undefined); setPreview(true); }}>Test workflow</button>
+          <button type="button" className="text-button" disabled={busy} onClick={onBack}>All workflows</button>
         </div>
-      </form>}
+      </form>
     </>}
+  </ChannelSupportDialog>;
+}
+
+export function SupportWorkflowManager({ snapshot, channelName, onSave, onOpenAgents, onClose, onSessionExpired }: {
+  snapshot: ChannelSupportWorkflowSnapshot; channelName: string;
+  onSave: (input: ChannelSupportWorkflowInput, workflowId?: string) => Promise<void>;
+  onOpenAgents: () => void; onClose: () => void; onSessionExpired: () => void;
+}) {
+  const [editor, setEditor] = useState<{ workflowId?: string }>();
+  const [notice, setNotice] = useState("");
+  const workflow = editor?.workflowId ? snapshot.workflows.find(({ id }) => id === editor.workflowId) : undefined;
+
+  if (editor && (!editor.workflowId || (workflow && (workflow.canManage ?? snapshot.canManage)))) {
+    return <SupportWorkflowEditor key={workflow?.id ?? "new-workflow"} workflow={workflow}
+      channelName={channelName} availableAgents={snapshot.availableAgents} onSave={onSave} onClose={onClose}
+      onBack={() => setEditor(undefined)} onSessionExpired={onSessionExpired} onSaved={(enabled) => {
+        setNotice(enabled ? "Workflow published." : "Workflow saved and paused.");
+        setEditor(undefined);
+      }} />;
+  }
+
+  return <ChannelSupportDialog title="Support workflows" channelName={channelName} onClose={onClose}>
+    {notice && <p className="members-notice" role="status">{notice}</p>}
+    {snapshot.workflows.length ? <ul className="support-case-list" aria-label="Support workflows">
+      {snapshot.workflows.map((entry) => <li key={entry.id}>
+        <button type="button" aria-label={`Edit ${entry.label}`} disabled={!(entry.canManage ?? snapshot.canManage)} onClick={() => {
+          setNotice("");
+          setEditor({ workflowId: entry.id });
+        }}>
+          <span><strong>{entry.label}</strong><span className="input-hint">
+            @{entry.agentName} · {entry.placement === "header" ? "Action ribbon" : "Channel actions menu"}
+          </span></span>
+          <span className="support-case-status">{entry.enabled ? "Published" : "Paused"}</span>
+        </button>
+      </li>)}
+    </ul> : <p className="input-hint">No support workflows yet.</p>}
+    <div className="support-workflow-actions">
+      {snapshot.availableAgents.length > 0
+        ? <button type="button" className="primary" onClick={() => { setNotice(""); setEditor({}); }}>New workflow</button>
+        : <button type="button" className="secondary" onClick={onOpenAgents}>Open agent settings</button>}
+    </div>
+    {!snapshot.availableAgents.length && <p className="input-hint">Assign an enabled agent to create a workflow.</p>}
   </ChannelSupportDialog>;
 }
 
@@ -319,7 +355,7 @@ export function SupportCasesDialog({ cases, channelName, onOpenThread, onClose }
     {cases.length ? <ul className="support-case-list" aria-label="Support cases">
       {cases.map((supportCase) => <li key={supportCase.threadId}>
         <button type="button" onClick={() => onOpenThread(supportCase.threadId)}>
-          <span><span className="input-hint">SUP-{supportCase.number}</span><strong>{supportCase.subject}</strong></span>
+          <span><span className="input-hint">SUP-{supportCase.number}{supportCase.workflowLabel && ` · ${supportCase.workflowLabel}`}</span><strong>{supportCase.subject}</strong></span>
           <SupportCaseStatus supportCase={supportCase} />
         </button>
       </li>)}
@@ -361,7 +397,7 @@ export function SupportCaseCard({ supportCase, canManage, onTransition, onSessio
       <h3 ref={title} tabIndex={-1}>SUP-{supportCase.number}</h3>
       <span aria-live="polite"><SupportCaseStatus supportCase={supportCase} /></span>
     </div>
-    <p className="input-hint">Opened by {supportCase.requester.name}
+    <p className="input-hint">{supportCase.workflowLabel && <>{supportCase.workflowLabel} · </>}Opened by {supportCase.requester.name}
       {supportCase.assignee && <> · Assigned to {supportCase.assignee.name}</>}</p>
     {canManage && supportCase.status !== "resolved" && <div className="support-workflow-actions">
       <button type="button" className="secondary" disabled={busy}

@@ -113,8 +113,11 @@ type ChannelRecord = {
   direct_latest_body?: string | null; direct_latest_created_at?: Date | null;
 };
 type SupportWorkflowChannel = ChannelRecord & { workspace_id: string; demo: boolean };
-type SupportWorkflowRow = Tables["channel_support_workflows"] & { agent_name: string };
-type SupportCaseRow = Selectable<Tables["channel_support_cases"]> & { requester_name: string; assignee_name: string | null };
+type SupportWorkflowRow = Selectable<Tables["channel_support_workflows"]> & { agent_name: string };
+type SupportCaseRow = Selectable<Tables["channel_support_cases"]> & {
+  requester_name: string; assignee_name: string | null; originating_agent_id: string | null;
+};
+type SupportWorkflowTarget = { kind: "create" } | { kind: "edit"; id: string };
 const supportImpactLabels: Record<ChannelSupportCaseImpact, string> = {
   individual: "One person affected",
   team: "Team blocked",
@@ -193,17 +196,19 @@ function supportsWorkflows(channel: SupportWorkflowChannel): boolean {
   return !channel.demo && !channel.is_direct && !channel.archived_at && !channel.shared_with && !channel.managed_federation;
 }
 
-function supportWorkflowOf(row: SupportWorkflowRow): ChannelSupportWorkflow {
+function supportWorkflowOf(row: SupportWorkflowRow, canManage: boolean, canStart: boolean): ChannelSupportWorkflow {
   return {
-    agentId: row.agent_id, agentName: row.agent_name, label: row.label, placement: row.placement,
+    id: row.id, canManage, canStart, agentId: row.agent_id, agentName: row.agent_name, label: row.label, placement: row.placement,
     audience: row.audience, askImpact: row.ask_impact, enabled: row.enabled,
   };
 }
 
-function supportCaseOf(row: SupportCaseRow): ChannelSupportCase {
+function supportCaseOf(row: SupportCaseRow, canManage: boolean): ChannelSupportCase {
   return {
     threadId: row.thread_id, number: row.number, subject: row.subject, description: row.description, status: row.status,
-    requester: { id: row.requester_id, name: row.requester_name }, createdAt: row.created_at.toISOString(),
+    requester: { id: row.requester_id, name: row.requester_name }, createdAt: row.created_at.toISOString(), canManage,
+    ...(row.workflow_id && { workflowId: row.workflow_id }),
+    ...(row.workflow_label && { workflowLabel: row.workflow_label }),
     ...(row.impact && { impact: row.impact }),
     ...(row.assignee_id && row.assignee_name !== null && { assignee: { id: row.assignee_id, name: row.assignee_name } }),
   };
@@ -3272,10 +3277,16 @@ export class ChatStore {
     return settings;
   }
 
-  private configuredSupportWorkflow(database: Database, channelId: string) {
+  private configuredSupportWorkflows(database: Database, channelId: string) {
     return database.selectFrom("channel_support_workflows as workflow")
       .innerJoin("agents as agent", "agent.id", "workflow.agent_id")
-      .selectAll("workflow").select("agent.name as agent_name").where("workflow.channel_id", "=", channelId).executeTakeFirst();
+      .selectAll("workflow").select("agent.name as agent_name").where("workflow.channel_id", "=", channelId)
+      .orderBy("workflow.position");
+  }
+
+  private configuredSupportWorkflow(database: Database, channelId: string, workflowId?: string) {
+    const workflows = this.configuredSupportWorkflows(database, channelId);
+    return (workflowId ? workflows.where("workflow.id", "=", workflowId) : workflows).executeTakeFirst();
   }
 
   private selectSupportCases(database: Database, channelId: string) {
@@ -3284,7 +3295,9 @@ export class ChatStore {
         .onRef("root.channel_id", "=", "support_case.channel_id"))
       .innerJoin("user as requester", "requester.id", "support_case.requester_id")
       .leftJoin("user as assignee", "assignee.id", "support_case.assignee_id")
-      .selectAll("support_case").select(["requester.name as requester_name", "assignee.name as assignee_name"])
+      .selectAll("support_case").select([
+        "requester.name as requester_name", "assignee.name as assignee_name", "root.agent_id as originating_agent_id",
+      ])
       .where("support_case.channel_id", "=", channelId).where("root.deleted_at", "is", null);
   }
 
@@ -3295,18 +3308,27 @@ export class ChatStore {
   }
 
   private async supportWorkflowSnapshot(database: Database, userId: string, room: SupportWorkflowChannel): Promise<ChannelSupportWorkflowSnapshot> {
-    if (!supportsWorkflows(room)) return { workflow: null, availableAgents: [], canManage: false, canStart: false, cases: [] };
-    const configured = await this.configuredSupportWorkflow(database, room.id);
-    const canManage = await this.canManageSupportWorkflow(database, userId, room, configured?.agent_id);
-    const availableAgents = canManage ? await this.manageableBuiltInAgents(database, room.workspace_id, userId)
-      .innerJoin("agent_channel_grants as assigned", "assigned.agent_id", "settings.agent_id")
-      .where("assigned.channel_id", "=", room.id).where("assigned.revoked_at", "is", null)
-      .where("settings.enabled", "=", true)
-      .clearSelect().select(["agent.id", "agent.name"]).orderBy("agent.name").execute() : [];
-    const canStart = Boolean(configured?.enabled && (configured.audience === "members" || canManage)
-      && await this.builtInAgentChannel(database, room.id).where("agent.id", "=", configured.agent_id).select("agent.id").executeTakeFirst());
+    if (!supportsWorkflows(room)) return { workflow: null, workflows: [], availableAgents: [], canManage: false, canStart: false, cases: [] };
+    const configured = await this.configuredSupportWorkflows(database, room.id).execute();
+    const canManage = await this.canManageSupportWorkflow(database, userId, room);
+    const managedAgents = canManage ? await this.manageableBuiltInAgents(database, room.workspace_id, userId)
+      .clearSelect().select("settings.agent_id").execute() : [];
+    const managedIds = new Set(managedAgents.map(({ agent_id }) => agent_id));
+    const liveAgents = canManage || configured.length ? await this.availableBuiltInAgents(database, room.id) : [];
+    const liveIds = new Set(liveAgents.map(({ id }) => id));
+    const availableAgents = liveAgents.filter(({ id }) => managedIds.has(id));
+    const workflows = configured.map((row) => {
+      const canEdit = managedIds.has(row.agent_id);
+      return supportWorkflowOf(row, canEdit, row.enabled && liveIds.has(row.agent_id) && (row.audience === "members" || canEdit));
+    });
+    const workflow = workflows[0] ?? null;
+    const workflowIds = new Set(workflows.map(({ id }) => id));
     const cases = await this.selectSupportCases(database, room.id).orderBy("support_case.number", "desc").limit(100).execute();
-    return { workflow: configured ? supportWorkflowOf(configured) : null, canManage, canStart, availableAgents, cases: cases.map(supportCaseOf) };
+    return {
+      workflow, workflows, canManage, canStart: workflow?.canStart ?? false, availableAgents,
+      cases: cases.map((row) => supportCaseOf(row, Boolean(row.workflow_id && workflowIds.has(row.workflow_id)
+        && row.originating_agent_id && managedIds.has(row.originating_agent_id) && liveIds.has(row.originating_agent_id)))),
+    };
   }
 
   async channelSupportWorkflow(userId: string, channelId: string): Promise<ChannelSupportWorkflowSnapshot> {
@@ -3323,10 +3345,12 @@ export class ChatStore {
     return room;
   }
 
-  async saveChannelSupportWorkflow(userId: string, channelId: string, input: ChannelSupportWorkflowInput): Promise<ChannelSupportWorkflowSnapshot> {
+  async saveChannelSupportWorkflow(userId: string, channelId: string, input: ChannelSupportWorkflowInput,
+    target?: SupportWorkflowTarget): Promise<ChannelSupportWorkflowSnapshot> {
     return this.db.transaction().execute(async (transaction) => {
       const room = await this.lockSupportWorkflowRoom(transaction, userId, channelId);
-      const existing = await this.configuredSupportWorkflow(transaction, channelId);
+      const existing = target?.kind === "create" ? undefined : await this.configuredSupportWorkflow(transaction, channelId, target?.id);
+      if (!existing && target?.kind === "edit") throw unavailable();
       if (!await this.canManageSupportWorkflow(transaction, userId, room, existing?.agent_id)) {
         throw new RequestError(403, "You cannot manage this channel's support workflow.");
       }
@@ -3338,9 +3362,13 @@ export class ChatStore {
         agent_id: agent.agent_id, label: input.label, placement: input.placement,
         audience: input.audience, ask_impact: input.askImpact, enabled: input.enabled,
       };
-      if (!existing || !isDeepStrictEqual(supportWorkflowOf(existing), { ...input, agentName: agent.name })) {
-        await transaction.insertInto("channel_support_workflows").values({ channel_id: channelId, ...record })
-          .onConflict((conflict) => conflict.column("channel_id").doUpdateSet(record)).execute();
+      if (!existing || Object.entries(record).some(([key, value]) => existing[key as keyof typeof record] !== value)) {
+        if (existing) {
+          await transaction.updateTable("channel_support_workflows").set(record)
+            .where("channel_id", "=", channelId).where("id", "=", existing.id).execute();
+        } else {
+          await transaction.insertInto("channel_support_workflows").values({ channel_id: channelId, ...record }).execute();
+        }
         await this.recordChannelUpdate(transaction, channelId);
       }
       return this.supportWorkflowSnapshot(transaction, userId, room);
@@ -3356,21 +3384,32 @@ export class ChatStore {
     return message.id;
   }
 
+  private async supportCaseForViewer(database: Database, userId: string, room: SupportWorkflowChannel, row: SupportCaseRow) {
+    const agentId = row.originating_agent_id;
+    const canManage = Boolean(row.workflow_id && agentId
+      && await this.canManageSupportWorkflow(database, userId, room, agentId)
+      && await this.configuredSupportWorkflow(database, room.id, row.workflow_id)
+      && await this.builtInAgentChannel(database, room.id).where("agent.id", "=", agentId).select("agent.id").executeTakeFirst());
+    return supportCaseOf(row, canManage);
+  }
+
   async createChannelSupportCase(userId: string, channelId: string, input: CreateChannelSupportCaseInput): Promise<ChannelSupportCase> {
     return this.db.transaction().execute(async (transaction) => {
       const room = await this.lockSupportWorkflowRoom(transaction, userId, channelId);
       const existing = await transaction.selectFrom("channel_support_cases").selectAll().where("channel_id", "=", channelId)
         .where("requester_id", "=", userId).where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
       if (existing) {
-        if (existing.subject !== input.subject || existing.description !== input.description || existing.impact !== (input.impact ?? null)) {
+        if ((input.workflowId && existing.workflow_id !== input.workflowId)
+          || existing.subject !== input.subject || existing.description !== input.description || existing.impact !== (input.impact ?? null)) {
           throw new RequestError(409, "This submission ID is already associated with another case.");
         }
         const prior = await this.selectSupportCases(transaction, channelId).where("support_case.thread_id", "=", existing.thread_id).executeTakeFirst();
         if (!prior) throw unavailable();
-        return supportCaseOf(prior);
+        return this.supportCaseForViewer(transaction, userId, room, prior);
       }
 
-      const workflow = await this.configuredSupportWorkflow(transaction, channelId);
+      const workflow = await this.configuredSupportWorkflow(transaction, channelId, input.workflowId);
+      if (!workflow && input.workflowId) throw unavailable();
       if (!workflow?.enabled || !await this.builtInAgentChannel(transaction, channelId).where("agent.id", "=", workflow.agent_id)
         .select("agent.id").executeTakeFirst()) throw new RequestError(409, "This channel does not have an active support workflow.");
       if (workflow.audience === "managers" && !await this.canManageSupportWorkflow(transaction, userId, room, workflow.agent_id)) {
@@ -3381,33 +3420,42 @@ export class ChatStore {
       const threadId = await this.postSupportMessage(transaction, channelId, workflow.agent_id, null, body);
       await transaction.insertInto("channel_support_cases").values({
         channel_id: channelId, thread_id: threadId, requester_id: userId, assignee_id: null, idempotency_key: input.idempotencyKey,
+        workflow_id: workflow.id, workflow_label: workflow.label,
         subject: input.subject, description: input.description, impact: input.impact ?? null, status: "open",
       }).execute();
-      return supportCaseOf(await this.selectSupportCases(transaction, channelId).where("support_case.thread_id", "=", threadId).executeTakeFirstOrThrow());
+      const current = await this.selectSupportCases(transaction, channelId).where("support_case.thread_id", "=", threadId).executeTakeFirstOrThrow();
+      return this.supportCaseForViewer(transaction, userId, room, current);
     });
   }
 
   async transitionChannelSupportCase(userId: string, channelId: string, threadId: string, action: "assign" | "resolve"): Promise<ChannelSupportCase> {
     return this.db.transaction().execute(async (transaction) => {
       const room = await this.lockSupportWorkflowRoom(transaction, userId, channelId);
-      const workflow = await this.configuredSupportWorkflow(transaction, channelId);
-      if (!workflow || !await this.canManageSupportWorkflow(transaction, userId, room, workflow.agent_id)) {
+      if (!await this.canManageSupportWorkflow(transaction, userId, room)) {
         throw new RequestError(403, "You cannot manage this channel's support cases.");
       }
       const current = await this.selectSupportCases(transaction, channelId).where("support_case.thread_id", "=", threadId).executeTakeFirst();
       if (!current) throw unavailable();
+      const agentId = current.originating_agent_id;
+      if (!current.workflow_id || !agentId || !await this.configuredSupportWorkflow(transaction, channelId, current.workflow_id)) {
+        throw new RequestError(409, "The support case's original workflow is unavailable.");
+      }
+      if (!await this.canManageSupportWorkflow(transaction, userId, room, agentId)) {
+        throw new RequestError(403, "You cannot manage this support case.");
+      }
       if ((action === "assign" && current.status === "in_progress" && current.assignee_id === userId)
-        || (action === "resolve" && current.status === "resolved")) return supportCaseOf(current);
+        || (action === "resolve" && current.status === "resolved")) return this.supportCaseForViewer(transaction, userId, room, current);
       if (action === "assign" && current.status !== "open") throw new RequestError(409, "This case is already assigned or resolved.");
       if (action === "resolve" && current.status !== "in_progress") throw new RequestError(409, "Assign the case before resolving it.");
-      if (!await this.builtInAgentChannel(transaction, channelId).where("agent.id", "=", workflow.agent_id).select("agent.id").executeTakeFirst()) {
-        throw new RequestError(409, "This channel's support agent is unavailable.");
+      if (!await this.builtInAgentChannel(transaction, channelId).where("agent.id", "=", agentId).select("agent.id").executeTakeFirst()) {
+        throw new RequestError(409, "The support case's original agent is unavailable.");
       }
       await transaction.updateTable("channel_support_cases").where("channel_id", "=", channelId).where("thread_id", "=", threadId)
         .set(action === "assign" ? { status: "in_progress", assignee_id: userId } : { status: "resolved" }).execute();
       const update = action === "assign" ? "Support is looking into this case." : "Support marked this case resolved.";
-      await this.postSupportMessage(transaction, channelId, workflow.agent_id, threadId, update);
-      return supportCaseOf(await this.selectSupportCases(transaction, channelId).where("support_case.thread_id", "=", threadId).executeTakeFirstOrThrow());
+      await this.postSupportMessage(transaction, channelId, agentId, threadId, update);
+      return supportCaseOf(await this.selectSupportCases(transaction, channelId)
+        .where("support_case.thread_id", "=", threadId).executeTakeFirstOrThrow(), true);
     });
   }
 
