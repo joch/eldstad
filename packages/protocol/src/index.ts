@@ -814,7 +814,7 @@ export interface MarkUnreadInput {
 
 export { codeBlockSpans, inlineCodeSpans, isCodeAtEnd, parseCodeBlocks, parseInlineCode } from "./message-code.js";
 export { formatText, inlineFormatSpans, unescapeLinkLabel, webUrl, type MessageFormat, type TextSelection } from "./message-format.js";
-export { firstPreviewLink, httpLinkSpans } from "./message-links.js";
+export { firstMessageLink, firstPreviewLink, httpLinkSpans } from "./message-links.js";
 
 export interface MessageLinkPreviewData {
   url: string;

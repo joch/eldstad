@@ -109,6 +109,10 @@ test("Community safeguards restrict member actions, integrations, and concurrent
   assert.equal((await post(directMessages, member.cookie, { userId: owner.id })).channel.id, staffDm.id);
 
   await send(member, general, "Read https://example.test", {}, 403);
+  await send(member, general, "[Resource](https:example.test)", {}, 403);
+  await send(member, general, "@Ownerhttps://example.test", {
+    references: [{ kind: "user", id: owner.id, start: 0, end: 6 }],
+  }, 403);
   await send(member, general, "@staff", { references: [{ kind: "role", id: randomUUID(), start: 0, end: 6 }] }, 403);
   await send(member, general, "@a @b @c @d", {
     references: ["a", "b", "c", "d"].map((id, index) => ({ kind: "user", id, start: index * 3, end: index * 3 + 2 })),
@@ -116,6 +120,8 @@ test("Community safeguards restrict member actions, integrations, and concurrent
   const { message: hello } = await send(member, general, "Hello community");
   await json(`${channelsPath}/${general}/messages/${hello.id}`, { method: "PATCH", cookie: member.cookie,
     body: { body: "https://example.test", expectedVersion: 0 } }, 403);
+  await json(`${channelsPath}/${general}/messages/${hello.id}`, { method: "PATCH", cookie: member.cookie,
+    body: { body: "[Resource](https:/example.test:8443/?q=1)", expectedVersion: 0 } }, 403);
   assert.equal((await send(owner, general, "Staff resource https://example.test")).message.body,
     "Staff resource https://example.test");
   await request(`${channelsPath}/${general}/attachments/${randomUUID()}`, {

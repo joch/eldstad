@@ -1,4 +1,4 @@
-import { httpLinkSpans, type MessageReference, type WorkspaceRole } from "@eldstad/protocol";
+import { firstMessageLink, type MessageReference, type WorkspaceRole } from "@eldstad/protocol";
 import { sql } from "kysely";
 import type { Database } from "./database-schema.js";
 import { RequestError } from "./request-error.js";
@@ -8,7 +8,7 @@ export function restrictsCommunityMember(communityMode: boolean, role: Workspace
 }
 
 export function checkCommunityMessage(body: string, references: MessageReference[]) {
-  if (httpLinkSpans(body).length) throw new RequestError(403, "Only staff can post links in this community.");
+  if (firstMessageLink(body, references)) throw new RequestError(403, "Only staff can post links in this community.");
   if (references.some(({ kind }) => kind === "role" || kind === "agent")) {
     throw new RequestError(403, "Only staff can mention roles or agents in this community.");
   }
