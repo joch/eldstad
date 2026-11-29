@@ -789,9 +789,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (!selectedLocalId) return;
     void runChatAction("read:" + scope, async () => {
       await api.markRead(selectedLocalId, { threadId: parent, through });
-      if (!local.hasLiveDeltas()) local.refresh();
-      // Automatic receipts can wait for the staggered Activity summary poll.
-      if (automatic) refreshDirectory();
+      const live = local.hasLiveDeltas();
+      if (!live) local.refresh();
+      // The open room row follows its live read position. DMs also count unread replies outside the loaded timeline.
+      if (automatic && (!live || direct)) refreshDirectory();
     }, {
       error: "Could not mark as read. Try again.", activity: !automatic, quiet: automatic, refreshChannel: false,
     });
