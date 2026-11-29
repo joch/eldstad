@@ -249,6 +249,8 @@ export const api = {
   }),
   pausePersonalAgentTask: (id: string, paused: boolean, signal: AbortSignal) =>
     post<{ task: PersonalAgentTask }>(`${personalAgentTaskPath(id)}/pause`, { paused }, signal),
+  runPersonalAgentTask: (id: string, idempotencyKey: string, signal: AbortSignal) =>
+    post<{ task: PersonalAgentTask; run: PersonalAgentRun }>(`${personalAgentTaskPath(id)}/runs`, { idempotencyKey }, signal),
   deletePersonalAgentTask: async (id: string, signal: AbortSignal) => {
     await requestResponse(personalAgentTaskPath(id), { method: "DELETE", signal });
   },

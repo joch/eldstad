@@ -14,6 +14,10 @@ import type { ActivityDestination } from "./activity-inbox";
 import { Avatar } from "./avatar";
 import { ChannelDetails } from "./channel-details";
 import { JoinSharedChannel } from "./channel-sharing";
+import {
+  ChannelSupportDialog, OpenSupportCaseDialog, SupportCaseCard, SupportCasesDialog, SupportCaseStatus,
+  SupportWorkflowEditor, useChannelSupportWorkflow,
+} from "./channel-support-workflow";
 import { Composer, DraftMarker } from "./chat-composer";
 import { useActivity, useChannelDirectory, useChatData, useSavedMessages } from "./chat-data";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
@@ -125,6 +129,13 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const localThread = local.targetStatus === "ready" ? retainedThread : undefined;
   const messages = sharedLink ? shared.snapshot?.messages : local.snapshot?.page.messages;
   const status = sharedLink ? shared.status : local.status;
+  const supportChannel = !demo && !sharedLink && !direct && channel && !channel.archivedAt && !channel.sharedWith
+    ? local.snapshot?.channel : undefined;
+  const support = useChannelSupportWorkflow(supportChannel, local.snapshot?.cursor, onSignOut);
+  const supportAction = support.data?.canStart ? support.data.workflow : undefined;
+  const supportCases = new Map(support.data?.cases.map((supportCase) => [supportCase.threadId, supportCase]));
+  const canOpenSupportEditor = support.data?.canManage ?? Boolean(supportChannel && channel?.canManageSettings
+    && (workspace?.role === "admin" || workspace?.role === "owner"));
   const channels = (directory?.channels ?? []).filter(({ id }) => local.status !== "unavailable" || id !== selectedLocalId);
   const sharedChannels = (sharedDirectory?.channels ?? []).filter(({ id }) => status !== "unavailable" || id !== sharedLink?.id);
   const refresh = sharedLink ? shared.refresh : local.refresh;
@@ -152,6 +163,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [sidebarError, setSidebarError] = useState("");
   const [joinOpen, setJoinOpen] = useState(false);
   const [detailsRoute, setDetailsRoute] = useState<ChatRoute>();
+  const [supportDialog, setSupportDialog] = useState<{ visit: ChatRoute; kind: "configure" | "start" | "cases" }>();
+  const supportDialogKind = supportChannel && supportDialog?.visit === route ? supportDialog.kind : undefined;
+  const supportOpener = useRef<HTMLElement>(null);
+  const currentSupportVisit = useRef(route);
+  useLayoutEffect(() => { currentSupportVisit.current = route; }, [route]);
   const canOpenDetails = !sharedLink || shared.status === "online";
   const detailsOpen = canOpenDetails && detailsRoute === route;
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>();
@@ -164,7 +180,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const mobileBack = useRef<() => void>(undefined);
   const swipeBack = useCallback(() => mobileBack.current?.(), []);
   const sidebarSwipeRef = useSidebarSwipe(phoneLayout && !activityOpen && !searchOpen && !accountPanel && !joinOpen && !deleteTarget
-    && !detailsOpen && !activeReactionTarget && !activeProfile, swipeBack);
+    && !detailsOpen && !supportDialogKind && !activeReactionTarget && !activeProfile, swipeBack);
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment,
     resolveDraft, syncState, acceptAgentThreadDraft } = useComposerDrafts(onSignOut, user.id);
   const { destinations: draftDestinations, unlistedDirectMessages } = useDraftDestinations(
@@ -235,7 +251,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     : handoffToAcknowledge ? api.markHandoffRead : api.markPersonalAgentTaskRead;
   const activityCovered = searchOpen || Boolean(accountPanel) || joinOpen || Boolean(deleteTarget) || detailsOpen
     || Boolean(activeReactionTarget) || Boolean(activeProfile)
-    || explicitUnread?.visit === route;
+    || Boolean(supportDialogKind) || explicitUnread?.visit === route;
 
   const loadReactionPeople = useCallback(async (channelId: string, messageId: string, signal?: AbortSignal) => {
     try {
@@ -1354,6 +1370,20 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     else openLink({ kind: "threads", id: rootId }, channel.id, { fromConversation: phoneLayout });
   }
 
+  function openSupportDialog(kind: "configure" | "start" | "cases", opener: HTMLElement | null) {
+    supportOpener.current = opener;
+    if (support.error) support.refresh();
+    setSupportDialog({ visit: route, kind });
+  }
+
+  function closeSupportDialog() {
+    setSupportDialog(undefined);
+    requestAnimationFrame(() => {
+      const opener = supportOpener.current;
+      (opener?.isConnected ? opener : channelMenuButton.current ?? conversationHeading.current)?.focus({ preventScroll: true });
+    });
+  }
+
   function reactTo(message: ChatMessage, input: SetReactionInput) {
     if (!selectedLocalId) return;
     void runChatAction("react:" + message.id, () => api.react(selectedLocalId, message.id, input),
@@ -1482,11 +1512,27 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           {!direct && <div className="channel-actions">
             <ActionMenu key={channel.id} kind="channel" openerRef={channelMenuButton}>{(close) => <>
               <CopyLinkAction url={channelUrl} target="channel" />
+              {supportAction?.placement === "menu" && <button type="button" aria-haspopup="dialog" disabled={status !== "online"}
+                onClick={() => { close(); openSupportDialog("start", channelMenuButton.current); }}>
+                <ChatIcon name="plus" /> {supportAction.label}
+              </button>}
+              {(support.data?.canManage || supportCases.size > 0) && <button type="button" aria-haspopup="dialog"
+                onClick={() => { close(); openSupportDialog("cases", channelMenuButton.current); }}>
+                <ChatIcon name="inbox" /> Support cases
+              </button>}
+              {canOpenSupportEditor && <button type="button" aria-haspopup="dialog" disabled={status !== "online"}
+                onClick={() => { close(); openSupportDialog("configure", channelMenuButton.current); }}>
+                <ChatIcon name="agent" /> Support workflow
+              </button>}
               {(channel.canManageSettings || channel.canShare) && <button type="button" aria-haspopup="dialog" onClick={() => {
                 close();
                 openSettings({ section: "channels", channelView: { kind: "details", id: channel.id } }, channelMenuButton.current);
               }}><ChatIcon name="edit" /> Channel settings</button>}
             </>}</ActionMenu>
+          </div>}
+          {supportAction?.placement === "header" && <div className="support-workflow-start-row">
+            <button type="button" className="primary support-workflow-start" aria-haspopup="dialog" title={supportAction.label}
+              disabled={status !== "online"} onClick={(event) => openSupportDialog("start", event.currentTarget)}>{supportAction.label}</button>
           </div>}
         </header>
         {status === "offline" && <div className="connection" role="status"><span>{offlineNotice}</span>
@@ -1523,6 +1569,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             const deliveryIssue = parentMessage?.id !== message.id
               && queuedReplies?.some((entry) => entry.status === "rejected" || entry.delayed || shared.snapshot?.offline);
             const summary = threadSummary(message.id);
+            const supportCase = !message.deleted ? supportCases.get(message.id) : undefined;
             const unread = sharedLink ? 0 : summary?.unreadCount ?? 0;
             const count = replyCount(message.id);
             const threadDraft = draftDestinations.get(draftScope(sharedLink ? "shared" : "local", channel.id, message.id));
@@ -1532,7 +1579,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               ? time.format(lastReply) : dateTime.format(lastReply));
             return <div className="message-thread-details">
               {renderReactions(message)}
-              {(count > 0 || threadDraft || (!archived && queuedReplies?.length)) ? <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
+              {supportCase && <SupportCaseStatus supportCase={supportCase} />}
+              {(count > 0 || supportCase || threadDraft || (!archived && queuedReplies?.length)) ? <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
                 aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
                 aria-expanded={parentMessage?.id === message.id}
                 onClick={() => threadDraft ? resumeDraft(threadDraft, { fromConversation: true }) : openThread(message.id)}>
@@ -1584,6 +1632,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             </header>
             {status === "offline" && <div className="connection mobile-only" role="status">{offlineNotice}</div>}
             {actionError && <p className="connection mobile-only" role="alert">{actionError}</p>}
+            {!parentMessage.deleted && supportCases.has(parentMessage.id) && <SupportCaseCard key={`support-case-${parentMessage.id}`}
+              supportCase={supportCases.get(parentMessage.id)!} canManage={Boolean(support.data?.canManage && status === "online")}
+              onTransition={(action) => support.transitionCase(parentMessage.id, action)}
+              onSessionExpired={onSignOut} onReload={support.refresh} />}
             <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
               threadParent={<Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
                 anchor={messageAnchor("thread", parentMessage.id)} controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)}
@@ -1610,6 +1662,32 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       {renderJoinChannel()}
       {renderSearch()}
       {renderAccountPanel()}
+      {supportDialogKind === "configure" && (support.data?.canManage
+        ? <SupportWorkflowEditor key={channel.id} snapshot={support.data} channelName={channel.name} onSave={support.replaceSnapshot}
+          onSessionExpired={onSignOut} onClose={closeSupportDialog} onOpenAgents={() => {
+            setSupportDialog(undefined);
+            openSettings({ section: "built-in-agent" }, supportOpener.current);
+          }} />
+        : <ChannelSupportDialog title="Support workflow" channelName={channel.name} onClose={closeSupportDialog}>
+          {support.error ? <><p className="form-error" role="alert">{support.error}</p>
+            <button type="button" className="secondary" onClick={support.refresh}>Try again</button></>
+            : support.data ? <p>Workflow settings are unavailable in this channel.</p>
+              : <p role="status">Loading workflow…</p>}
+        </ChannelSupportDialog>)}
+      {supportDialogKind === "start" && (supportAction
+        ? <OpenSupportCaseDialog key={channel.id} channelName={channel.name} workflow={supportAction} onClose={closeSupportDialog}
+          onSessionExpired={onSignOut} onSubmit={async (input) => {
+            const supportCase = await support.openCase(input);
+            if (currentSupportVisit.current === route) {
+              setSupportDialog(undefined);
+              openThread(supportCase.threadId);
+            }
+          }} />
+        : <ChannelSupportDialog title="Support workflow" channelName={channel.name} onClose={closeSupportDialog}>
+          <p>This workflow is unavailable.</p>
+        </ChannelSupportDialog>)}
+      {supportDialogKind === "cases" && <SupportCasesDialog channelName={channel.name} cases={support.data?.cases ?? []}
+        onClose={closeSupportDialog} onOpenThread={(rootId) => { setSupportDialog(undefined); openThread(rootId); }} />}
       {detailsOpen && !direct && <ChannelDetails channel={channel} workspace={directory.workspace.name} sharing={channelSharing}
         url={channelUrl} onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
         pinsCursor={pinsSupported ? local.snapshot?.cursor : undefined} onOpenPin={(id) => {

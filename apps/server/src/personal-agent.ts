@@ -36,6 +36,7 @@ const route = "/api/personal-agent";
 const tasksRoute = `${route}/tasks`;
 const createTaskInput = z.strictObject({ idempotencyKey: uuid, task: taskScheduleInput });
 const taskPauseInput = z.strictObject({ paused: z.boolean() });
+const taskRunInput = z.strictObject({ idempotencyKey: uuid });
 const maxSearchSources = 12;
 const maxHistorySources = 36;
 const sourceUnavailable = "The conversation or source changed while the agent was working. Try again.";
@@ -162,7 +163,7 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
   const taskId = (id: string) => checked(uuid, id);
   const next = (input: z.infer<typeof taskScheduleFields>) => {
     const date = nextTaskRun(input, new Date());
-    if (!date) throw new RequestError(400, "Choose a future date and time.");
+    if (!date && input.recurrence !== "manual") throw new RequestError(400, "Choose a future date and time.");
     return date;
   };
   const checkSource = async (userId: string, input: { channelId?: string }) => {
@@ -193,6 +194,12 @@ export function registerPersonalAgentRoutes(app: FastifyInstance, store: Persona
     const { paused } = checked(taskPauseInput, request.body);
     if (!paused) await checkSource(id, {});
     return { task: await store.setTaskPaused(id, taskId(request.params.taskId), paused, nextTaskRun) };
+  });
+  app.post<{ Params: { taskId: string } }>(`${tasksRoute}/:taskId/runs`, async (request, reply) => {
+    const { id } = await requireUser(request);
+    const { idempotencyKey } = checked(taskRunInput, request.body);
+    await requirePersonalAgentProvider(readProvider);
+    return reply.code(202).send(await store.runTaskNow(id, taskId(request.params.taskId), idempotencyKey));
   });
   app.delete<{ Params: { taskId: string } }>(`${tasksRoute}/:taskId`, async (request, reply) => {
     await store.deleteTask((await requireUser(request)).id, taskId(request.params.taskId));

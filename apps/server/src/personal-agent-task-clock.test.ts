@@ -44,6 +44,11 @@ test("a one-off task yields only its selected instant", () => {
   assert.equal(next("2026-11-26T18:40:00Z", once), undefined);
 });
 
+test("an on-demand workflow has no automatic occurrence", () => {
+  const input = taskScheduleInput.parse({ ...daily, recurrence: "manual" });
+  assert.equal(nextTaskRun(input, new Date("2026-11-26T08:00:00Z")), undefined);
+});
+
 test("a nonexistent wall time advances by the DST gap", () => {
   const spring = { time: "02:30" };
   assert.equal(next("2026-03-28T15:00:00Z", spring), "2026-03-29T01:30:00.000Z");

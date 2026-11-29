@@ -1,6 +1,7 @@
 import type {
   AgentApprovalDraftEdits, AgentScope, AiProviderKind, BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
-  ChannelVisibility, ComposerDraftContent, MessageReactionEmoji, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
+  ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility, ComposerDraftContent, MessageReactionEmoji,
+  SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { ColumnType, Generated, Kysely } from "kysely";
 import type { ApprovalRecord } from "./mcp-agent-approval-store.js";
@@ -227,6 +228,28 @@ export interface Tables {
     created_at: Generated<Date>;
     rotated_at: Date | null;
     deleted_at: Date | null;
+  };
+  channel_support_workflows: {
+    channel_id: string;
+    agent_id: string;
+    label: string;
+    placement: ChannelSupportWorkflowInput["placement"];
+    audience: ChannelSupportWorkflowInput["audience"];
+    ask_impact: boolean;
+    enabled: boolean;
+  };
+  channel_support_cases: {
+    channel_id: string;
+    thread_id: string;
+    number: Generated<number>;
+    requester_id: string;
+    assignee_id: string | null;
+    idempotency_key: string;
+    subject: string;
+    description: string;
+    impact: ChannelSupportCaseImpact | null;
+    status: ChannelSupportCase["status"];
+    created_at: Generated<Date>;
   };
   agents: {
     id: Generated<string>;

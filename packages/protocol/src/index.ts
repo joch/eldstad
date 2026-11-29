@@ -118,6 +118,48 @@ export interface ChatChannel {
   };
 }
 
+export type ChannelSupportCaseImpact = "individual" | "team" | "service";
+
+export interface ChannelSupportWorkflowInput {
+  agentId: string;
+  label: string;
+  placement: "header" | "menu";
+  audience: "members" | "managers";
+  askImpact: boolean;
+  enabled: boolean;
+}
+
+export interface ChannelSupportWorkflow extends ChannelSupportWorkflowInput {
+  agentName: string;
+}
+
+export interface ChannelSupportCase {
+  threadId: string;
+  number: number;
+  subject: string;
+  description: string;
+  impact?: ChannelSupportCaseImpact;
+  status: "open" | "in_progress" | "resolved";
+  requester: { id: string; name: string };
+  assignee?: { id: string; name: string };
+  createdAt: string;
+}
+
+export interface CreateChannelSupportCaseInput {
+  subject: string;
+  description: string;
+  impact?: ChannelSupportCaseImpact;
+  idempotencyKey: string;
+}
+
+export interface ChannelSupportWorkflowSnapshot {
+  workflow: ChannelSupportWorkflow | null;
+  availableAgents: { id: string; name: string }[];
+  canManage: boolean;
+  canStart: boolean;
+  cases: ChannelSupportCase[];
+}
+
 export interface WorkspaceChannelGroup {
   id: string;
   name: string;
@@ -708,7 +750,7 @@ export interface PersonalAgentRun {
   error?: string;
   retryable?: boolean;
   origin?: PersonalAgentOrigin;
-  scheduled?: { taskId: string; name: string; scheduledFor: string };
+  scheduled?: { taskId: string; name: string; scheduledFor: string; trigger?: "manual" };
   sources?: { href: string; label: string }[];
   approval?: AgentToolApproval;
   writingDraft?: PersonalAgentWritingDraft;
@@ -717,7 +759,7 @@ export interface PersonalAgentRun {
 export interface PersonalAgentTaskInput {
   name: string;
   instructions: string;
-  recurrence: "once" | "daily" | "weekdays" | "weekly";
+  recurrence: "manual" | "once" | "daily" | "weekdays" | "weekly";
   time: string;
   timeZone: string;
   date?: string;

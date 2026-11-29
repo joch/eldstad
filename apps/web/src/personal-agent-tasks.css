@@ -37,6 +37,12 @@
   padding: 12px 0 0;
   border-top: 1px solid var(--hair);
 }
+.personal-task-template {
+  padding: 10px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--panel);
+}
 .personal-task-description {
   flex: 1 1 200px;
   min-width: 0;
