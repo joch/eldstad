@@ -13,6 +13,7 @@ import type {
 import { type Expression, type ExpressionBuilder, Kysely, PostgresDialect, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
 import { channelAgentHistoryLimit, includeSelectedAgentMessage, recentAgentMessages } from "./agent-conversation.js";
+import { createChannelBatches } from "./channel-batches.js";
 import type { ChannelDeltaReader, ChannelDeltaResult } from "./channel-delta-batches.js";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
 import type {
@@ -143,6 +144,8 @@ const REPLAY_LIMIT = 256;
 // Bound the shared scan even if a subscriber reconnects from a very old cursor.
 const LIVE_SCAN_LIMIT = 8192;
 type ChannelEvent = Pick<Tables["channel_events"], "kind" | "subject_id">;
+type ReadReceipt = MarkReadInput & { userId: string; defaultChannel: boolean };
+type ReadReceiptScope = { userId: string; threadId: string | null; position: number; requestedThrough: number; changed: boolean };
 const DEFAULT_ATTACHMENT_QUOTA_BYTES = 1024 ** 3;
 const PENDING_ATTACHMENTS_PER_USER = 25;
 const AGENT_PAGE_SIZE = 50;
@@ -267,6 +270,9 @@ export function connect(connectionString: string, attachmentQuota?: number, push
 
 export class ChatStore {
   private readonly threadSummaries = new ThreadSummaryReader();
+  private readonly readReceipts = createChannelBatches(
+    (channelId, receipts: ReadReceipt[]) => this.writeReadReceipts(channelId, receipts), 35, { maxBatchSize: 384, maxPending: 768 },
+  );
 
   constructor(
     private readonly db: Database,
@@ -934,20 +940,21 @@ export class ChatStore {
     });
   }
 
-  private visibleChannelMemberships(database: Database, userId: string) {
+  private visibleChannelMemberships(database: Database) {
     return database.selectFrom("channel_members as membership")
       .innerJoin("channels as channel", "channel.id", "membership.channel_id")
       .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
       .innerJoin("workspace_members as workspace_membership", (join) => join
         .onRef("workspace_membership.workspace_id", "=", "workspace.id").onRef("workspace_membership.user_id", "=", "membership.user_id"))
-      .where("membership.user_id", "=", userId).where("workspace_membership.revoked_at", "is", null)
+      .where("workspace_membership.revoked_at", "is", null)
       .where((filter) => filter.or([filter("channel.direct_user_low", "is", null),
-        filter("channel.direct_user_low", "=", userId), filter("channel.direct_user_high", "=", userId)]))
-      .where(sql<boolean>`(channel.direct_group_ids is null or ${userId} = any(channel.direct_group_ids))`);
+        filter("channel.direct_user_low", "=", filter.ref("membership.user_id")),
+        filter("channel.direct_user_high", "=", filter.ref("membership.user_id"))]))
+      .where(sql<boolean>`(channel.direct_group_ids is null or membership.user_id = any(channel.direct_group_ids))`);
   }
 
   private visibleChannels(database: Database, userId: string) {
-    return this.visibleChannelMemberships(database, userId)
+    return this.visibleChannelMemberships(database).where("membership.user_id", "=", userId)
       .leftJoin("workspace_logos as workspace_logo", "workspace_logo.workspace_id", "workspace.id")
       .leftJoin("user as direct_peer", (join) => join.on(sql<boolean>`
         direct_peer.id = case when channel.direct_user_low = ${userId} then channel.direct_user_high else channel.direct_user_low end
@@ -2076,7 +2083,7 @@ export class ChatStore {
   }
 
   private activityThreadRoots(database: Database, userId: string) {
-    const visible = this.visibleChannelMemberships(database, userId).select("channel.id");
+    const visible = this.visibleChannelMemberships(database).where("membership.user_id", "=", userId).select("channel.id");
     const explicit = database.selectFrom("thread_follows").select(["channel_id", "thread_id"])
       .where("user_id", "=", userId).where("following", "=", true).where("channel_id", "in", visible);
     const authored = database.selectFrom("messages as own").select("own.channel_id")
@@ -2193,7 +2200,7 @@ export class ChatStore {
 
   async activityUnreadCount(userId: string): Promise<number> {
     return this.readActivity(async (database) => {
-      const visible = this.visibleChannelMemberships(database, userId).select("channel.id");
+      const visible = this.visibleChannelMemberships(database).where("membership.user_id", "=", userId).select("channel.id");
       const threads = this.activityThreadRoots(database, userId)
         .where(({ exists }) => exists(this.unreadActivityReplies(database, userId).select("unread.id")))
         .select(({ fn }) => fn.countAll<string>().as("count"));
@@ -4451,22 +4458,77 @@ export class ChatStore {
   }
 
   async markRead(user: ChatUser, input: MarkReadInput, selectedChannelId?: string): Promise<number> {
+    const channelId = selectedChannelId ?? (await this.memberChannel(this.db, user.id)).id;
+    const result = await this.readReceipts(channelId, {
+      userId: user.id, threadId: input.threadId?.toLowerCase() ?? null, through: input.through, defaultChannel: selectedChannelId === undefined,
+    });
+    if (result instanceof RequestError) throw result;
+    return result;
+  }
+
+  private async writeReadReceipts(channelId: string, receipts: ReadReceipt[]): Promise<(number | RequestError)[]> {
+    const accessError = (receipt: ReadReceipt) => receipt.defaultChannel
+      ? new RequestError(403, "You do not have access to this channel.") : unavailable();
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId } = await this.lockMemberChannel(transaction, user.id, selectedChannelId, { allowArchived: true });
-      await this.checkThread(transaction, channelId, input.threadId);
-      const topicId = input.threadId ?? channelId;
-      const current = await this.readPosition(transaction, channelId, user.id, topicId);
-      const messages = transaction.selectFrom("messages").select("id").where("channel_id", "=", channelId)
-        .where("thread_id", input.threadId === null ? "is" : "=", input.threadId);
-      if (input.through > current) {
-        const message = await messages.where("sequence", "=", String(input.through)).executeTakeFirst();
-        if (!message) throw new RequestError(400, "That read position is outside this conversation.");
-        await this.writeReadPosition(transaction, channelId, user.id, topicId, input.through);
+      const eligible = this.visibleChannelMemberships(transaction).select("membership.user_id")
+        .where("membership.channel_id", "=", channelId).where("membership.user_id", "in", [...new Set(receipts.map(({ userId }) => userId))]);
+      // Share the lock with posts and explicit mark-unread so event cursors still follow commit order.
+      const channel = await transaction.selectFrom("channels").select("id").where("id", "=", channelId)
+        .where((filter) => filter.exists(eligible)).forUpdate().executeTakeFirst();
+      if (!channel) return receipts.map(accessError);
+      const members = new Set((await eligible.forShare("membership").execute()).map(({ user_id }) => user_id));
+
+      const { rows } = await sql<{ position: string | null; thread_exists: boolean; target_exists: boolean }>`
+        select position.through_sequence as position, root.id is not null as thread_exists, target.id is not null as target_exists
+        from unnest(${receipts.map(({ userId }) => userId)}::text[], ${receipts.map(({ threadId }) => threadId)}::uuid[],
+          ${receipts.map(({ through }) => String(through))}::bigint[]) with ordinality as receipt(user_id, thread_id, through, ordinal)
+        left join read_positions position on position.channel_id = ${channelId} and position.user_id = receipt.user_id
+          and position.topic_id = coalesce(receipt.thread_id, ${channelId}::uuid)
+        left join messages root on root.channel_id = ${channelId} and root.id = receipt.thread_id
+          and root.thread_id is null and ${visibleMessage("root")}
+        left join messages target on target.channel_id = ${channelId} and target.sequence = receipt.through
+          and target.thread_id is not distinct from receipt.thread_id
+        order by receipt.ordinal`.execute(transaction);
+      const scopes = new Map<string, ReadReceiptScope>();
+      const results = receipts.map((receipt, index) => {
+        const { userId, threadId, through } = receipt;
+        if (!members.has(userId)) return accessError(receipt);
+        const row = rows[index];
+        if (threadId && !row.thread_exists) return new RequestError(404, "That thread does not exist in this channel.");
+        const key = `${userId}:${threadId ?? channelId}`;
+        const previous = scopes.get(key);
+        const current = previous?.position ?? cursorOf(row.position ?? "0");
+        if (through > current && !row.target_exists) return new RequestError(400, "That read position is outside this conversation.");
+        const position = Math.max(current, through);
+        scopes.set(key, { userId, threadId, position, requestedThrough: Math.max(previous?.requestedThrough ?? 0, through),
+          changed: Boolean(previous?.changed || position > current) });
+        return position;
+      });
+
+      const changed = [...scopes.values()].filter((scope) => scope.changed);
+      if (changed.length) {
+        await transaction.insertInto("read_positions").values(changed.map(({ userId, threadId, position }) => ({
+          channel_id: channelId, user_id: userId, topic_id: threadId ?? channelId, through_sequence: position,
+        }))).onConflict((conflict) => conflict.columns(["channel_id", "user_id", "topic_id"])
+          .doUpdateSet((update) => ({ through_sequence: update.ref("excluded.through_sequence") }))).execute();
+        const { event_sequence } = await transaction.updateTable("channels").set("event_sequence", sql`event_sequence + ${changed.length}::bigint`)
+          .where("id", "=", channelId).returning("event_sequence").executeTakeFirstOrThrow();
+        const previousSequence = BigInt(event_sequence) - BigInt(changed.length);
+        await transaction.insertInto("channel_events").values(changed.map(({ userId, threadId }, index) => ({
+          channel_id: channelId, sequence: String(previousSequence + BigInt(index + 1)),
+          kind: "read.updated", subject_id: threadId ?? channelId, viewer_id: userId,
+        }))).execute();
       }
-      await transaction.updateTable("message_mention_recipients").set({ unread_edit: false })
-        .where("channel_id", "=", channelId).where("user_id", "=", user.id).where("unread_edit", "=", true)
-        .where("message_id", "in", messages.where("sequence", "<=", String(input.through))).execute();
-      return Math.max(input.through, current);
+
+      const valid = [...scopes.values()];
+      if (valid.length) await sql`
+        update message_mention_recipients as mention set unread_edit = false
+        from messages, unnest(${valid.map(({ userId }) => userId)}::text[], ${valid.map(({ threadId }) => threadId)}::uuid[],
+          ${valid.map(({ requestedThrough }) => String(requestedThrough))}::bigint[]) as receipt(user_id, thread_id, through)
+        where mention.channel_id = ${channelId} and mention.unread_edit and mention.user_id = receipt.user_id
+          and messages.channel_id = mention.channel_id and messages.id = mention.message_id
+          and messages.thread_id is not distinct from receipt.thread_id and messages.sequence <= receipt.through`.execute(transaction);
+      return results;
     });
   }
 

@@ -317,6 +317,76 @@ test("negotiated live updates give concurrent viewers their own thread and react
   assert.equal(memberLatest.threads[root.id].following, false);
 });
 
+test("concurrent read receipts isolate failures and replay each viewer's channel and thread positions", async (t) => {
+  const [owner, member] = await signInDemo();
+  const channelId = await createChannel(owner, "workspace");
+  const root = await send(owner, channelId, "First post for receipt concurrency");
+  const newest = await send(owner, channelId, "Second post for receipt concurrency");
+  const firstReply = await send(owner, channelId, "First reply for receipt concurrency", root.id);
+  const newestReply = await send(owner, channelId, "Second reply for receipt concurrency", root.id);
+  const { cursor } = await history(member, channelId);
+  const read = (cookie, threadId, through, status = 200) => json(scoped(`${chat}/read`, channelId), {
+    method: "POST", cookie, body: { threadId, through },
+  }, status);
+
+  const [memberChannel, olderChannel, memberThread, olderThread, ownerChannel, ownerThread] = await Promise.all([
+    read(member, null, newest.sequence),
+    read(member, null, root.sequence),
+    read(member, root.id, newestReply.sequence),
+    read(member, root.id, firstReply.sequence),
+    read(owner, null, root.sequence),
+    read(owner, root.id, firstReply.sequence),
+    read(member, null, newestReply.sequence, 400),
+    read(member, firstReply.id, newestReply.sequence, 404),
+  ]);
+  assert.equal(memberChannel.through, newest.sequence);
+  assert.ok([root.sequence, newest.sequence].includes(olderChannel.through));
+  assert.equal(memberThread.through, newestReply.sequence);
+  assert.ok([firstReply.sequence, newestReply.sequence].includes(olderThread.through));
+  assert.equal(ownerChannel.through, root.sequence);
+  assert.equal(ownerThread.through, firstReply.sequence);
+
+  const [ownerStream, memberStream] = await Promise.all([
+    subscribeToDeltas(t, owner, channelId, 0, cursor), subscribeToDeltas(t, member, channelId, 0, cursor),
+  ]);
+  const [ownerReplay, memberReplay] = await Promise.all([ownerStream.delta(cursor), memberStream.delta(cursor)]);
+  assert.deepEqual(ownerReplay.messages, []);
+  assert.deepEqual(memberReplay.messages, []);
+  assert.equal(ownerReplay.readThrough, root.sequence);
+  assert.equal(ownerReplay.threads[root.id].readThrough, firstReply.sequence);
+  assert.equal(memberReplay.readThrough, newest.sequence);
+  assert.equal(memberReplay.threads[root.id].readThrough, newestReply.sequence);
+
+  assert.deepEqual(await read(member, null, root.sequence), { through: newest.sequence });
+  assert.deepEqual(await read(member, root.id, firstReply.sequence), { through: newestReply.sequence });
+  assert.equal((await history(member, channelId)).cursor, memberReplay.cursor, "stale receipts do not emit another update");
+
+  const unread = (messageId) => json(`${channel(channelId)}/unread`, {
+    method: "POST", cookie: member, body: { messageId },
+  });
+  assert.deepEqual(await unread(newest.id), { scopeId: channelId, through: root.sequence });
+  const channelRewind = await memberStream.delta(memberReplay.cursor);
+  assert.equal(channelRewind.readThrough, root.sequence);
+  assert.deepEqual(channelRewind.threads, {});
+  assert.deepEqual(await unread(firstReply.id), { scopeId: root.id, through: 0 });
+  const threadRewind = await memberStream.delta(channelRewind.cursor);
+  assert.equal(threadRewind.readThrough, undefined);
+  assert.equal(threadRewind.threads[root.id].readThrough, 0);
+  assert.equal(threadRewind.threads[root.id].unreadCount, 2);
+
+  const posted = await send(owner, channelId, "Public event after two private read rewinds");
+  const [ownerAfter, memberAfter] = await Promise.all([
+    ownerStream.delta(ownerReplay.cursor), memberStream.delta(threadRewind.cursor),
+  ]);
+  assert.equal(ownerAfter.readThrough, undefined);
+  assert.equal(ownerAfter.threads[root.id], undefined);
+  assert.deepEqual(ownerAfter.created, [posted.id]);
+  assert.deepEqual(memberAfter.created, [posted.id]);
+  assert.equal((await thread(owner, channelId, root.id)).summary.readThrough, firstReply.sequence);
+  assert.equal((await history(member, channelId)).readThrough, root.sequence);
+  assert.equal((await thread(member, channelId, root.id)).summary.readThrough, 0);
+});
+
 test("negotiated live updates replay from Last-Event-ID and stop when channel access ends", async (t) => {
   const [owner, member] = await signInDemo();
   const channelId = await createChannel(owner, "private");

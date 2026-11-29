@@ -133,6 +133,30 @@ test("editing preserves unchanged references and removes references whose text w
   assert.deepEqual((await post(owner, source.id, draft)).message, removed);
 });
 
+test("an older receipt clears edited mentions only through the sequence it acknowledges", async () => {
+  const [owner, member] = await signInDemo();
+  const source = await createChannel(owner, "workspace");
+  const { user: teammate } = await json(chat, { cookie: member });
+  const { message: first } = await post(owner, source.id, input("Earlier post"));
+  const { message: last } = await post(owner, source.id, input("Later post"));
+  await markRead(member, source.id, null, last.sequence);
+  for (const posted of [first, last]) {
+    const body = `${posted.body} @${teammate.name}`;
+    await json(`${channelPath(source.id)}/messages/${posted.id}`, {
+      method: "PATCH", cookie: owner, body: { body, references: [ref("user", teammate, body)], expectedVersion: 0 },
+    });
+  }
+  const unread = async () => (await activity(member)).mentions.filter(({ channelId, unread }) => channelId === source.id && unread)
+    .map(({ messageId }) => messageId);
+  assert.deepEqual(new Set(await unread()), new Set([first.id, last.id]));
+  const before = await snapshot(member, source.id);
+  assert.deepEqual(await markRead(member, source.id, null, first.sequence), { through: last.sequence });
+  assert.deepEqual(await unread(), [last.id]);
+  assert.equal((await snapshot(member, source.id)).cursor, before.cursor);
+  assert.deepEqual(await markRead(member, source.id, null, last.sequence), { through: last.sequence });
+  assert.deepEqual(await unread(), []);
+});
+
 test("invalid targets and malformed spans are rejected, and revocation hides an existing mention", async () => {
   const [owner, member] = await signInDemo();
   const privateChannel = await createChannel(owner, "private");
