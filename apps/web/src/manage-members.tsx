@@ -282,7 +282,7 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
           </section>
           <WorkspaceInviteLinks active={active} blocked={accessPending || guestPending || Boolean(confirmation || rolesFor)}
             onPendingChange={changeJoiningPending} onSessionExpired={onSessionExpired} />
-          <WorkspaceGuestAccess channels={channels} active={active} pending={guestPending}
+          <WorkspaceGuestAccess channels={channels} active={active} pending={guestPending} paused={workspace.communityMode}
             blocked={accessPending || joiningPending || Boolean(confirmation || rolesFor)}
             onPendingChange={changeGuestPending} onSessionExpired={onSessionExpired} />
           <section className="members-group" aria-labelledby={`${id}-members`}>

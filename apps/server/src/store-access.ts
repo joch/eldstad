@@ -4,7 +4,7 @@ import { RequestError } from "./request-error.js";
 
 export type WorkspaceRecord = {
   id: string; name: string; demo: boolean; role: WorkspaceRole; default_channel_id: string | null;
-  channel_creation_policy: ChannelCreationPolicy; signup_mode: WorkspaceSignupMode; signup_domains: string[];
+  channel_creation_policy: ChannelCreationPolicy; community_mode: boolean; signup_mode: WorkspaceSignupMode; signup_domains: string[];
 };
 
 export async function workspaceForRole(database: Database, userId: string, minimumRole: WorkspaceRole,
@@ -12,7 +12,7 @@ export async function workspaceForRole(database: Database, userId: string, minim
   let query = database.selectFrom("workspaces as workspace")
     .innerJoin("workspace_members as membership", "membership.workspace_id", "workspace.id")
     .select(["workspace.id", "workspace.name", "workspace.demo", "workspace.default_channel_id", "workspace.channel_creation_policy",
-      "workspace.signup_mode", "workspace.signup_domains", "membership.role"])
+      "workspace.community_mode", "workspace.signup_mode", "workspace.signup_domains", "membership.role"])
     .where("membership.user_id", "=", userId).where("membership.revoked_at", "is", null);
   if (minimumRole === "owner") query = query.where("membership.role", "=", "owner");
   if (minimumRole === "admin") query = query.where("membership.role", "in", ["owner", "admin"]);

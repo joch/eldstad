@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { sql, type Expression } from "kysely";
 
 export const isDirectChannel = sql<boolean>`(channel.direct_user_low is not null or channel.direct_group_ids is not null)`;
 export const isRoomChannel = sql<boolean>`not ${isDirectChannel}`;
@@ -16,7 +16,7 @@ export function unreadConversation(userId: string) {
   )`;
 }
 
-export function unreadRoom(userId: string) {
+export function unreadRoom(userId: string | Expression<string>) {
   return sql<boolean>`channel.archived_at is null and exists (
     select 1 from messages as unread
     where unread.channel_id = channel.id and unread.thread_id is null

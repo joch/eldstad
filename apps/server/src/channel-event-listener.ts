@@ -1,30 +1,34 @@
 import { setTimeout as wait } from "node:timers/promises";
 import { Client, type Notification } from "pg";
 import type { ChannelWake } from "./channel-event-streams.js";
+import type { WorkspaceWake } from "./workspace-event-updates.js";
 
 const topic = "eldstad_channel_wake";
+const workspaceTopic = "eldstad_workspace_wake";
 const queryTimeout = 5_000;
 
-export function createChannelEventListener(connectionString: string, wake: (scope?: ChannelWake) => void, onError: () => void) {
+export function createChannelEventListener(connectionString: string, wake: (scope?: ChannelWake) => void,
+  workspaceWake: (scope?: WorkspaceWake) => void, onError: () => void) {
   const shutdown = new AbortController();
   let listening = false;
   let worker: Promise<void> | undefined;
 
   function onNotification({ channel, payload }: Notification) {
-    if (channel !== topic || !payload) return;
-    let scope: ChannelWake;
+    if (!payload) return;
     try {
-      const { channelId, memberId, access } = JSON.parse(payload);
-      scope = {
-        channelId: typeof channelId === "string" ? channelId : undefined,
-        memberId: typeof memberId === "string" ? memberId : undefined,
-        access: access === true,
-      };
+      const { channelId, memberId, workspaceId, threadId, messageId, excludedMemberId, afterSequence, throughSequence, access, kind } = JSON.parse(payload);
+      const asId = (value: unknown) => typeof value === "string" ? value : undefined;
+      const scope = { channelId: asId(channelId), memberId: asId(memberId) };
+      if (channel === topic && (scope.channelId || scope.memberId)) wake({ ...scope, access: access === true });
+      if (channel === workspaceTopic && (scope.channelId || scope.memberId || typeof workspaceId === "string") &&
+          ["room", "direct", "directory", "activity", "moderation"].includes(kind)) {
+        workspaceWake({ ...scope, kind, workspaceId: asId(workspaceId), threadId: asId(threadId), messageId: asId(messageId),
+          excludedMemberId: asId(excludedMemberId), afterSequence: asId(afterSequence), throughSequence: asId(throughSequence) });
+      }
     } catch {
       // The cursor is authoritative. Ignore malformed notifications.
       return;
     }
-    if (scope.channelId || scope.memberId) wake(scope);
   }
 
   async function listen() {
@@ -42,11 +46,12 @@ export function createChannelEventListener(connectionString: string, wake: (scop
     try {
       await client.connect();
       if (disconnected.signal.aborted) return;
-      await client.query(`listen ${topic}`);
+      await client.query(`listen ${topic}; listen ${workspaceTopic}`);
       if (disconnected.signal.aborted) return;
       listening = true;
       // LISTEN only sees future commits. Catch active streams up after subscribing.
       wake();
+      workspaceWake();
       while (!disconnected.signal.aborted) {
         await wait(15_000, undefined, { signal: disconnected.signal }).catch(() => {});
         if (disconnected.signal.aborted) break;

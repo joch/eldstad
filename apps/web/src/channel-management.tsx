@@ -20,10 +20,11 @@ function AllChannelsButton({ pending, onBack }: { pending: boolean; onBack: () =
   </button>;
 }
 
-export function ChannelSettings({ channel, workspaceRole, canManageFederation, isDefault, onBack, onPendingChange, onSaved, onSharingChanged,
+export function ChannelSettings({ channel, workspaceRole, communityMode, canManageFederation, isDefault, onBack, onPendingChange, onSaved, onSharingChanged,
   onOpenFederation, onLifecycleChanged, onOwnershipTransferred, onSessionExpired }: {
   channel: ChatChannel;
   workspaceRole: WorkspaceRole;
+  communityMode?: boolean;
   canManageFederation: boolean;
   isDefault: boolean;
   onBack: () => void;
@@ -121,7 +122,7 @@ export function ChannelSettings({ channel, workspaceRole, canManageFederation, i
   if (channel.canManageSettings) {
     sections.push({ id: "general", label: "General", icon: "settings", panel: general });
     if (channel.canManageMembers) sections.push({ id: "members", label: "Members", icon: "people",
-      panel: visited.has("members") && <ManageChannelMembers {...panelProps} active={page === "members"} /> });
+      panel: visited.has("members") && <ManageChannelMembers {...panelProps} active={page === "members"} communityMode={communityMode} /> });
     if (channel.canManageWebhooks) sections.push({ id: "webhooks", label: "Webhooks", icon: "inbox",
       panel: visited.has("webhooks") && <ManageWebhooks {...panelProps} /> });
   }
@@ -237,7 +238,9 @@ export function CreateChannel({ channelGroups, onBack, onCreated, onPendingChang
   </>;
 }
 
-function ManageChannelMembers({ channel, onSessionExpired, onPendingChange, active }: ChannelPanelProps & { active: boolean }) {
+function ManageChannelMembers({ channel, onSessionExpired, onPendingChange, active, communityMode }: ChannelPanelProps & {
+  active: boolean; communityMode?: boolean;
+}) {
   const lifetime = useRef<AbortController>(null);
   const removeButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
@@ -353,7 +356,7 @@ function ManageChannelMembers({ channel, onSessionExpired, onPendingChange, acti
         </li>)}
       </ul> : <p role="status">Loading channel members…</p>}
       {channel.visibility === "private" && <ManageGuestAccess key={channel.id} channelId={channel.id} channelName={channel.name}
-        shared={Boolean(channel.sharedWith)} active={active} blocked={pending || Boolean(removeTarget)}
+        shared={Boolean(channel.sharedWith)} active={active} paused={communityMode} blocked={pending || Boolean(removeTarget)}
         onSessionExpired={onSessionExpired} onPendingChange={guestPendingChange} />}
     </div>
   );

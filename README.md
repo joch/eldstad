@@ -41,11 +41,15 @@ Stop the demo with `docker compose down`. The database volume retains messages a
 
 ## Run a workspace
 
-The workspace configuration starts a separate Compose project with its own database and uploads. Install Docker with the Compose plugin and run the following commands from the repository root. Start by copying the [example environment file](.env.example) to a private file.
+Install Docker with the Compose plugin and clone the repository using a GitHub account with access. The workspace gets its own PostgreSQL and uploads volumes.
 
 ```sh
+git clone https://github.com/joch/eldstad.git
+cd eldstad
 (umask 077; cp -n .env.example .env.workspace)
 ```
+
+Edit `.env.workspace` with these values. Run `openssl rand -hex 32` separately for each of the three secrets.
 
 | Setting | Value |
 | --- | --- |
@@ -55,17 +59,17 @@ The workspace configuration starts a separate Compose project with its own datab
 | `ELDSTAD_DB_PASSWORD` | A random URL-safe database password |
 | `ELDSTAD_SETUP_TOKEN` | A random owner setup token of 32 to 256 characters |
 
-Generate distinct values for the three secrets with `openssl rand -hex 32`. To build the workspace from your checkout, run the source-build stack.
-
-```sh
-docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml up --build -d --wait
-```
-
-To use a prebuilt container image, run the image stack. It defaults to `ghcr.io/joch/eldstad:stable`. For repeatable deployments, set `ELDSTAD_IMAGE` in `.env.workspace` to the verified digest from the release notes. Authenticate to GHCR with package read access if the image is private. [Tagged releases](https://github.com/joch/eldstad/releases)
+Start the workspace with the prebuilt image. It defaults to `ghcr.io/joch/eldstad:stable`. To pin a release, check out its Git tag for the matching Compose files and set `ELDSTAD_IMAGE` in `.env.workspace` to the verified image digest from its release notes. Authenticate to GHCR with package read access if the image is private. [Tagged releases](https://github.com/joch/eldstad/releases)
 
 ```sh
 docker compose --env-file .env.workspace -f compose.production.yaml pull
 docker compose --env-file .env.workspace -f compose.production.yaml up -d --wait
+```
+
+To build from your checkout, use this command in place of the two image commands.
+
+```sh
+docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml up --build -d --wait
 ```
 
 Use the same Compose project for later operations so it keeps using the workspace's database and uploads volumes.
@@ -73,6 +77,8 @@ Use the same Compose project for later operations so it keeps using the workspac
 The app binds to loopback and PostgreSQL stays on the Compose network. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and forward `text/event-stream` responses without buffering. Avoid recording secret webhook URLs in reverse proxy access logs.
 
 Open the configured origin and create the owner account using the setup token. Eldstad creates `#general` as the default channel. Open the account menu and choose **Settings → Workspace → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
+
+Eldstad defaults to 384 simultaneous live chat streams per instance. For larger workspaces, configure `ELDSTAD_MAX_LIVE_STREAMS` and size your reverse proxy and database for the expected load. [Live chat capacity](docs/operations.md#live-chat-capacity)
 
 Back up PostgreSQL, uploads, and the private environment file before upgrading. Keep the authentication secret with the backup because Eldstad also uses it to encrypt credentials stored in PostgreSQL. See [Backups and upgrades](docs/operations.md).
 
@@ -131,6 +137,30 @@ Shareable invite links, **Open sign-up**, and **Approved email domains** all req
 Workspace owners can enable **Open sign-up** under **Settings → Workspace → Sign-in → Who can join?**. New visitors can then create an account from the sign-in page after verifying their email. New members land in the default channel and get access to workspace channels and their existing history. Private channels still require an invitation from the channel owner. Switching back to **Invite only** invalidates pending open sign-ups and leaves existing invitations available until they expire or are revoked.
 
 Choose **Approved email domains** to limit self-service sign-up to verified addresses on the domains you enter. Enter each domain explicitly, for example `example.com` and `team.example.com`. The rule also applies to shareable invite links. Use a one-time invitation tied to an email address to invite a guest from another domain.
+
+### Run an open community
+
+Use a dedicated workspace and create the channels and initial messages you want new members to see. In **Settings → Workspace → General**, a workspace owner can turn on **Community safeguards**. Close any active or pending federation relationships and disconnect legacy channel shares before enabling them. Choose how people join separately under **Sign-in**.
+
+Under **Settings → Workspace → Community join page**, the owner can add links to the workspace’s rules, privacy notice, and abuse or appeal contact. With Community safeguards on, Eldstad shows the workspace name and configured links before visitors create an account. For an invite-only workspace, visitors need a valid invitation to see this information. Use HTTPS links for rules and privacy. The contact can also be a mailto link.
+
+With safeguards on, regular members can post in channels and reply in existing direct conversations. Owners and admins can start direct conversations and create channels, subject to the workspace’s channel creation policy. Regular members can mention up to three people in a message. Links, attachments, role and agent mentions, and MCP connections are reserved for staff. A member can send or edit eight messages in a burst and regains one posting credit every ten seconds, across all conversations.
+
+The workspace pauses guest invitations and guest posting, federation, incoming webhooks, and built-in and personal AI. Existing guests retain read access until removed. Integration configuration and credentials stay stored. Review them before turning safeguards off if you want them to stay inactive.
+
+For public or shareable-link sign-ups, set `ELDSTAD_TURNSTILE_SITE_KEY` and `ELDSTAD_TURNSTILE_SECRET_KEY` to a Cloudflare Turnstile widget pair for the hostname of your public origin. Recreate the app container to apply the settings. Eldstad requires the challenge before sending a signup email or starting Google or company sign-up. Email-bound invitations and ordinary sign-ins follow their existing flows.
+
+### Review member reports
+
+Use **Report message** in another member’s message menu or **Report profile** on their profile. Workspace owners and admins can see the report reason and a snapshot of the reported content in **Settings → Workspace → Moderation**. A direct-message report shares the reported message and author with moderators. Other messages and conversation details stay private.
+
+The **Moderation** shortcut shows how many reports are open for you to review. To receive an alert for new reports, enable **New moderation reports** in **Settings → Personal → Notifications**. Alerts go to your devices with push notifications turned on and open the queue. The notification contains no report details.
+
+Open a report from the queue to see its reason, the evidence captured when it was filed, and the reported member's recent posts from channels you already have access to. The review also shows the available actions or the recorded decision.
+
+Moderators can dismiss or resolve reports, remove the reported message and its attachments, and revoke access where their workspace role permits. The queue records the moderator, decision, reason, and time. Revocation ends the member’s sessions and keeps their other messages. Resolved reports retain the captured evidence.
+
+Before advertising an open workspace, publish its rules, privacy notice and abuse contact. Assign someone to check the queue and handle appeals and deletion requests. Decide how long to retain reports and backups, and test sign-up, report handling, session revocation, and backup recovery on a separate workspace. If you need to pause public sign-ups, switch to **Invite only** and revoke any shareable links you no longer want to accept.
 
 ### Enable Google sign-in
 

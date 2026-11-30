@@ -37,6 +37,7 @@ export interface WorkspaceSummary {
   name: string;
   logoId?: string;
   role: WorkspaceRole;
+  communityMode?: true;
   canManageMembers: boolean;
   canManageSettings: boolean;
 }
@@ -47,6 +48,18 @@ export interface WorkspaceSettings {
   channelCreationPolicy: ChannelCreationPolicy;
   channels: { id: string; name: string }[];
 }
+
+export interface WorkspaceCommunityLinks {
+  rulesUrl?: string;
+  privacyUrl?: string;
+  abuseContactUrl?: string;
+}
+
+export interface WorkspaceCommunityJoinPage extends WorkspaceCommunityLinks {
+  name: string;
+}
+
+export { communityLinkLimit, normalizeCommunityLink } from "./community-links.js";
 
 export interface WorkspaceMember {
   id: string;
@@ -64,7 +77,63 @@ export interface WorkspaceInvite {
   expiresAt: string;
 }
 
+export const moderationReasonLimit = 1000;
+export const moderationResolutionActions = ["dismiss", "resolve", "hide_message", "revoke_member", "hide_message_and_revoke_member"] as const;
+export type ModerationResolutionAction = typeof moderationResolutionActions[number];
+export type ModerationReportStatus = "open" | "resolved";
+
+export interface ModerationReportInput {
+  reason: string;
+  target: { kind: "message"; channelId: string; messageId: string } | { kind: "profile"; memberId: string };
+}
+
+export interface ModerationResolutionInput {
+  action: ModerationResolutionAction;
+  reason: string;
+}
+
+type ModerationPerson = Pick<ChatPerson, "id" | "name">;
+
+export interface ModerationReport {
+  id: string;
+  reporter: ModerationPerson;
+  target: {
+    kind: "message";
+    member: ModerationPerson;
+    message: { id: string; body: string; createdAt: string; hasAttachments: boolean; canHide: boolean };
+  } | {
+    kind: "profile";
+    member: ModerationPerson;
+    profile: Pick<ProfileDetails, "title" | "team" | "about">;
+  };
+  reason: string;
+  createdAt: string;
+  canRevokeMember: boolean;
+  resolution?: ModerationResolutionInput & { moderator: ModerationPerson; resolvedAt: string };
+}
+
+export interface ModerationReportsResponse {
+  reports: ModerationReport[];
+  nextCursor?: string;
+}
+
+export interface ModerationReviewPost {
+  id: string;
+  channelId: string;
+  channelName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface ModerationReportReview {
+  report: ModerationReport;
+  reportedChannelName?: string;
+  posts: ModerationReviewPost[];
+  nextCursor?: string;
+}
+
 export type WorkspaceSignupMode = "invite" | "open" | "domains";
+export const workspaceSignupChallengeAction = "signup";
 export const maxWorkspaceInviteDays = 365;
 export const maxWorkspaceInviteJoins = 10_000;
 export const maxWorkspaceSignupDomains = 50;
@@ -109,6 +178,7 @@ export interface ChatChannel {
   canManageMembers: boolean;
   canShare: boolean;
   unread?: boolean;
+  unreadCursor?: number;
   archivedAt?: string;
   sharedWith?: string;
   direct?: ({ peerId: string; avatarId?: string } | { participants: ChatPerson[] }) & {
@@ -225,6 +295,13 @@ export interface ChatChannelDirectory {
   directMessages?: ChatChannel[];
   defaultChannelId: string;
   canCreateChannel: boolean;
+  profileVersion: string;
+}
+
+export interface ChatChannelDirectoryState {
+  rooms: { id: string; unread: boolean; archived: boolean; unreadCursor?: number }[];
+  directMessages?: ChatChannel[];
+  defaultChannelId: string;
   profileVersion: string;
 }
 
@@ -663,9 +740,16 @@ export type ChatChannelDelta = Pick<Exclude<ChatHistoryChanges, { reset: true }>
   readThrough?: number;
 };
 
+export interface ChatWorkspaceUpdate {
+  rooms?: { id: string; unread: boolean; cursor: number }[];
+  directory?: "state" | "full";
+  activity?: true;
+}
+
 export interface ChatActivitySummary {
   unreadCount: number;
   unreadScheduledRunIds: string[];
+  openModerationReports?: number;
 }
 
 export interface ThreadActivityEntry {
@@ -706,7 +790,12 @@ export interface HandoffActivityEntry {
 
 export interface ChatPushPreferences {
   followedThreads: boolean;
+  moderationReports?: boolean;
 }
+
+export type UpdateChatPushPreferences =
+  | { followedThreads: boolean; moderationReports?: boolean }
+  | { followedThreads?: boolean; moderationReports: boolean };
 
 export const channelPushModes = ["default", "all", "mentions", "muted"] as const;
 export type ChannelPushMode = typeof channelPushModes[number];
@@ -864,7 +953,7 @@ export interface MarkUnreadInput {
 
 export { codeBlockSpans, inlineCodeSpans, isCodeAtEnd, parseCodeBlocks, parseInlineCode } from "./message-code.js";
 export { formatText, inlineFormatSpans, unescapeLinkLabel, webUrl, type MessageFormat, type TextSelection } from "./message-format.js";
-export { firstPreviewLink, httpLinkSpans } from "./message-links.js";
+export { firstMessageLink, firstPreviewLink, httpLinkSpans } from "./message-links.js";
 
 export interface MessageLinkPreviewData {
   url: string;

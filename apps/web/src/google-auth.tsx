@@ -18,9 +18,10 @@ function googleErrorMessage(error: string | undefined, intent: GoogleIntent) {
   return intent === "link" ? "Could not connect Google. Try again." : "Could not continue with Google. Try again.";
 }
 
-export function GoogleAction({ intent, token, callbackError, disabled, alternate, onPendingChange, onSessionExpired }: {
+export function GoogleAction({ intent, token, challengeToken, callbackError, disabled, alternate, onPendingChange, onSessionExpired }: {
   intent: GoogleIntent;
   token?: string;
+  challengeToken?: string;
   callbackError?: string;
   disabled?: boolean;
   alternate?: boolean;
@@ -57,7 +58,7 @@ export function GoogleAction({ intent, token, callbackError, disabled, alternate
       const location = new URL(window.location.href);
       if (intent === "link") location.searchParams.set("settings", "security");
       location.searchParams.delete("googleError");
-      const input = intent === "join" ? { intent, token } : {
+      const input = intent === "join" ? { intent, token, challengeToken } : {
         intent, returnTo: location.pathname + location.search,
       };
       const { url } = await api.startGoogle(input, controller.signal);

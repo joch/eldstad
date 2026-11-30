@@ -1,15 +1,17 @@
+import type { ChatWorkspaceUpdate } from "@eldstad/protocol";
 import { RequestError } from "./request-error.js";
 
 export type ChannelWake = { channelId?: string; memberId?: string; access?: boolean };
 
-export function createChannelEventStreams(perMemberLimit = 8, instanceLimit = 384, legacyLimit = 64) {
-  const active = new Map<AbortController, ChannelWake & { wake: (access: boolean) => void }>();
+export function createChannelEventStreams({ instanceLimit = 384, perMemberLimit = 8, legacyLimit = 64 } = {}) {
+  const active = new Map<AbortController, ChannelWake & { workspaceOnly: boolean; wake: (access: boolean) => void }>();
+  const workspaceMembers = new Map<string, Set<(update: ChatWorkspaceUpdate) => void>>();
   const memberCounts = new Map<string, number>();
   let closing = false;
   let legacyCount = 0;
 
   return {
-    reserve(memberId: string, channelId?: string, batched = false) {
+    reserve(memberId: string, channelId?: string, batched = false, workspace = false) {
       const memberCount = memberCounts.get(memberId) ?? 0;
       if (closing) throw new RequestError(503, "Live chat is shutting down.");
       if (memberCount >= perMemberLimit) {
@@ -22,17 +24,52 @@ export function createChannelEventStreams(perMemberLimit = 8, instanceLimit = 38
       const controller = new AbortController();
       let accessRevision = 0;
       let pending = false;
+      let channelChanged = false;
+      let directory: ChatWorkspaceUpdate["directory"];
+      let activity: true | undefined;
+      const rooms = new Map<string, NonNullable<ChatWorkspaceUpdate["rooms"]>[number]>();
       let resume: (() => void) | undefined;
-      active.set(controller, { channelId, memberId, wake(access) {
-        if (access) accessRevision++;
+      function signalChange() {
         if (resume) resume();
         else pending = true;
+      }
+      function pushWorkspace(update: ChatWorkspaceUpdate) {
+        if (directory !== "full") directory = update.directory ?? directory;
+        activity ||= update.activity;
+        // A full snapshot reconciles every room, including access and metadata changes.
+        if (directory === "full") rooms.clear();
+        else for (const room of update.rooms ?? []) {
+          if ((rooms.get(room.id)?.cursor ?? -1) <= room.cursor) rooms.set(room.id, room);
+        }
+        signalChange();
+      }
+      active.set(controller, { channelId, memberId, workspaceOnly: workspace && !channelId, wake(access) {
+        if (access) accessRevision++;
+        channelChanged = true;
+        signalChange();
       } });
       memberCounts.set(memberId, memberCount + 1);
       if (!batched) legacyCount++;
+      if (workspace) {
+        const subscriptions = workspaceMembers.get(memberId) ?? new Set();
+        subscriptions.add(pushWorkspace);
+        workspaceMembers.set(memberId, subscriptions);
+      }
       return {
         controller,
         get accessRevision() { return accessRevision; },
+        takeChannelChange() {
+          const changed = channelChanged;
+          channelChanged = false;
+          return changed;
+        },
+        takeWorkspaceUpdate(): ChatWorkspaceUpdate | undefined {
+          if (!directory && !activity && rooms.size === 0) return;
+          const update = { directory, activity, ...(rooms.size > 0 && { rooms: [...rooms.values()] }) };
+          directory = activity = undefined;
+          rooms.clear();
+          return update;
+        },
         waitForChange(timeoutMs: number): Promise<boolean> {
           if (controller.signal.aborted) return Promise.resolve(false);
           if (pending) {
@@ -55,6 +92,8 @@ export function createChannelEventStreams(perMemberLimit = 8, instanceLimit = 38
         release() {
           if (!active.delete(controller)) return;
           if (!batched) legacyCount--;
+          const subscriptions = workspaceMembers.get(memberId);
+          if (workspace && subscriptions?.delete(pushWorkspace) && subscriptions.size === 0) workspaceMembers.delete(memberId);
           controller.abort();
           const remaining = memberCounts.get(memberId)! - 1;
           if (remaining === 0) memberCounts.delete(memberId);
@@ -64,11 +103,16 @@ export function createChannelEventStreams(perMemberLimit = 8, instanceLimit = 38
     },
     wake({ channelId, memberId, access = false }: ChannelWake = {}) {
       for (const stream of active.values()) {
+        if (stream.workspaceOnly && (channelId || !access)) continue;
         // A request without a channel ID follows the workspace's current default.
         if (channelId && stream.channelId && channelId !== stream.channelId) continue;
         if (memberId && memberId !== stream.memberId) continue;
         stream.wake(access);
       }
+    },
+    workspaceMemberIds() { return [...workspaceMembers.keys()]; },
+    publishWorkspace(memberId: string, update: ChatWorkspaceUpdate) {
+      for (const push of workspaceMembers.get(memberId) ?? []) push(update);
     },
     close() {
       closing = true;

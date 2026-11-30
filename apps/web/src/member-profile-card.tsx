@@ -8,7 +8,7 @@ import "./member-profile-card.css";
 
 type ProfileLookup = { id: string; profile: MemberProfile } | { id: string; retry: boolean };
 
-export function MemberProfileCard({ person, opener, onClose, onSessionExpired, allowDetails, onMessage, onEdit, onOpenOwner }: {
+export function MemberProfileCard({ person, opener, onClose, onSessionExpired, allowDetails, onMessage, onEdit, onReport, onOpenOwner }: {
   person: ChatAuthor;
   opener: HTMLElement;
   onClose: () => void;
@@ -16,6 +16,7 @@ export function MemberProfileCard({ person, opener, onClose, onSessionExpired, a
   allowDetails: boolean;
   onMessage?: (signal: AbortSignal) => Promise<void>;
   onEdit?: () => void;
+  onReport?: () => void;
   onOpenOwner?: (owner: NonNullable<ChatAuthor["owner"]>) => void;
 }) {
   const titleId = useId();
@@ -167,6 +168,8 @@ export function MemberProfileCard({ person, opener, onClose, onSessionExpired, a
         <ChatIcon name="conversation" /> {openingMessage ? "Opening…" : "Message"}
       </button>}
       {messageError && <p className="form-error member-profile-status" role="alert">{messageError}</p>}
+      {profile && onReport && <button type="button" className="text-button member-profile-action"
+        disabled={openingMessage} aria-haspopup="dialog" onClick={onReport}>Report profile</button>}
     </div>
   </dialog>, opener.closest("dialog[open]") ?? document.body);
 }

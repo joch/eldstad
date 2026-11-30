@@ -6,6 +6,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ChatUser } from "@eldstad/protocol";
 import { chatReturnDestination } from "./public-origin.js";
 import { browserSignInMethod } from "./sign-in-methods.js";
+import type { SignupChallenge } from "./signup-challenge.js";
 import { guestInvitePattern, RequestError, SignupDomainError, type ChatStore } from "./store.js";
 
 const callbackPath = "/api/auth/callback/google";
@@ -83,7 +84,7 @@ export function isGoogleCallback(request: FastifyRequest) {
   return request.method === "GET" && request.url.split("?", 1)[0] === callbackPath;
 }
 
-type GoogleStart = { intent: "signin" | "join" | "link"; token?: string; returnTo?: string };
+type GoogleStart = { intent: "signin" | "join" | "link"; token?: string; returnTo?: string; challengeToken?: string };
 type AuthHandler = { handler: (request: Request) => Promise<Response> };
 
 function redirectForCallback(location: string | null, origin: string): string {
@@ -107,7 +108,7 @@ function forwardCookies(response: Response, reply: FastifyReply) {
 }
 
 export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, store: ChatStore, origin: string, enabled: boolean,
-  currentUser: (request: FastifyRequest) => Promise<ChatUser | null>) {
+  currentUser: (request: FastifyRequest) => Promise<ChatUser | null>, signupChallenge?: SignupChallenge) {
   app.get("/api/auth/google/status", async (request) => {
     const user = await currentUser(request);
     if (!user) throw new RequestError(401, "Sign in to continue.");
@@ -122,6 +123,7 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
       intent: { type: "string", enum: ["signin", "join", "link"] },
       token: { type: "string", pattern: invitePattern.source },
       returnTo: { type: "string", maxLength: 2_048 },
+      challengeToken: { type: "string", minLength: 1, maxLength: 2048 },
     } } },
   }, async (request, reply) => {
     const { intent, token, returnTo } = request.body;
@@ -135,6 +137,7 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
     if (intent === "join" && !await store.canJoinWithExternalIdentity(token)) {
       throw new RequestError(404, token ? "This invitation is unavailable or has expired." : "This workspace requires an invitation.");
     }
+    if (intent === "join" && (!token || token.startsWith("eld_link_"))) await signupChallenge?.verify(request.body.challengeToken);
 
     const destination = intent === "join" ? new URL("/", origin) : chatReturnDestination(returnTo, origin);
     destination.searchParams.delete("googleError");

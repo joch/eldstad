@@ -1,18 +1,21 @@
 import type {
-  ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, CreateChannelInput,
+  ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, CreateChannelInput,
   ChannelPeople, ChatActivitySummary, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices, PersonalAgentModelSettings } from "@eldstad/protocol";
+import type { UpdateChatPushPreferences } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft,
-  PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
+  PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, ModerationReport, ModerationReportInput, ModerationResolutionInput,
+  ModerationReportReview, ModerationReportsResponse, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
+import type { WorkspaceCommunityJoinPage, WorkspaceCommunityLinks } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
-export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string };
+export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string; challengeToken?: string };
 export type CompanySso = { name: string; required: boolean };
 export type CompanySsoResult = "linked" | "tested" | "failed" | "domain_not_allowed";
-export type CompanySsoInput = { intent: "signin" | "link" | "test"; returnTo: string } | { intent: "join"; token?: string };
+export type CompanySsoInput = { intent: "signin" | "link" | "test"; returnTo: string } | { intent: "join"; token?: string; challengeToken?: string };
 export type CompanySsoConfiguration = {
   callbackUrl: string;
   provider?: CompanySso & { issuer: string; clientId: string; hasClientSecret: boolean; tested: boolean; emergencyOwnerId?: string };
@@ -25,6 +28,7 @@ export type WorkspaceSignInPolicy = { allowed: SignInMethods; available: SignInM
 export type BrowserSession = {
   user: ChatUser | null; demo: boolean; setupRequired: boolean; passwordResetByEmail?: boolean; openSignup?: boolean;
   passwordSignIn?: boolean; googleSignIn?: boolean; passkeySignIn?: boolean; emailSignup?: boolean; companySso?: CompanySso;
+  signupChallengeSiteKey?: string;
 };
 export type SecuritySession = { id: string; userAgent: string | null; createdAt: string; expiresAt: string; current: boolean };
 export type TwoFactorStatus = { available: boolean; enabled: boolean };
@@ -166,6 +170,8 @@ function workspaceRolePath(id: string) {
 }
 
 export const channelEventsUrl = (channelId: string, cursor: number) => `${inChannel("/api/chat/events", channelId)}&after=${encodeURIComponent(cursor)}&deltas=1`;
+export const workspaceEventsUrl = (channelId?: string, cursor = 0) => channelId
+  ? `${inChannel("/api/chat/live", channelId)}&after=${encodeURIComponent(cursor)}` : "/api/chat/live";
 
 export function attachmentUrl(channelId: string, attachmentId: string, preview = false) {
   return `${channelPath(channelId)}/attachments/${encodeURIComponent(attachmentId)}${preview ? "/preview" : ""}`;
@@ -319,9 +325,9 @@ export const api = {
     });
   },
   pushConfig: (signal: AbortSignal) => request<ChatPushConfig>("/api/push/config", { signal }),
-  updatePushPreferences: async (followedThreads: boolean, signal: AbortSignal) => {
+  updatePushPreferences: async (preferences: UpdateChatPushPreferences, signal: AbortSignal) => {
     await requestResponse("/api/push/preferences", {
-      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ followedThreads }), signal,
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(preferences), signal,
     });
   },
   addPushSubscription: async (input: ChatPushSubscription, signal: AbortSignal) => {
@@ -336,7 +342,7 @@ export const api = {
   },
   setupWorkspace: (input: NewAccount & { workspaceName: string }) => post<{ created: true }>("/api/workspace/setup", input),
   joinWorkspace: (input: NewAccount) => post<{ created: true }>("/api/workspace/join", input),
-  requestWorkspaceSignup: async (input: { email: string; inviteToken?: string }): Promise<void> => {
+  requestWorkspaceSignup: async (input: { email: string; inviteToken?: string; challengeToken?: string }): Promise<void> => {
     await requestResponse("/api/workspace/signup/request", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
       credentials: "omit", referrerPolicy: "no-referrer",
@@ -359,6 +365,27 @@ export const api = {
     await requestResponse(`/api/workspace/invite-links/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
+  communityJoinPage: (token: string | undefined, signal: AbortSignal) =>
+    post<{ page?: WorkspaceCommunityJoinPage }>("/api/workspace/community-join", { token }, signal),
+  communityJoinLinks: (signal: AbortSignal) =>
+    request<WorkspaceCommunityLinks>("/api/workspace/community-join/settings", { signal }),
+  saveCommunityJoinLinks: (links: WorkspaceCommunityLinks, signal: AbortSignal) =>
+    request<WorkspaceCommunityLinks>("/api/workspace/community-join/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(links), signal,
+    }),
+  submitModerationReport: (input: ModerationReportInput, signal: AbortSignal) =>
+    post<{ id: string }>("/api/workspace/reports", input, signal),
+  moderationReports: (status: "open" | "resolved", before: string | undefined, signal: AbortSignal) => {
+    const query = new URLSearchParams({ status });
+    if (before) query.set("before", before);
+    return request<ModerationReportsResponse>(`/api/workspace/moderation/reports?${query}`, { signal });
+  },
+  moderationReportReview: (id: string, before: string | undefined, signal: AbortSignal) => {
+    const query = before ? `?${new URLSearchParams({ before })}` : "";
+    return request<ModerationReportReview>(`/api/workspace/moderation/reports/${encodeURIComponent(id)}${query}`, { signal });
+  },
+  resolveModerationReport: (id: string, input: ModerationResolutionInput) =>
+    post<{ report: ModerationReport }>(`/api/workspace/moderation/reports/${encodeURIComponent(id)}/resolve`, input),
   uploadWorkspaceLogo: (logo: Blob, signal: AbortSignal) => request<{ logoId: string | null }>(workspaceLogoPath, {
     method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: logo, signal,
   }),
@@ -400,7 +427,7 @@ export const api = {
     }),
   removeBuiltInAgentAvatar: (agentId: string, signal: AbortSignal) =>
     request<{ avatarId?: string }>(`${builtInAgentSettingsPath}/${encodeURIComponent(agentId)}/avatar`, { method: "DELETE", signal }),
-  updateWorkspaceSettings: (input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy }, signal: AbortSignal) =>
+  updateWorkspaceSettings: (input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy; communityMode?: boolean }, signal: AbortSignal) =>
     request<WorkspaceSettings>("/api/workspace/settings", {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
     }),
@@ -430,6 +457,7 @@ export const api = {
     request<{ role: CustomWorkspaceRole }>(`${workspaceRolePath(roleId)}/members/${encodeURIComponent(memberId)}`,
       { method: assigned ? "PUT" : "DELETE", signal }),
   listChannels: (signal: AbortSignal) => request<ChatChannelDirectory>("/api/chat/channels", { signal }),
+  channelDirectoryState: (signal: AbortSignal) => request<ChatChannelDirectoryState>("/api/chat/channels/state", { signal }),
   createChannelGroup: (name: string, signal: AbortSignal) =>
     post<{ group: WorkspaceChannelGroup }>("/api/chat/channel-groups", { name }, signal),
   renameChannelGroup: (id: string, name: string, signal: AbortSignal) =>

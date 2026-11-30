@@ -104,6 +104,7 @@
 .direct-participants-dialog .avatar { width: 27px; height: 27px; }
 .direct-participants-dialog .secondary { justify-self: end; }
 .channel-form { display: grid; gap: 7px; }
+.community-join-field { display: grid; gap: 4px; }
 .channel-form label { font-size: 13px; font-weight: 650; }
 .channel-form :is(input, textarea, select) {
   width: 100%;

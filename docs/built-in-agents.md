@@ -30,7 +30,7 @@ The server determines the run identity and destination from the triggering messa
 
 ### Workflow buttons
 
-In an active, unshared channel you can manage, open **Channel actions → Workflows**. Choose an enabled channel agent, a button label, a prompt, and who can run it. Add short-text, long-text, or choice fields if the agent needs input. Publish the button to the action ribbon or the Channel actions menu. The ribbon moves buttons that don’t fit into **More**.
+In an active, unshared channel you can manage, open **Channel actions → Workflows**. Choose an enabled channel agent, a button label, a prompt, and who can run it. Add short-text, long-text, or choice fields if the agent needs input. Publish the button to the action ribbon or the Channel actions menu. The ribbon moves buttons that don’t fit into **More**. Community safeguards disable built-in agents and workflow buttons.
 
 Starting a workflow opens a thread under the requester’s name with the submitted form values. Eldstad queues an agent run with the button prompt, submitted values, and thread context. The agent follows its configured instructions, can use its authorized connectors, and replies in the same thread. MCP writes use the usual **Review action** controls. Existing cases remain available under **Support cases**.
 

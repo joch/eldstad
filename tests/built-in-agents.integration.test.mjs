@@ -1357,6 +1357,22 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.equal(reply.threadId, threadId);
     assert.equal(reply.body, writeAnswer);
     assert.deepEqual(await app.observedWrites(), [...beforeWrites, writeArguments]);
+
+    await write(`${channelPath}/messages/${threadId}`, { method: "DELETE", cookie: requester.cookie }, 204);
+    const { rows: [deleted] } = await pool.query("select workflow_input from built_in_agent_runs where id = $1", [runId]);
+    assert.equal(deleted.workflow_input, null);
+
+    const setCommunityMode = (enabled) => pool.query(
+      "update workspaces set community_mode = $2 where id = (select workspace_id from channels where id = $1)",
+      [channel.id, enabled],
+    );
+    await setCommunityMode(true);
+    try {
+      assert.deepEqual(await json(workflowPath, { cookie: restartedOwner }), { workflows: [], availableAgents: [], canManage: false });
+      await write(startPath, post({ ...submission, idempotencyKey: randomUUID() }, requester.cookie), 403);
+    } finally {
+      await setCommunityMode(false);
+    }
   });
 
   await t.test("channel support intake keeps one case thread and checks caller permissions", async () => {

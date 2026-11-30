@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createChannelEventStreams } from "./channel-event-streams.js";
 
 test("channel streams enforce per-member and instance limits and release slots once", () => {
-  const streams = createChannelEventStreams(1, 2);
+  const streams = createChannelEventStreams({ perMemberLimit: 1, instanceLimit: 2 });
   const first = streams.reserve("first");
   assert.throws(() => streams.reserve("first"), { statusCode: 429 });
 
@@ -16,6 +16,19 @@ test("channel streams enforce per-member and instance limits and release slots o
   assert.throws(() => streams.reserve("third"), { statusCode: 503 });
   second.release();
   replacement.release();
+});
+
+test("operators can raise the instance limit while legacy streams keep their own cap", () => {
+  const streams = createChannelEventStreams({ instanceLimit: 600 });
+  for (let member = 0; member < 64; member++) streams.reserve(String(member));
+  assert.throws(() => streams.reserve("extra-legacy"), { statusCode: 503 });
+
+  const batched = streams.reserve("batched", "general", true);
+  for (let member = 65; member < 600; member++) streams.reserve(String(member), "general", true);
+  assert.throws(() => streams.reserve("extra-batched", "general", true), { statusCode: 503 });
+  batched.release();
+  assert.doesNotThrow(() => streams.reserve("extra-batched", "general", true));
+  streams.close();
 });
 
 test("closing the server aborts reserved streams and prevents new ones", () => {
@@ -48,4 +61,30 @@ test("live wake-ups reach the selected channel and viewer and coalesce while a s
   const closing = second.waitForChange(1_000);
   streams.close();
   assert.equal(await closing, false);
+});
+
+test("workspace updates share a stream without waking its selected-channel reader", async () => {
+  const streams = createChannelEventStreams();
+  const combined = streams.reserve("member", "general", true, true);
+  const account = streams.reserve("member", undefined, true, true);
+  const legacy = streams.reserve("member", "general", true);
+  const stranger = streams.reserve("stranger", undefined, true, true);
+
+  streams.publishWorkspace("member", { rooms: [{ id: "room", cursor: 12, unread: true }] });
+  streams.publishWorkspace("member", { rooms: [{ id: "room", cursor: 11, unread: false }], activity: true });
+  for (const stream of [combined, account]) {
+    assert.equal(await stream.waitForChange(0), true);
+    assert.equal(stream.takeChannelChange(), false);
+    assert.deepEqual(stream.takeWorkspaceUpdate()?.rooms, [{ id: "room", cursor: 12, unread: true }]);
+  }
+  assert.equal(await stranger.waitForChange(0), false);
+  assert.equal(await legacy.waitForChange(0), false);
+  streams.wake({ channelId: "general" });
+  assert.equal(await combined.waitForChange(0), true);
+  assert.equal(combined.takeChannelChange(), true);
+  assert.equal(await account.waitForChange(0), false);
+  account.release();
+  combined.release();
+  assert.deepEqual(streams.workspaceMemberIds(), ["stranger"]);
+  streams.close();
 });

@@ -52,8 +52,9 @@ export function activeGuestInvites(database: Database) {
 export function activeGuestInvitation(database: Database, token: string, verified = false) {
   let query = activeGuestInvites(database)
     .innerJoin("channels as channel", "channel.id", "invite.channel_id")
+    .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
     .select(["invite.id", "invite.email", "channel.id as channelId", "channel.name", "channel.workspace_id", "channel.event_sequence"])
-    .where("channel.visibility", "=", "private").where("channel.archived_at", "is", null);
+    .where("channel.visibility", "=", "private").where("channel.archived_at", "is", null).where("workspace.community_mode", "=", false);
   if (verified) query = query.where("invite.verification_expires_at", ">", sql<Date>`clock_timestamp()`);
   return query.where(verified ? "invite.verification_digest" : "invite.secret_digest", "=", digestSecret(token)).executeTakeFirst();
 }
@@ -156,6 +157,13 @@ export async function requireWorkspaceSignupEmail(database: Database, email: str
 
 export async function canUseWorkspaceInviteLink(database: Database, token: string): Promise<boolean> {
   return Boolean(await activeWorkspaceInviteLink(database, token));
+}
+
+export async function communityInviteWorkspace(database: Database, token: string): Promise<string | undefined> {
+  const invite = workspaceInvitePattern.test(token) ? await activeWorkspaceInvite(database, token)
+    : workspaceSignupVerificationPattern.test(token) ? await activeWorkspaceSignupVerification(database, token)
+    : await activeWorkspaceInviteLink(database, token);
+  return invite?.workspace_id;
 }
 
 export async function canJoinWithExternalIdentity(database: Database, token?: string): Promise<boolean> {

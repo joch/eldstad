@@ -21,6 +21,7 @@ import { createChannelDeltaBatches, type ChannelDeltaResult } from "./channel-de
 import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
 import { createChannelEventListener } from "./channel-event-listener.js";
 import { createChannelEventStreams } from "./channel-event-streams.js";
+import { createWorkspaceEventUpdates } from "./workspace-event-updates.js";
 import { registerChannelRoutes } from "./channels.js";
 import { registerChannelSupportWorkflowRoutes } from "./channel-support-workflows.js";
 import { registerChannelAgentWorkflowRoutes } from "./channel-agent-workflows.js";
@@ -36,6 +37,7 @@ import { registerGuestInviteRoutes } from "./guest-invites.js";
 import { registerMessageActions } from "./message-actions.js";
 import { registerLinkPreviews } from "./link-previews.js";
 import { messageReferenceSchema } from "./message-reference-schema.js";
+import { registerModerationRoutes } from "./moderation.js";
 import { createGuestSignupMailer, createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
 import { bindPasswordProof, confirmTwoFactorSetupPath, passwordAttempt, passwordProofField, passwordTwoFactor,
   registerPasswordTwoFactor, verifyRecoveryCodePath, verifyTotpPath, type PasswordAttempt } from "./password-two-factor.js";
@@ -53,8 +55,19 @@ import { readPushConfig, registerPushRoutes, runPushWorker } from "./web-push.js
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
 import { browserSignInMethod } from "./sign-in-methods.js";
+import { readSignupChallenge } from "./signup-challenge.js";
 
 const demoPassword = "eldstad-demo-password";
+
+function readPositiveInteger(name: string): number | undefined {
+  const value = process.env[name]?.trim();
+  if (!value) return undefined;
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number <= 0) {
+    throw new Error(`${name} must be a positive integer.`);
+  }
+  return number;
+}
 
 function getConfig() {
   const { DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL, APP_ASSET_DIR, ELDSTAD_DEMO, ELDSTAD_SETUP_TOKEN } = process.env;
@@ -72,24 +85,19 @@ function getConfig() {
   const host = process.env.HOST ?? "127.0.0.1";
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("PORT must be between 0 and 65535.");
-  const quotaSetting = process.env.ELDSTAD_UPLOAD_QUOTA_BYTES?.trim();
-  let uploadQuota: number | undefined;
-  if (quotaSetting) {
-    uploadQuota = Number(quotaSetting);
-    if (!/^\d+$/.test(quotaSetting) || !Number.isSafeInteger(uploadQuota) || uploadQuota <= 0) {
-      throw new Error("ELDSTAD_UPLOAD_QUOTA_BYTES must be a positive integer.");
-    }
-  }
   return {
     connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
     revision: process.env.ELDSTAD_REVISION || null,
     version: releaseVersion(process.env.ELDSTAD_VERSION),
     aiProviders: demo ? undefined : readAiProviders(process.env),
-    secure: base.protocol === "https:", demo, host, port, uploadQuota, setupToken: ELDSTAD_SETUP_TOKEN,
+    secure: base.protocol === "https:", demo, host, port, setupToken: ELDSTAD_SETUP_TOKEN,
+    uploadQuota: readPositiveInteger("ELDSTAD_UPLOAD_QUOTA_BYTES"),
+    maxLiveStreams: readPositiveInteger("ELDSTAD_MAX_LIVE_STREAMS"),
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, isLoopback(base.hostname)),
     federationTrust: readFederationTrust(process.env.ELDSTAD_FEDERATION_TRUST, base.origin),
     passwordResetMail: demo ? undefined : readPasswordResetMailConfig(process.env, base),
     google: demo ? undefined : readGoogleConfig(process.env),
+    signupChallenge: demo ? undefined : readSignupChallenge(process.env, hostname),
     passkeys: !demo && (hostname === "localhost" || (base.protocol === "https:" && isIP(hostname) === 0)) ? hostname : undefined,
     push: readPushConfig(process.env),
   };
@@ -219,10 +227,13 @@ async function serve(config: Config): Promise<void> {
     () => app.log.warn("Could not send workspace verification email."));
   const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send guest verification email."));
-  const streams = createChannelEventStreams();
+  const streams = createChannelEventStreams({ instanceLimit: config.maxLiveStreams });
   const limitChatRead = createChatReadLimiter();
   const channelDelta = createChannelDeltaBatches((channelId, readers) => store.channelDeltas(channelId, readers, config.demo));
+  const workspaceEvents = createWorkspaceEventUpdates(store, streams.workspaceMemberIds, streams.publishWorkspace,
+    (error) => app.log.warn(error, "Could not project workspace live updates"));
   const eventListener = createChannelEventListener(config.connection, streams.wake,
+    (scope) => scope ? workspaceEvents.wake(scope) : workspaceEvents.reconcile(),
     () => app.log.warn("PostgreSQL live chat listener unavailable. Retrying."));
   const pushShutdown = new AbortController();
   const agentShutdown = new AbortController();
@@ -230,7 +241,7 @@ async function serve(config: Config): Promise<void> {
   const fallbackPersonalProvider = readPersonalAgentProvider(config.aiProviders, process.env);
   const hasPersonalAgentCredentials = Object.values(config.aiProviders ?? {}).some(({ configured }) => configured);
   const readPersonalProvider = async () => {
-    if (!config.aiProviders || !hasPersonalAgentCredentials) return;
+    if (!config.aiProviders || !hasPersonalAgentCredentials || await store.workspaceInCommunityMode()) return;
     const selected = await store.personalAgentModel();
     if (!selected) return fallbackPersonalProvider;
     const { baseUrl, apiKey } = config.aiProviders[selected.kind];
@@ -243,6 +254,7 @@ async function serve(config: Config): Promise<void> {
 
   app.addHook("preClose", async () => {
     streams.close();
+    workspaceEvents.close();
     pushShutdown.abort();
     agentShutdown.abort();
     await Promise.all([eventListener.close(), pushWorker, agentWorker, personalAgentWorker,
@@ -367,7 +379,7 @@ async function serve(config: Config): Promise<void> {
   registerBrowserSecurity(app, store, requireBrowserSession, authHandler,
     { passkeys: Boolean(config.passkeys), google: Boolean(config.google) });
   registerPasswordTwoFactor(app, store, requireBrowserSession, async (request) => Boolean(await currentSession(request)), authHandler, !config.demo);
-  registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser);
+  registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser, config.signupChallenge);
   const signInCapabilities = { passkey: Boolean(config.passkeys), google: Boolean(config.google) };
   if (!config.demo) registerCompanyOidc(app, store, { ...config, ...signInCapabilities }, requireBrowserSession, authHandler);
   app.get("/api/session", async (request) => {
@@ -380,6 +392,7 @@ async function serve(config: Config): Promise<void> {
       googleSignIn: googleSignIn && !setupRequired, passkeySignIn: passkeySignIn && !setupRequired,
       passwordResetByEmail: Boolean(passwordResetMailer) && passwordSignIn,
       openSignup: !user && Boolean(emailSignup || googleSignIn || companySso) && await store.hasOpenWorkspaceSignup(),
+      ...(!user && config.signupChallenge && { signupChallengeSiteKey: config.signupChallenge.siteKey }),
     };
   });
   app.get("/healthz", async (_request, reply) => {
@@ -498,6 +511,7 @@ async function serve(config: Config): Promise<void> {
   registerSearchRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser, signInCapabilities, passwordResetMailer?.enqueue, signupMailer?.enqueue);
   if (!config.demo) {
+    registerModerationRoutes(app, store, requireUser);
     registerGuestInviteRoutes(app, store, config.origin, requireUser, signInCapabilities, guestMailer?.enqueue);
     registerGuestChatRoutes(app, store, attachmentStorage, requireGuest);
   }
@@ -518,22 +532,34 @@ async function serve(config: Config): Promise<void> {
     });
   }
 
-  app.get<{ Querystring: ChannelQuery & { after?: unknown; deltas?: string } }>("/api/chat/events", {
-    schema: { querystring: channelQuerySchema },
-  }, async (request, reply) => {
+  type LiveRequest = { Querystring: ChannelQuery & { after?: unknown; deltas?: string } };
+
+  async function chatEvents(request: FastifyRequest<LiveRequest>, reply: FastifyReply) {
+    const workspaceLive = request.routeOptions.url === "/api/chat/live";
     const channelId = selectedChannel(request);
-    const deltaChannel = request.query.deltas === "1" ? channelId : undefined;
-    const session = deltaChannel ? await signedSession(request) : undefined;
-    if (deltaChannel && !session) throw new RequestError(401, "Sign in to continue.");
+    const deltaChannel = workspaceLive || request.query.deltas === "1" ? channelId : undefined;
+    const needsSession = workspaceLive || Boolean(deltaChannel);
+    const session = needsSession ? await signedSession(request) : undefined;
+    if (needsSession && !session) throw new RequestError(401, "Sign in to continue.");
     const memberId = session?.user.id ?? (await requireUser(request)).id;
     let after = parseCursor(request.headers["last-event-id"] ?? request.query.after);
     let scanned = after;
     if (reply.raw.destroyed) return;
-    const stream = streams.reserve(memberId, channelId, Boolean(deltaChannel));
+    const stream = streams.reserve(memberId, channelId, workspaceLive || Boolean(deltaChannel), workspaceLive);
     const { controller, release, waitForChange } = stream;
     const onClose = () => controller.abort();
     reply.raw.once("close", onClose);
     try {
+      let workspaceAccess = stream.accessRevision;
+      async function workspaceUser() {
+        while (!controller.signal.aborted) {
+          workspaceAccess = stream.accessRevision;
+          const user = await currentUser(request);
+          if (user?.id !== memberId || controller.signal.aborted) return null;
+          if (workspaceAccess === stream.accessRevision) return user;
+        }
+        return null;
+      }
       // Subscribe before reading the cursor so a concurrent commit can wake this stream.
       const readDelta = deltaChannel && session ? async () => {
         const revision = stream.accessRevision;
@@ -548,8 +574,14 @@ async function serve(config: Config): Promise<void> {
         await requireUser(request);
         throw unavailable();
       }
-      const initial = !readDelta ? await store.eventCursor(memberId, after, channelId) : undefined;
-      if (!readDelta && (await currentUser(request))?.id !== memberId) throw new RequestError(401, "Sign in to continue.");
+      if (initialDelta) workspaceAccess = initialDelta.revision;
+      if (workspaceLive && !readDelta) {
+        const user = await workspaceUser();
+        if (!user) throw new RequestError(401, "Sign in to continue.");
+        if (user.guest) throw new RequestError(403, "This action requires workspace membership.");
+      }
+      const initial = !readDelta && !workspaceLive ? await store.eventCursor(memberId, after, channelId) : undefined;
+      if (initial && (await currentUser(request))?.id !== memberId) throw new RequestError(401, "Sign in to continue.");
       if (reply.raw.destroyed) return;
       if (controller.signal.aborted) throw new RequestError(503, "Live chat is shutting down.");
 
@@ -584,6 +616,7 @@ async function serve(config: Config): Promise<void> {
         }
       };
       await write(": connected\n\n");
+      if (workspaceLive) await write("event: workspace-ready\ndata: {}\n\n");
       if (initialDelta) {
         await write("event: ready\ndata: {}\n\n");
         await writeDelta(initialDelta);
@@ -592,16 +625,34 @@ async function serve(config: Config): Promise<void> {
       while (!controller.signal.aborted) {
         const changed = await waitForChange(Math.max(0, heartbeat - Date.now()));
         if (controller.signal.aborted) break;
+        const heartbeatDue = Date.now() >= heartbeat;
+        const channelChanged = stream.takeChannelChange();
         if (readDelta) {
           // Heartbeats also catch up across listener outages and expire idle sessions.
-          const next = await readDelta();
-          if (next.result.kind === "denied" || controller.signal.aborted) break;
-          await writeDelta(next);
-        } else {
+          if (channelChanged || heartbeatDue || workspaceAccess !== stream.accessRevision) {
+            const next = await readDelta();
+            if (next.result.kind === "denied" || controller.signal.aborted) break;
+            workspaceAccess = next.revision;
+            await writeDelta(next);
+          }
+        } else if (!workspaceLive) {
           // Requests without a channel still follow the current default.
           const result = changed || !eventListener.listening || !channelId ? await store.eventCursor(memberId, after, channelId) : undefined;
           if ((await currentUser(request))?.id !== memberId || controller.signal.aborted) break;
           if (result) await writeChange(result);
+        }
+        if (workspaceLive) {
+          if (!readDelta && (heartbeatDue || workspaceAccess !== stream.accessRevision)) {
+            const user = await workspaceUser();
+            if (!user || user.guest) break;
+          }
+          if (workspaceAccess !== stream.accessRevision) continue;
+          const update = stream.takeWorkspaceUpdate();
+          if (update) {
+            const data = JSON.stringify(update);
+            // Only channel events advance Last-Event-ID.
+            await write(`event: workspace\ndata: ${Buffer.byteLength(data) <= maxDeltaBytes ? data : '{"directory":"full","activity":true}'}\n\n`);
+          }
         }
         if (Date.now() >= heartbeat) {
           await write(": keep-alive\n\n");
@@ -616,7 +667,10 @@ async function serve(config: Config): Promise<void> {
       release();
       if (reply.sent && !reply.raw.destroyed) reply.raw.end();
     }
-  });
+  }
+
+  app.get<LiveRequest>("/api/chat/events", { schema: { querystring: channelQuerySchema } }, chatEvents);
+  app.get<LiveRequest>("/api/chat/live", { schema: { querystring: channelQuerySchema } }, chatEvents);
 
   if (config.assets) {
     app.register(fastifyStatic, { root: resolve(config.assets), maxAge: 0 });
