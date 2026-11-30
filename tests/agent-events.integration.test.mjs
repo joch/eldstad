@@ -186,6 +186,19 @@ test("a bot receives a mention, reads context, resumes channel messages, and rep
   assert.equal((await event(recovered.stream, "event")).eventId, mention.eventId);
 });
 
+test("simultaneous mentions in different channels both reach the bot", async (t) => {
+  const { token, channelId, otherId, post } = await fixture(t);
+  const mentions = await watch(t, token, "agent.mentioned", {}, null);
+  for (let pair = 0; pair < 6; pair++) {
+    const messages = await Promise.all([
+      post(channelId, "Please review the update here.", { mention: true }),
+      post(otherId, "Please review the update there.", { mention: true }),
+    ]);
+    const delivered = [await event(mentions.stream, "event"), await event(mentions.stream, "event")];
+    assert.deepEqual(new Set(delivered.map(({ data }) => data.messageId)), new Set(messages.map(({ id }) => id)));
+  }
+});
+
 test("grant removal closes the channel stream and filters old mentions on replay", async (t) => {
   const { token, channelId, otherId, owner, path, post } = await fixture(t);
   const all = await watch(t, token, "agent.mentioned", {}, null);

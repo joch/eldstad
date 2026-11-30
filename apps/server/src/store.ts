@@ -3542,8 +3542,9 @@ export class ChatStore {
   private async recordExternalAgentMentions(database: Database, channelId: string, channelSequence: string, messageId: string,
     agentIds: string[]) {
     // The channel is already locked. Order agent locks for messages that mention overlapping sets in different channels.
+    // Keep these locks compatible with the foreign key checks in saveReferences.
     const locked = await database.selectFrom("agents").select("id").where("id", "in", agentIds)
-      .where("built_in", "=", false).orderBy("id").forUpdate().execute();
+      .where("built_in", "=", false).orderBy("id").forNoKeyUpdate().execute();
     if (!locked.length) return;
     const eligible = this.externalAgentChannel(database, channelId).select("agents.id")
       .where("agents.id", "in", locked.map(({ id }) => id));
