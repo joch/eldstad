@@ -146,7 +146,7 @@ export function StartChannelWorkflowDialog({ workflow, channelName, onStart, onC
         const label = field.required ? field.label : `${field.label} (optional)`;
         if (field.kind === "choice") {
           const options = [{ id: "", label: "Select an option" }, ...(field.options ?? []).map((choice) => ({ id: choice, label: choice }))];
-          return <OptionPicker key={field.id} label={label} options={options} value={value} disabled={busy} stacked
+          return <OptionPicker key={field.id} label={label} options={options} value={value} disabled={busy} stacked floating
             onChange={(answer) => changeValue(field.id, answer)} />;
         }
         return <label key={field.id}>{label}{field.kind === "short_text"
@@ -240,16 +240,16 @@ function WorkflowEditor({ workflow, availableAgents, channelName, onSave, onSave
       <div className="channel-workflow-columns">
         <label>Button label<input value={draft.label} maxLength={44} required disabled={busy}
           onChange={(event) => change({ label: event.currentTarget.value })} /></label>
-        <OptionPicker label="Channel agent" options={agentOptions} value={draft.agentId} disabled={busy} stacked
+        <OptionPicker label="Channel agent" options={agentOptions} value={draft.agentId} disabled={busy} stacked floating
           onChange={(agentId) => change({ agentId })} />
       </div>
       <label>Button prompt<textarea value={draft.prompt} rows={4} maxLength={4_000} required disabled={busy}
         onChange={(event) => change({ prompt: event.currentTarget.value })} /></label>
       <p className="input-hint channel-workflow-field-hint">The agent receives this prompt with the submitted answers.</p>
       <div className="channel-workflow-columns">
-        <OptionPicker label="Show it in" options={placementOptions} value={draft.placement} disabled={busy} stacked
+        <OptionPicker label="Show it in" options={placementOptions} value={draft.placement} disabled={busy} stacked floating
           onChange={(placement) => change({ placement })} />
-        <OptionPicker label="Who can start" options={audienceOptions} value={draft.audience} disabled={busy} stacked
+        <OptionPicker label="Who can start" options={audienceOptions} value={draft.audience} disabled={busy} stacked floating
           onChange={(audience) => change({ audience })} />
       </div>
       <fieldset className="channel-workflow-fields">
@@ -263,7 +263,7 @@ function WorkflowEditor({ workflow, availableAgents, channelName, onSave, onSave
               <button type="button" className="icon-button" aria-label={`Remove field ${index + 1}`} disabled={busy}
                 onClick={() => change({ fields: draft.fields.filter(({ id }) => id !== field.id) })}><ChatIcon name="close" /></button>
             </div>
-            <OptionPicker label="Field type" options={fieldKinds} value={field.kind} disabled={busy} stacked
+            <OptionPicker label="Field type" options={fieldKinds} value={field.kind} disabled={busy} stacked floating
               onChange={(kind) => changeField(field.id, { kind })} />
             {field.kind === "choice" && <label>Options, one per line<textarea value={field.choices} rows={3}
               maxLength={choiceLimit * (choiceLength + 1)} required disabled={busy}

@@ -187,6 +187,7 @@
   box-shadow: 0 6px 20px color-mix(in srgb, var(--ink) 16%, transparent);
   list-style: none;
 }
+.search-scope-options-floating { position: fixed; inset: auto; z-index: 2; }
 .search-scope-options [role="option"] {
   display: flex;
   align-items: center;

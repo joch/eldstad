@@ -30,7 +30,6 @@
 }
 .channel-workflow-form textarea { resize: vertical; }
 .channel-workflow-form .search-scope-trigger { min-height: 44px; }
-.channel-workflow-form .search-scope-options { position: static; margin-block-start: 4px; max-height: min(40dvh, 220px); }
 .channel-workflow-form .search-scope-options [role="option"] > span { overflow: visible; white-space: normal; }
 .channel-workflow-form label.channel-workflow-check { display: flex; align-items: center; gap: 7px; min-height: 32px; }
 .channel-workflow-check input { accent-color: var(--accent); }
