@@ -5,6 +5,7 @@ import type { Draft } from "./composer-attachments";
 import { acknowledgeDraft, draftText, EMPTY_DRAFT_SYNC, reconcileDraft, sameDraftText } from "./composer-draft-sync-state";
 import type { DraftSyncState } from "./composer-draft-sync-state";
 import { parseDraftScope, parseSavedDraft } from "./composer-draft-storage";
+import { nextPollDelay, startPeriodicPoll } from "./periodic-poll";
 
 const POLL_INTERVAL = 12_000;
 const SAVE_DELAY = 500;
@@ -171,7 +172,7 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
     }
 
     wake.current = scheduleSave;
-    const poll = window.setInterval(refresh, POLL_INTERVAL);
+    const stopPoll = startPeriodicPoll(refresh, () => nextPollDelay(POLL_INTERVAL));
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
     window.addEventListener("storage", readOtherTab);
@@ -182,7 +183,7 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
       request.abort();
       wake.current = null;
       window.clearTimeout(timer);
-      window.clearInterval(poll);
+      stopPoll();
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
       window.removeEventListener("storage", readOtherTab);

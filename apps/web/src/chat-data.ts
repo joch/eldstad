@@ -5,6 +5,7 @@ import type { ConversationHistoryTarget } from "./api";
 import { applyChannelDirectoryState, applyRoomUnread } from "./channel-directory";
 import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta } from "./chat-history";
 import type { HistoryDirection } from "./chat-history";
+import { nextPollDelay, startPeriodicPoll } from "./periodic-poll";
 import type { WorkspaceLive } from "./workspace-live";
 
 const liveReconciliationInterval = 60_000;
@@ -281,23 +282,21 @@ export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<R
       if (document.visibilityState === "visible" && !live?.staggerResume()) refreshWhileVisible();
     };
     const refreshOnResume = stagger ? resumeWhileVisible : reload;
-    const tickDelay = () => refreshInterval * (1 + Math.random() * 0.2);
-    const tick = () => {
+    const tickDelay = () => stagger ? refreshInterval * (1 + Math.random() * 0.2) : nextPollDelay(refreshInterval);
+    const reconcile = () => {
       if (!live?.reconciliationPending() && (!live?.ready() || !lastSucceeded || Date.now() - lastRequest >= liveReconciliationInterval)) {
         refreshWhileVisible();
       }
-      timer = window.setTimeout(tick, tickDelay());
     };
     refreshRef.current = reload;
-    let timer = stagger ? window.setTimeout(tick, tickDelay()) : window.setInterval(refreshWhileVisible, refreshInterval);
+    const stopPoll = startPeriodicPoll(stagger ? reconcile : refreshWhileVisible, tickDelay);
     document.addEventListener("visibilitychange", resumeWhileVisible);
     window.addEventListener("focus", refreshOnResume);
     window.addEventListener("online", refreshOnResume);
     void reload();
     return () => {
       controller.abort();
-      if (stagger) window.clearTimeout(timer);
-      else window.clearInterval(timer);
+      stopPoll();
       document.removeEventListener("visibilitychange", resumeWhileVisible);
       window.removeEventListener("focus", refreshOnResume);
       window.removeEventListener("online", refreshOnResume);
