@@ -6,8 +6,10 @@ const originSetting = process.env.ELDSTAD_COMMUNITY_JOIN_TEST_URL;
 const setupToken = process.env.ELDSTAD_COMMUNITY_JOIN_TEST_SETUP_TOKEN;
 const publicPath = "/api/workspace/community-join";
 const settingsPath = publicPath + "/settings";
+const rulesPath = publicPath + "/policies/rules";
+const privacyPath = publicPath + "/policies/privacy";
 
-test("community join pages expose only the workspace identity and owner-configured links", {
+test("community join pages expose only the workspace identity and owner-published policy links", {
   skip: !originSetting && !setupToken && "Configure a fresh disposable workspace with a verified sign-in method.",
   timeout: 30_000,
 }, async () => {
@@ -48,6 +50,7 @@ test("community join pages expose only the workspace identity and owner-configur
 
   assert.equal((await json("/api/session")).setupRequired, true, "use an empty non-demo workspace");
   assert.deepEqual(await json(publicPath, post({})), {});
+  await request(rulesPath, undefined, 404);
   await request(settingsPath, undefined, 401);
   const workspaceName = "The Trail Club";
   const owner = account("Owner");
@@ -113,6 +116,47 @@ test("community join pages expose only the workspace identity and owner-configur
     { abuseContactUrl: "https://example.test/contact" });
   await allowSignup("open");
   assert.deepEqual(await json(publicPath, post({})), { page: { name: workspaceName, abuseContactUrl: "https://example.test/contact" } });
+
+  const rulesText = "Respect other members.\n\nKeep examples like <markup> & links in context.";
+  const privacyText = "This notice applies to the Trail Club workspace.";
+  const hosted = { rulesText, privacyUrl: links.privacyUrl, abuseContactUrl: links.abuseContactUrl };
+  assert.deepEqual(await json(settingsPath, put({ ...hosted, rulesText: `  ${rulesText}\n` }, ownerCookie)), hosted);
+  assert.deepEqual(await json(settingsPath, { cookie: ownerCookie }), hosted);
+  assert.deepEqual(await json(publicPath, post({})), { page: {
+    name: workspaceName, rulesHosted: true, privacyUrl: links.privacyUrl, abuseContactUrl: links.abuseContactUrl,
+  } });
+  const rulesResponse = await request(rulesPath);
+  assert.equal(rulesResponse.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(await rulesResponse.json(), { name: workspaceName, text: rulesText });
+  await request(privacyPath, undefined, 404);
+  await request(settingsPath, put({ rulesText: "Unauthorized change" }, memberCookie), 403);
+  for (const invalid of [
+    { rulesText, rulesUrl: links.rulesUrl },
+    { privacyText: "x".repeat(12_001) },
+    { privacyText: "Invalid\u0000text" },
+  ]) await request(settingsPath, put(invalid, ownerCookie), 400);
+  assert.deepEqual(await json(settingsPath, { cookie: ownerCookie }), hosted);
+
+  await allowSignup("invite");
+  assert.deepEqual(await json(publicPath, post({})), {});
+  assert.deepEqual(await json(rulesPath), { name: workspaceName, text: rulesText });
+  const hostedInvite = await json("/api/workspace/invites", post({ email: account("NewMember").email }, ownerCookie), 201);
+  const hostedInviteToken = new URL(hostedInvite.url).hash.slice(1);
+  assert.deepEqual(await json(publicPath, post({ token: hostedInviteToken })), { page: {
+    name: workspaceName, rulesHosted: true, privacyUrl: links.privacyUrl, abuseContactUrl: links.abuseContactUrl,
+  } });
+  await configureSafeguards(false);
+  await request(rulesPath, undefined, 404);
+  await configureSafeguards(true);
+
+  const legacyUpdate = { privacyUrl: links.privacyUrl, abuseContactUrl: "https://example.test/contact" };
+  assert.deepEqual(await json(settingsPath, put(legacyUpdate, ownerCookie)), { ...legacyUpdate, rulesText });
+  const swapped = { rulesUrl: links.rulesUrl, privacyText };
+  assert.deepEqual(await json(settingsPath, put({ ...swapped, rulesText: "", privacyUrl: "" }, ownerCookie)), swapped);
+  await request(rulesPath, undefined, 404);
+  assert.deepEqual(await json(privacyPath), { name: workspaceName, text: privacyText });
+  assert.deepEqual(await json(settingsPath, put({ privacyText: "  " }, ownerCookie)), {});
+  await request(privacyPath, undefined, 404);
 
   await request(`/api/workspace/members/${user.id}/role`, patch({ role: "owner" }, ownerCookie));
   const { user: formerOwner } = await json("/api/session", { cookie: ownerCookie });

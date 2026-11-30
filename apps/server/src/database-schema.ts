@@ -151,6 +151,8 @@ export interface Tables {
     community_rules_url: Generated<string | null>;
     community_privacy_url: Generated<string | null>;
     community_abuse_contact_url: Generated<string | null>;
+    community_rules_text: Generated<string | null>;
+    community_privacy_text: Generated<string | null>;
     signup_mode: Generated<WorkspaceSignupMode>;
     signup_domains: Generated<string[]>;
     sign_in_methods: Generated<SignInMethod[]>;

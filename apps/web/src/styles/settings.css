@@ -108,6 +108,10 @@
 .direct-participants-dialog .secondary { justify-self: end; }
 .channel-form { display: grid; gap: 7px; }
 .community-join-field { display: grid; gap: 4px; }
+.community-join-settings { gap: 14px; }
+.community-policy-field { min-width: 0; margin: 0; padding: 0; border: 0; gap: 7px; }
+.community-policy-field legend { padding: 0 0 4px; font-size: 13px; font-weight: 650; }
+.community-policy-field textarea { resize: vertical; }
 .channel-form label { font-size: 13px; font-weight: 650; }
 .channel-form :is(input, textarea, select) {
   width: 100%;

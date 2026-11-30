@@ -12,7 +12,7 @@ import type {
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SavedMessage, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
   CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceEmoji, WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
-  WorkspaceCommunityLinks,
+  CommunityPolicyKind, WorkspaceCommunityJoinSettings,
   ModerationReportInput, ModerationReportStatus, ModerationResolutionInput,
   ChatActivitySummary, UpdateChatPushPreferences,
 } from "@eldstad/protocol";
@@ -705,12 +705,16 @@ export class ChatStore {
     return communityJoinStore.communityJoinLinks(this.db, userId);
   }
 
-  updateCommunityJoinLinks(userId: string, links: WorkspaceCommunityLinks) {
-    return communityJoinStore.updateCommunityJoinLinks(this.db, userId, links);
+  updateCommunityJoinLinks(userId: string, settings: WorkspaceCommunityJoinSettings) {
+    return communityJoinStore.updateCommunityJoinLinks(this.db, userId, settings);
   }
 
   communityJoinPage(token?: string) {
     return communityJoinStore.communityJoinPage(this.db, token);
+  }
+
+  communityPolicyPage(kind: CommunityPolicyKind) {
+    return communityJoinStore.communityPolicyPage(this.db, kind);
   }
 
   async updateWorkspaceSettings(userId: string,

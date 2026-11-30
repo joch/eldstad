@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { normalizeCommunityLink, type WorkspaceCommunityJoinPage } from "@eldstad/protocol";
+import { communityPolicyPaths, normalizeCommunityLink, type WorkspaceCommunityJoinPage } from "@eldstad/protocol";
 import { api } from "./api";
 import { SafeLink } from "./safe-link";
+
+export const communityPolicyLabels = { rules: "Community rules", privacy: "Privacy notice" } as const;
 
 export function useCommunityJoinPage(token?: string, active = true) {
   const [result, setResult] = useState<{ token?: string; page?: WorkspaceCommunityJoinPage }>();
@@ -29,10 +31,14 @@ export function CommunityJoinLinks({ page }: { page: WorkspaceCommunityJoinPage 
   const rules = page.rulesUrl && normalizeCommunityLink(page.rulesUrl);
   const privacy = page.privacyUrl && normalizeCommunityLink(page.privacyUrl);
   const contact = page.abuseContactUrl && normalizeCommunityLink(page.abuseContactUrl, true);
-  if (!rules && !privacy && !contact) return null;
+  if (!page.rulesHosted && !rules && !page.privacyHosted && !privacy && !contact) return null;
   return <ul className="community-join-links" aria-label="Community information">
-    {rules && <li><SafeLink href={rules} text="Community rules" /></li>}
-    {privacy && <li><SafeLink href={privacy} text="Privacy notice" /></li>}
+    {page.rulesHosted ? <li><a href={communityPolicyPaths.rules} target="_blank" rel="noopener noreferrer">
+      {communityPolicyLabels.rules}
+    </a></li> : rules && <li><SafeLink href={rules} text={communityPolicyLabels.rules} /></li>}
+    {page.privacyHosted ? <li><a href={communityPolicyPaths.privacy} target="_blank" rel="noopener noreferrer">
+      {communityPolicyLabels.privacy}
+    </a></li> : privacy && <li><SafeLink href={privacy} text={communityPolicyLabels.privacy} /></li>}
     {contact && <li>{contact.startsWith("mailto:")
       ? <a href={contact}>Abuse or appeal contact</a>
       : <SafeLink href={contact} text="Abuse or appeal contact" />}</li>}

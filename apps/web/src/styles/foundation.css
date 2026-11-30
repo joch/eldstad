@@ -131,6 +131,11 @@ button:disabled { cursor: default; opacity: .6; }
 .workspace-onboarding .gate-heading { overflow-wrap: anywhere; }
 .community-join-links { display: flex; flex-wrap: wrap; column-gap: 14px; row-gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
 .community-join-links a { color: var(--accent); }
+.community-policy-gate { align-items: start; }
+.community-policy-page { width: min(100%, 720px); overflow-wrap: anywhere; }
+.community-policy-page h1 { font-size: clamp(23px, 5vw, 32px); }
+.community-policy-text { display: grid; gap: 14px; white-space: pre-wrap; }
+.community-policy-retry { justify-self: start; }
 .gate-heading { display: grid; gap: 5px; }
 .gate-heading p, .input-hint { color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
 .sign-in-password-hint { margin-top: -8px; margin-bottom: 3px; }
