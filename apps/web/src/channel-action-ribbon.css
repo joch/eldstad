@@ -1,0 +1,82 @@
+.channel-action-ribbon {
+  flex: none;
+  min-width: 0;
+  padding: 6px clamp(12px, 2.1vw, 24px);
+  border-bottom: 1px solid var(--hair);
+  background: var(--paper);
+}
+
+.channel-action-ribbon-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.channel-action-ribbon-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--hair);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.channel-action-ribbon-first,
+.channel-action-ribbon-button:not(:disabled):hover,
+.channel-action-overflow[open] > summary {
+  background: var(--panel);
+}
+
+.channel-action-overflow {
+  flex: none;
+}
+
+.channel-action-ribbon-more .chat-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--quiet);
+}
+
+.channel-action-ribbon .channel-action-ribbon-menu {
+  width: min(248px, calc(100vw - 24px));
+  max-height: min(360px, calc(100dvh - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.channel-action-ribbon-menu button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.channel-action-ribbon-measure {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.channel-action-ribbon-measure > .channel-action-ribbon-row {
+  width: max-content;
+}
+
+@media (max-width: 680px), (pointer: coarse) {
+  .channel-action-ribbon-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

@@ -31,7 +31,7 @@ type AgentOriginLink = { href: string; label: string; open: () => void };
 
 function runStatus(run: PersonalAgentRun) {
   if (run.status === "queued") return "Queued";
-  if (run.status === "running") return run.scheduled ? "Working on the scheduled task…" : "Working on your question…";
+  if (run.status === "running") return run.scheduled ? "Running the workflow…" : "Working on your question…";
   if (run.status === "waiting_approval") return "Awaiting approval";
   if (run.status === "cancelled") return run.error || "Stopped";
   return run.error || (run.scheduled ? "Your agent couldn’t complete this task." : "Your agent couldn’t answer this question.");
@@ -269,7 +269,7 @@ function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, on
           {task && <time dateTime={run.createdAt}>{createdAt}</time>}
         </div>
         {task && <button type="button" className="text-button personal-task-run"
-          aria-label={`Scheduled task · ${task.name}`}
+          aria-label={`${task.trigger === "manual" ? "Manual workflow run" : "Scheduled workflow run"} · ${task.name}`}
           onClick={() => onOpenTask(task.taskId)}><ChatIcon name="clock" />{task.name}</button>}
         <PersonalAgentReply run={run} onDecision={onDecision} onRevise={onRevise} onRunChange={onRunChange} />
         {run.writingDraft && renderDraft(run.writingDraft)}
@@ -396,9 +396,9 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
       </div>
       {search}
       {data?.agent && <button type="button" className="secondary personal-task-toggle" ref={taskToggle}
-        aria-label={taskPane ? "Back to Agent chat" : "Scheduled tasks"} title={taskPane ? "Back to Agent chat" : "Scheduled tasks"}
+        aria-label={taskPane ? "Back to Agent chat" : "Workflows"} title={taskPane ? "Back to Agent chat" : "Workflows"}
         onClick={() => taskPane ? closeTasks() : openTasks()}><ChatIcon name={taskPane ? "reply" : "clock"} />
-        <span>{taskPane ? "Agent chat" : "Scheduled tasks"}</span>
+        <span>{taskPane ? "Agent chat" : "Workflows"}</span>
       </button>}
       {canAsk && !taskPane && <ActionMenu kind="personalAgent" openerRef={options}>{(close) => <>
         <button type="button" onClick={() => { close(); setRenaming(true); }}><ChatIcon name="edit" />Rename agent</button>

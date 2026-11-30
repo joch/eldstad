@@ -15,7 +15,7 @@ import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
   contextFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
   personalOAuthQuestion, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
-  secondConnectorUrl, steeringFixtures, waitForSteeringSignal, writeAnswer, writeArguments, writeQuestion,
+  secondConnectorUrl, steeringFixtures, waitForSteeringSignal, workflowWritePrompt, writeAnswer, writeArguments, writeQuestion,
   draftConnectorUrl, editDraftQuestion, fixtureDraftSent, fixtureMessage,
   writingDraftQuestion, writingDraftRevise, writingDraftConflict, writingDraftIndependent,
   personalHistoryQuestion, personalHistoryRevoked, personalStopQuestion, personalRetryQuestion,
@@ -565,6 +565,33 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.equal(afterRead.unreadCount, beforeRead.unreadCount - 1);
     const { messages } = await json(`/api/chat?channelId=${channel.id}`, { cookie: owner });
     assert.ok(messages.every(({ body }) => !body.includes("Cedar is the private beacon")));
+
+    const runNowPath = `${tasksPath}/${task.id}/runs`;
+    const manualInput = { idempotencyKey: randomUUID() };
+    await write(runNowPath, post(manualInput, undefined), 401);
+    await write(runNowPath, post(manualInput, outsider.cookie), 404);
+    const nextRunAt = (await tasks(owner))[0].nextRunAt;
+    const { run: manual } = await json(runNowPath, post(manualInput, owner), 202);
+    const retry = await json(runNowPath, post(manualInput, owner), 202);
+    assert.equal(retry.run.id, manual.id, "retrying a workflow start returns the original run");
+    assert.equal(retry.task.nextRunAt, nextRunAt, "a manual run leaves the schedule in place");
+    assert.equal(manual.scheduled.taskId, task.id);
+    assert.equal(manual.scheduled.trigger, "manual");
+    assert.equal(await waitForScheduledRun(owner, task.id, "succeeded"), manual.id);
+    const manualRunPath = `/api/personal-agent/runs/${manual.id}`;
+    assert.match((await json(manualRunPath, { cookie: owner })).run.answer, /Cedar is the private beacon/);
+    await write(manualRunPath, { cookie: outsider.cookie }, 404);
+    assert.equal((await pool.query("select count(*)::int as count from personal_agent_runs where task_id = $1", [task.id])).rows[0].count, 2);
+
+    const { task: onDemand } = await json(tasksPath, post({
+      task: { ...input, name: "Beacon on demand", recurrence: "manual" }, idempotencyKey: randomUUID(),
+    }, owner), 201);
+    assert.equal(onDemand.nextRunAt, null);
+    await write(`${tasksPath}/${onDemand.id}/pause`, post({ paused: true }, owner), 409);
+    const { run: onDemandRun } = await json(`${tasksPath}/${onDemand.id}/runs`, post({ idempotencyKey: randomUUID() }, owner), 202);
+    assert.equal(await waitForScheduledRun(owner, onDemand.id, "succeeded"), onDemandRun.id);
+    assert.equal((await tasks(owner)).find(({ id }) => id === onDemand.id).nextRunAt, null);
+    await write(`${tasksPath}/${onDemand.id}`, { method: "DELETE", cookie: owner }, 204);
 
     const { task: restricted } = await json(tasksPath, post({ ...draft, idempotencyKey: randomUUID() }, requester.cookie), 201);
     await write(`${channelPath}/members/${requester.id}`, { method: "DELETE", cookie: owner }, 204);
@@ -1265,5 +1292,199 @@ test("channel agents can run independently with separate MCP credentials", {
     const channelChat = await json(`/api/chat?channelId=${channel.id}`, { cookie: administrator });
     assert.equal(channelChat.messages.find(({ id }) => id === reply.replyMessageId)?.body, fixtureDraftSent);
     assert.deepEqual(await app.observedEmail(), [{ ...fixtureMessage, ...final }, { ...fixtureMessage, ...channelDraft.edits }]);
+  });
+
+  await t.test("a workflow button starts its agent with the submitted fields and uses existing MCP approval", async () => {
+    const { agent: followUp } = await json(settingsPath, post({
+      ...setup, name: "sales-workflows", instructions: "Handle sales workflow requests.",
+      connectors: [{ url: connectorUrl, token: connectorToken }],
+    }, restartedOwner), 201);
+    const workflowPath = `${channelPath}/workflows`;
+    const account = randomUUID();
+    const outcome = randomUUID();
+    const input = {
+      agentId: followUp.id, label: "Log sales follow-up", prompt: workflowWritePrompt,
+      enabled: true, placement: "header", audience: "members",
+      fields: [
+        { id: account, label: "Account", kind: "short_text", required: true },
+        { id: outcome, label: "Outcome", kind: "choice", required: true, options: ["Reviewed", "Needs follow-up"] },
+      ],
+    };
+    await write(workflowPath, post(input, requester.cookie), 404);
+    await write(`${channelPath}/members/${requester.id}`, { method: "PUT", cookie: restartedOwner }, 204);
+    await write(workflowPath, post(input, requester.cookie), 403);
+    const created = await json(workflowPath, post(input, restartedOwner), 201);
+    const workflow = created.workflows.find(({ label }) => label === input.label);
+    assert.equal(workflow.prompt, workflowWritePrompt);
+    const memberView = (await json(workflowPath, { cookie: requester.cookie })).workflows.find(({ id }) => id === workflow.id);
+    assert.equal(memberView.canStart, true);
+    assert.equal(memberView.prompt, undefined);
+    const definitionPath = `${workflowPath}/${workflow.id}`;
+    const startPath = `${definitionPath}/runs`;
+    const beforeWrites = await app.observedWrites();
+    const submission = { idempotencyKey: randomUUID(), values: { [account]: "Contoso", [outcome]: "Reviewed" } };
+    await write(definitionPath, put(input, requester.cookie), 403);
+    await json(definitionPath, put({ ...input, audience: "managers" }, restartedOwner));
+    assert.ok(!(await json(workflowPath, { cookie: requester.cookie })).workflows.some(({ id }) => id === workflow.id));
+    await write(startPath, post(submission, requester.cookie), 403);
+    await json(definitionPath, put(input, restartedOwner));
+    await write(startPath, post({ ...submission, values: {} }, requester.cookie), 400);
+    await write(startPath, post({ ...submission, values: { [account]: "Contoso", [outcome]: "Unknown" } }, requester.cookie), 400);
+    const [started, repeated] = await Promise.all([
+      json(startPath, post(submission, requester.cookie), 201),
+      json(startPath, post(submission, requester.cookie), 201),
+    ]);
+    assert.deepEqual(repeated, started);
+    await write(startPath, post({ ...submission, values: { ...submission.values, [account]: "Fabrikam" } }, requester.cookie), 409);
+    const { threadId, runId } = started;
+    const pending = await status(threadId, "waiting_approval", threadId, requester.cookie, followUp.name);
+    assert.equal(pending.id, runId);
+    assert.deepEqual(pending.approval.arguments, writeArguments);
+    assert.deepEqual(await app.observedWrites(), beforeWrites);
+    const approvalPath = action(threadId, runId, "approval");
+    const decision = { approvalId: pending.approval.id, decision: "approve" };
+    await write(approvalPath, post(decision, restartedOwner), 404);
+    await json(approvalPath, post(decision, requester.cookie));
+    const finished = await status(threadId, "succeeded", threadId, requester.cookie, followUp.name);
+    const { messages } = await json(`/api/chat?channelId=${channel.id}`, { cookie: requester.cookie });
+    const root = messages.find(({ id }) => id === threadId);
+    assert.equal(root.author.id, requester.id);
+    for (const item of [input.label, "Contoso", "Reviewed"]) assert.ok(root.body.includes(item));
+    assert.ok(!root.body.includes(workflowWritePrompt));
+    assert.deepEqual(root.references ?? [], []);
+    const reply = messages.find(({ id }) => id === finished.replyMessageId);
+    assert.equal(reply.author.id, followUp.id);
+    assert.equal(reply.threadId, threadId);
+    assert.equal(reply.body, writeAnswer);
+    assert.deepEqual(await app.observedWrites(), [...beforeWrites, writeArguments]);
+
+    await write(`${channelPath}/messages/${threadId}`, { method: "DELETE", cookie: requester.cookie }, 204);
+    const { rows: [deleted] } = await pool.query("select workflow_input from built_in_agent_runs where id = $1", [runId]);
+    assert.equal(deleted.workflow_input, null);
+
+    const setCommunityMode = (enabled) => pool.query(
+      "update workspaces set community_mode = $2 where id = (select workspace_id from channels where id = $1)",
+      [channel.id, enabled],
+    );
+    await setCommunityMode(true);
+    try {
+      assert.deepEqual(await json(workflowPath, { cookie: restartedOwner }), { workflows: [], availableAgents: [], canManage: false });
+      await write(startPath, post({ ...submission, idempotencyKey: randomUUID() }, requester.cookie), 403);
+    } finally {
+      await setCommunityMode(false);
+    }
+  });
+
+  await t.test("channel support intake keeps one case thread and checks caller permissions", async () => {
+    const requesterCookie = requester.cookie;
+    const { channel: intakeRoom } = await json(channelsPath, post({ name: "support-intake", visibility: "private" }, restartedOwner), 201);
+    const roomPath = channelsPath + "/" + intakeRoom.id;
+    const workflowPath = roomPath + "/support-workflow";
+    const casesPath = workflowPath + "/cases";
+    await write(roomPath + "/members/" + requester.id, { method: "PUT", cookie: restartedOwner }, 204);
+    const botConfig = { ...setup, name: "support-intake", channelId: intakeRoom.id };
+    const { agent: intakeBot } = await json(settingsPath, post(botConfig, restartedOwner), 201);
+    const workflow = {
+      agentId: intakeBot.id, label: "Open a support case", placement: "header", audience: "managers", askImpact: true, enabled: true,
+    };
+    const submission = {
+      idempotencyKey: randomUUID(), subject: "Export is blocked", description: "The team cannot export the report.", impact: "team",
+    };
+    const statusChange = (action, cookie) => ({ method: "PATCH", body: { action }, cookie });
+
+    await write(workflowPath, { cookie: administrator }, 404);
+    await write(workflowPath, put(workflow, requesterCookie), 403);
+    const saved = await json(workflowPath, put(workflow, restartedOwner));
+    assert.deepEqual(saved.availableAgents, [{ id: intakeBot.id, name: intakeBot.name }]);
+    assert.equal(saved.canManage, true);
+    assert.equal(saved.canStart, true);
+    const originalWorkflowId = saved.workflow.id;
+    assert.deepEqual(saved.workflows, [saved.workflow]);
+    assert.equal((await json(workflowPath, { cookie: requesterCookie })).canStart, false);
+    await write(casesPath, post(submission, requesterCookie), 403);
+
+    const memberWorkflow = { ...workflow, audience: "members" };
+    await json(workflowPath, put(memberWorkflow, restartedOwner));
+    assert.equal((await json(workflowPath, { cookie: requesterCookie })).canStart, true);
+    await write(casesPath, post({ ...submission, impact: undefined }, requesterCookie), 400);
+    const [created, retried] = await Promise.all([
+      json(casesPath, post(submission, requesterCookie), 201),
+      json(casesPath, post(submission, requesterCookie), 201),
+    ]);
+    assert.deepEqual(retried, created);
+    const { supportCase } = created;
+    assert.equal(supportCase.status, "open");
+    assert.equal(supportCase.requester.id, requester.id);
+    assert.equal(supportCase.workflowId, originalWorkflowId);
+    assert.equal(supportCase.canManage, false);
+    const transitionPath = casesPath + "/" + supportCase.threadId;
+    await write(casesPath, post({ ...submission, subject: "Changed subject" }, requesterCookie), 409);
+    await write(transitionPath, statusChange("assign", requesterCookie), 403);
+    await write(transitionPath, statusChange("resolve", restartedOwner), 409);
+    const assigned = await json(transitionPath, statusChange("assign", restartedOwner));
+    assert.equal(assigned.supportCase.status, "in_progress");
+    assert.equal(assigned.supportCase.assignee.name, "Workspace owner");
+    assert.deepEqual(await json(transitionPath, statusChange("assign", restartedOwner)), assigned);
+    const resolved = await json(transitionPath, statusChange("resolve", restartedOwner));
+    assert.equal(resolved.supportCase.status, "resolved");
+    assert.deepEqual(await json(transitionPath, statusChange("resolve", restartedOwner)), resolved);
+
+    const { messages } = await json("/api/chat?channelId=" + intakeRoom.id, { cookie: requesterCookie });
+    assert.equal(messages.find(({ id }) => id === supportCase.threadId)?.author.id, intakeBot.id);
+    assert.equal(messages.filter(({ threadId }) => threadId === null).length, 1);
+    assert.deepEqual(messages.filter(({ threadId }) => threadId === supportCase.threadId).map(({ body }) => body),
+      ["Support is looking into this case.", "Support marked this case resolved."]);
+    const resolvedForRequester = { supportCase: { ...resolved.supportCase, canManage: false } };
+    assert.deepEqual((await json(workflowPath, { cookie: requesterCookie })).cases, [resolvedForRequester.supportCase]);
+    await json(workflowPath, put({ ...memberWorkflow, enabled: false }, restartedOwner));
+    await write(casesPath, post({ ...submission, idempotencyKey: randomUUID() }, requesterCookie), 409);
+    assert.deepEqual(await json(casesPath, post(submission, requesterCookie), 201), resolvedForRequester);
+
+    const outageBotConfig = { ...botConfig, name: "support-outage" };
+    const { agent: outageBot } = await json(settingsPath, post(outageBotConfig, restartedOwner), 201);
+    const outageWorkflow = { ...workflow, agentId: outageBot.id, label: "Report outage", placement: "menu", askImpact: false };
+    await write(workflowPath, post(outageWorkflow, requesterCookie), 403);
+    const both = await json(workflowPath, post(outageWorkflow, restartedOwner), 201);
+    const outageWorkflowId = both.workflows[1].id;
+    const outagePath = workflowPath + "/" + outageWorkflowId;
+    assert.notEqual(outageWorkflowId, originalWorkflowId);
+    assert.equal(both.workflow.id, originalWorkflowId, "the legacy workflow still refers to the original entry");
+    assert.deepEqual(both.workflows.map(({ label, placement, canStart }) => ({ label, placement, canStart })), [
+      { label: "Open a support case", placement: "header", canStart: false },
+      { label: "Report outage", placement: "menu", canStart: true },
+    ]);
+    const outageSubmission = { ...submission, workflowId: outageWorkflowId, idempotencyKey: randomUUID(), impact: undefined };
+    await write(casesPath, post(outageSubmission, requesterCookie), 403);
+    await write(channelPath + "/support-workflow/" + outageWorkflowId, put(outageWorkflow, restartedOwner), 404);
+    await write(channelPath + "/support-workflow/cases", post(outageSubmission, restartedOwner), 404);
+
+    const memberOutageWorkflow = { ...outageWorkflow, audience: "members" };
+    await json(outagePath, put(memberOutageWorkflow, restartedOwner));
+    const forRequester = await json(workflowPath, { cookie: requesterCookie });
+    assert.deepEqual(forRequester.workflows.map(({ canStart, canManage }) => ({ canStart, canManage })), [
+      { canStart: false, canManage: false }, { canStart: true, canManage: false },
+    ]);
+    await write(casesPath, post({ ...outageSubmission, impact: "service" }, requesterCookie), 400);
+    await write(casesPath, post({ ...submission, workflowId: outageWorkflowId }, requesterCookie), 409);
+    const outageCase = await json(casesPath, post(outageSubmission, requesterCookie), 201);
+    assert.equal(outageCase.supportCase.workflowId, outageWorkflowId);
+    assert.equal(outageCase.supportCase.workflowLabel, "Report outage");
+    assert.deepEqual(await json(casesPath, post(outageSubmission, requesterCookie), 201), outageCase);
+
+    await json(outagePath, put({ ...memberOutageWorkflow, agentId: intakeBot.id, label: "Outage response" }, restartedOwner));
+    const outageTransitionPath = casesPath + "/" + outageCase.supportCase.threadId;
+    const outageBotPath = settingsPath + "/" + outageBot.id;
+    await json(outageBotPath, put({ ...outageBotConfig, enabled: false }, restartedOwner));
+    const outageOwnerView = await json(workflowPath, { cookie: restartedOwner });
+    assert.equal(outageOwnerView.workflows[1].canStart, true, "the edited workflow can run as its new agent");
+    assert.equal(outageOwnerView.cases.find(({ threadId }) => threadId === outageCase.supportCase.threadId).canManage, false);
+    await write(outageTransitionPath, statusChange("assign", restartedOwner), 409);
+    await json(outageBotPath, put(outageBotConfig, restartedOwner));
+    const outageAssigned = await json(outageTransitionPath, statusChange("assign", restartedOwner));
+    assert.equal(outageAssigned.supportCase.workflowLabel, "Report outage", "historical case labels survive workflow edits");
+    const outageChat = await json("/api/chat?channelId=" + intakeRoom.id, { cookie: requesterCookie });
+    const outagePosts = outageChat.messages.filter(({ id, threadId }) =>
+      id === outageCase.supportCase.threadId || threadId === outageCase.supportCase.threadId);
+    assert.deepEqual(outagePosts.map(({ author }) => author.id), [outageBot.id, outageBot.id]);
   });
 });

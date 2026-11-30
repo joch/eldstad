@@ -11,7 +11,7 @@ function zoneFormat(timeZone: string) {
 }
 
 const scheduleShape = {
-  recurrence: z.enum(["once", "daily", "weekdays", "weekly"]),
+  recurrence: z.enum(["manual", "once", "daily", "weekdays", "weekly"]),
   time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
   timeZone: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_+/-]{0,79}$/).refine((value) => {
     try {
@@ -66,6 +66,7 @@ function instantForWallTime(zone: Intl.DateTimeFormat, wallTime: number) {
 }
 
 export function nextTaskRun(schedule: Schedule, after: Date): Date | undefined {
+  if (schedule.recurrence === "manual") return undefined;
   const zone = zoneFormat(schedule.timeZone);
   const instant = after.getTime();
   if (schedule.recurrence === "once") {

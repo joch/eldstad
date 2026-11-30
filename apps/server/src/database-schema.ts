@@ -1,6 +1,7 @@
 import type {
   AgentApprovalDraftEdits, AgentScope, AiProviderKind, BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
-  ChannelVisibility, ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
+  ChannelAgentWorkflowInput, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
+  ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { ColumnType, Generated, Kysely } from "kysely";
 import type { ApprovalRecord } from "./mcp-agent-approval-store.js";
@@ -102,10 +103,18 @@ export type BuiltInAgentOAuthFlow = {
   status: "pending" | "exchanging" | "connected" | "failed"; secret: string | null; expires_at: Date;
 };
 
+export type ChannelWorkflowAgentInput = {
+  workflowId: string;
+  label: string;
+  prompt: string;
+  fields: { id: string; label: string; value: string | number | boolean }[];
+};
+
 export type BuiltInAgentRunRecord = {
   id: string; agent_id: string; channel_id: string; thread_id: string; trigger_message_id: string; requester_id: string;
   revision: string; status: BuiltInAgentRun["status"]; error: string | null; reply_message_id: string | null;
   claim_id: string | null; claim_until: Date | null; retryable: boolean; steering_version: number;
+  workflow_input: ChannelWorkflowAgentInput | null;
 };
 
 export type CompanyOidcRecord = {
@@ -258,6 +267,52 @@ export interface Tables {
     rotated_at: Date | null;
     deleted_at: Date | null;
   };
+  channel_support_workflows: {
+    id: Generated<string>;
+    channel_id: string;
+    position: Generated<number>;
+    agent_id: string;
+    label: string;
+    placement: ChannelSupportWorkflowInput["placement"];
+    audience: ChannelSupportWorkflowInput["audience"];
+    ask_impact: boolean;
+    enabled: boolean;
+  };
+  channel_support_cases: {
+    channel_id: string;
+    thread_id: string;
+    workflow_id: string | null;
+    workflow_label: string | null;
+    number: Generated<number>;
+    requester_id: string;
+    assignee_id: string | null;
+    idempotency_key: string;
+    subject: string;
+    description: string;
+    impact: ChannelSupportCaseImpact | null;
+    status: ChannelSupportCase["status"];
+    created_at: Generated<Date>;
+  };
+  channel_agent_workflows: {
+    id: Generated<string>;
+    channel_id: string;
+    agent_id: string;
+    position: Generated<number>;
+    label: string;
+    placement: ChannelAgentWorkflowInput["placement"];
+    audience: ChannelAgentWorkflowInput["audience"];
+    enabled: boolean;
+    prompt: string;
+    fields: ColumnType<ChannelAgentWorkflowInput["fields"], string, string>;
+  };
+  channel_agent_workflow_starts: {
+    channel_id: string;
+    workflow_id: string;
+    requester_id: string;
+    idempotency_key: string;
+    values_digest: string;
+    run_id: string;
+  };
   agents: {
     id: Generated<string>;
     owner_id: string;
@@ -273,9 +328,9 @@ export interface Tables {
   built_in_agent_connectors: BuiltInAgentConnectorRecord;
   built_in_agent_oauth_flows: Omit<BuiltInAgentOAuthFlow, "id"> & { id: Generated<string> };
   built_in_agent_avatars: { agent_id: string; id: string; content_type: string; bytes: Buffer };
-  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "retryable" | "steering_version"> & {
+  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "retryable" | "steering_version" | "workflow_input"> & {
     id: Generated<string>; status: Generated<BuiltInAgentRun["status"]>; created_at: Generated<Date>; retryable: Generated<boolean>;
-    steering_version: Generated<number>;
+    steering_version: Generated<number>; workflow_input: Generated<ChannelWorkflowAgentInput | null>;
   };
   built_in_agent_steering: { channel_id: string; message_id: string; run_id: string };
   agent_tool_approvals: Omit<ApprovalRecord, "id" | "decision" | "expires_at" | "draft_edits"> & {

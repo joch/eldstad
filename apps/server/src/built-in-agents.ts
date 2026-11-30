@@ -269,6 +269,14 @@ export function registerBuiltInAgentRoutes(
   }
 }
 
+function builtInAgentContextDigest({ agent, thread, precedingReplies, request, workflow }:
+  NonNullable<Awaited<ReturnType<ChatStore["readBuiltInAgentJob"]>>>) {
+  // Existing mention checkpoints are bound to the original four-value context.
+  return createHash("sha256").update(JSON.stringify([
+    agent.revision, thread, precedingReplies, request, ...(workflow ? [workflow] : []),
+  ])).digest("hex");
+}
+
 async function handleJob(store: ChatStore, secret: string, origin: string, providers: AiProviderRegistry, job: BuiltInAgentJob, shutdown: AbortSignal) {
   const startedAt = new Date();
   const timeout = AbortSignal.timeout(75_000);
@@ -285,8 +293,8 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
       await store.finishBuiltInAgentRun(job, { error: "The agent or conversation is no longer available.", retryable: false });
       return;
     }
-    const { agent, thread, precedingReplies, request, connectors } = work;
-    contextDigest = createHash("sha256").update(JSON.stringify([agent.revision, thread, precedingReplies, request])).digest("hex");
+    const { agent, thread, precedingReplies, request, connectors, workflow } = work;
+    contextDigest = builtInAgentContextDigest(work);
     const pending = await store.builtInAgentApprovalForJob(job);
     const previous = pending && await readAgentCheckpoint<string>(secret, job.id, pending.checkpoint);
     if (previous && previous.context !== contextDigest) {
@@ -302,16 +310,19 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
     const body = await runBuiltInAgent({
       name: agent.name,
       instructions: agent.instructions,
+      workflowInvocation: Boolean(workflow),
       input: JSON.stringify({
         channel: { name: agent.channel_name, visibility: agent.visibility },
         threadUrl: new URL(`/threads/${encodeURIComponent(job.thread_id)}`, origin).href,
         thread,
         precedingReplies,
         request,
+        ...(workflow && { workflow }),
         currentTime: { timestamp: startedAt.toISOString(), timezone: "UTC" },
       }),
       // Generated Eldstad links and author names do not qualify as user-supplied public URLs.
-      webContext: JSON.stringify([thread?.body, ...precedingReplies.map(({ body }) => body), request.body]),
+      webContext: JSON.stringify([thread?.body, ...precedingReplies.map(({ body }) => body), request.body,
+        ...(workflow?.fields.map(({ value }) => value) ?? [])]),
       web: agent.web,
       signal,
       steering: async () => {
@@ -325,9 +336,7 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
         consume: async (action) => {
           if (!pending) return null;
           const current = await store.readBuiltInAgentJob(job);
-          if (!current || contextDigest !== createHash("sha256").update(JSON.stringify(
-            [current.agent.revision, current.thread, current.precedingReplies, current.request],
-          )).digest("hex")) return null;
+          if (!current || contextDigest !== builtInAgentContextDigest(current)) return null;
           return store.consumeBuiltInAgentApproval(job, pending.id, action);
         },
       },

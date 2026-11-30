@@ -28,6 +28,7 @@ type RunRow = {
   task_id: string | null;
   task_name: string | null;
   scheduled_for: Date | null;
+  manually_triggered: boolean;
   writing_draft: PersonalAgentWritingDraft | null;
   writing_draft_input: PersonalAgentWritingDraft | null;
 };
@@ -98,16 +99,17 @@ const activePersonalAgentRun = `
   and run.status = 'running' and run.claim_until > clock_timestamp()
   and member.revoked_at is null and member.role in ('owner', 'admin', 'member')`;
 
-const runFields = "id, question, origin, status, answer, error, retryable, sources, created_at, task_id, task_name, scheduled_for, writing_draft";
+const runFields = "id, question, origin, status, answer, error, retryable, sources, created_at, task_id, task_name, scheduled_for, manually_triggered, writing_draft";
 const tasksWithLastRun = `select task.id, task.settings, task.paused, task.next_run_at, task.last_run_id,
     run.status as last_status, run.created_at as last_created_at
   from personal_agent_tasks task
   left join personal_agent_runs run on run.id = task.last_run_id and run.workspace_id = task.workspace_id and run.user_id = task.user_id
   where task.workspace_id = $1 and task.user_id = $2 and task.deleted_at is null`;
 
-function scheduleOf(row: Pick<RunRow, "task_id" | "task_name" | "scheduled_for">): PersonalAgentRun["scheduled"] {
+function scheduleOf(row: Pick<RunRow, "task_id" | "task_name" | "scheduled_for" | "manually_triggered">): PersonalAgentRun["scheduled"] {
   if (row.task_id && row.task_name && row.scheduled_for) {
-    return { taskId: row.task_id, name: row.task_name, scheduledFor: row.scheduled_for.toISOString() };
+    return { taskId: row.task_id, name: row.task_name, scheduledFor: row.scheduled_for.toISOString(),
+      ...(row.manually_triggered && { trigger: "manual" }) };
   }
 }
 
@@ -146,7 +148,7 @@ function taskFingerprint({ name, instructions, recurrence, time, timeZone, date,
 }
 
 function isSameRequest(row: RunRow, { question, origin, draftId }: RunInput) {
-  return row.question === question && sameOriginScope(row.origin, origin) && row.origin?.messageId === origin?.messageId
+  return !row.task_id && row.question === question && sameOriginScope(row.origin, origin) && row.origin?.messageId === origin?.messageId
     && row.writing_draft_input?.id === draftId;
 }
 
@@ -582,6 +584,42 @@ export class PersonalAgentStore {
     });
   }
 
+  async runTaskNow(userId: string, id: string, idempotencyKey: string): Promise<{ task: PersonalAgentTask; run: PersonalAgentRun }> {
+    return this.transaction(async (client) => {
+      const workspaceId = await this.memberWorkspace(client, userId);
+      if (!await this.lockAgent(client, workspaceId, userId)) throw new RequestError(404, "Workflow not found.");
+      const task = await this.readTask(client, workspaceId, userId, id, true);
+      const { rows: [existing] } = await client.query<RunRow>(
+        `select ${runFields} from personal_agent_runs
+         where workspace_id = $1 and user_id = $2 and idempotency_key = $3`, [workspaceId, userId, idempotencyKey],
+      );
+      if (existing) {
+        if (existing.task_id !== id || !existing.manually_triggered) {
+          throw new RequestError(409, "This request key was already used for a different run.");
+        }
+        const approval = existing.status === "waiting_approval"
+          ? (await this.listPersonalApprovals(client, workspaceId, userId, [existing.id])).get(existing.id) : undefined;
+        return { task: taskOf(task), run: runOf(existing, approval) };
+      }
+      if (task.last_status === "queued" || task.last_status === "running" || task.last_status === "waiting_approval") {
+        throw new RequestError(409, "This workflow already has an active run.");
+      }
+      if (await this.pendingRuns(client, workspaceId, userId) >= pendingLimit) {
+        throw new RequestError(429, "Wait for one of your pending agent runs to finish.");
+      }
+      const { settings } = task;
+      const { rows: [run] } = await client.query<RunRow>(
+        `insert into personal_agent_runs (workspace_id, user_id, idempotency_key, question,
+           task_id, task_name, task_channel_id, task_notify, scheduled_for, manually_triggered)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, clock_timestamp(), true) returning ${runFields}`,
+        [workspaceId, userId, idempotencyKey, settings.instructions, task.id, settings.name, settings.channelId ?? null, settings.notify],
+      );
+      await client.query("update personal_agent_tasks set last_run_id = $4 where workspace_id = $1 and user_id = $2 and id = $3",
+        [workspaceId, userId, id, run.id]);
+      return { task: taskOf(await this.readTask(client, workspaceId, userId, id)), run: runOf(run) };
+    });
+  }
+
   async createTask(userId: string, input: PersonalAgentTaskInput, nextRunAt: Date | undefined, idempotencyKey: string): Promise<PersonalAgentTask> {
     return this.transaction(async (client) => {
       const workspaceId = await this.memberWorkspace(client, userId);
@@ -595,7 +633,7 @@ export class PersonalAgentStore {
         if (existing.creation_hash !== hash || existing.deleted_at) throw new RequestError(409, "This task request has already been used.");
         return taskOf(await this.readTask(client, workspaceId, userId, existing.id));
       }
-      if (!nextRunAt) throw new RequestError(400, "Choose a future run time for this task.");
+      if (!nextRunAt && input.recurrence !== "manual") throw new RequestError(400, "Choose a future run time for this task.");
       const { rows: [count] } = await client.query<{ count: number }>(
         `select count(*)::int as count from personal_agent_tasks
          where workspace_id = $1 and user_id = $2 and deleted_at is null`, [workspaceId, userId],
@@ -603,20 +641,21 @@ export class PersonalAgentStore {
       if (count.count >= taskLimit) throw new RequestError(429, `You can have up to ${taskLimit} scheduled tasks.`);
       const { rows: [task] } = await client.query<{ id: string }>(
         `insert into personal_agent_tasks (workspace_id, user_id, creation_key, creation_hash, settings, next_run_at)
-         values ($1, $2, $3, $4, $5, $6) returning id`, [workspaceId, userId, idempotencyKey, hash, JSON.stringify(input), nextRunAt],
+         values ($1, $2, $3, $4, $5, $6) returning id`, [workspaceId, userId, idempotencyKey, hash, JSON.stringify(input), nextRunAt ?? null],
       );
       return taskOf(await this.readTask(client, workspaceId, userId, task.id));
     });
   }
 
-  async updateTask(userId: string, id: string, input: PersonalAgentTaskInput, nextRunAt: Date): Promise<PersonalAgentTask> {
+  async updateTask(userId: string, id: string, input: PersonalAgentTaskInput, nextRunAt: Date | undefined): Promise<PersonalAgentTask> {
     return this.transaction(async (client) => {
       const workspaceId = await this.memberWorkspace(client, userId);
       await this.lockAgent(client, workspaceId, userId);
       const task = await this.readTask(client, workspaceId, userId, id, true);
+      const paused = input.recurrence !== "manual" && task.paused;
       await client.query(
-        `update personal_agent_tasks set settings = $4, next_run_at = $5 where workspace_id = $1 and user_id = $2 and id = $3`,
-        [workspaceId, userId, id, JSON.stringify(input), task.paused ? null : nextRunAt],
+        `update personal_agent_tasks set settings = $4, next_run_at = $5, paused = $6 where workspace_id = $1 and user_id = $2 and id = $3`,
+        [workspaceId, userId, id, JSON.stringify(input), paused ? null : nextRunAt ?? null, paused],
       );
       return taskOf(await this.readTask(client, workspaceId, userId, id));
     });
@@ -627,6 +666,7 @@ export class PersonalAgentStore {
       const workspaceId = await this.memberWorkspace(client, userId);
       await this.lockAgent(client, workspaceId, userId);
       const task = await this.readTask(client, workspaceId, userId, id, true);
+      if (task.settings.recurrence === "manual") throw new RequestError(409, "This workflow runs on demand.");
       if (task.paused === paused) return taskOf(task);
       const { rows: [{ now }] } = await client.query<{ now: Date }>("select clock_timestamp() as now");
       const nextRunAt = paused ? undefined : nextRun?.(task.settings, now);
@@ -635,7 +675,7 @@ export class PersonalAgentStore {
         "update personal_agent_tasks set paused = $4, next_run_at = $5 where workspace_id = $1 and user_id = $2 and id = $3",
         [workspaceId, userId, id, paused, nextRunAt ?? null],
       );
-      if (paused) await this.cancelTaskRuns(client, workspaceId, userId, id, "This task was paused.");
+      if (paused) await this.cancelTaskRuns(client, workspaceId, userId, id, "This task was paused.", true);
       return taskOf(await this.readTask(client, workspaceId, userId, id));
     });
   }
@@ -653,11 +693,12 @@ export class PersonalAgentStore {
     });
   }
 
-  private async cancelTaskRuns(client: PoolClient, workspaceId: string, userId: string, id: string, error: string) {
+  private async cancelTaskRuns(client: PoolClient, workspaceId: string, userId: string, id: string, error: string, scheduledOnly = false) {
     const { rows } = await client.query<{ id: string }>(
       `update personal_agent_runs set status = 'failed', error = $4, claim_id = null, claim_until = null, task_finished_at = clock_timestamp()
        where workspace_id = $1 and user_id = $2 and task_id = $3 and status in ('queued', 'running', 'waiting_approval')
-       returning id`, [workspaceId, userId, id, error],
+         and (not $5::boolean or not manually_triggered)
+       returning id`, [workspaceId, userId, id, error, scheduledOnly],
     );
     await this.closePersonalApprovals(client, rows.map(({ id }) => id));
   }
@@ -699,7 +740,7 @@ export class PersonalAgentStore {
            values ($1, $2, gen_random_uuid(), $3, $4, $5, $6, $7, $8,
              (select max(previous.created_at) from personal_agent_runs previous
               where previous.workspace_id = $1 and previous.user_id = $2 and previous.task_id = $4
-                and previous.status = 'succeeded' and previous.question = $3
+                and previous.status = 'succeeded' and not previous.manually_triggered and previous.question = $3
                 and previous.task_channel_id is not distinct from $6 and previous.scheduled_for < $8))
            returning id`, [workspaceId, userId, settings.instructions, id, settings.name,
             settings.channelId ?? null, settings.notify, task.next_run_at],
@@ -760,7 +801,7 @@ export class PersonalAgentStore {
       [expiredApproval],
     );
     type ClaimRow = Omit<PersonalAgentJob, "origin" | "taskChannelId" | "scheduled" | "scheduledSince" | "scheduledUntil" | "writingDraft">
-      & Pick<RunRow, "origin" | "task_id" | "task_name" | "scheduled_for" | "created_at" | "writing_draft_input">
+      & Pick<RunRow, "origin" | "task_id" | "task_name" | "scheduled_for" | "manually_triggered" | "created_at" | "writing_draft_input">
       & { task_channel_id: string | null; scheduled_since: Date | null };
     const { rows: [job] } = await this.pool.query<ClaimRow>(
       `with candidate as (
@@ -781,7 +822,7 @@ export class PersonalAgentStore {
        from candidate where run.id = candidate.id
          and (run.status = 'queued' or run.status = 'running' and run.claim_until <= clock_timestamp())
        returning run.id, run.workspace_id as "workspaceId", run.user_id as "userId", run.claim_id as lease,
-         run.question, run.origin, run.task_id, run.task_name, run.task_channel_id, run.scheduled_for, run.scheduled_since,
+         run.question, run.origin, run.task_id, run.task_name, run.task_channel_id, run.scheduled_for, run.scheduled_since, run.manually_triggered,
          run.created_at, run.writing_draft_input`,
     );
     if (!job) return;

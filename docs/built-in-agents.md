@@ -28,6 +28,12 @@ A workspace admin can set up named agents and assign each to one or more local c
 
 The server determines the run identity and destination from the triggering message. It rechecks current access before reading, calling tools, or posting. Removing a grant or the requester’s access stops the run before further reads or delivery. The model receives the context needed for the task, and the worker handles provider and connector authentication.
 
+### Workflow buttons
+
+In an active, unshared channel you can manage, open **Channel actions → Workflows**. Choose an enabled channel agent, a button label, a prompt, and who can run it. Add short-text, long-text, or choice fields if the agent needs input. Publish the button to the action ribbon or the Channel actions menu. The ribbon moves buttons that don’t fit into **More**. Community safeguards disable built-in agents and workflow buttons.
+
+Starting a workflow opens a thread under the requester’s name with the submitted form values. Eldstad queues an agent run with the button prompt, submitted values, and thread context. The agent follows its configured instructions, can use its authorized connectors, and replies in the same thread. MCP writes use the usual **Review action** controls. Existing cases remain available under **Support cases**.
+
 Eldstad supplies fixed operating rules and the agent’s configured role before the run input. The input contains the channel, thread link, message authors and timestamps, the request, and the UTC clock at the start of the attempt. Steering arrives as follow-up input. Stable instructions and tool definitions come first so providers that cache shared prompt prefixes can reuse them where supported.
 
 ### Configure providers and tools
@@ -87,11 +93,11 @@ In the Agent conversation menu, open **MCP connections** and choose **Add MCP se
 
 Personal MCP OAuth uses `/api/personal-agent/connectors/oauth/callback` and `/.well-known/eldstad-personal-mcp-client` on your instance. Use **Reconnect** if the server requires consent again.
 
-### Scheduled tasks
+### Personal workflows
 
-Open **Scheduled tasks** in Agent, or ask in chat using a phrase such as “Every weekday at 09:00, summarize new posts in #general.” Review the instructions, time zone, next run, and message source before saving. A task can run once, daily, on weekdays, or weekly. You can edit, pause, resume, or remove it from the list. Removing a task keeps its previous results in your private chat.
+Open **Workflows** in Agent. Start with the **Morning follow-up** template, configure a workflow from scratch, or ask in chat using a phrase such as “Every weekday at 09:00, summarize new posts in #general.” Choose **On demand**, a one-time run, or a daily, weekday, or weekly schedule. Review the instructions and message source before saving. You can edit or remove workflows and pause or resume schedules. Removing a workflow keeps its previous results in your private chat.
 
-Tasks run on the server, including when your browser is closed. Each run uses messages from local conversations you can read at that time and delivers its result in the private Agent chat. You can also show completed runs in Activity. The first run looks back up to 24 hours. Later runs look back to the previous successful run with the same instructions and source, up to seven days. After downtime, the server catches up one overdue run per task and then resumes the regular schedule. Pausing or removing a task stops pending work and prevents delivery of an in-flight answer.
+Workflows run on the server, including when your browser is closed. Each run uses messages from local conversations you can read at that time and delivers its result in your private Agent chat. You can also show completed runs in Activity. The first scheduled run looks back up to 24 hours. Later scheduled runs look back to the previous successful scheduled run with the same instructions and source, up to seven days. **Run now** uses up to 24 hours of recent messages and leaves the next scheduled time in place. After downtime, the server catches up one overdue run per workflow and then resumes the regular schedule. Pausing stops pending scheduled runs and removing a workflow stops all its pending runs.
 
 ## Pilot acceptance
 

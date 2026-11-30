@@ -188,6 +188,98 @@ export interface ChatChannel {
   };
 }
 
+export interface ChannelAgentWorkflowField {
+  id: string;
+  label: string;
+  kind: "short_text" | "long_text" | "choice";
+  required: boolean;
+  options?: string[];
+}
+
+export interface ChannelAgentWorkflowInput {
+  agentId: string;
+  label: string;
+  placement: "header" | "menu";
+  audience: "members" | "managers";
+  enabled: boolean;
+  prompt: string;
+  fields: ChannelAgentWorkflowField[];
+}
+
+export interface ChannelAgentWorkflow extends Omit<ChannelAgentWorkflowInput, "prompt"> {
+  id: string;
+  agentName: string;
+  canStart: boolean;
+  canManage: boolean;
+  prompt?: string;
+}
+
+export interface ChannelAgentWorkflowSnapshot {
+  workflows: ChannelAgentWorkflow[];
+  availableAgents: { id: string; name: string }[];
+  canManage: boolean;
+}
+
+export interface StartChannelAgentWorkflowInput {
+  idempotencyKey: string;
+  values: Record<string, string>;
+}
+
+export interface ChannelAgentWorkflowRun {
+  threadId: string;
+  runId: string;
+}
+
+export type ChannelSupportCaseImpact = "individual" | "team" | "service";
+
+export interface ChannelSupportWorkflowInput {
+  agentId: string;
+  label: string;
+  placement: "header" | "menu";
+  audience: "members" | "managers";
+  askImpact: boolean;
+  enabled: boolean;
+}
+
+export interface ChannelSupportWorkflow extends ChannelSupportWorkflowInput {
+  id: string;
+  agentName: string;
+  canStart: boolean;
+  canManage?: boolean;
+}
+
+export interface ChannelSupportCase {
+  threadId: string;
+  workflowId?: string;
+  workflowLabel?: string;
+  canManage?: boolean;
+  number: number;
+  subject: string;
+  description: string;
+  impact?: ChannelSupportCaseImpact;
+  status: "open" | "in_progress" | "resolved";
+  requester: { id: string; name: string };
+  assignee?: { id: string; name: string };
+  createdAt: string;
+}
+
+export interface CreateChannelSupportCaseInput {
+  workflowId?: string;
+  subject: string;
+  description: string;
+  impact?: ChannelSupportCaseImpact;
+  idempotencyKey: string;
+}
+
+export interface ChannelSupportWorkflowSnapshot {
+  workflow: ChannelSupportWorkflow | null;
+  workflows: ChannelSupportWorkflow[];
+  availableAgents: { id: string; name: string }[];
+  canManage: boolean;
+  canStart: boolean;
+  cases: ChannelSupportCase[];
+}
+
 export interface WorkspaceChannelGroup {
   id: string;
   name: string;
@@ -797,7 +889,7 @@ export interface PersonalAgentRun {
   error?: string;
   retryable?: boolean;
   origin?: PersonalAgentOrigin;
-  scheduled?: { taskId: string; name: string; scheduledFor: string };
+  scheduled?: { taskId: string; name: string; scheduledFor: string; trigger?: "manual" };
   sources?: { href: string; label: string }[];
   approval?: AgentToolApproval;
   writingDraft?: PersonalAgentWritingDraft;
@@ -806,7 +898,7 @@ export interface PersonalAgentRun {
 export interface PersonalAgentTaskInput {
   name: string;
   instructions: string;
-  recurrence: "once" | "daily" | "weekdays" | "weekly";
+  recurrence: "manual" | "once" | "daily" | "weekdays" | "weekly";
   time: string;
   timeZone: string;
   date?: string;

@@ -36,6 +36,7 @@ export const personalConnectorQuestion = "Look up Contoso's renewal with my MCP 
 export const personalOAuthQuestion = "Look up Contoso's seats with my OAuth MCP server";
 export const personalDisconnectQuestion = "Check my MCP connection while answering about Contoso";
 export const writeQuestion = "Apply the synthetic review label in the MCP fixture";
+export const workflowWritePrompt = "Apply the review label to the account from the workflow form.";
 export const writeArguments = { customer: "Contoso", label: "reviewed-synthetic" };
 export const writeAnswer = "The synthetic label was applied.";
 export const draftConnectorUrl = "https://mail.eldstad.example.test/mcp";
@@ -313,7 +314,16 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         content: [{ type: "output_text", text, annotations: [] }],
       }]);
     }
-    if (context?.question === writeQuestion || context?.request?.body?.endsWith(writeQuestion)) {
+    if (context?.workflow?.prompt === workflowWritePrompt) {
+      assert.equal(context.workflow.label, "Log sales follow-up");
+      assert.deepEqual(context.workflow.fields.map(({ label, value }) => ({ label, value })), [
+        { label: "Account", value: "Contoso" }, { label: "Outcome", value: "Reviewed" },
+      ]);
+      assert.equal(context.request.author.kind, "person");
+      assert.ok(body.instructions.includes("Handle sales workflow requests."));
+      assert.ok(!context.request.body.includes(workflowWritePrompt));
+    }
+    if (context?.question === writeQuestion || context?.request?.body?.endsWith(writeQuestion) || context?.workflow?.prompt === workflowWritePrompt) {
       const result = body.input.find(({ type }) => type === "function_call_output");
       if (!result) {
         const writeTool = body.tools.find(({ description }) => description?.includes("customer_update"));

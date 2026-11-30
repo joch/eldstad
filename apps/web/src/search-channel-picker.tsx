@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import { ChatIcon } from "./chat-icons";
 
 export function OptionPicker<Id extends string>({
-  label, options, value, onChange, disabled = false, descriptionId, stacked = false, hideLabel = false,
+  label, options, value, onChange, disabled = false, descriptionId, stacked = false, hideLabel = false, floating = false,
 }: {
   label: string;
   options: readonly { id: Id; label: string }[];
@@ -13,6 +13,7 @@ export function OptionPicker<Id extends string>({
   descriptionId?: string;
   stacked?: boolean;
   hideLabel?: boolean;
+  floating?: boolean;
 }) {
   const id = useId();
   const picker = useRef<HTMLDivElement>(null);
@@ -20,6 +21,51 @@ export function OptionPicker<Id extends string>({
   const list = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
   const selection = options.find((option) => option.id === value)?.label ?? "Choose a channel";
+
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    const menu = list.current;
+    if (!open || !floating || !button || !menu) return;
+
+    const viewport = window.visualViewport;
+    const gap = 6;
+    const margin = 8;
+    const heightLimit = 220;
+    function position() {
+      if (!button || !menu) return;
+      const anchor = button.getBoundingClientRect();
+      const viewportTop = viewport?.offsetTop ?? 0;
+      const above = anchor.top - viewportTop - margin - gap;
+      const below = viewportTop + (viewport?.height ?? window.innerHeight) - anchor.bottom - margin - gap;
+      menu.style.left = `${anchor.left}px`;
+      menu.style.width = `${anchor.width}px`;
+      const naturalHeight = menu.scrollHeight + menu.offsetHeight - menu.clientHeight;
+      const placeAbove = below < Math.min(naturalHeight, heightLimit) && above > below;
+      menu.style.maxHeight = `${Math.max(0, Math.min(heightLimit, placeAbove ? above : below))}px`;
+      menu.style.top = `${placeAbove ? anchor.top - gap - menu.offsetHeight : anchor.bottom + gap}px`;
+    }
+
+    function dismissOnScroll(event: Event) {
+      if (event.target instanceof Node && menu?.contains(event.target)) return;
+      const menuHadFocus = menu?.contains(document.activeElement);
+      setOpen(false);
+      if (menuHadFocus) button?.focus({ preventScroll: true });
+    }
+
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(button);
+    observer.observe(menu);
+    window.addEventListener("scroll", dismissOnScroll, true);
+    window.addEventListener("resize", position);
+    viewport?.addEventListener("resize", position);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll", dismissOnScroll, true);
+      window.removeEventListener("resize", position);
+      viewport?.removeEventListener("resize", position);
+    };
+  }, [open, floating]);
 
   useLayoutEffect(() => {
     if (open) (list.current?.querySelector<HTMLElement>('[aria-selected="true"]')
@@ -37,7 +83,7 @@ export function OptionPicker<Id extends string>({
 
   function close() {
     setOpen(false);
-    trigger.current?.focus();
+    trigger.current?.focus({ preventScroll: floating });
   }
 
   function choose(id: Id) {
@@ -91,7 +137,8 @@ export function OptionPicker<Id extends string>({
         <span id={id + "-value"}>{selection}</span>
         <ChatIcon name="chevronDown" />
       </button>
-      <ul className="search-scope-options" id={id + "-options"} ref={list} role="listbox" aria-labelledby={id + "-label"}
+      <ul className={floating ? "search-scope-options search-scope-options-floating" : "search-scope-options"}
+        id={id + "-options"} ref={list} role="listbox" aria-labelledby={id + "-label"}
         hidden={!open} onKeyDown={navigate}>
         {options.map((option) => <li key={option.id} role="option" tabIndex={-1} aria-selected={option.id === value}
           onClick={() => choose(option.id)}>
