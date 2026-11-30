@@ -13,7 +13,7 @@ export function MobileNavigation({ active, unreadDirect, unreadActivity, onSelec
 }) {
   const tabs = [
     { id: "home", label: "Home", icon: "home" },
-    { id: "dms", label: "DMs", icon: "messages", count: unreadDirect, unit: "conversation" },
+    { id: "dms", label: "Messages", icon: "messages", count: unreadDirect, unit: "conversation" },
     { id: "activity", label: "Activity", icon: "inbox", count: unreadActivity, unit: "item" },
   ] as const;
 

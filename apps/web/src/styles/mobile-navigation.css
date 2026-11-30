@@ -7,7 +7,6 @@
 
 .mobile-list-header { background: color-mix(in srgb, var(--rail) 72%, var(--paper)); }
 .mobile-list-header .section-title { flex: 1; }
-.mobile-list-header h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mobile-list-header h1:focus { outline: none; }
 .mobile-list-header :is(.brand-mark, .workspace-logo-image) { flex: none; width: 34px; height: 34px; border-radius: 9px; }
 .mobile-list-header .account-name { justify-content: center; min-width: 44px; min-height: 44px; }

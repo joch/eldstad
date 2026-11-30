@@ -904,7 +904,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   function renderListBack() {
     const list = route.fromMobileList ?? (direct || directMessages.some(({ id }) => id === selectedLocalId) ? "dms" : "home");
     return <button className="icon-button mobile-only mobile-list-back" type="button"
-      aria-label={list === "dms" ? "Back to DMs" : "Back to Home"} onClick={backFromDetail}>
+      aria-label={list === "dms" ? "Back to Messages" : "Back to Home"} onClick={backFromDetail}>
       <ChatIcon name="chevronLeft" />
     </button>;
   }
@@ -1068,9 +1068,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           </button>}
         </div>
         {renderChannelSections(unreadChannel)}
-        {directory?.directMessages && <nav aria-label="Direct messages" className="channel-nav">
+        {directory?.directMessages && <nav aria-labelledby="rail-messages-title" className="channel-nav">
           <div className="channel-nav-heading">
-            <h2>Direct messages</h2>
+            <h2 id="rail-messages-title">Messages</h2>
             {!communityMember && <button type="button" className="text-button add-channel" aria-label="New direct message"
               title="New direct message" aria-haspopup="dialog" ref={directMessageButton}
               onClick={(event) => openSearch(event.currentTarget, [])}>+</button>}
@@ -1190,7 +1190,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <header className="section-header mobile-list-header">
           {mobileHome && <WorkspaceLogo logoId={workspace?.logoId} />}
           <div className="section-title">
-            <h1 id="mobile-list-title" tabIndex={-1} ref={mobileListHeading}>{mobileHome ? directory.workspace.name : "DMs"}</h1>
+            <h1 id="mobile-list-title" tabIndex={-1} ref={mobileListHeading}>{mobileHome ? directory.workspace.name : "Messages"}</h1>
           </div>
           {mobileHome ? renderAccountMenu(true) : !communityMember && <button type="button" className="text-button mobile-new-message"
             aria-haspopup="dialog" ref={phoneLayout ? directMessageButton : undefined}
