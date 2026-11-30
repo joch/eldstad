@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentSettings } from "@eldstad/protocol";
-import { maxBuiltInAgentChannels } from "@eldstad/protocol";
+import { maxBuiltInAgentChannels, maxMemberJoinInstructionsLength } from "@eldstad/protocol";
 import { AgentChannelPicker } from "./agent-channel-picker";
 import { api, ApiError, messageForError } from "./api";
 import { Avatar } from "./avatar";
@@ -15,7 +15,7 @@ import { aiProviderLabels } from "./workspace-ai-providers";
 type Provider = BuiltInAgentConfigInput["provider"];
 const agentName = /^[a-z0-9](?:[a-z0-9\x2d]{0,38}[a-z0-9])?$/;
 type AgentDraft = Omit<BuiltInAgentConfigInput, "channelId" | "connectors">
-  & { channelIds: string[]; listenChannelIds: string[]; reactToMemberJoins: boolean; connectors: ConnectorDraft[] };
+  & { channelIds: string[]; listenChannelIds: string[]; memberJoinInstructions: string; connectors: ConnectorDraft[] };
 
 function assignedChannels(config: BuiltInAgentConfig | undefined): string[] {
   return config?.channelIds ?? (config?.channelId ? [config.channelId] : []);
@@ -27,7 +27,7 @@ function draftFor(config: BuiltInAgentConfig | undefined, defaultProvider: AiPro
     instructions: config?.instructions ?? "",
     channelIds: assignedChannels(config),
     listenChannelIds: config?.listenChannelIds ?? [],
-    reactToMemberJoins: config?.reactToMemberJoins ?? false,
+    memberJoinInstructions: config?.memberJoinInstructions ?? "",
     enabled: config?.enabled ?? false,
     web: config?.web ?? false,
     provider: { kind: config?.provider.kind ?? defaultProvider, model: config?.provider.model ?? "" },
@@ -79,7 +79,8 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
   const connectors = connectorDraftState(draft.connectors, saved?.connectors ?? []);
   const input: BuiltInAgentConfigInput = {
     name: draft.name, instructions: draft.instructions.trim(), channelIds: draft.channelIds, listenChannelIds: draft.listenChannelIds,
-    reactToMemberJoins: draft.reactToMemberJoins, enabled: draft.enabled, provider, web: draft.web, connectors: connectors.input,
+    memberJoinInstructions: draft.memberJoinInstructions.trim() || null,
+    enabled: draft.enabled, provider, web: draft.web, connectors: connectors.input,
   };
   const unchanged = saved && connectors.unchanged && input.name === saved.name && input.instructions === saved.instructions
     && draft.channelIds.length === currentChannels.length && draft.channelIds[0] === currentChannels[0]
@@ -87,7 +88,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
     && input.provider.model === saved.provider.model && input.web === saved.web
     && draft.listenChannelIds.length === currentListeningChannels.length
     && draft.listenChannelIds.every((id) => currentListeningChannels.includes(id))
-    && draft.reactToMemberJoins === (saved.reactToMemberJoins ?? false);
+    && input.memberJoinInstructions === (saved.memberJoinInstructions ?? null);
   const canSave = !unchanged && Boolean(provider.model) && (!draft.enabled || providerConfigured)
     && draft.channelIds.length > 0 && draft.channelIds.length <= maxBuiltInAgentChannels
     && (unavailableChannels.length === 0 || canKeepUnavailableChannels)
@@ -220,13 +221,12 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       </div>
     </fieldset>}
     <fieldset disabled={Boolean(pending)}>
-      <legend>Member joins</legend>
-      <label className="built-in-agent-toggle">
-        <input type="checkbox" checked={draft.reactToMemberJoins} aria-describedby={id + "-member-joins"}
-          onChange={(event) => edit({ reactToMemberJoins: event.currentTarget.checked })} />
-        React to member joins
-      </label>
-      <p className="input-hint" id={id + "-member-joins"}>Add a 👋 reaction when a workspace join is announced in an assigned channel.</p>
+      <label htmlFor={id + "-member-joins"}>Member join instructions</label>
+      <textarea id={id + "-member-joins"} rows={3} value={draft.memberJoinInstructions} maxLength={maxMemberJoinInstructionsLength}
+        aria-describedby={id + "-member-joins-hint"} onChange={(event) => edit({ memberJoinInstructions: event.currentTarget.value })} />
+      <p className="input-hint" id={id + "-member-joins-hint"}>
+        Tell the agent how to respond to join announcements in its assigned channels. Leave blank to turn this off.
+      </p>
     </fieldset>
     <fieldset disabled={Boolean(pending)}>
       <legend>Model provider</legend>

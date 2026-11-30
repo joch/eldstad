@@ -13,7 +13,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
-  contextFixtures, listeningFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
+  contextFixtures, listeningFixtures, memberJoinFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
   personalOAuthQuestion, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
   secondConnectorUrl, steeringFixtures, waitForSteeringSignal, workflowWritePrompt, writeAnswer, writeArguments, writeQuestion,
   draftConnectorUrl, editDraftQuestion, fixtureDraftSent, fixtureMessage,
@@ -729,7 +729,7 @@ test("channel agents can run independently with separate MCP credentials", {
   const agentId = configResult.agent.id;
   const agentPath = `${settingsPath}/${agentId}`;
   assert.deepEqual(configResult.agent, {
-    ...setup, id: agentId, channelIds: [channel.id], listenChannelIds: [], reactToMemberJoins: false,
+    ...setup, id: agentId, channelIds: [channel.id], listenChannelIds: [], memberJoinInstructions: null,
   });
   const savedSettings = await json(settingsPath, { cookie: owner });
   assert.deepEqual(savedSettings.providers.toSorted(byKind), providerList.providers.toSorted(byKind));
@@ -773,10 +773,14 @@ test("channel agents can run independently with separate MCP credentials", {
     const assigned = { ...setup, channelIds: [channel.id, secondary.id] };
     await write(agentPath, put({ ...assigned, listenChannelIds: [defaultChannelId] }, owner), 400);
     await write(agentPath, put({ ...assigned, listenChannelIds: [secondary.id, secondary.id] }, owner), 400);
-    const { agent } = await json(agentPath, put({ ...assigned, listenChannelIds: [secondary.id], reactToMemberJoins: true }, owner));
+    await write(agentPath, put({ ...assigned, memberJoinInstructions: "a".repeat(4001) }, owner), 400);
+    const memberJoinInstructions = "Welcome new members in the announcement thread.";
+    const { agent } = await json(agentPath, put({
+      ...assigned, listenChannelIds: [secondary.id], memberJoinInstructions: `  ${memberJoinInstructions}  `,
+    }, owner));
     assert.deepEqual(agent.channelIds, [channel.id, secondary.id]);
     assert.deepEqual(agent.listenChannelIds, [secondary.id]);
-    assert.equal(agent.reactToMemberJoins, true);
+    assert.equal(agent.memberJoinInstructions, memberJoinInstructions);
     assert.equal(agent.id, agentId);
     assert.deepEqual((await json(settingsPath, { cookie: owner })).agents, [agent]);
     assert.deepEqual((await json(agentPath, put(assigned, owner))).agent, agent);
@@ -795,9 +799,9 @@ test("channel agents can run independently with separate MCP credentials", {
     const otherRoom = await json(`/api/chat?channelId=${secondary.id}`, { cookie: requester.cookie });
     assert.equal(otherRoom.messages.find(({ id }) => id === otherRun.replyMessageId)?.author.kind, "agent");
     assert.equal((await getThread(root.id)).length, 1, "the second channel's run replies only in that channel");
-    const { agent: reassigned } = await json(agentPath, put({ ...setup, reactToMemberJoins: false }, owner));
+    const { agent: reassigned } = await json(agentPath, put({ ...setup, memberJoinInstructions: "  " }, owner));
     assert.deepEqual(reassigned.listenChannelIds, []);
-    assert.equal(reassigned.reactToMemberJoins, false);
+    assert.equal(reassigned.memberJoinInstructions, null);
     assert.equal((await choices(requester.cookie, secondary.id)).agents?.length ?? 0, 0);
     await write(otherPath, post(draft("@sales after removing the assignment"), requester.cookie), [400, 422]);
     await json(agentPath, put({ ...setup, channelIds: [channel.id, secondary.id], listenChannelIds: [secondary.id] }, owner));
@@ -1570,7 +1574,7 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.deepEqual(outagePosts.map(({ author }) => author.id), [outageBot.id, outageBot.id]);
   });
 
-  await t.test("workspace joins can be announced with reactions from assigned agents", async () => {
+  await t.test("workspace joins use the assigned agents' configured instructions", async () => {
     const cookie = restartedOwner;
     const announcementsPath = "/api/workspace/join-announcements";
     const { channel: welcome } = await json(channelsPath, post({ name: "welcome-joins", visibility: "workspace" }, cookie), 201);
@@ -1590,40 +1594,76 @@ test("channel agents can run independently with separate MCP credentials", {
       name: "greeter", instructions: "Greet new members.", channelIds: [welcome.id], enabled: true, provider, web: false, connectors: [],
     };
     const createAgent = (input) => json(settingsPath, post({ ...welcomeConfig, ...input }, cookie), 201);
-    const { agent: greeter } = await createAgent({ reactToMemberJoins: true });
-    await createAgent({ name: "quiet-agent" });
-    await createAgent({ name: "disabled-greeter", enabled: false, reactToMemberJoins: true });
-    await createAgent({ name: "greeter-elsewhere", channelIds: [defaultChannelId], reactToMemberJoins: true });
+    const joinReaction = { memberJoinInstructions: memberJoinFixtures.react };
+    const { agent: greeter } = await createAgent({ ...joinReaction, web: true });
+    const { agent: replier } = await createAgent({ name: "join-replier", memberJoinInstructions: memberJoinFixtures.both });
+    const { agent: silent } = await createAgent({ name: "join-silent", memberJoinInstructions: memberJoinFixtures.silent });
+    await createAgent({ name: "no-join-instructions" });
+    await createAgent({ ...joinReaction, name: "disabled-greeter", enabled: false });
+    await createAgent({ ...joinReaction, name: "greeter-elsewhere", channelIds: [defaultChannelId] });
+
+    async function waitForJoinRuns(triggerId, expected) {
+      let runs;
+      for (let attempt = 0; attempt < 80; attempt++) {
+        const { rows } = await pool.query(
+          "select agent_id, status from built_in_agent_runs where trigger_message_id = $1 order by agent_id", [triggerId],
+        );
+        runs = new Map(rows.map(({ agent_id, status }) => [agent_id, status]));
+        if (rows.every(({ status }) => !["queued", "running"].includes(status)) && rows.length === expected.size) break;
+        await wait(100);
+      }
+      assert.deepEqual(runs, expected, logs());
+    }
 
     await changeDestination(welcome.id, administrator);
     assert.equal((await joining()).channelId, welcome.id);
     await acceptInvite("Welcomed", cookie);
+    const root = (await welcomeMessages(requester.cookie)).find(({ threadId }) => threadId === null);
+    assert.equal(root?.body, "Welcomed joined the workspace.");
+    assert.equal(root.author.kind, "system");
+    await waitForJoinRuns(root.id, new Map([[greeter.id, "succeeded"], [replier.id, "succeeded"], [silent.id, "skipped"]]));
     const messages = await welcomeMessages(requester.cookie);
-    assert.equal(messages.length, 1);
-    const [welcomePost] = messages;
-    assert.equal(welcomePost.body, "Welcomed joined the workspace.");
-    assert.equal(welcomePost.author.kind, "system");
-    assert.deepEqual(welcomePost.reactions, [{ emoji: "👋", count: 1, reacted: false }]);
-    assert.deepEqual((await json(`${welcomePath}/threads/${welcomePost.id}/agent-runs`, { cookie })).runs, []);
-    const reactionPath = `${welcomePath}/messages/${welcomePost.id}/reactions`;
-    assert.deepEqual((await json(reactionPath, { cookie })).reactions, [{
-      emoji: "👋", people: [{ id: greeter.id, name: greeter.name, kind: "agent" }],
-    }]);
-    assert.deepEqual((await json(reactionPath, post({ emoji: "👋", reacted: true }, requester.cookie))).reactions,
-      [{ emoji: "👋", count: 2, reacted: true }]);
-    assert.deepEqual((await json(reactionPath, post({ emoji: "👋", reacted: false }, requester.cookie))).reactions,
-      [{ emoji: "👋", count: 1, reacted: false }]);
+    assert.deepEqual(messages.filter(({ threadId }) => threadId === root.id).map(({ body, author }) => [body, author.id]),
+      [[memberJoinFixtures.reply, replier.id]]);
+    const { reactions } = messages.find(({ id }) => id === root.id);
+    assert.deepEqual(new Map(reactions.map(({ emoji, ...state }) => [emoji, state])), new Map([
+      ["🎉", { count: 1, reacted: false }], ["🙌🏽", { count: 1, reacted: false }],
+    ]));
+    const reactionPath = `${welcomePath}/messages/${root.id}/reactions`;
+    const roster = (await json(reactionPath, { cookie })).reactions;
+    assert.deepEqual(roster.find(({ emoji }) => emoji === "🎉")?.people, [{ id: greeter.id, name: greeter.name, kind: "agent" }]);
+    assert.deepEqual(roster.find(({ emoji }) => emoji === "🙌🏽")?.people, [{ id: replier.id, name: replier.name, kind: "agent" }]);
+    const reactAsMember = async (reacted) => (await json(reactionPath, post({ emoji: "🎉", reacted }, requester.cookie)))
+      .reactions.find(({ emoji }) => emoji === "🎉");
+    assert.deepEqual(await reactAsMember(true), { emoji: "🎉", count: 2, reacted: true });
+    assert.deepEqual(await reactAsMember(false), { emoji: "🎉", count: 1, reacted: false });
+
+    for (const agent of [replier, silent]) {
+      await json(`${settingsPath}/${agent.id}`, put({ ...welcomeConfig, name: agent.name, memberJoinInstructions: null }, cookie));
+    }
+    await acceptInvite("Holdwelcome", cookie);
+    const held = (await welcomeMessages()).find(({ body }) => body === "Holdwelcome joined the workspace.");
+    assert.ok(held);
+    await app.waitForSteeringRequest("member-join-revoke");
+    try {
+      await changeDestination(null);
+      await changeDestination(welcome.id);
+    } finally {
+      await app.releaseSteeringRequest("member-join-revoke");
+    }
+    await waitForJoinRuns(held.id, new Map([[greeter.id, "cancelled"]]));
+    assert.ok((await welcomeMessages()).every(({ id, threadId, reactions }) => threadId !== held.id && (id !== held.id || !reactions?.length)));
 
     await changeDestination(null);
     assert.equal((await joining()).channelId, null);
     await acceptInvite("Unannounced", cookie);
-    assert.equal((await welcomeMessages()).length, 1);
+    assert.equal((await welcomeMessages()).filter(({ threadId }) => threadId === null).length, 2);
 
     await changeDestination(welcome.id);
     await json(`${welcomePath}/archive`, { method: "PATCH", cookie, body: { archived: true } });
     await changeDestination(welcome.id, cookie, 422);
     await acceptInvite("Afterarchive", cookie);
-    assert.equal((await welcomeMessages()).length, 1);
+    assert.equal((await welcomeMessages()).filter(({ threadId }) => threadId === null).length, 2);
     await changeDestination(null);
   });
 });

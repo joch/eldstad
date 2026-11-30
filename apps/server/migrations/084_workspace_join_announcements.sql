@@ -6,6 +6,8 @@ alter table workspaces
 alter table messages
     drop constraint messages_one_author_check,
     add column system_kind text check (system_kind in ('workspace_join')),
+    add column workspace_join_user_id text references "user" (id),
+    add constraint messages_join_member_check check ((system_kind is not null) = (workspace_join_user_id is not null)),
     add constraint messages_one_author_check
         check (num_nonnulls(author_id, webhook_id, agent_id, channel_share_id, system_kind) = 1);
 

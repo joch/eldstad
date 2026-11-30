@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
-import { maxBuiltInAgentChannels, type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings } from "@eldstad/protocol";
+import {
+  maxBuiltInAgentChannels, maxMemberJoinInstructionsLength, type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings,
+} from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -11,7 +13,7 @@ import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } fr
 import { approvalDecisionInput, approvalDraftRevisionInput, readAgentCheckpoint, sealAgentCheckpoint } from "./agent-approval-checkpoint.js";
 import { reviseMcpApprovalDraft } from "./agent-approval-draft.js";
 import {
-  BuiltInAgentRuntimeError, listeningAgentReply, runBuiltInAgent, testBuiltInAgentProvider,
+  BuiltInAgentRuntimeError, listeningAgentReply, memberJoinAgentActions, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
 import { discoverBuiltInAgentConnector } from "./built-in-agent-tools.js";
 import {
@@ -46,7 +48,8 @@ const configInput = z.strictObject({
   channelId: uuid.optional(),
   channelIds: z.array(uuid).min(1).max(maxBuiltInAgentChannels).optional(),
   listenChannelIds: z.array(uuid).max(maxBuiltInAgentChannels).optional(),
-  reactToMemberJoins: z.boolean().optional(),
+  memberJoinInstructions: z.string().trim().max(maxMemberJoinInstructionsLength).nullable()
+    .transform((instructions) => instructions || null).optional(),
   enabled: z.boolean(),
   provider: providerInput,
   web: z.boolean(),
@@ -297,9 +300,10 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
       await store.finishBuiltInAgentRun(job, { error: "The agent or conversation is no longer available.", retryable: false });
       return;
     }
-    const { agent, thread, precedingReplies, request, connectors, workflow, ambient } = work;
-    contextDigest = ambient ? undefined : builtInAgentContextDigest(work);
-    const pending = !ambient && await store.builtInAgentApprovalForJob(job);
+    const { agent, thread, precedingReplies, request, connectors, workflow, ambient, memberJoin } = work;
+    const automatic = ambient || Boolean(memberJoin);
+    contextDigest = automatic ? undefined : builtInAgentContextDigest(work);
+    const pending = !automatic && await store.builtInAgentApprovalForJob(job);
     const previous = pending && await readAgentCheckpoint<string>(secret, job.id, pending.checkpoint);
     if (previous && previous.context !== contextDigest) {
       throw new BuiltInAgentRuntimeError("The conversation changed. Ask the agent to propose the action again.", false);
@@ -316,26 +320,28 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
       instructions: agent.instructions,
       workflowInvocation: Boolean(workflow),
       ambient,
+      memberJoinInstructions: memberJoin?.instructions,
       input: JSON.stringify({
         channel: { name: agent.channel_name, visibility: agent.visibility },
         threadUrl: new URL(`/threads/${encodeURIComponent(job.thread_id)}`, origin).href,
         thread,
-        ...(ambient ? { precedingMessages: precedingReplies, message: request } : { precedingReplies, request }),
+        ...(memberJoin ? { memberJoin: { memberName: memberJoin.memberName, announcement: memberJoin.announcement } }
+          : ambient ? { precedingMessages: precedingReplies, message: request } : { precedingReplies, request }),
         ...(workflow && { workflow }),
         currentTime: { timestamp: startedAt.toISOString(), timezone: "UTC" },
       }),
       // Generated Eldstad links and author names do not qualify as user-supplied public URLs.
       webContext: JSON.stringify([thread?.body, ...precedingReplies.map(({ body }) => body), request.body,
         ...(workflow?.fields.map(({ value }) => value) ?? [])]),
-      web: !ambient && agent.web,
+      web: !automatic && agent.web,
       signal,
-      steering: ambient ? undefined : async () => {
+      steering: automatic ? undefined : async () => {
         const { version, requests } = await store.readBuiltInAgentSteering(job);
         steeringVersion = version;
         return requests;
       },
       authorize,
-      approval: ambient ? undefined : {
+      approval: automatic ? undefined : {
         ...(pending && previous && { resume: { state: previous.state, action: pending.action, decision: pending.decision } }),
         consume: async (action) => {
           if (!pending) return null;
@@ -352,9 +358,12 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
         ...(oauth_state && { oauth: mcpOAuthCredentials(store, secret, origin, { agentId: agent.agent_id, url }, { signal, authorize }) }),
       }))),
     });
-    const reply = ambient ? listeningAgentReply(body) : body.trim();
-    if (reply) output = { body: reply.slice(0, 16_000) };
-    else output = ambient ? "skip" : { error: "The model returned an empty reply.", retryable: true };
+    if (memberJoin) output = memberJoinAgentActions(body);
+    else {
+      const reply = ambient ? listeningAgentReply(body) : body.trim();
+      if (reply) output = { body: reply.slice(0, 16_000) };
+      else output = ambient ? "skip" : { error: "The model returned an empty reply.", retryable: true };
+    }
   } catch (error) {
     if (error instanceof AgentToolApprovalRequired && contextDigest && steeringVersion !== undefined && !shutdown.aborted) {
       const checkpoint = await sealAgentCheckpoint(secret, job.id, error.state, contextDigest);

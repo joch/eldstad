@@ -22,7 +22,7 @@ The provider receives the new message and a bounded amount of recent context fro
 
 In **Workspace settings → People**, set **Announcement channel** to an active, unshared workspace channel. Eldstad posts there when a new member joins. Select **Off** to stop posting announcements.
 
-Assign an agent to the announcement channel and turn on **React to member joins** in its editor to add a 👋 reaction to new join posts. Reactions are independent of listening and use no model calls.
+Assign an agent to the announcement channel and enter **Member join instructions** in its editor. For example, ask it to react with 🎉 or reply in the announcement’s thread. The agent can react, reply, do both, or stay silent according to its instructions. Join runs are independent of channel listening and use only the join announcement and member name as context, without web or MCP tools.
 
 ### Ask and follow the reply
 

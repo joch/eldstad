@@ -307,7 +307,7 @@ async function createWorkspaceMemberAccount(database: Database, workspaceId: str
   if (channels.length) {
     await database.insertInto("channel_members").values(channels.map(({ id }) => ({ channel_id: id, user_id: userId }))).execute();
   }
-  await announceWorkspaceJoin(database, workspaceId, input.name);
+  await announceWorkspaceJoin(database, workspaceId, userId, input.name);
   return userId;
 }
 

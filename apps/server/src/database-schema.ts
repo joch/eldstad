@@ -40,6 +40,7 @@ type MessageRow = {
   author_id: string | null;
   agent_id: string | null;
   system_kind: Generated<"workspace_join" | null>;
+  workspace_join_user_id: Generated<string | null>;
   is_handoff: Generated<boolean>;
   is_guest: Generated<boolean>;
   body: string;
@@ -93,7 +94,7 @@ export type MessageReferenceRow = {
 export type BuiltInAgentRecord = {
   workspace_id: string; channel_id: string; agent_id: string; revision: string; enabled: boolean; instructions: string;
   provider_kind: BuiltInAgentProviderInput["kind"]; provider_model: string;
-  web: boolean; listen_channel_ids: string[]; react_to_member_joins: boolean;
+  web: boolean; listen_channel_ids: string[]; member_join_instructions: string | null;
 };
 export type BuiltInAgentConnectorRecord = {
   agent_id: string; url: string; position: number; tools: string[]; token: string | null;
@@ -117,6 +118,7 @@ export type BuiltInAgentRunRecord = {
   claim_id: string | null; claim_until: Date | null; retryable: boolean; steering_version: number;
   workflow_input: ChannelWorkflowAgentInput | null;
   ambient: boolean;
+  member_join: boolean;
 };
 
 export type CompanyOidcRecord = {
@@ -343,10 +345,10 @@ export interface Tables {
   built_in_agent_connectors: BuiltInAgentConnectorRecord;
   built_in_agent_oauth_flows: Omit<BuiltInAgentOAuthFlow, "id"> & { id: Generated<string> };
   built_in_agent_avatars: { agent_id: string; id: string; content_type: string; bytes: Buffer };
-  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "retryable" | "steering_version" | "workflow_input" | "ambient"> & {
+  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "retryable" | "steering_version" | "workflow_input" | "ambient" | "member_join"> & {
     id: Generated<string>; status: Generated<BuiltInAgentRun["status"]>; created_at: Generated<Date>; retryable: Generated<boolean>;
     steering_version: Generated<number>; workflow_input: Generated<ChannelWorkflowAgentInput | null>;
-    ambient: Generated<boolean>;
+    ambient: Generated<boolean>; member_join: Generated<boolean>;
   };
   built_in_agent_steering: { channel_id: string; message_id: string; run_id: string };
   agent_tool_approvals: Omit<ApprovalRecord, "id" | "decision" | "expires_at" | "draft_edits"> & {

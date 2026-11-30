@@ -624,6 +624,7 @@ export interface BuiltInAgentConnectorInput {
 
 export const maxBuiltInAgentConnectors = 8;
 export const maxBuiltInAgentChannels = 50;
+export const maxMemberJoinInstructionsLength = 4000;
 
 export interface BuiltInAgentConnectorTool {
   name: string;
@@ -638,7 +639,7 @@ export interface BuiltInAgentConfigInput {
   channelId?: string;
   channelIds?: string[];
   listenChannelIds?: string[];
-  reactToMemberJoins?: boolean;
+  memberJoinInstructions?: string | null;
   enabled: boolean;
   provider: BuiltInAgentProviderInput;
   web: boolean;
@@ -650,7 +651,7 @@ export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "conne
   channelId: string;
   channelIds: string[];
   listenChannelIds: string[];
-  reactToMemberJoins: boolean;
+  memberJoinInstructions: string | null;
   avatarId?: string;
   connectors: (Pick<BuiltInAgentConnectorInput, "url" | "tools"> & {
     hasToken: boolean;

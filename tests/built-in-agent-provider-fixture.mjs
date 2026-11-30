@@ -19,6 +19,12 @@ export const listeningFixtures = {
   rootReply: "Contoso renewed on Tuesday, according to the note above.",
   threadReply: "The renewal was on Tuesday.",
 };
+export const memberJoinFixtures = {
+  react: "React with 🎉 for new members.",
+  both: "Welcome the member in a reply and react with 🙌🏽.",
+  silent: "Stay silent when someone joins.",
+  reply: "Welcome to the workspace, Welcomed!",
+};
 export const connectorUrl = "https://crm.eldstad.example.test/mcp";
 export const secondConnectorUrl = "https://billing.eldstad.example.test/mcp";
 export const alternateConnectorUrl = "https://crm.eldstad.example.test/other-mcp";
@@ -333,6 +339,27 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       }
       return streamResponse(body, [{ type: "message", id: "msg_listening_fixture", role: "assistant", status: "completed",
         content: [{ type: "output_text", text, annotations: [] }] }]);
+    }
+    if (context?.memberJoin) {
+      assert.deepEqual(body.tools, [], "join runs never receive web or MCP tools");
+      assert.deepEqual(Object.keys(context).sort(), ["channel", "currentTime", "memberJoin", "threadUrl"]);
+      assert.equal(context.channel.name, "welcome-joins");
+      const { memberName, announcement } = context.memberJoin;
+      assert.equal(announcement.body, `${memberName} joined the workspace.`);
+      assert.equal(announcement.author.kind, "system");
+
+      let action;
+      if (body.instructions.includes(memberJoinFixtures.react)) {
+        if (memberName === "Holdwelcome") await holdSteeringRequest("member-join-revoke", request);
+        action = { reply: null, reaction: "🎉" };
+      } else if (body.instructions.includes(memberJoinFixtures.both)) {
+        action = { reply: memberJoinFixtures.reply, reaction: "🙌🏽" };
+      } else {
+        assert.ok(body.instructions.includes(memberJoinFixtures.silent), "the provider receives the configured join instructions");
+        action = { reply: null, reaction: null };
+      }
+      return streamResponse(body, [{ type: "message", id: "msg_join_fixture", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: JSON.stringify(action), annotations: [] }] }]);
     }
     if (context?.question === editDraftQuestion || context?.request?.body?.endsWith(editDraftQuestion)) {
       const result = body.input.find(({ type }) => type === "function_call_output");
