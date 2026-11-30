@@ -134,14 +134,16 @@ function GuestComposer({ name, threadId, draft, onDraftChange, onSent, onAccessC
   return <form className="guest-composer" aria-label={label} onSubmit={send}>
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="guest-composer-row">
-      <textarea aria-label={label} placeholder={label} value={draft.body} readOnly={pending} maxLength={8000} rows={2}
+      <textarea aria-label={label} placeholder={label} value={draft.body} readOnly={pending} maxLength={8000} rows={1}
         onChange={(event) => { onDraftChange({ body: event.currentTarget.value }); setError(""); }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
           event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }} />
-      <button type="submit" className="primary" disabled={!draft.body.trim() || pending}>{pending ? "Sending…" : "Send"}</button>
+      <button type="submit" className="send" disabled={!draft.body.trim() || pending} aria-label={pending ? "Sending…" : "Send"}>
+        {pending ? <span aria-hidden="true">…</span> : <ChatIcon name="arrowUp" />}
+      </button>
     </div>
   </form>;
 }

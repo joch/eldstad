@@ -150,7 +150,7 @@ export function PersonalAgentComposer({ label, placeholder, context, attachment,
         {context ? <button type="submit" className="primary personal-agent-ask" disabled={pending || !text.trim()}>
           {pending ? "Sending…" : "Ask privately"}
         </button> : <button type="submit" className="send" disabled={pending || !text.trim()} aria-label="Send private message">
-          <span aria-hidden="true">{pending ? "…" : "↑"}</span>
+          {pending ? <span aria-hidden="true">…</span> : <ChatIcon name="arrowUp" />}
         </button>}
       </div>
       {onCancel && <button type="button" className="text-button personal-agent-cancel"

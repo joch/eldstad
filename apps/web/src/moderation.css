@@ -4,20 +4,21 @@
   margin: auto;
   padding: 20px;
   border: 1px solid var(--hair);
-  border-radius: 16px;
-  background: var(--paper);
+  border-radius: 12px;
+  background: var(--surface);
   color: var(--ink);
+  box-shadow: var(--shadow-dialog);
 }
-.moderation-dialog::backdrop { background: rgb(31 24 20 / .55); }
-.moderation-dialog-content, .moderation-queue { display: grid; gap: 12px; }
-.moderation-dialog-content h2 { font-size: 16px; }
+.moderation-dialog::backdrop { background: var(--scrim); }
+.moderation-dialog-content, .moderation-queue { display: grid; gap: 14px; }
+.moderation-dialog-content h2 { font-size: 19px; line-height: 1.25; letter-spacing: -.02em; }
 .moderation-dialog-content p:not(.form-error) { color: var(--quiet); font-size: 14px; }
 .moderation-dialog textarea, .moderation-review textarea {
   width: 100%;
   min-height: 74px;
   padding: 8px 10px;
-  border: 1px solid var(--hair);
-  border-radius: 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
   background: var(--paper);
   color: var(--ink);
   resize: vertical;
@@ -28,27 +29,24 @@
   margin: 0;
   padding: 0;
 }
-.moderation-list {
-  border: 1px solid var(--hair);
-  border-radius: 12px;
-  overflow: hidden;
-}
-.moderation-list li + li, .moderation-posts li + li { border-block-start: 1px solid var(--hair); }
+.moderation-list li, .moderation-posts li { border-block-start: 1px solid var(--divider); }
 .moderation-list-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
   width: 100%;
-  padding: 10px 14px;
+  min-height: 44px;
+  padding: 10px 8px;
   border: 0;
-  background: var(--paper);
+  border-radius: 6px;
+  background: transparent;
   color: var(--ink);
   font: inherit;
   text-align: start;
   cursor: pointer;
 }
-.moderation-list-row:hover { background: var(--panel); }
+.moderation-list-row:hover { background: var(--hover); }
 .moderation-list-row:focus-visible { outline-offset: -3px; }
 .moderation-list-row svg { width: 16px; height: 16px; color: var(--quiet); }
 .moderation-list-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
@@ -71,11 +69,7 @@
   margin-inline-start: -6px;
 }
 .moderation-back svg { width: 15px; height: 15px; }
-.moderation-posts {
-  border: 1px solid var(--hair);
-  border-radius: 10px;
-}
-.moderation-posts li { display: grid; gap: 4px; padding: 10px 12px; }
+.moderation-posts li { display: grid; gap: 4px; padding-block: 10px; }
 .moderation-post-meta {
   display: flex;
   flex-wrap: wrap;
@@ -86,4 +80,9 @@
   overflow-wrap: anywhere;
 }
 .moderation-evidence { white-space: pre-wrap; overflow-wrap: anywhere; }
-blockquote.moderation-evidence { display: grid; gap: 3px; margin: 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--hair); }
+blockquote.moderation-evidence { display: grid; gap: 3px; margin: 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--divider); }
+
+@media (max-width: 680px), (pointer: coarse) {
+  .moderation-back { min-height: 44px; }
+  .moderation-dialog textarea, .moderation-review textarea { font-size: 16px; }
+}

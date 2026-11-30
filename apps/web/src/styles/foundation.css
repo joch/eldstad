@@ -1,20 +1,32 @@
 :root {
   color-scheme: light dark;
-  --paper: light-dark(#fff, #161617);
+  --paper: light-dark(#faf9f7, #1f1e22);
   --rail: var(--theme-rail);
-  --panel: light-dark(#f3f4f6, #26272a);
-  --ink: light-dark(#17181a, #f5f4f2);
-  --quiet: light-dark(#52555c, #bcbfc4);
-  --hair: light-dark(#d4d7dc, #42434a);
+  --panel: light-dark(#f0eeea, #29282d);
+  --surface: light-dark(#fff, #27262b);
+  --ink: light-dark(#242321, #f1efeb);
+  --quiet: light-dark(#615d57, #b8b4bf);
+  --divider: light-dark(#e6e2dc, #37353d);
+  --hair: light-dark(#d8d3cb, #48454f);
+  --control-border: light-dark(#8b847a, #77727f);
+  --hover: light-dark(#efede9, #2d2b32);
   --accent: var(--theme-accent);
   --heat: var(--theme-heat);
   --heat-wash: var(--theme-wash);
-  --danger: light-dark(#9b3b28, #ffad92);
-  --avatar-own: light-dark(#eed6c7, #52382d);
-  --avatar-own-text: light-dark(#823c26, #fac2ab);
-  --avatar-peer: light-dark(#dce6d8, #334139);
-  --avatar-peer-text: light-dark(#3b634c, #c1dbc5);
+  --selected: var(--theme-selected);
+  --focus: var(--accent);
+  --ember: light-dark(#954c38, #eaa991);
+  --ember-text: light-dark(#fff, #2d1b16);
+  --danger: light-dark(#a22f3d, #ffa1ab);
+  --danger-wash: light-dark(#f9e9eb, #412b35);
+  --avatar-own: light-dark(#efe0d5, #49342d);
+  --avatar-own-text: light-dark(#824733, #f0bfac);
+  --avatar-peer: light-dark(#e4ebe1, #323f38);
+  --avatar-peer-text: light-dark(#385e4a, #c2dcc9);
   --button-text: var(--theme-button-text);
+  --scrim: light-dark(rgb(35 31 37 / 32%), rgb(12 10 15 / 65%));
+  --shadow-popover: 0 2px 6px light-dark(#2822310d, #0e0b14a6), 0 10px 24px light-dark(#28223114, #0e0b1473);
+  --shadow-dialog: 0 4px 12px light-dark(#28223114, #0e0b1480), 0 20px 60px light-dark(#28223121, #0e0b1480);
   --safe-area-top: env(safe-area-inset-top, 0px);
   --safe-area-right: env(safe-area-inset-right, 0px);
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
@@ -47,10 +59,10 @@
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
 h1, h2, p, form { margin: 0; }
-button, input, textarea { font: inherit; color: inherit; }
+button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .6; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .sr-only {
   position: absolute;
@@ -67,8 +79,8 @@ button:disabled { cursor: default; opacity: .6; }
   display: flex;
   align-items: center;
   gap: 10px;
-  font: 29px/1 Georgia, serif;
-  letter-spacing: -.045em;
+  font: 650 20px/1.1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  letter-spacing: -.035em;
 }
 
 .brand-mark {
@@ -76,15 +88,15 @@ button:disabled { cursor: default; opacity: .6; }
   place-items: center;
   width: 31px;
   height: 31px;
-  border-radius: 10px;
-  background: var(--heat);
+  border-radius: 9px;
+  background: var(--ember);
 }
 
 .brand-mark::before {
   content: "";
   width: 12px;
   height: 15px;
-  border: 1.8px solid var(--button-text);
+  border: 1.8px solid var(--ember-text);
   border-radius: 12px 4px 12px 12px;
   transform: rotate(17deg);
 }
@@ -99,21 +111,20 @@ button:disabled { cursor: default; opacity: .6; }
   padding: 24px;
   padding: max(24px, var(--safe-area-top)) max(24px, var(--safe-area-right))
     max(24px, var(--safe-area-bottom)) max(24px, var(--safe-area-left));
-  background: radial-gradient(ellipse at top, var(--panel), var(--paper) 70%);
+  background: var(--paper);
 }
 
 .sign-in {
-  width: min(100%, 380px);
+  width: min(100%, 404px);
   display: grid;
-  gap: 20px;
-  padding: 28px;
-  border: 1px solid var(--hair);
-  border-radius: 18px;
-  background: var(--paper);
-  box-shadow: 0 8px 35px color-mix(in srgb, var(--ink) 7%, transparent);
+  gap: 24px;
+  padding: clamp(22px, 5vw, 36px);
+  border: 1px solid var(--divider);
+  border-radius: 16px;
+  background: var(--surface);
 }
 
-.sign-in h1 { font-size: 21px; line-height: 1.2; }
+.sign-in h1 { font-size: clamp(22px, 4vw, 26px); line-height: 1.16; letter-spacing: -.03em; }
 .sign-in form { display: grid; min-width: 0; gap: 7px; }
 .sign-in label { font-size: 13px; font-weight: 650; }
 .sign-in input {
@@ -122,9 +133,9 @@ button:disabled { cursor: default; opacity: .6; }
   min-height: 43px;
   margin-bottom: 7px;
   padding: 9px 11px;
-  border: 1px solid var(--hair);
+  border: 1px solid var(--control-border);
   border-radius: 8px;
-  background: var(--panel);
+  background: var(--surface);
 }
 
 .workspace-onboarding { width: min(100%, 420px); }
@@ -136,8 +147,9 @@ button:disabled { cursor: default; opacity: .6; }
 .community-policy-page h1 { font-size: clamp(23px, 5vw, 32px); }
 .community-policy-text { display: grid; gap: 14px; white-space: pre-wrap; }
 .community-policy-retry { justify-self: start; }
-.gate-heading { display: grid; gap: 5px; }
-.gate-heading p, .input-hint { color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
+.gate-heading { display: grid; gap: 7px; }
+.gate-heading p { color: var(--quiet); font-size: 14px; overflow-wrap: anywhere; }
+.input-hint { color: var(--quiet); font-size: 13px; overflow-wrap: anywhere; }
 .sign-in-password-hint { margin-top: -8px; margin-bottom: 3px; }
 .gate-link { justify-self: start; color: var(--accent); }
 .sign-in-emergency { padding: 0; border: 0; background: none; }
@@ -163,8 +175,15 @@ button:disabled { cursor: default; opacity: .6; }
 }
 
 .primary { background: var(--heat); color: var(--button-text); }
-.secondary { background: var(--panel); border-color: var(--hair); }
+.primary:enabled:hover { background: color-mix(in srgb, var(--heat) 89%, var(--button-text)); }
+.secondary { background: var(--surface); border-color: var(--control-border); }
+.secondary:enabled:hover { background: var(--hover); }
 .form-error, .composer-error { color: var(--danger); font-size: 13px; }
 .demo-sign-in { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .demo-sign-in p { grid-column: 1 / -1; color: var(--quiet); font-size: 13px; }
 .demo-sign-in button { padding-inline: 7px; font-size: 13px; }
+
+@media (max-width: 480px) {
+  .gate { align-items: start; padding-block-start: max(42px, var(--safe-area-top)); }
+  .sign-in { padding-inline: 0; border: 0; background: transparent; }
+}

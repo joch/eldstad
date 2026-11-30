@@ -5,7 +5,7 @@
   min-height: 0;
 }
 
-.mobile-list-header { background: color-mix(in srgb, var(--rail) 72%, var(--paper)); }
+.mobile-list-header { background: var(--paper); }
 .mobile-list-header .section-title { flex: 1; }
 .mobile-list-header h1:focus { outline: none; }
 .mobile-list-header :is(.brand-mark, .workspace-logo-image) { flex: none; width: 34px; height: 34px; border-radius: 9px; }
@@ -28,7 +28,7 @@
   min-height: 0;
   flex: 1;
   margin-inline: auto;
-  padding: 8px clamp(12px, 2.1vw, 24px) 20px;
+  padding: 12px var(--conversation-gutter) 20px;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-color: var(--hair) transparent;
@@ -38,8 +38,8 @@
 .mobile-list-scroll > .mobile-home-shortcuts { margin-block: 0 10px; }
 .mobile-list-empty { padding: 8px; color: var(--quiet); font-size: 14px; }
 
-.mobile-list-scroll .direct-message-row + .direct-message-row { border-block-start: 1px solid var(--hair); border-radius: 0; }
-.mobile-list-scroll .direct-message-entry { gap: 10px; min-height: 61px; padding-block: 6px; padding-inline-start: 6px; }
+.mobile-list-scroll .direct-message-row + .direct-message-row { border-block-start: 1px solid var(--divider); border-radius: 0; }
+.mobile-list-scroll .direct-message-entry { gap: 10px; min-height: 62px; padding-block: 7px; padding-inline-start: 8px; }
 .mobile-list-scroll .direct-message-entry .avatar { width: 34px; height: 34px; border-radius: 9px; font-size: 12px; }
 .mobile-list-scroll .direct-message-entry > .avatar { flex: none; }
 .mobile-list-scroll .direct-message-dismiss { align-self: center; min-height: 44px; }
@@ -63,8 +63,7 @@
   .workspace.mobile-overview { grid-template-rows: minmax(0, 1fr) auto; }
 
   .mobile-overview {
-    --mobile-navigation-surface: color-mix(in srgb, var(--rail) 46%, var(--paper));
-    --mobile-divider: color-mix(in srgb, var(--ink) 27%, var(--paper));
+    --mobile-navigation-surface: color-mix(in srgb, var(--rail) 55%, var(--paper));
   }
 
   .mobile-list-scroll .channel-entry { color: var(--ink); font-size: 15px; }
@@ -73,16 +72,13 @@
     color: var(--ink);
     font-size: 13px;
     font-weight: 650;
-    letter-spacing: normal;
-    text-transform: none;
   }
 
   .mobile-list-scroll > .mobile-unread-channels {
     gap: 0;
-    margin-block: 0 13px;
-    padding: 7px 3px 4px 5px;
-    border-inline-start: 3px solid var(--accent);
-    border-radius: 8px;
+    margin-block: 0 16px;
+    padding: 8px 6px 5px;
+    border-radius: 10px;
     background: var(--heat-wash);
   }
   .mobile-unread-channels .channel-nav-heading h2 { display: flex; align-items: center; gap: 7px; }
@@ -92,24 +88,23 @@
     font-size: 12px;
     font-variant-numeric: tabular-nums;
   }
-  .mobile-unread-channels .channel-entry { border-inline-start-width: 1px; }
 
   .mobile-list-header .mobile-new-message {
     padding-inline: 12px;
-    background: var(--accent);
-    color: var(--button-text);
+    background: var(--selected);
+    color: var(--accent);
   }
   .mobile-list-header .mobile-new-message:hover {
-    background: color-mix(in srgb, var(--accent) 90%, var(--ink));
-    color: var(--button-text);
+    background: var(--heat-wash);
+    color: var(--accent);
   }
 
   .mobile-navigation {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 2px;
-    padding: 7px 8px 8px;
-    border-top: 1px solid var(--mobile-divider);
+    padding: 5px 8px 6px;
+    border-top: 1px solid var(--divider);
     background: var(--mobile-navigation-surface);
   }
   .mobile-navigation button {
@@ -123,7 +118,7 @@
     border: 0;
     border-radius: 10px;
     background: transparent;
-    color: var(--ink);
+    color: var(--quiet);
     font-size: 12px;
     font-weight: 600;
     line-height: 1.2;
@@ -134,13 +129,13 @@
     position: relative;
     display: grid;
     place-items: center;
-    width: 39px;
-    height: 26px;
-    border-radius: 999px;
+    width: 36px;
+    height: 25px;
+    border-radius: 7px;
   }
   .mobile-navigation button[aria-current="page"] .mobile-navigation-icon {
-    background: var(--accent);
-    color: var(--button-text);
+    background: var(--selected);
+    color: var(--accent);
   }
   .mobile-navigation-icon .chat-icon { width: 20px; height: 20px; }
   .mobile-navigation-icon .activity-badge {

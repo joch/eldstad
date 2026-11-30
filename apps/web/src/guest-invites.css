@@ -3,23 +3,23 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 6px 9px;
 }
 
 .guest-access-heading { justify-content: space-between; }
 
 .guest-access-label {
-  padding: 1px 6px;
+  padding: 2px 6px;
   border-radius: 4px;
-  background: var(--heat-wash);
+  background: var(--selected);
   color: var(--accent);
   font-size: 11px;
   font-weight: 650;
 }
 
-.guest-issued { display: grid; gap: 6px; }
+.guest-issued { display: grid; gap: 8px; }
 
-.guest-access { border-top: 1px solid var(--hair); padding-top: 14px; }
+.guest-access { border-block-start: 1px solid var(--divider); padding-block-start: 16px; }
 .workspace-guest-access .guest-access { border: 0; padding: 0; }
 .workspace-guest-access .people-section-header > div:first-child { flex: 1 1 210px; }
 .workspace-guest-access .people-section-header .settings-picker { flex: 0 1 210px; min-width: 0; }
