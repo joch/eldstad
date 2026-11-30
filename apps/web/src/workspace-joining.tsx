@@ -187,7 +187,7 @@ export function WorkspaceJoiningPolicy({ revision, ...props }: JoiningProps & { 
   </section>;
 }
 
-export function WorkspaceInviteLinks(props: JoiningProps) {
+export function WorkspaceInviteSettings(props: JoiningProps) {
   const { dateTime } = useTimeFormatters();
   const id = useId();
   const linksHeading = useRef<HTMLHeadingElement>(null);
@@ -201,10 +201,16 @@ export function WorkspaceInviteLinks(props: JoiningProps) {
   const [revokeId, setRevokeId] = useState<string>();
   const [linkError, setLinkError] = useState("");
   const [linkNotice, setLinkNotice] = useState("");
+  const [announcementDraft, setAnnouncementDraft] = useState<string>();
+  const [announcementError, setAnnouncementError] = useState("");
+  const [announcementSaved, setAnnouncementSaved] = useState(false);
 
   const { settings, setSettings, loadError, busy, canVerifyEmail, retry, update } = useJoiningSettings(props);
   const activeIssued = issued && settings?.links.some((link) => link.id === issued.link.id && linkStatus(link) === "Active")
     ? issued : undefined;
+  const announcement = settings?.joinAnnouncements;
+  const announcementChannel = announcementDraft ?? announcement?.channelId ?? "";
+  const announcementChanged = (announcement?.channelId ?? "") !== announcementChannel;
 
   useEffect(() => { if (showCreate) daysField.current?.focus(); }, [showCreate]);
   useEffect(() => { if (activeIssued) issuedHeading.current?.focus(); }, [activeIssued]);
@@ -252,6 +258,19 @@ export function WorkspaceInviteLinks(props: JoiningProps) {
     }, setLinkError, "Could not revoke the invite link. Try again.");
   }
 
+  function changeAnnouncementChannel(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!announcementChanged || showCreate || revokeId) return;
+    const channelId = announcementChannel || null;
+    void update(async (signal) => {
+      await api.setJoinAnnouncementChannel(channelId, signal);
+      if (signal.aborted) return;
+      setSettings((current) => current && { ...current, joinAnnouncements: { ...current.joinAnnouncements, channelId } });
+      setAnnouncementDraft(undefined);
+      setAnnouncementSaved(true);
+    }, setAnnouncementError, "Could not save join announcements. Try again.");
+  }
+
   if (loadError || !settings) return <section className="members-group" aria-labelledby={`${id}-links`}>
     <header className="people-section-header"><h3 id={`${id}-links`}>Shareable invite links</h3></header>
     {loadError ? <div className="members-list-error">
@@ -260,7 +279,7 @@ export function WorkspaceInviteLinks(props: JoiningProps) {
     </div> : <p className="members-notice" role="status">Loading invite links…</p>}
   </section>;
 
-  return <section className="members-group workspace-invite-links" aria-labelledby={`${id}-links`}
+  return <><section className="members-group workspace-invite-links" aria-labelledby={`${id}-links`}
     onKeyDown={(event) => {
       if (event.key !== "Escape" || event.nativeEvent.isComposing || (!revokeId && !showCreate)) return;
       event.preventDefault();
@@ -328,5 +347,26 @@ export function WorkspaceInviteLinks(props: JoiningProps) {
         </li>;
       })}
     </ul> : <p className="members-notice">No shareable invite links.</p>}
-  </section>;
+  </section>
+  {announcement && <section className="members-group workspace-join-announcements" aria-labelledby={`${id}-announcements`}>
+    <header className="people-section-header"><h3 id={`${id}-announcements`}>Join announcements</h3></header>
+    <p className="members-notice" id={`${id}-announcements-description`}>Post a message when a new member joins the workspace.</p>
+    <form className="members-form" onSubmit={changeAnnouncementChannel}>
+      <label htmlFor={`${id}-announcement-channel`}>Announcement channel</label>
+      <select id={`${id}-announcement-channel`} aria-describedby={`${id}-announcements-description`}
+        disabled={busy || showCreate || Boolean(revokeId)} value={announcementChannel} onChange={(event) => {
+          setAnnouncementDraft(event.currentTarget.value);
+          setAnnouncementError("");
+          setAnnouncementSaved(false);
+        }}>
+        <option value="">Off</option>
+        {announcement.channelId && !announcement.channels.some(({ id: channelId }) => channelId === announcement.channelId)
+          && <option value={announcement.channelId} disabled>Unavailable channel</option>}
+        {announcement.channels.map(({ id: channelId, name }) => <option key={channelId} value={channelId}>#{name}</option>)}
+      </select>
+      {announcementError && <p className="form-error" role="alert">{announcementError}</p>}
+      {announcementSaved && <p className="members-notice" role="status">Join announcements saved.</p>}
+      <button className="primary" disabled={busy || showCreate || Boolean(revokeId) || !announcementChanged}>Save join announcements</button>
+    </form>
+  </section>}</>;
 }

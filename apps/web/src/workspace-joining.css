@@ -2,8 +2,17 @@
 .workspace-invite-links h3,
 .workspace-invite-links h4 { margin: 0; }
 
-.workspace-joining .members-form { width: 100%; }
-.workspace-joining .members-form > button { justify-self: start; }
+:is(.workspace-joining, .workspace-join-announcements) .members-form { width: 100%; }
+:is(.workspace-joining, .workspace-join-announcements) .members-form > button { justify-self: start; }
+.workspace-join-announcements select {
+  min-width: 0;
+  min-height: 43px;
+  padding: 7px 9px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--ink);
+}
 
 .workspace-joining-options {
   display: grid;
@@ -53,5 +62,5 @@
 }
 
 @media (max-width: 680px), (pointer: coarse) {
-  .workspace-invite-limits input, .workspace-join-domains textarea { min-height: 44px; font-size: 16px; }
+  .workspace-invite-limits input, .workspace-join-domains textarea, .workspace-join-announcements select { min-height: 44px; font-size: 16px; }
 }

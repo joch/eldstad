@@ -8,7 +8,7 @@ const messageInput = z.strictObject({ channelId: z.uuid() });
 const location = { channelId: z.uuid(), messageId: z.uuid(), threadId: z.uuid() };
 const mentionPayload = z.strictObject({ ...location, requesterId: z.string(), channelCursor: z.string() });
 const messagePayload = z.strictObject({ ...location, body: z.string(), authorId: z.string(),
-  authorKind: z.enum(["person", "integration", "agent"]), isThreadReply: z.boolean() });
+  authorKind: z.enum(["person", "integration", "agent", "system"]), isThreadReply: z.boolean() });
 
 export type AgentEventName = "agent.mentioned" | "message.created";
 export type AgentEventOccurrence = {

@@ -1,7 +1,8 @@
 import { setTimeout as wait } from "node:timers/promises";
+import type { ChatAuthor } from "@eldstad/protocol";
 
 export type AgentConversationMessage = {
-  author: { name: string; kind: "person" | "agent" | "integration"; guest?: true };
+  author: { name: string; kind: NonNullable<ChatAuthor["kind"]>; guest?: true };
   createdAt: string;
   editedAt?: string;
   body: string;

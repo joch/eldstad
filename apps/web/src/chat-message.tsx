@@ -42,6 +42,7 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
   const content = saved && (saved.editVersion ?? 0) > (message.editVersion ?? 0) ? saved : message;
   const integration = message.author.kind === "integration";
   const agent = message.author.kind === "agent";
+  const system = message.author.kind === "system";
   const owner = message.author.owner;
   const own = agent ? owner?.id === ownId : message.author.id === ownId;
   const canEdit = onSaveEdit && canChangeMessage(message, ownId);
@@ -65,14 +66,14 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
     <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined} ref={article}
       data-continuation={compact || undefined} data-thread-open={threadOpen || undefined}>
       {compact ? <time className="message-continuation-time" dateTime={message.createdAt} aria-hidden="true">{sentTime}</time>
-        : integration ? avatar : <button type="button" className="profile-avatar-trigger" aria-haspopup="dialog"
+        : integration || system ? avatar : <button type="button" className="profile-avatar-trigger" aria-haspopup="dialog"
           aria-label={`View profile for ${message.author.name}`} onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}>
           {avatar}
         </button>}
       <div className="message-content">
         <div className="message-header">
           <div className={compact ? "message-byline sr-only" : "message-byline"}>
-            {compact || integration ? <strong>{message.author.name}</strong>
+            {compact || integration || system ? <strong>{message.author.name}</strong>
               : <button type="button" className="profile-name-trigger" aria-haspopup="dialog"
                 onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}><strong>{message.author.name}</strong></button>}
             {integration && <span className="integration-label">Webhook</span>}
@@ -97,13 +98,14 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
           }} />
           : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
           : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
+          : system ? <div className="message-text"><div className="message-copy">{content.body}</div></div>
           : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel}
             markdown={agent} formatting={!integration} /> : null}
         {compact && editedLabel && <time className="message-edited continuation-edited" dateTime={content.editedAt}
           title={`Edited ${editedLabel}`} aria-hidden="true">Edited</time>}
         {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments}
           getUrl={(id, preview) => attachmentUrl(attachmentChannelId, id, preview)} />}
-        {attachmentChannelId && !editing && !integration && !agent && !message.slack && !message.handoff
+        {attachmentChannelId && !editing && !integration && !agent && !system && !message.slack && !message.handoff
           && !message.author.workspaceName && !message.author.guest && content.body &&
           <MessageLinkPreview channelId={attachmentChannelId} messageId={message.id} body={content.body}
             editVersion={content.editVersion ?? 0} onSessionExpired={onSessionExpired} />}

@@ -173,6 +173,7 @@ export interface WorkspaceJoining {
   emailConfigured: boolean;
   googleConfigured?: boolean;
   links: WorkspaceInviteLink[];
+  joinAnnouncements: { channelId: string | null; channels: { id: string; name: string }[] };
 }
 
 export type ChannelVisibility = "workspace" | "private";
@@ -411,7 +412,7 @@ export interface FederationPending {
 }
 
 export interface ChatAuthor extends ChatPerson {
-  kind?: "person" | "integration" | "agent";
+  kind?: "person" | "integration" | "agent" | "system";
   owner?: { id: string; name: string };
   workspaceName?: string;
   guest?: boolean;
@@ -543,7 +544,7 @@ export interface MessageReaction {
 export interface MessageReactionPeople {
   emoji: MessageReactionEmoji;
   customEmoji?: WorkspaceEmoji;
-  people: ChatPerson[];
+  people: ChatAuthor[];
 }
 
 export type SetReactionInput = { reacted: boolean } & (
@@ -636,6 +637,8 @@ export interface BuiltInAgentConfigInput {
   instructions: string;
   channelId?: string;
   channelIds?: string[];
+  listenChannelIds?: string[];
+  reactToMemberJoins?: boolean;
   enabled: boolean;
   provider: BuiltInAgentProviderInput;
   web: boolean;
@@ -646,6 +649,8 @@ export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "conne
   id: string;
   channelId: string;
   channelIds: string[];
+  listenChannelIds: string[];
+  reactToMemberJoins: boolean;
   avatarId?: string;
   connectors: (Pick<BuiltInAgentConnectorInput, "url" | "tools"> & {
     hasToken: boolean;
@@ -689,7 +694,7 @@ export interface BuiltInAgentRun {
   id: string;
   triggerMessageId: string;
   name: string;
-  status: "queued" | "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled";
+  status: "queued" | "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled" | "skipped";
   error: string | null;
   replyMessageId: string | null;
   canManage: boolean;

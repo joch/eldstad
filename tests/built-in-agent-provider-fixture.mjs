@@ -8,6 +8,17 @@ import { createConnectorOAuthFixture, oauthAnswer, oauthRefreshedAnswer, oauthSe
 export const openaiBaseUrl = "https://openai.eldstad.example.test/v1";
 export const opperBaseUrl = "https://opper.eldstad.example.test/compat";
 export const sampleAnswer = "Fixture sales answer.";
+export const listeningFixtures = {
+  previous: "Contoso renewed on Tuesday.",
+  root: "Does anyone know when Contoso renewed?",
+  older: "Can we double-check that?",
+  followUp: "Could anyone share the date again?",
+  quiet: "Thanks, that's sorted.",
+  malformed: "Check that an invalid provider reply stays private.",
+  revoke: "Check a listening reply while the option is being turned off.",
+  rootReply: "Contoso renewed on Tuesday, according to the note above.",
+  threadReply: "The renewal was on Tuesday.",
+};
 export const connectorUrl = "https://crm.eldstad.example.test/mcp";
 export const secondConnectorUrl = "https://billing.eldstad.example.test/mcp";
 export const alternateConnectorUrl = "https://crm.eldstad.example.test/other-mcp";
@@ -299,6 +310,29 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         type: "message", id: "msg_" + randomUUID().replaceAll("-", ""), role: "assistant", status: "completed",
         content: [{ type: "output_text", text: output, annotations: [] }],
       }]);
+    }
+    if (Object.values(listeningFixtures).includes(context?.message?.body)) {
+      assert.deepEqual(body.tools, [], "listening never receives web or MCP tools");
+      assert.match(body.instructions, /Nobody explicitly invoked you/);
+      assert.match(body.instructions, /Help with sales questions/);
+      assert.equal(context.message.author.kind, "person");
+      let text = "SKIP";
+      if (context.message.body === listeningFixtures.root) {
+        assert.ok(context.precedingMessages.some(({ body }) => body === listeningFixtures.previous));
+        text = `REPLY\n${listeningFixtures.rootReply}`;
+      }
+      if (context.message.body === listeningFixtures.followUp) {
+        assert.equal(context.thread.body, listeningFixtures.root);
+        assert.ok(context.precedingMessages.some(({ body }) => body === listeningFixtures.older));
+        text = `REPLY\n${listeningFixtures.threadReply}`;
+      }
+      if (context.message.body === listeningFixtures.malformed) text = "This reply is missing the required marker.";
+      if (context.message.body === listeningFixtures.revoke) {
+        await holdSteeringRequest("listening-revoke", request);
+        text = `REPLY\n${listeningFixtures.rootReply}`;
+      }
+      return streamResponse(body, [{ type: "message", id: "msg_listening_fixture", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text, annotations: [] }] }]);
     }
     if (context?.question === editDraftQuestion || context?.request?.body?.endsWith(editDraftQuestion)) {
       const result = body.input.find(({ type }) => type === "function_call_output");

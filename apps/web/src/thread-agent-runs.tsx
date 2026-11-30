@@ -11,6 +11,7 @@ const statusText = {
   waiting_approval: "Awaiting approval",
   failed: "Failed",
   cancelled: "Stopped",
+  skipped: "Stayed silent",
   succeeded: "Replied",
 } satisfies Record<BuiltInAgentRun["status"], string>;
 

@@ -362,6 +362,11 @@ export const api = {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
     });
   },
+  setJoinAnnouncementChannel: async (channelId: string | null, signal: AbortSignal): Promise<void> => {
+    await requestResponse("/api/workspace/join-announcements", {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ channelId }), signal,
+    });
+  },
   createWorkspaceInviteLink: (input: { expiresInDays: number; maxJoins: number }, signal: AbortSignal) =>
     post<{ link: WorkspaceInviteLink; url: string }>("/api/workspace/invite-links", input, signal),
   revokeWorkspaceInviteLink: async (id: string, signal: AbortSignal): Promise<void> => {

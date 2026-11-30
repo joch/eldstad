@@ -1,3 +1,4 @@
+import type { ChatAuthor } from "@eldstad/protocol";
 import { sql, type SelectQueryBuilder } from "kysely";
 
 export type AgentEventRow = {
@@ -13,7 +14,7 @@ export type AgentEventRow = {
 export type AgentMessageEventRow = AgentEventRow & {
   body: string;
   authorId: string;
-  authorKind: "person" | "integration" | "agent";
+  authorKind: NonNullable<ChatAuthor["kind"]>;
 };
 
 const batchSize = 64;
