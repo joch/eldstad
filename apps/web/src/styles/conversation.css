@@ -293,7 +293,10 @@ a.message-reference:hover { background: var(--panel); }
 }
 .reaction-chip:hover::before { background: var(--panel); }
 .reaction-chip[aria-pressed="true"] { color: var(--accent); }
-.reaction-chip[aria-pressed="true"]::before { border-color: var(--accent); background: var(--heat-wash); }
+.reaction-chip[aria-pressed="true"]::before {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--heat-wash));
+  background: var(--heat-wash);
+}
 @media (min-width: 681px) and (hover: hover) and (pointer: fine) {
   .message:not(:hover):not(:focus-within) .message-controls:not(:has(details[open])) { opacity: 0; }
 }
