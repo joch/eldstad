@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
+import { agentScopes, carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
   AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription, ChatWorkspaceUpdate,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
@@ -16,9 +16,10 @@ import type {
   ModerationReportInput, ModerationReportStatus, ModerationResolutionInput,
   ChatActivitySummary, UpdateChatPushPreferences,
 } from "@eldstad/protocol";
-import { type Expression, type ExpressionBuilder, Kysely, PostgresDialect, type Selectable, sql } from "kysely";
+import { type Expression, type ExpressionBuilder, Kysely, type NotNull, PostgresDialect, type Selectable, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
 import { channelAgentHistoryLimit, includeSelectedAgentMessage, recentAgentMessages } from "./agent-conversation.js";
+import { readAgentEventBatch, type AgentMessageEventRow } from "./agent-event-batch.js";
 import { createChannelBatches } from "./channel-batches.js";
 import type { ChannelDeltaReader, ChannelDeltaResult } from "./channel-delta-batches.js";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
@@ -106,6 +107,7 @@ type HandoffInput = {
 };
 type AgentReplyInput = { threadId: string; body: string; idempotencyKey: string; handoffId?: string };
 type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: number | null };
+type AgentChannelHistory = { messages: ChatMessage[]; nextCursor: number | null };
 type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
 type WorkspaceMemberRecord = Pick<WorkspaceMember, "id" | "name" | "email" | "role"> & {
   joined_at: Date; revoked_at: Date | null;
@@ -1526,7 +1528,9 @@ export class ChatStore {
       if (role) role.recipients.push(user_id);
       else roleAudiences.set(id, { id, name, handle, recipients: [user_id] });
     }
-    const agents = await this.availableBuiltInAgents(database, channel.id);
+    const agents = await this.builtInAgentChannel(database, channel.id).select(["agent.id", "agent.name"])
+      .unionAll(this.externalAgentChannel(database, channel.id).select(["agents.id", "agents.name"]))
+      .orderBy("name").orderBy("id").execute();
     return { users, channels, roleAudiences, agents };
   }
 
@@ -1534,9 +1538,10 @@ export class ChatStore {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, userId, channelId);
       const { users, channels, roleAudiences, agents } = await this.referenceChoices(transaction, userId, channel);
-      const roles = restrictsCommunityMember(channel.community_mode, channel.workspace_role) ? []
+      const restrictMentions = restrictsCommunityMember(channel.community_mode, channel.workspace_role);
+      const roles = restrictMentions ? []
         : [...roleAudiences.values()].map(({ id, name, handle, recipients }) => ({ id, name, handle, memberCount: recipients.length }));
-      return { users, channels, ...(roles.length && { roles }), ...(agents.length && { agents }) };
+      return { users, channels, ...(roles.length && { roles }), ...(!restrictMentions && agents.length && { agents }) };
     });
   }
 
@@ -3341,6 +3346,7 @@ export class ChatStore {
         push = { recipients, threadRecipients: threadRecipients.map(({ user_id }) => user_id) };
       }
       await this.recordPost(transaction, channelId, sequence, message.id, { ...push, authorId: user.id });
+      if (agentIds.length) await this.recordExternalAgentMentions(transaction, channelId, sequence, message.id, agentIds);
       return withMessageDetails(messageOf({ ...message, steered_agent: steered }, chatPerson(user.id, user.name, user.avatarId)), attachments, references);
     });
   }
@@ -3496,6 +3502,36 @@ export class ChatStore {
 
   private async availableBuiltInAgents(database: Database, channelId: string) {
     return this.builtInAgentChannel(database, channelId).select(["agent.id", "agent.name"]).orderBy("agent.name").execute();
+  }
+
+  private externalAgentChannel(database: Database, channelId: string) {
+    return database.selectFrom("agents")
+      .innerJoin("agent_channel_grants as grant", "grant.agent_id", "agents.id")
+      .innerJoin("channels as channel", "channel.id", "grant.channel_id")
+      .innerJoin("channel_members as membership", (join) => join
+        .onRef("membership.channel_id", "=", "channel.id").onRef("membership.user_id", "=", "agents.owner_id"))
+      .innerJoin("workspace_members as workspace_member", (join) => join
+        .onRef("workspace_member.workspace_id", "=", "channel.workspace_id").onRef("workspace_member.user_id", "=", "agents.owner_id"))
+      .where("channel.id", "=", channelId).where(isRoomChannel).where("channel.archived_at", "is", null)
+      .where("grant.revoked_at", "is", null).where("workspace_member.revoked_at", "is", null)
+      .where("agents.built_in", "=", false).where("agents.revoked_at", "is", null).where("agents.secret_digest", "is not", null)
+      .where(sql<boolean>`'channels:read' = any(agents.scopes)`).where(this.communityAgentAllowed());
+  }
+
+  private async recordExternalAgentMentions(database: Database, channelId: string, channelSequence: string, messageId: string,
+    agentIds: string[]) {
+    // The channel is already locked. Order agent locks for messages that mention overlapping sets in different channels.
+    const locked = await database.selectFrom("agents").select("id").where("id", "in", agentIds)
+      .where("built_in", "=", false).orderBy("id").forUpdate().execute();
+    if (!locked.length) return;
+    const eligible = this.externalAgentChannel(database, channelId).select("agents.id")
+      .where("agents.id", "in", locked.map(({ id }) => id));
+    const positions = await database.updateTable("agents").set("mention_sequence", sql<string>`mention_sequence + 1`)
+      .where("id", "in", eligible).returning(["id", "mention_sequence"]).execute();
+    if (!positions.length) return;
+    await database.insertInto("agent_mention_events").values(positions.map(({ id, mention_sequence }) => ({
+      agent_id: id, sequence: mention_sequence, channel_id: channelId, channel_sequence: channelSequence, message_id: messageId,
+    }))).execute();
   }
 
   private builtInAgentDetails(database: Database, workspaceId: string) {
@@ -4553,7 +4589,7 @@ export class ChatStore {
       await this.requireCommunityAgentStaff(transaction, ownerId);
       for (const channel of channels) requireWritableChannel(channel);
       const token = newAgentToken();
-      const row = await transaction.insertInto("agents").values({ owner_id: ownerId, name, secret_digest: digestSecret(token) })
+      const row = await transaction.insertInto("agents").values({ owner_id: ownerId, name, secret_digest: digestSecret(token), scopes: [...agentScopes] })
         .returning(["id", "name", "created_at", "revoked_at"]).executeTakeFirstOrThrow();
       await transaction.insertInto("agent_channel_grants").values(channelIds.map((channel_id) => ({ channel_id, agent_id: row.id }))).execute();
       return { agent: { ...agentDetails(row), channelIds }, token };
@@ -4604,7 +4640,9 @@ export class ChatStore {
       const agent = await this.lockAgentCredential(transaction, ownerId, agentId, channelId);
       await this.requireCommunityAgentStaff(transaction, ownerId);
       const token = newAgentToken();
-      await transaction.updateTable("agents").set({ secret_digest: digestSecret(token), revoked_at: null })
+      await transaction.updateTable("agents").set({ secret_digest: digestSecret(token), revoked_at: null,
+        scopes: sql<AgentScope[]>`case when 'channels:read' = any(scopes) then scopes else array_append(scopes, 'channels:read') end`,
+      })
         .where("id", "=", agentId).execute();
       return { agent: managedAgentOf({ ...agent, revoked_at: null }), token };
     });
@@ -4642,20 +4680,24 @@ export class ChatStore {
     return { id: agent.id, ownerId: agent.owner_id, scopes: agent.scopes, credentialDigest };
   }
 
-  private async authorizeAgent(
-    database: Database, agent: AgentPrincipal, channelId: string, scope: AgentScope, writing = false,
-  ): Promise<ChatAuthor> {
-    const query = database.selectFrom("agents")
+  private agentChannelAccess(database: Database, agent: AgentPrincipal) {
+    return database.selectFrom("agents")
       .innerJoin("agent_channel_grants as grant", "grant.agent_id", "agents.id")
       .innerJoin("channel_members as membership", (join) => join
         .onRef("membership.channel_id", "=", "grant.channel_id").onRef("membership.user_id", "=", "agents.owner_id"))
       .innerJoin("channels as channel", "channel.id", "grant.channel_id")
-      .innerJoin("user as owner", "owner.id", "agents.owner_id")
-      .select(["agents.id", "agents.name", "agents.scopes", "owner.id as owner_id", "owner.name as owner_name"])
       .where("agents.id", "=", agent.id).where("agents.owner_id", "=", agent.ownerId)
       .where("agents.secret_digest", "=", agent.credentialDigest).where("agents.revoked_at", "is", null)
       .where(this.communityAgentAllowed())
-      .where("grant.channel_id", "=", channelId).where("grant.revoked_at", "is", null).where(isRoomChannel);
+      .where("grant.revoked_at", "is", null).where(isRoomChannel);
+  }
+
+  private async authorizeAgent(
+    database: Database, agent: AgentPrincipal, channelId: string, scope: AgentScope, writing = false,
+  ): Promise<ChatAuthor> {
+    const query = this.agentChannelAccess(database, agent).where("grant.channel_id", "=", channelId)
+      .innerJoin("user as owner", "owner.id", "agents.owner_id")
+      .select(["agents.id", "agents.name", "agents.scopes", "owner.id as owner_id", "owner.name as owner_name"]);
     const locked = writing ? await this.lockChannel(database, channelId) : undefined;
     // Serialize writes by this agent across channels for its per-agent idempotency keys.
     if (writing) {
@@ -4667,6 +4709,52 @@ export class ChatStore {
     requireAgentScope(access, scope);
     if (locked) requireWritableChannel(locked);
     return agentAuthor(access.id, access.name, access.owner_id, access.owner_name);
+  }
+
+  async readAgentMentionEvents(agent: AgentPrincipal, channelIds: string[] | undefined, after: string | null, since?: Date) {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
+      const current = await database.selectFrom("agents").select(["scopes", "mention_sequence"])
+        .where("id", "=", agent.id).where("owner_id", "=", agent.ownerId)
+        .where("secret_digest", "=", agent.credentialDigest).where("revoked_at", "is", null)
+        .where(this.communityAgentAllowed()).executeTakeFirst();
+      if (!current) throw unavailable();
+      requireAgentScope(current, "channels:read");
+      let channels = this.agentChannelAccess(database, agent).select("channel.id");
+      if (channelIds) {
+        channels = channels.where("channel.id", "in", channelIds);
+        if ((await channels.execute()).length !== channelIds.length) throw unavailable();
+      }
+
+      const events = database.selectFrom("agent_mention_events as event").innerJoin("messages", (join) => join
+        .onRef("messages.id", "=", "event.message_id").onRef("messages.channel_id", "=", "event.channel_id"))
+        .where("event.agent_id", "=", agent.id).where("event.channel_id", "in", channels)
+        .where("messages.deleted_at", "is", null).where("messages.author_id", "is not", null)
+        .select(["event.id", "event.sequence", "event.channel_id", "event.channel_sequence", "event.message_id",
+          "event.created_at", "messages.thread_id", "messages.author_id as requester_id"]).$narrowType<{ requester_id: NotNull }>();
+      return readAgentEventBatch(events, current.mention_sequence, after, since);
+    });
+  }
+
+  async readAgentMessageEvents(agent: AgentPrincipal, channelId: string, after: string | null, since?: Date) {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
+      const channel = await this.agentChannelAccess(database, agent).where("channel.id", "=", channelId)
+        .select(["agents.scopes", "channel.event_sequence"]).executeTakeFirst();
+      if (!channel) throw unavailable();
+      requireAgentScope(channel, "channels:read");
+      const events = selectMessages(database, false).innerJoin("channel_events as event", (join) => join
+        .onRef("event.subject_id", "=", "messages.id").onRef("event.channel_id", "=", "messages.channel_id"))
+        .where("event.channel_id", "=", channelId).where("event.kind", "=", "message.created").where("event.viewer_id", "is", null)
+        .where("messages.deleted_at", "is", null)
+        .select(["event.id as event_id", "event.channel_id", "event.sequence as event_sequence", "event.created_at as event_at"]);
+      const batch = await readAgentEventBatch(events, channel.event_sequence, after, since);
+      const rows: AgentMessageEventRow[] = batch.rows.map((row) => {
+        const author = savedAuthor(row);
+        return { id: row.event_id, sequence: row.event_sequence, channel_id: row.channel_id, channel_sequence: row.event_sequence,
+          message_id: row.id, thread_id: row.thread_id, created_at: row.event_at, body: row.body,
+          authorId: author.id, authorKind: author.kind ?? "person" };
+      });
+      return { ...batch, rows };
+    });
   }
 
   private async agentThread(
@@ -4684,13 +4772,28 @@ export class ChatStore {
     return { channelId: root.channel_id, author };
   }
 
-  async readAgentThread(agent: AgentPrincipal, threadId: string, after = 0): Promise<AgentThread> {
+  async readAgentChannelHistory(agent: AgentPrincipal, channelId: string,
+    page: { before?: number; beforeMessageId?: string }): Promise<AgentChannelHistory> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      await this.authorizeAgent(transaction, agent, channelId, "channels:read");
+      const anchor = page.beforeMessageId && await this.historyTarget(transaction, channelId, { kind: "messages", id: page.beforeMessageId });
+      const { rows, before } = await selectHistoryPage(transaction, channelId, null, {
+        before: anchor ? cursorOf(anchor.sequence) : page.before,
+      });
+      return { messages: await projectMessages(transaction, channelId, rows), nextCursor: before ?? null };
+    });
+  }
+
+  async readAgentThread(agent: AgentPrincipal, threadId: string, after = 0, throughMessageId?: string): Promise<AgentThread> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const { channelId } = await this.agentThread(transaction, agent, threadId, "threads:read");
       const root = await selectMessages(transaction, false).where("messages.id", "=", threadId).executeTakeFirstOrThrow();
-      const rows = await selectMessages(transaction, false).where("messages.channel_id", "=", channelId)
+      const anchor = throughMessageId && await this.historyTarget(transaction, channelId, { kind: "messages", id: throughMessageId });
+      if (anchor && anchor.id !== threadId && anchor.thread_id !== threadId) throw unavailable();
+      const base = selectMessages(transaction, false).where("messages.channel_id", "=", channelId)
         .where("messages.thread_id", "=", threadId).where("messages.sequence", ">", String(after))
-        .where("messages.deleted_at", "is", null)
+        .where("messages.deleted_at", "is", null);
+      const rows = await (anchor ? base.where("messages.sequence", "<=", anchor.sequence) : base)
         .orderBy("messages.sequence").limit(AGENT_PAGE_SIZE + 1).execute();
       const replies = await projectMessages(transaction, channelId, rows.slice(0, AGENT_PAGE_SIZE));
       return { root: messageOf(root, savedAuthor(root)), replies, nextCursor: rows.length > AGENT_PAGE_SIZE ? replies.at(-1)!.sequence : null };

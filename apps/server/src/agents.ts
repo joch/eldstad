@@ -2,6 +2,8 @@ import type { ChatUser, ManagedAgentCredentials } from "@eldstad/protocol";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { checkEventStreamHeaders, createEventStreamFlow, registerAgentEventMcp } from "./agent-event-mcp.js";
+import type { AgentEvents } from "./agent-events.js";
 import { availableTools, makeAgentTools, toolAnnotations, toolDescriptor } from "./agent-tools.js";
 import { RequestError, type AgentPrincipal, type ChatStore } from "./store.js";
 
@@ -56,6 +58,7 @@ export function registerAgentRoutes(
   store: ChatStore,
   origin: string,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+  events: AgentEvents,
 ) {
   const mcpUrl = `${origin}/mcp`;
   const tools = makeAgentTools(store, origin);
@@ -149,11 +152,15 @@ export function registerAgentRoutes(
     }
   });
 
-  const handler = createMcpHandler(({ authInfo }) => {
+  const handler = createMcpHandler(({ authInfo, era }) => {
     const server = new McpServer({ name: "eldstad", version: "0.1.0" });
     // Passed only by the authenticated HTTP adapter below.
     const agent = authInfo?.extra?.agent as AgentPrincipal | undefined;
     if (!agent) return server;
+    if (era === "modern" && agent.scopes.includes("channels:read")) {
+      const flow = authInfo?.extra?.eventFlow as ReturnType<typeof createEventStreamFlow> | undefined;
+      registerAgentEventMcp(server, events, agent, flow, (error) => app.log.warn(error, "Eldstad MCP event check failed"));
+    }
     for (const tool of availableTools(tools, agent)) {
       server.registerTool(tool.name, {
         description: tool.description, inputSchema: tool.schema, annotations: toolAnnotations(tool),
@@ -190,12 +197,22 @@ export function registerAgentRoutes(
         headers.delete("content-length");
         headers.delete("authorization");
         headers.delete("cookie");
+        const mismatch = checkEventStreamHeaders(request.body, headers);
+        if (mismatch) return reply.send(mismatch);
+        const eventRequest = request.method === "POST" && headers.get("mcp-method") === "events/stream";
+        const controller = eventRequest ? new AbortController() : undefined;
+        const eventFlow = controller ? createEventStreamFlow(controller) : undefined;
+        if (controller) {
+          if (reply.raw.destroyed) return;
+          reply.raw.once("close", () => controller.abort());
+        }
         const response = await handler.fetch(new Request(mcpUrl, {
           method: request.method,
           headers,
           body: request.body === undefined ? undefined : JSON.stringify(request.body),
-        }), { authInfo: { token: "", clientId: agent.id, scopes: [...agent.scopes], extra: { agent } } });
-        return reply.send(response);
+          signal: controller?.signal,
+        }), { authInfo: { token: "", clientId: agent.id, scopes: [...agent.scopes], extra: { agent, eventFlow } } });
+        return reply.send(eventFlow?.wrap(response) ?? response);
       } catch (error) {
         return sendAgentError(reply, error);
       }

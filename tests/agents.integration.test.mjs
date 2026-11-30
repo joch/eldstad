@@ -286,6 +286,62 @@ test("one agent credential follows its owner's channel grants without changing i
   assert.deepEqual(reply.author, expectedAuthor);
 });
 
+test("agents can page channel history before a mention and read through it in a thread", async (t) => {
+  const [johnny] = await signInDemo();
+  const { channel: otherChannel } = await json("/api/chat", { cookie: johnny });
+  const suffix = randomUUID().slice(0, 12);
+  const { channel } = await json("/api/chat/channels", {
+    method: "POST", cookie: johnny, body: { name: `agent-history-${suffix}`, visibility: "private", description: "Agent history test" },
+  }, 201);
+  const issued = await json("/api/agents", { method: "POST", cookie: johnny,
+    body: { name: `History bot ${suffix}`, channelIds: [channel.id] } }, 201);
+  t.after(async () => { assert.equal((await request(`/api/agents/${issued.agent.id}`, { method: "DELETE", cookie: johnny })).status, 204); });
+  const send = async (body, threadId = null, channelId = channel.id) => {
+    const { message } = await json(`/api/chat/messages?channelId=${channelId}`, {
+      method: "POST", cookie: johnny, body: { body, threadId, idempotencyKey: randomUUID() },
+    });
+    return message;
+  };
+  const posts = [];
+  for (let index = 0; index < 52; index++) posts.push(await send(`Channel context ${index}.`));
+  const deleted = await send("Deleted context.");
+  assert.equal((await request(`/api/chat/channels/${channel.id}/messages/${deleted.id}`, { method: "DELETE", cookie: johnny })).status, 204);
+  const threadRef = posts.at(-1).id;
+  const earlierReply = await send("Earlier reply.", threadRef);
+  const trigger = await send("Trigger message.", threadRef);
+  const laterReply = await send("Later reply.", threadRef);
+  const nextPost = await send("Later channel post.");
+  const otherPost = await send("Different channel.", null, otherChannel.id);
+
+  const tool = "eldstad_read_channel_history";
+  const mcp = await mcpClient(issued);
+  assert.ok((await mcp.list()).tools.some(({ name }) => name === tool));
+  const history = toolResult(await mcp.call(tool, { channelId: channel.id, beforeMessageId: trigger.id }));
+  const ids = ({ messages }) => messages.map(({ id }) => id);
+  assert.deepEqual(ids(history), posts.slice(2).map(({ id }) => id));
+  assert.equal(history.nextCursor, posts[2].sequence);
+  const older = await callApi(issued.token, tool, { channelId: channel.id, cursor: history.nextCursor });
+  assert.deepEqual(ids(older), posts.slice(0, 2).map(({ id }) => id));
+  assert.equal(older.nextCursor, null);
+  const latest = await callApi(issued.token, tool, { channelId: channel.id });
+  assert.equal(ids(latest).at(-1), nextPost.id);
+  await callApi(issued.token, tool, { channelId: channel.id, cursor: history.nextCursor, beforeMessageId: trigger.id }, 400);
+  const unavailableAnchor = await callApi(issued.token, tool, { channelId: channel.id, beforeMessageId: otherPost.id }, 404);
+  assert.deepEqual(unavailableAnchor, await callApi(issued.token, tool, { channelId: channel.id, beforeMessageId: randomUUID() }, 404));
+  await callApi(issued.token, tool, { channelId: otherChannel.id }, 404);
+
+  const through = await callApi(issued.token, "eldstad_read_thread", { threadRef, throughMessageId: trigger.id });
+  assert.equal(through.root.id, threadRef);
+  assert.deepEqual(through.replies.map(({ id }) => id), [earlierReply.id, trigger.id]);
+  const withoutAnchor = await callApi(issued.token, "eldstad_read_thread", { threadRef });
+  assert.deepEqual(withoutAnchor.replies.map(({ id }) => id), [earlierReply.id, trigger.id, laterReply.id]);
+  await callApi(issued.token, "eldstad_read_thread", { threadRef, throughMessageId: nextPost.id }, 404);
+
+  await json(`/api/agents/${issued.agent.id}/channels`, { method: "PUT", cookie: johnny, body: { channelIds: [] } });
+  await callApi(issued.token, tool, { channelId: channel.id }, 404);
+  await callApi(issued.token, "eldstad_read_thread", { threadRef, throughMessageId: trigger.id }, 404);
+});
+
 test("two MCP-connected agents can hand off work and reply in one deploy thread", async (t) => {
   const [johnny, nora] = await signInDemo();
   const { channel, user: recipient } = await json("/api/chat", { cookie: nora });

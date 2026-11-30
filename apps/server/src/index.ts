@@ -10,6 +10,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { type Pool } from "pg";
 import { registerActivityRoutes } from "./activity.js";
+import { createAgentEvents } from "./agent-events.js";
 import { registerAgentRoutes } from "./agents.js";
 import { readAiProviders } from "./ai-providers.js";
 import { registerAttachmentRoutes } from "./attachments.js";
@@ -228,13 +229,14 @@ async function serve(config: Config): Promise<void> {
   const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send guest verification email."));
   const streams = createChannelEventStreams({ instanceLimit: config.maxLiveStreams });
+  const agentEvents = createAgentEvents(store);
   const limitChatRead = createChatReadLimiter();
   const channelDelta = createChannelDeltaBatches((channelId, readers) => store.channelDeltas(channelId, readers, config.demo));
   const workspaceEvents = createWorkspaceEventUpdates(store, streams.workspaceMemberIds, streams.publishWorkspace,
     (error) => app.log.warn(error, "Could not project workspace live updates"));
   const eventListener = createChannelEventListener(config.connection, streams.wake,
     (scope) => scope ? workspaceEvents.wake(scope) : workspaceEvents.reconcile(),
-    () => app.log.warn("PostgreSQL live chat listener unavailable. Retrying."));
+    () => app.log.warn("PostgreSQL live chat listener unavailable. Retrying."), agentEvents.wake);
   const pushShutdown = new AbortController();
   const agentShutdown = new AbortController();
   const personalAgents = new PersonalAgentStore(pool);
@@ -254,6 +256,7 @@ async function serve(config: Config): Promise<void> {
 
   app.addHook("preClose", async () => {
     streams.close();
+    agentEvents.close();
     workspaceEvents.close();
     pushShutdown.abort();
     agentShutdown.abort();
@@ -494,7 +497,7 @@ async function serve(config: Config): Promise<void> {
   });
   registerIncomingWebhooks(app, store);
   registerActivityRoutes(app, store, requireUser, personalAgents, limitChatRead);
-  registerAgentRoutes(app, store, config.origin, requireUser);
+  registerAgentRoutes(app, store, config.origin, requireUser, agentEvents);
   if (config.aiProviders) {
     const fallback = fallbackPersonalProvider && { kind: fallbackPersonalProvider.kind, model: fallbackPersonalProvider.model };
     registerBuiltInAgentRoutes(app, store, config.secret, config.origin, config.aiProviders, requireUser, fallback);

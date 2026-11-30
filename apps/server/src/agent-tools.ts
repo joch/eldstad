@@ -28,6 +28,7 @@ function defineTool<S extends z.ZodType>(
 }
 
 const resourceId = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const cursorInput = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const text = (length: number) => z.string().max(length).trim().min(1).refine((value) => !value.includes("\u0000"));
 const reference = text(2048);
 const link = reference.refine((value) => {
@@ -59,13 +60,22 @@ export function makeAgentTools(store: ChatStore, origin: string) {
   const threadUrl = (id: string) => `${origin}/threads/${id}`;
   return [
     defineTool({
+      name: "eldstad_read_channel_history",
+      description: "Read recent posts in an Eldstad channel, optionally before a message or reply. Use nextCursor to read older posts. Use eldstad_read_thread for replies.",
+      scopes: ["channels:read"], readOnly: true,
+      schema: z.strictObject({
+        channelId: z.string().regex(resourceId), beforeMessageId: z.string().regex(resourceId).optional(), cursor: cursorInput.optional(),
+      }).refine(({ beforeMessageId, cursor }) => beforeMessageId === undefined || cursor === undefined),
+    }, (agent, { channelId, beforeMessageId, cursor }) => store.readAgentChannelHistory(agent, channelId.toLowerCase(),
+      beforeMessageId ? { beforeMessageId: beforeMessageId.toLowerCase() } : { before: cursor })),
+    defineTool({
       name: "eldstad_read_thread",
-      description: "Read an Eldstad thread from its ID or permalink. Use nextCursor to read more replies.",
+      description: "Read an Eldstad thread from its ID or permalink. Use throughMessageId to stop at a particular message, and nextCursor to read more replies.",
       scopes: ["threads:read"], readOnly: true,
-      schema: z.strictObject({ threadRef: reference, cursor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional() }),
-    }, async (agent, { threadRef, cursor }) => {
+      schema: z.strictObject({ threadRef: reference, cursor: cursorInput.optional(), throughMessageId: z.string().regex(resourceId).optional() }),
+    }, async (agent, { threadRef, cursor, throughMessageId }) => {
       const id = threadId(threadRef);
-      return { ...await store.readAgentThread(agent, id, cursor), threadUrl: threadUrl(id) };
+      return { ...await store.readAgentThread(agent, id, cursor, throughMessageId?.toLowerCase()), threadUrl: threadUrl(id) };
     }),
     defineTool({
       name: "eldstad_list_thread_participants",

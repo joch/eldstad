@@ -1,5 +1,6 @@
 import { setTimeout as wait } from "node:timers/promises";
 import { Client, type Notification } from "pg";
+import type { AgentEventWake } from "./agent-events.js";
 import type { ChannelWake } from "./channel-event-streams.js";
 import type { WorkspaceWake } from "./workspace-event-updates.js";
 
@@ -8,7 +9,7 @@ const workspaceTopic = "eldstad_workspace_wake";
 const queryTimeout = 5_000;
 
 export function createChannelEventListener(connectionString: string, wake: (scope?: ChannelWake) => void,
-  workspaceWake: (scope?: WorkspaceWake) => void, onError: () => void) {
+  workspaceWake: (scope?: WorkspaceWake) => void, onError: () => void, agentWake: (scope?: AgentEventWake) => void) {
   const shutdown = new AbortController();
   let listening = false;
   let worker: Promise<void> | undefined;
@@ -16,10 +17,18 @@ export function createChannelEventListener(connectionString: string, wake: (scop
   function onNotification({ channel, payload }: Notification) {
     if (!payload) return;
     try {
-      const { channelId, memberId, workspaceId, threadId, messageId, excludedMemberId, afterSequence, throughSequence, access, kind } = JSON.parse(payload);
+      const { channelId, memberId, agentId, workspaceId, threadId, messageId, excludedMemberId, afterSequence, throughSequence, access, kind } = JSON.parse(payload);
       const asId = (value: unknown) => typeof value === "string" ? value : undefined;
       const scope = { channelId: asId(channelId), memberId: asId(memberId) };
-      if (channel === topic && (scope.channelId || scope.memberId)) wake({ ...scope, access: access === true });
+      if (channel === topic) {
+        const targetAgent = asId(agentId);
+        const change = { ...scope, access: access === true };
+        if (targetAgent) agentWake({ ...change, agentId: targetAgent });
+        else if (scope.channelId || scope.memberId) {
+          wake(change);
+          agentWake(change);
+        }
+      }
       if (channel === workspaceTopic && (scope.channelId || scope.memberId || typeof workspaceId === "string") &&
           ["room", "direct", "directory", "activity", "moderation"].includes(kind)) {
         workspaceWake({ ...scope, kind, workspaceId: asId(workspaceId), threadId: asId(threadId), messageId: asId(messageId),
@@ -52,6 +61,7 @@ export function createChannelEventListener(connectionString: string, wake: (scop
       // LISTEN only sees future commits. Catch active streams up after subscribing.
       wake();
       workspaceWake();
+      agentWake();
       while (!disconnected.signal.aborted) {
         await wait(15_000, undefined, { signal: disconnected.signal }).catch(() => {});
         if (disconnected.signal.aborted) break;

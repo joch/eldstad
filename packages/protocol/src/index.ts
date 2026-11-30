@@ -398,7 +398,7 @@ export interface ChatAuthor extends ChatPerson {
   guest?: boolean;
 }
 
-export const agentScopes = ["threads:read", "threads:reply", "handoffs:send", "handoffs:pick_up"] as const;
+export const agentScopes = ["threads:read", "threads:reply", "handoffs:send", "handoffs:pick_up", "channels:read"] as const;
 export type AgentScope = typeof agentScopes[number];
 
 export interface AgentConnection {

@@ -55,6 +55,36 @@ test("mention choices require a session and follow the source channel's membersh
   assert.deepEqual((await choices(owner, source.id)).users, []);
 });
 
+test("members can mention an external agent in its granted channels", async (t) => {
+  const [owner, sender] = await signInDemo();
+  const channel = await createChannel(owner, "workspace");
+  const elsewhere = await createChannel(owner, "workspace");
+  const name = `Build bot ${randomUUID().slice(0, 8)}`;
+  const { agent } = await json("/api/agents", { method: "POST", cookie: owner,
+    body: { name, channelIds: [channel.id, elsewhere.id] } }, 201);
+  const agentPath = `/api/agents/${agent.id}`;
+  t.after(async () => { assert.equal((await request(agentPath, { method: "DELETE", cookie: owner })).status, 204); });
+
+  const findAgent = async (channelId) => (await choices(sender, channelId)).agents?.find(({ id }) => id === agent.id);
+  assert.deepEqual(await findAgent(channel.id), { id: agent.id, name });
+  assert.deepEqual(await findAgent(elsewhere.id), { id: agent.id, name });
+  const body = `@${name} please check this.`;
+  const reference = { kind: "agent", id: agent.id, start: 0, end: name.length + 1 };
+  const messageInput = input(body, [reference]);
+  const { message } = await post(sender, channel.id, messageInput);
+  assert.deepEqual(message.references, [reference]);
+  assert.deepEqual((await post(sender, channel.id, messageInput)).message, message);
+
+  await json(`${agentPath}/channels`, { method: "PUT", cookie: owner, body: { channelIds: [channel.id] } });
+  assert.equal(await findAgent(elsewhere.id), undefined);
+  await post(sender, elsewhere.id, input(body, [reference]), 422);
+  assert.equal((await request(agentPath, { method: "DELETE", cookie: owner })).status, 204);
+  assert.equal(await findAgent(channel.id), undefined);
+  await post(sender, channel.id, input(body, [reference]), 422);
+  const history = await snapshot(sender, channel.id);
+  assert.deepEqual(history.messages.find(({ id }) => id === message.id).references, [reference]);
+});
+
 test("mentions reach Activity in channel posts and unfollowed replies, with independent read state", async () => {
   const [owner, member] = await signInDemo();
   const source = await createChannel(owner, "workspace");
