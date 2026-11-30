@@ -47,3 +47,20 @@ test("a disconnected in-flight read holds its slot until the database work settl
   await Promise.all([first, next]);
   assert.equal(started, true);
 });
+
+test("interactive reads can overtake background work one at a time within the same queue cap", async () => {
+  const run = createChatReadLimiter(1, 4);
+  let release!: () => void;
+  const held = run(response(), () => new Promise<void>((resolve) => { release = resolve; }));
+  const order: string[] = [];
+  const entry = (name: string) => async () => { order.push(name); };
+  const firstBackground = run(response(), entry("directory"));
+  const secondBackground = run(response(), entry("activity"));
+  const firstHistory = run(response(), entry("first history"), "interactive");
+  const secondHistory = run(response(), entry("second history"), "interactive");
+
+  await assert.rejects(run(response(), entry("overflow"), "interactive"), { statusCode: 503 });
+  release();
+  await Promise.all([held, firstBackground, firstHistory, secondBackground, secondHistory]);
+  assert.deepEqual(order, ["first history", "directory", "second history", "activity"]);
+});
