@@ -323,6 +323,7 @@ export interface Tables {
     revoked_at: Date | null;
     built_in: Generated<boolean>;
     mention_sequence: Generated<string>;
+    public_channel_workspace_id: Generated<string | null>;
   };
   agent_channel_grants: { channel_id: string; agent_id: string; revoked_at: Generated<Date | null> };
   agent_mention_events: {

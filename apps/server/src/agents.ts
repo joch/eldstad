@@ -1,4 +1,4 @@
-import type { ChatUser, ManagedAgentCredentials } from "@eldstad/protocol";
+import type { AgentChannelSelection, ChatUser, ManagedAgentCredentials } from "@eldstad/protocol";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -18,6 +18,7 @@ const channelParams = paramsSchema({ channelId: uuid });
 const agentParams = paramsSchema({ channelId: uuid, agentId: uuid });
 const nameProperty = { type: "string", minLength: 1, maxLength: 80 };
 const channelIdsProperty = { type: "array", uniqueItems: true, items: uuid };
+const channelSelectionProperties = { channelIds: channelIdsProperty, allPublicChannels: { type: "boolean" } };
 const ownerParams = paramsSchema({ agentId: uuid });
 const createBody = {
   type: "object", additionalProperties: false, required: ["name"], properties: { name: nameProperty },
@@ -29,10 +30,13 @@ function agentName(value: string): string {
   return name;
 }
 
-function grantIds(values: string[]): string[] {
-  const ids = values.map((id) => id.toLowerCase()).sort();
-  if (new Set(ids).size !== ids.length) throw new RequestError(400, "Select each channel once.");
-  return ids;
+function agentChannelSelection({ channelIds, allPublicChannels = false }: AgentChannelSelection, creating = false) {
+  if (!allPublicChannels && (!channelIds || (creating && !channelIds.length))) {
+    throw new RequestError(400, creating ? "Select at least one channel or allow all public channels." : "Specify which channels to grant.");
+  }
+  const selected = (channelIds ?? []).map((id) => id.toLowerCase()).sort();
+  if (new Set(selected).size !== selected.length) throw new RequestError(400, "Select each channel once.");
+  return { channelIds: selected, allPublicChannels };
 }
 
 function channelCredentials({ agent, token }: Omit<ManagedAgentCredentials, "mcpUrl">, channelId: string, mcpUrl: string) {
@@ -85,7 +89,7 @@ export function registerAgentRoutes(
   }, async (request, reply) => {
     const user = await requireUser(request);
     const channelId = request.params.channelId.toLowerCase();
-    const created = await store.createManagedAgent(user.id, agentName(request.body.name), [channelId]);
+    const created = await store.createManagedAgent(user.id, agentName(request.body.name), { channelIds: [channelId], allPublicChannels: false });
     return reply.code(201).send(channelCredentials(created, channelId, mcpUrl));
   });
   app.post<{ Params: AgentParams }>(`${collection}/:agentId/rotate`, { schema: { params: agentParams } }, async (request) => {
@@ -104,23 +108,23 @@ export function registerAgentRoutes(
     const user = await requireUser(request);
     return { agents: await store.listManagedAgents(user.id) };
   });
-  app.post<{ Body: { name: string; channelIds: string[] } }>("/api/agents", {
+  app.post<{ Body: { name: string } & AgentChannelSelection }>("/api/agents", {
     schema: { body: {
-      type: "object", additionalProperties: false, required: ["name", "channelIds"],
-      properties: { name: nameProperty, channelIds: { ...channelIdsProperty, minItems: 1 } },
+      type: "object", additionalProperties: false, required: ["name"],
+      properties: { name: nameProperty, ...channelSelectionProperties },
     } },
   }, async (request, reply) => {
     const user = await requireUser(request);
-    const issued = await store.createManagedAgent(user.id, agentName(request.body.name), grantIds(request.body.channelIds));
+    const issued = await store.createManagedAgent(user.id, agentName(request.body.name), agentChannelSelection(request.body, true));
     return reply.code(201).send({ ...issued, mcpUrl });
   });
-  app.put<{ Params: { agentId: string }; Body: { channelIds: string[] } }>("/api/agents/:agentId/channels", {
+  app.put<{ Params: { agentId: string }; Body: AgentChannelSelection }>("/api/agents/:agentId/channels", {
     schema: { params: ownerParams, body: {
-      type: "object", additionalProperties: false, required: ["channelIds"], properties: { channelIds: channelIdsProperty },
+      type: "object", additionalProperties: false, properties: channelSelectionProperties,
     } },
   }, async (request) => {
     const user = await requireUser(request);
-    return { agent: await store.setAgentChannels(user.id, request.params.agentId.toLowerCase(), grantIds(request.body.channelIds)) };
+    return { agent: await store.setAgentChannels(user.id, request.params.agentId.toLowerCase(), agentChannelSelection(request.body)) };
   });
   app.post<{ Params: { agentId: string } }>("/api/agents/:agentId/rotate", { schema: { params: ownerParams } }, async (request) => {
     const user = await requireUser(request);

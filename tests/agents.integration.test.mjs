@@ -286,6 +286,45 @@ test("one agent credential follows its owner's channel grants without changing i
   assert.deepEqual(reply.author, expectedAuthor);
 });
 
+test("all-public agents can create and pick up a handoff in a newly created channel", async (t) => {
+  const [johnny, nora] = await signInDemo();
+  const suffix = randomUUID().slice(0, 12);
+  const provisionPublic = async (cookie, role) => {
+    const issued = await json("/api/agents", { method: "POST", cookie,
+      body: { name: `Handoff ${role} ${suffix}`, allPublicChannels: true } }, 201);
+    t.after(async () => {
+      assert.equal((await request(`/api/agents/${issued.agent.id}`, { method: "DELETE", cookie })).status, 204);
+    });
+    return issued;
+  };
+  const [source, claimant] = await Promise.all([provisionPublic(johnny, "source"), provisionPublic(nora, "claimant")]);
+  const { user: recipient } = await json("/api/session", { cookie: nora });
+  const { channel } = await json("/api/chat/channels", { method: "POST", cookie: johnny,
+    body: { name: `public-agent-handoff-${suffix}`, visibility: "workspace" } }, 201);
+  const { message: thread } = await json(`/api/chat/messages?channelId=${channel.id}`, { method: "POST", cookie: johnny,
+    body: { body: "A rollout needs a second look.", threadId: null, idempotencyKey: randomUUID() } });
+
+  const { handoff } = await callApi(source.token, "eldstad_create_handoff", { threadRef: thread.id,
+    recipientId: recipient.id, summary: "Rollout ready.", request: "Review the plan.", idempotencyKey: randomUUID() });
+  assert.equal(handoff.state, "pending");
+  const { handoff: pickedUp } = await callApi(claimant.token, "eldstad_pick_up_handoff", { handoffRef: handoff.id });
+  assert.equal(pickedUp.state, "picked_up");
+  assert.equal(pickedUp.pickedUpBy.id, claimant.agent.id);
+  const { message: reply } = await callApi(claimant.token, "eldstad_reply_to_thread", {
+    threadRef: thread.id, handoffId: handoff.id, body: "The plan looks ready.", idempotencyKey: randomUUID(),
+  });
+  const { page } = await json(`/api/chat/thread?channelId=${channel.id}&threadId=${thread.id}`, { cookie: nora });
+  const card = page.messages.find(({ id }) => id === handoff.messageId);
+  assert.equal(card?.author.id, source.agent.id);
+  assert.equal(card?.handoff.state, "replied");
+  assert.equal(card?.handoff.replyMessageId, reply.id);
+  assert.equal(page.messages.find(({ id }) => id === reply.id)?.author.id, claimant.agent.id);
+  for (const [cookie, connection] of [[johnny, source], [nora, claimant]]) {
+    const { agents } = await json("/api/agents", { cookie });
+    assert.deepEqual(agents.find(({ id }) => id === connection.agent.id), connection.agent);
+  }
+});
+
 test("agents can page channel history before a mention and read through it in a thread", async (t) => {
   const [johnny] = await signInDemo();
   const { channel: otherChannel } = await json("/api/chat", { cookie: johnny });

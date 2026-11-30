@@ -2,7 +2,7 @@ import type {
   ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, CreateChannelInput,
   ChannelPeople, ChatActivitySummary, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
-  CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
+  AgentChannelSelection, CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices, PersonalAgentModelSettings } from "@eldstad/protocol";
 import type { UpdateChatPushPreferences } from "@eldstad/protocol";
@@ -636,11 +636,12 @@ export const api = {
     await requestResponse(inChannel(`/api/chat/webhooks/${encodeURIComponent(id)}`, channelId), { method: "DELETE", signal });
   },
   agents: (signal: AbortSignal) => request<{ agents: ManagedAgentConnection[] }>(agentsPath, { signal }),
-  createAgent: (name: string, channelIds: string[], signal: AbortSignal) =>
-    post<ManagedAgentCredentials>(agentsPath, { name, channelIds }, signal),
-  updateAgentChannels: (id: string, channelIds: string[], signal: AbortSignal) =>
+  createAgent: (name: string, { channelIds, allPublicChannels }: AgentChannelSelection, signal: AbortSignal) =>
+    post<ManagedAgentCredentials>(agentsPath, { name, channelIds, ...(allPublicChannels && { allPublicChannels }) }, signal),
+  updateAgentChannels: (id: string, { channelIds, allPublicChannels }: AgentChannelSelection, signal: AbortSignal) =>
     request<{ agent: ManagedAgentConnection }>(`${agentPath(id)}/channels`, {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ channelIds }), signal,
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channelIds, ...(allPublicChannels && { allPublicChannels }) }), signal,
     }),
   rotateAgent: (id: string, signal: AbortSignal) => post<ManagedAgentCredentials>(`${agentPath(id)}/rotate`, {}, signal),
   revokeAgent: async (id: string, signal: AbortSignal): Promise<void> => {

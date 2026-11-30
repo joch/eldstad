@@ -78,25 +78,54 @@ async function denied(t, token, name, args, cursor) {
   try { return (await stream.next()).error; } finally { await stream.close(); }
 }
 
+async function createChannel(cookie, visibility = "workspace") {
+  const { channel } = await json("/api/chat/channels", { cookie, method: "POST",
+    body: { name: `bot-events-${randomUUID().slice(0, 8)}`, visibility } }, 201);
+  return channel;
+}
+
+async function provision(t, cookie, access) {
+  const issued = await json("/api/agents", { cookie, method: "POST",
+    body: { name: `Juno ${randomUUID().slice(0, 8)}`, ...access } }, 201);
+  const path = `/api/agents/${issued.agent.id}`;
+  t.after(async () => { assert.equal((await request(path, { method: "DELETE", cookie })).status, 204); });
+  return { ...issued, path };
+}
+
+function postMessage(cookie, channelId, body, { threadId = null, mention, idempotencyKey = randomUUID() } = {}) {
+  const text = mention ? `@${mention.name} ${body}` : body;
+  return json(`/api/chat/messages?channelId=${channelId}`, { cookie, method: "POST", body: {
+    body: text, threadId, idempotencyKey,
+    ...(mention && { references: [{ kind: "agent", id: mention.id, start: 0, end: mention.name.length + 1 }] }),
+  } }).then(({ message }) => message);
+}
+
+async function callTool(t, token, name, args, errorCode) {
+  const { result } = await rpc(t, token, "tools/call", { name, arguments: args });
+  const payload = result?.structuredContent;
+  if (errorCode) {
+    assert.equal(result?.isError, true);
+    assert.equal(payload?.error?.code, errorCode);
+  } else {
+    assert.ok(!result?.isError, JSON.stringify(payload));
+    assert.ok(payload, name);
+  }
+  return payload;
+}
+
+async function canMentionAgent(cookie, channelId, agentId) {
+  const { agents = [] } = await json(`/api/chat/channels/${channelId}/references`, { cookie });
+  return agents.some(({ id }) => id === agentId);
+}
+
 async function fixture(t) {
   const [owner, sender] = await signInDemo();
-  async function room() {
-    const { channel } = await json("/api/chat/channels", { cookie: owner, method: "POST",
-      body: { name: `bot-events-${randomUUID().slice(0, 8)}`, visibility: "workspace" } }, 201);
-    return channel.id;
-  }
-  const [channelId, otherId, excludedId] = await Promise.all([room(), room(), room()]);
-  const { agent, token } = await json("/api/agents", { cookie: owner, method: "POST",
-    body: { name: `Juno ${randomUUID().slice(0, 8)}`, channelIds: [channelId, otherId] } }, 201);
-  const path = `/api/agents/${agent.id}`;
-  t.after(async () => { assert.equal((await request(path, { method: "DELETE", cookie: owner })).status, 204); });
-  function post(channel, body, { threadId = null, mention = false, idempotencyKey = randomUUID() } = {}) {
-    const text = mention ? `@${agent.name} ${body}` : body;
-    return json(`/api/chat/messages?channelId=${channel}`, { cookie: sender, method: "POST", body: {
-      body: text, threadId, idempotencyKey,
-      ...(mention && { references: [{ kind: "agent", id: agent.id, start: 0, end: agent.name.length + 1 }] }),
-    } }).then(({ message }) => message);
-  }
+  const [channelId, otherId, excludedId] = (await Promise.all([
+    createChannel(owner), createChannel(owner), createChannel(owner),
+  ])).map(({ id }) => id);
+  const { agent, token, path } = await provision(t, owner, { channelIds: [channelId, otherId] });
+  const post = (channel, body, { mention, ...options } = {}) =>
+    postMessage(sender, channel, body, { ...options, mention: mention ? agent : undefined });
   return { agent, token, channelId, otherId, excludedId, owner, path, post };
 }
 
@@ -186,4 +215,91 @@ test("grant removal closes the channel stream and filters old mentions on replay
   assert.equal((await event(all.stream, "terminated")).error.code, -32024);
   const afterRotation = await watch(t, rotated.token, "agent.mentioned", {}, all.active.cursor);
   assert.equal((await event(afterRotation.stream, "event")).data.messageId, accessible.id);
+});
+
+test("all public channels includes future public rooms until the bot owner changes scope", async (t) => {
+  const [sender, owner] = await signInDemo();
+  const existing = await createChannel(sender);
+  const { agent, token, path } = await provision(t, owner, { allPublicChannels: true });
+  assert.equal(agent.allPublicChannels, true);
+  assert.deepEqual(agent.channelIds, []);
+  assert.equal(await canMentionAgent(sender, existing.id, agent.id), true);
+  const mentions = await watch(t, token, "agent.mentioned", {}, null);
+
+  const future = await createChannel(sender);
+  assert.equal(await canMentionAgent(sender, future.id, agent.id), true);
+  const earlier = await postMessage(sender, future.id, "An update from before the mention.");
+  const trigger = await postMessage(sender, future.id, "Please review the update.", { mention: agent });
+  const mention = await event(mentions.stream, "event");
+  assert.equal(mention.data.channelId, future.id);
+  assert.equal(mention.data.messageId, trigger.id);
+
+  const history = await callTool(t, token, "eldstad_read_channel_history", { channelId: future.id, beforeMessageId: trigger.id });
+  assert.deepEqual(history.messages.map(({ id }) => id), [earlier.id]);
+  const thread = await callTool(t, token, "eldstad_read_thread", { threadRef: trigger.id });
+  assert.equal(thread.root.id, trigger.id);
+  const messages = await watch(t, token, "message.created", { channelId: future.id }, mention.data.channelCursor);
+  const { message: posted } = await callTool(t, token, "eldstad_reply_to_thread", {
+    threadRef: trigger.id, body: "Reviewed.", idempotencyKey: randomUUID(),
+  });
+  assert.equal(posted.author.id, agent.id);
+  assert.equal((await event(messages.stream, "event")).data.messageId, posted.id);
+  const { agents } = await json("/api/agents", { cookie: owner });
+  assert.deepEqual(agents.find(({ id }) => id === agent.id), agent);
+
+  const { agent: narrowed } = await json(`${path}/channels`, { cookie: owner, method: "PUT",
+    body: { allPublicChannels: false, channelIds: [existing.id] } });
+  assert.equal(narrowed.id, agent.id);
+  assert.equal(narrowed.allPublicChannels, undefined);
+  assert.deepEqual(narrowed.channelIds, [existing.id]);
+  assert.equal((await event(messages.stream, "terminated")).error.code, -32024);
+  await callTool(t, token, "eldstad_read_thread", { threadRef: trigger.id }, "unavailable");
+  assert.equal(await canMentionAgent(sender, future.id, agent.id), false);
+  const { page } = await json(`/api/chat/thread?channelId=${future.id}&threadId=${trigger.id}`, { cookie: sender });
+  assert.equal(page.messages.find(({ id }) => id === posted.id)?.author.id, agent.id);
+
+  const stillAllowed = await postMessage(sender, existing.id, "An explicitly granted channel still works.", { mention: agent });
+  assert.equal((await event(mentions.stream, "event")).data.messageId, stillAllowed.id);
+});
+
+test("all public channels excludes private rooms, DMs and archived rooms from automatic access", async (t) => {
+  const [sender, owner] = await signInDemo();
+  const publicRoom = await createChannel(sender);
+  const privateRoom = await createChannel(sender, "private");
+  const { user: member } = await json("/api/session", { cookie: owner });
+  const membership = `/api/chat/channels/${privateRoom.id}/members/${member.id}`;
+  assert.equal((await request(membership, { cookie: sender, method: "PUT" })).status, 204);
+  const { channel: direct } = await json("/api/chat/direct-messages", { cookie: sender, method: "POST", body: { userId: member.id } });
+  await json("/api/agents", { cookie: owner, method: "POST", body: { name: "Unscoped bot" } }, 400);
+
+  const { agent, token, path } = await provision(t, owner, { allPublicChannels: true, channelIds: [] });
+  for (const room of [privateRoom, direct]) {
+    assert.equal(await canMentionAgent(sender, room.id, agent.id), false);
+    const root = await postMessage(sender, room.id, "Outside the automatic grant.");
+    await callTool(t, token, "eldstad_read_thread", { threadRef: root.id }, "unavailable");
+    await callTool(t, token, "eldstad_read_channel_history", { channelId: room.id }, "unavailable");
+    assert.equal((await denied(t, token, "message.created", { channelId: room.id }, null))?.code, -32024);
+  }
+
+  const { agent: expanded } = await json(`${path}/channels`, { cookie: owner, method: "PUT",
+    body: { allPublicChannels: true, channelIds: [privateRoom.id] } });
+  assert.deepEqual(expanded, { ...agent, channelIds: [privateRoom.id] });
+  assert.equal(await canMentionAgent(sender, privateRoom.id, agent.id), true);
+  const privateMessages = await watch(t, token, "message.created", { channelId: privateRoom.id }, null);
+  const privateMessage = await postMessage(sender, privateRoom.id, "This room was explicitly granted.", { mention: agent });
+  assert.equal((await event(privateMessages.stream, "event")).data.messageId, privateMessage.id);
+  assert.equal((await request(membership, { cookie: sender, method: "DELETE" })).status, 204);
+  assert.equal((await event(privateMessages.stream, "terminated")).error.code, -32024);
+  assert.equal(await canMentionAgent(sender, privateRoom.id, agent.id), false);
+  await callTool(t, token, "eldstad_read_thread", { threadRef: privateMessage.id }, "unavailable");
+  assert.equal(await canMentionAgent(sender, publicRoom.id, agent.id), true);
+
+  const root = await postMessage(sender, publicRoom.id, "The original credential retains public access.", { mention: agent });
+  const publicMessages = await watch(t, token, "message.created", { channelId: publicRoom.id }, null);
+  const archive = `/api/chat/channels/${publicRoom.id}/archive`;
+  await json(archive, { cookie: sender, method: "PATCH", body: { archived: true } });
+  assert.equal((await event(publicMessages.stream, "terminated")).error.code, -32024);
+  await callTool(t, token, "eldstad_read_thread", { threadRef: root.id }, "unavailable");
+  await json(archive, { cookie: sender, method: "PATCH", body: { archived: false } });
+  assert.equal((await callTool(t, token, "eldstad_read_thread", { threadRef: root.id })).root.id, root.id);
 });

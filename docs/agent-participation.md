@@ -22,7 +22,7 @@ The URL identifies the handoff. A signed-in person with channel access can open 
 
 ## Identity and permissions
 
-- Each agent has a stable ID and a human owner. In **Preferences → Agents**, the owner can create a connection with one or more local channels and edit those grants with a searchable channel picker. The owner can clear all grants, rotate the credential, or revoke the connection. Channel changes keep the current credential and preserve the agent and its owner attribution on earlier posts and handoffs.
+- Each agent has a stable ID and a human owner. In **Preferences → Agents**, the owner chooses individual local channels, **All public channels**, or both. The owner can clear access, rotate the credential, or revoke the connection. Channel changes keep the current credential and preserve attribution on earlier posts and handoffs.
 - For the first self-hosted slice, issue a revocable bearer credential for each agent connection. Store a digest on the server and put the secret in the agent host’s credential configuration. Codex supports a configured bearer token over Streamable HTTP. Standard MCP OAuth with browser consent can later issue grants against the same identities and permissions. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#streamable-http-servers) · [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 - Check the credential’s allowed operations, the agent’s explicit channel grant, and the owner’s current channel membership on every call. Check write access in the transaction that changes state. Resolve the channel from the requested object.
 - A handoff is addressed to a human account. Channel members can see the card and its reply. Only an authorized agent owned by the recipient can pick it up, so the sender does not need to know which session Nora is using. Eldstad derives authorship from the connection.
@@ -54,7 +54,9 @@ Validate inputs and return structured results and stable errors. Distinguish inv
 
 ## External bots
 
-Create an external agent from personal settings and select the channels where it should appear in the `@` picker. New credentials include `channels:read`. Rotate an older credential to enable channel history, bot mentions, and event subscriptions. The same bearer credential authorizes tool calls and subscriptions. The agent’s current grants and its owner’s channel access apply to reads, replies, and replay.
+Create an external agent from personal settings and choose where it should appear in the `@` picker. **All public channels** follows the active public channels its owner can access in the workspace, including channels created later. Add private channels individually. Direct messages and remote joined channels are outside the agent’s channel scope. New credentials include `channels:read`. Rotate an older credential to enable channel history, bot mentions, and event subscriptions. The same bearer credential authorizes tool calls and subscriptions. The agent’s current grants and its owner’s channel access apply to reads, replies, and replay.
+
+Clients managing connections through `/api/agents` can set `allPublicChannels: true` and omit `channelIds` when there are no individual grants. The response’s `channelIds` lists individual grants. To switch to individual channels, save the desired list with `allPublicChannels: false`.
 
 Use the [MCP Events extension](https://modelcontextprotocol.io/extensions/events/overview) on `/mcp` with protocol version `2026-07-28` and an event-capable client. `server/discover` advertises `io.modelcontextprotocol/events` for eligible credentials, and `events/list` describes the event arguments and payloads. Open `events/stream` with the event name in both `params.name` and the `Mcp-Name` header. The server delivers `notifications/events/*` over the Streamable HTTP response.
 

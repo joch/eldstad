@@ -415,8 +415,14 @@ export interface AgentCredentials {
   mcpUrl: string;
 }
 
+export interface AgentChannelSelection {
+  channelIds?: string[];
+  allPublicChannels?: boolean;
+}
+
 export interface ManagedAgentConnection extends Omit<AgentConnection, "channelId"> {
   channelIds: string[];
+  allPublicChannels?: true;
 }
 
 export interface ManagedAgentCredentials extends Omit<AgentCredentials, "agent"> {
