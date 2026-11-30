@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import type { ChatUser } from "@eldstad/protocol";
+import { communityPolicyPaths, type ChatUser } from "@eldstad/protocol";
 import { api, messageForError } from "./api";
 import type { BrowserSession, CompanySso, CompanySsoResult } from "./api";
 import { AgentOAuthConsent } from "./agent-oauth-consent";
@@ -10,6 +10,7 @@ import { Brand, Chat } from "./chat";
 import { moderationNotificationPath, openModerationEvent } from "./chat-navigation";
 import { ShareInviteLink } from "./channel-sharing";
 import { CompanySsoAction } from "./company-sso";
+import { CommunityPolicyPage } from "./community-policy-page";
 import { GoogleAction } from "./google-auth";
 import { GuestChat } from "./guest-chat";
 import { GuestInvitation } from "./guest-invites";
@@ -399,7 +400,11 @@ initializeAppearance();
 initializeTimeFormat();
 const root = createRoot(document.getElementById("root")!);
 const path = window.location.pathname;
-if (/^\/reset-password\/?$/.test(path)) {
+const policyPath = path.replace(/\/$/, "");
+const policyKind = policyPath === communityPolicyPaths.rules ? "rules" : policyPath === communityPolicyPaths.privacy ? "privacy" : undefined;
+if (policyKind) {
+  root.render(<CommunityPolicyPage kind={policyKind} />);
+} else if (/^\/reset-password\/?$/.test(path)) {
   let linkRevision = 0;
   const renderRecovery = () => {
     const { hash } = window.location;
@@ -416,7 +421,7 @@ if (/^\/reset-password\/?$/.test(path)) {
 }
 
 if ("serviceWorker" in navigator) {
-  if (!/^\/(?:reset-password|guest-join|join|signup|share|mcp\/connect)\/?$/.test(path)) {
+  if (!policyKind && !/^\/(?:reset-password|guest-join|join|signup|share|mcp\/connect)\/?$/.test(path)) {
     navigator.serviceWorker.addEventListener("message", openNotification);
   }
   void navigator.serviceWorker.register("/sw.js").catch(() => {

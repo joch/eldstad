@@ -9,7 +9,7 @@ import type { UpdateChatPushPreferences } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft,
   PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, ModerationReport, ModerationReportInput, ModerationResolutionInput,
   ModerationReportReview, ModerationReportsResponse, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
-import type { WorkspaceCommunityJoinPage, WorkspaceCommunityLinks } from "@eldstad/protocol";
+import type { CommunityPolicyKind, WorkspaceCommunityJoinPage, WorkspaceCommunityJoinSettings, WorkspaceCommunityPolicyPage } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string; challengeToken?: string };
@@ -370,11 +370,13 @@ export const api = {
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
   communityJoinPage: (token: string | undefined, signal: AbortSignal) =>
     post<{ page?: WorkspaceCommunityJoinPage }>("/api/workspace/community-join", { token }, signal),
-  communityJoinLinks: (signal: AbortSignal) =>
-    request<WorkspaceCommunityLinks>("/api/workspace/community-join/settings", { signal }),
-  saveCommunityJoinLinks: (links: WorkspaceCommunityLinks, signal: AbortSignal) =>
-    request<WorkspaceCommunityLinks>("/api/workspace/community-join/settings", {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(links), signal,
+  communityPolicy: (kind: CommunityPolicyKind, signal: AbortSignal) =>
+    request<WorkspaceCommunityPolicyPage>(`/api/workspace/community-join/policies/${kind}`, { signal }),
+  communityJoinSettings: (signal: AbortSignal) =>
+    request<WorkspaceCommunityJoinSettings>("/api/workspace/community-join/settings", { signal }),
+  saveCommunityJoinSettings: (settings: WorkspaceCommunityJoinSettings, signal: AbortSignal) =>
+    request<WorkspaceCommunityJoinSettings>("/api/workspace/community-join/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings), signal,
     }),
   submitModerationReport: (input: ModerationReportInput, signal: AbortSignal) =>
     post<{ id: string }>("/api/workspace/reports", input, signal),

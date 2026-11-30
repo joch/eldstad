@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { communityLinkLimit, maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDomains } from "@eldstad/protocol";
-import type { ChannelCreationPolicy, ChatUser, WorkspaceCommunityLinks, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
+import { communityLinkLimit, communityPolicyTextLimit, maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDomains } from "@eldstad/protocol";
+import type { ChannelCreationPolicy, ChatUser, CommunityPolicyKind, WorkspaceCommunityJoinSettings, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { maxRasterImageBytes, rasterImageContentType, rawImageContentType, sendRasterImage } from "./raster-image.js";
@@ -102,10 +102,22 @@ export function registerWorkspaceRoutes(
     return reply.header("Cache-Control", "no-store").send(await store.communityJoinLinks(user.id));
   });
   const joinLink = { type: "string", maxLength: communityLinkLimit };
-  app.put<{ Body: WorkspaceCommunityLinks }>(`${communityJoinPath}/settings`, {
+  const policyText = { type: "string", maxLength: communityPolicyTextLimit };
+  app.put<{ Body: WorkspaceCommunityJoinSettings }>(`${communityJoinPath}/settings`, {
+    bodyLimit: 192 * 1024,
     schema: { body: { type: "object", additionalProperties: false,
-      properties: { rulesUrl: joinLink, privacyUrl: joinLink, abuseContactUrl: joinLink } } },
-  }, async (request) => store.updateCommunityJoinLinks((await requirePrivateUser(request)).id, request.body));
+      properties: { rulesUrl: joinLink, privacyUrl: joinLink, abuseContactUrl: joinLink, rulesText: policyText, privacyText: policyText } } },
+  }, async (request, reply) => {
+    const user = await requirePrivateUser(request);
+    return reply.header("Cache-Control", "no-store").send(await store.updateCommunityJoinLinks(user.id, request.body));
+  });
+  app.get<{ Params: { kind: CommunityPolicyKind } }>(`${communityJoinPath}/policies/:kind`, {
+    schema: { params: object({ kind: { type: "string", enum: ["rules", "privacy"] } }) },
+  }, async (request, reply) => {
+    const page = config.demo ? undefined : await store.communityPolicyPage(request.params.kind);
+    reply.header("Cache-Control", "no-store");
+    return page ? reply.send(page) : reply.code(404).send({ message: "This community policy is unavailable." });
+  });
 
   app.post<{ Body: SetupInput }>("/api/workspace/setup", {
     schema: { body: object({ ...account, workspaceName: name }) },

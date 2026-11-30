@@ -55,8 +55,27 @@ export interface WorkspaceCommunityLinks {
   abuseContactUrl?: string;
 }
 
+export interface WorkspaceCommunityJoinSettings extends WorkspaceCommunityLinks {
+  rulesText?: string;
+  privacyText?: string;
+}
+
 export interface WorkspaceCommunityJoinPage extends WorkspaceCommunityLinks {
   name: string;
+  rulesHosted?: true;
+  privacyHosted?: true;
+}
+
+export const communityPolicyTextLimit = 12_000;
+export const communityPolicyPaths = {
+  rules: "/community/rules",
+  privacy: "/community/privacy",
+} as const;
+export type CommunityPolicyKind = keyof typeof communityPolicyPaths;
+
+export interface WorkspaceCommunityPolicyPage {
+  name: string;
+  text: string;
 }
 
 export { communityLinkLimit, normalizeCommunityLink } from "./community-links.js";
