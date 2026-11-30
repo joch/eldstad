@@ -442,7 +442,7 @@ async function serve(config: Config): Promise<void> {
     }
     const target = targetKind && targetId ? { kind: targetKind, id: targetId.toLowerCase() } : undefined;
     return { ...await store.chatHistory(user, channelId.toLowerCase(), bounds, target), publicOrigin: config.origin };
-  }));
+  }, "interactive"));
   app.get<{ Querystring: HistoryQuery & { threadId: string } }>("/api/chat/thread", {
     schema: { querystring: { type: "object", required: ["channelId", "threadId"], additionalProperties: false, properties: {
       ...historyRangeProperties, threadId: { type: "string", format: "uuid" },

@@ -140,17 +140,19 @@ export function useChannelDirectory(onSessionExpired: () => void, live: Workspac
       const now = Date.now();
       if (now - lastResume < 250) return;
       lastResume = now;
-      void reload();
+      if (!live.staggerResume()) void reload();
     };
     const resumeWhileVisible = () => { if (document.visibilityState === "visible") resume(); };
     const tickDelay = () => stateInterval * (0.9 + Math.random() * 0.2);
     const tick = () => {
       const now = Date.now();
-      if (document.visibilityState === "visible" && !refreshing && live.ready() && lastSucceeded) {
-        if (now - lastMetadataRequest >= liveReconciliationInterval) void drain(true);
-      } else if (document.visibilityState === "visible" && !refreshing && now - lastRequest >= 1_000) {
-        // Substitute the full snapshot for a nearby state poll.
-        void drain(stateUnsupported || !current || metadataDue - now <= stateInterval / 2);
+      if (document.visibilityState === "visible" && !refreshing && !live.reconciliationPending()) {
+        if (live.ready() && lastSucceeded) {
+          if (now - lastMetadataRequest >= liveReconciliationInterval) void drain(true);
+        } else if (now - lastRequest >= 1_000) {
+          // Substitute the full snapshot for a nearby state poll.
+          void drain(stateUnsupported || !current || metadataDue - now <= stateInterval / 2);
+        }
       }
       timer = window.setTimeout(tick, tickDelay());
     };
@@ -275,15 +277,20 @@ export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<R
     const refreshWhileVisible = () => {
       if (document.visibilityState === "visible" && (!stagger || (!refreshing && Date.now() - lastRequest >= 250))) void reload();
     };
-    const refreshOnResume = stagger ? refreshWhileVisible : reload;
+    const resumeWhileVisible = () => {
+      if (document.visibilityState === "visible" && !live?.staggerResume()) refreshWhileVisible();
+    };
+    const refreshOnResume = stagger ? resumeWhileVisible : reload;
     const tickDelay = () => refreshInterval * (1 + Math.random() * 0.2);
     const tick = () => {
-      if (!live?.ready() || !lastSucceeded || Date.now() - lastRequest >= liveReconciliationInterval) refreshWhileVisible();
+      if (!live?.reconciliationPending() && (!live?.ready() || !lastSucceeded || Date.now() - lastRequest >= liveReconciliationInterval)) {
+        refreshWhileVisible();
+      }
       timer = window.setTimeout(tick, tickDelay());
     };
     refreshRef.current = reload;
     let timer = stagger ? window.setTimeout(tick, tickDelay()) : window.setInterval(refreshWhileVisible, refreshInterval);
-    document.addEventListener("visibilitychange", refreshWhileVisible);
+    document.addEventListener("visibilitychange", resumeWhileVisible);
     window.addEventListener("focus", refreshOnResume);
     window.addEventListener("online", refreshOnResume);
     void reload();
@@ -291,7 +298,7 @@ export function useVisibleQuery<Result>(load: (signal: AbortSignal) => Promise<R
       controller.abort();
       if (stagger) window.clearTimeout(timer);
       else window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshWhileVisible);
+      document.removeEventListener("visibilitychange", resumeWhileVisible);
       window.removeEventListener("focus", refreshOnResume);
       window.removeEventListener("online", refreshOnResume);
     };
@@ -336,6 +343,11 @@ export function useChatData(channelId: string | undefined, target: ConversationH
   const targetId = target?.id;
   const targetKey = targetKind && targetId ? `${targetKind}:${targetId}` : undefined;
   const accountOnly = !channelId || (state?.channelId === channelId && state.status === "unavailable");
+
+  useEffect(() => {
+    window.addEventListener("offline", live.markInterrupted);
+    return () => window.removeEventListener("offline", live.markInterrupted);
+  }, [live]);
 
   useEffect(() => {
     if (!accountOnly) return;
