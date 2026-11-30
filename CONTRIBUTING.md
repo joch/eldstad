@@ -21,6 +21,8 @@ ELDSTAD_PORT=4188 docker compose -p eldstad-test down --volumes
 
 The API tests create synthetic messages and other records. If port 4188 is in use, choose a different port in all three commands.
 
+The agent OAuth integration suite also needs a connection URL to the database used by the disposable demo. Set `ELDSTAD_AGENT_OAUTH_TEST_DATABASE_URL` alongside `ELDSTAD_TEST_URL` when running `node --test tests/agent-oauth.integration.test.mjs`. The suite registers local test clients and completes OAuth flows without contacting a third-party identity provider.
+
 CI builds the Compose demo and exercises its API. It also runs the built-in agent integration suite with a disposable PostgreSQL database and local provider fixtures. To run that suite locally, point `ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL` at a fresh disposable PostgreSQL database on loopback. For example, with a test database on port 55432, run this after building.
 
 ```sh

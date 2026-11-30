@@ -1,7 +1,10 @@
-import type { ChatUser, ManagedAgentCredentials } from "@eldstad/protocol";
+import type { AgentChannelSelection, ChatUser, ManagedAgentCredentials } from "@eldstad/protocol";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { checkEventStreamHeaders, createEventStreamFlow, registerAgentEventMcp } from "./agent-event-mcp.js";
+import type { AgentEvents } from "./agent-events.js";
+import { AgentOAuthAuthenticationError, agentOAuthResourceMetadataPath, type AgentOAuthProvider } from "./agent-oauth-provider.js";
 import { availableTools, makeAgentTools, toolAnnotations, toolDescriptor } from "./agent-tools.js";
 import { RequestError, type AgentPrincipal, type ChatStore } from "./store.js";
 
@@ -16,6 +19,7 @@ const channelParams = paramsSchema({ channelId: uuid });
 const agentParams = paramsSchema({ channelId: uuid, agentId: uuid });
 const nameProperty = { type: "string", minLength: 1, maxLength: 80 };
 const channelIdsProperty = { type: "array", uniqueItems: true, items: uuid };
+const channelSelectionProperties = { channelIds: channelIdsProperty, allPublicChannels: { type: "boolean" } };
 const ownerParams = paramsSchema({ agentId: uuid });
 const createBody = {
   type: "object", additionalProperties: false, required: ["name"], properties: { name: nameProperty },
@@ -27,10 +31,13 @@ function agentName(value: string): string {
   return name;
 }
 
-function grantIds(values: string[]): string[] {
-  const ids = values.map((id) => id.toLowerCase()).sort();
-  if (new Set(ids).size !== ids.length) throw new RequestError(400, "Select each channel once.");
-  return ids;
+function agentChannelSelection({ channelIds, allPublicChannels = false }: AgentChannelSelection, creating = false) {
+  if (!allPublicChannels && (!channelIds || (creating && !channelIds.length))) {
+    throw new RequestError(400, creating ? "Select at least one channel or allow all public channels." : "Specify which channels to grant.");
+  }
+  const selected = (channelIds ?? []).map((id) => id.toLowerCase()).sort();
+  if (new Set(selected).size !== selected.length) throw new RequestError(400, "Select each channel once.");
+  return { channelIds: selected, allPublicChannels };
 }
 
 function channelCredentials({ agent, token }: Omit<ManagedAgentCredentials, "mcpUrl">, channelId: string, mcpUrl: string) {
@@ -45,9 +52,14 @@ function toolError(error: RequestError) {
   return { code: errorCodes[error.statusCode] ?? "request_failed", message: error.message };
 }
 
-function sendAgentError(reply: FastifyReply, error: unknown) {
+function sendAgentError(reply: FastifyReply, error: unknown, resourceMetadata?: string) {
   if (!(error instanceof RequestError)) throw error;
-  if (error.statusCode === 401) reply.header("WWW-Authenticate", 'Bearer realm="Eldstad"');
+  if (error.statusCode === 401) {
+    const challenge = error instanceof AgentOAuthAuthenticationError ? error.challenge : null;
+    reply.header("WWW-Authenticate", challenge ?? (resourceMetadata
+      ? `Bearer realm="Eldstad", resource_metadata="${resourceMetadata}"`
+      : 'Bearer realm="Eldstad"'));
+  }
   return reply.code(error.statusCode).send({ error: toolError(error) });
 }
 
@@ -56,8 +68,11 @@ export function registerAgentRoutes(
   store: ChatStore,
   origin: string,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
+  events: AgentEvents,
+  oauth: AgentOAuthProvider,
 ) {
   const mcpUrl = `${origin}/mcp`;
+  const resourceMetadata = `${origin}${agentOAuthResourceMetadataPath}`;
   const tools = makeAgentTools(store, origin);
   const expectedHost = new URL(origin);
   const expectedHosts = new Set([expectedHost.host]);
@@ -67,10 +82,18 @@ export function registerAgentRoutes(
     }
   }
 
-  async function authenticate(request: FastifyRequest) {
-    const bearer = /^Bearer ([\w-]{20,256})$/i.exec(request.headers.authorization ?? "")?.[1];
-    if (!bearer) throw new RequestError(401, "Supply an Eldstad agent credential.");
-    return store.authenticateAgent(bearer);
+  async function authenticate(request: FastifyRequest, allowOAuth = false) {
+    const credential = /^(Bearer|DPoP) ([\w.~+/=-]{20,8192})$/i.exec(request.headers.authorization ?? "");
+    if (!credential) throw new RequestError(401, "Supply an Eldstad agent credential.");
+    const [, scheme, token] = credential;
+    const proofBound = scheme.toLowerCase() === "dpop";
+    if (!proofBound && (!allowOAuth || token.startsWith("eld_agent_"))) return store.authenticateAgent(token);
+    if (!allowOAuth) throw new RequestError(401, "Supply an Eldstad agent credential.");
+    const proof = request.headers.dpop;
+    return store.authenticateAgentOAuth(await oauth.authenticate(new Request(mcpUrl, {
+      method: request.method,
+      headers: { Authorization: `${proofBound ? "DPoP" : "Bearer"} ${token}`, ...(typeof proof === "string" && { DPoP: proof }) },
+    })));
   }
 
   app.get<{ Params: ChannelParams }>(collection, { schema: { params: channelParams } }, async (request) => {
@@ -82,7 +105,7 @@ export function registerAgentRoutes(
   }, async (request, reply) => {
     const user = await requireUser(request);
     const channelId = request.params.channelId.toLowerCase();
-    const created = await store.createManagedAgent(user.id, agentName(request.body.name), [channelId]);
+    const created = await store.createManagedAgent(user.id, agentName(request.body.name), { channelIds: [channelId], allPublicChannels: false });
     return reply.code(201).send(channelCredentials(created, channelId, mcpUrl));
   });
   app.post<{ Params: AgentParams }>(`${collection}/:agentId/rotate`, { schema: { params: agentParams } }, async (request) => {
@@ -101,23 +124,23 @@ export function registerAgentRoutes(
     const user = await requireUser(request);
     return { agents: await store.listManagedAgents(user.id) };
   });
-  app.post<{ Body: { name: string; channelIds: string[] } }>("/api/agents", {
+  app.post<{ Body: { name: string } & AgentChannelSelection }>("/api/agents", {
     schema: { body: {
-      type: "object", additionalProperties: false, required: ["name", "channelIds"],
-      properties: { name: nameProperty, channelIds: { ...channelIdsProperty, minItems: 1 } },
+      type: "object", additionalProperties: false, required: ["name"],
+      properties: { name: nameProperty, ...channelSelectionProperties },
     } },
   }, async (request, reply) => {
     const user = await requireUser(request);
-    const issued = await store.createManagedAgent(user.id, agentName(request.body.name), grantIds(request.body.channelIds));
+    const issued = await store.createManagedAgent(user.id, agentName(request.body.name), agentChannelSelection(request.body, true));
     return reply.code(201).send({ ...issued, mcpUrl });
   });
-  app.put<{ Params: { agentId: string }; Body: { channelIds: string[] } }>("/api/agents/:agentId/channels", {
+  app.put<{ Params: { agentId: string }; Body: AgentChannelSelection }>("/api/agents/:agentId/channels", {
     schema: { params: ownerParams, body: {
-      type: "object", additionalProperties: false, required: ["channelIds"], properties: { channelIds: channelIdsProperty },
+      type: "object", additionalProperties: false, properties: channelSelectionProperties,
     } },
   }, async (request) => {
     const user = await requireUser(request);
-    return { agent: await store.setAgentChannels(user.id, request.params.agentId.toLowerCase(), grantIds(request.body.channelIds)) };
+    return { agent: await store.setAgentChannels(user.id, request.params.agentId.toLowerCase(), agentChannelSelection(request.body)) };
   });
   app.post<{ Params: { agentId: string } }>("/api/agents/:agentId/rotate", { schema: { params: ownerParams } }, async (request) => {
     const user = await requireUser(request);
@@ -149,11 +172,15 @@ export function registerAgentRoutes(
     }
   });
 
-  const handler = createMcpHandler(({ authInfo }) => {
+  const handler = createMcpHandler(({ authInfo, era }) => {
     const server = new McpServer({ name: "eldstad", version: "0.1.0" });
     // Passed only by the authenticated HTTP adapter below.
     const agent = authInfo?.extra?.agent as AgentPrincipal | undefined;
     if (!agent) return server;
+    if (era === "modern" && events.definitions(agent).length) {
+      const flow = authInfo?.extra?.eventFlow as ReturnType<typeof createEventStreamFlow> | undefined;
+      registerAgentEventMcp(server, events, agent, flow, (error) => app.log.warn(error, "Eldstad MCP event check failed"));
+    }
     for (const tool of availableTools(tools, agent)) {
       server.registerTool(tool.name, {
         description: tool.description, inputSchema: tool.schema, annotations: toolAnnotations(tool),
@@ -185,19 +212,29 @@ export function registerAgentRoutes(
         return sendAgentError(reply, new RequestError(403, "This MCP request is for a different origin."));
       }
       try {
-        const agent = await authenticate(request);
+        const agent = await authenticate(request, true);
         const headers = fromNodeHeaders(request.headers);
         headers.delete("content-length");
         headers.delete("authorization");
         headers.delete("cookie");
+        const mismatch = checkEventStreamHeaders(request.body, headers);
+        if (mismatch) return reply.send(mismatch);
+        const eventRequest = request.method === "POST" && headers.get("mcp-method") === "events/stream";
+        const controller = eventRequest ? new AbortController() : undefined;
+        const eventFlow = controller ? createEventStreamFlow(controller) : undefined;
+        if (controller) {
+          if (reply.raw.destroyed) return;
+          reply.raw.once("close", () => controller.abort());
+        }
         const response = await handler.fetch(new Request(mcpUrl, {
           method: request.method,
           headers,
           body: request.body === undefined ? undefined : JSON.stringify(request.body),
-        }), { authInfo: { token: "", clientId: agent.id, scopes: [...agent.scopes], extra: { agent } } });
-        return reply.send(response);
+          signal: controller?.signal,
+        }), { authInfo: { token: "", clientId: agent.oauth?.grantId ?? agent.id, scopes: [...agent.scopes], extra: { agent, eventFlow } } });
+        return reply.send(eventFlow?.wrap(response) ?? response);
       } catch (error) {
-        return sendAgentError(reply, error);
+        return sendAgentError(reply, error, resourceMetadata);
       }
     },
   });

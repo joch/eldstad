@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
+import { agentOAuthScopes, agentScopes, carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
-  AgentApprovalDraftEdits, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription, ChatWorkspaceUpdate,
+  AgentApprovalDraftEdits, AgentChannelSelection, AgentConnection, AgentOAuthGrant, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription, ChatWorkspaceUpdate,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChannelAgentWorkflowField, ChannelAgentWorkflowInput, ChannelAgentWorkflowRun, ChannelAgentWorkflowSnapshot, StartChannelAgentWorkflowInput,
   ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflow, ChannelSupportWorkflowInput, ChannelSupportWorkflowSnapshot,
@@ -16,9 +16,10 @@ import type {
   ModerationReportInput, ModerationReportStatus, ModerationResolutionInput,
   ChatActivitySummary, UpdateChatPushPreferences,
 } from "@eldstad/protocol";
-import { type Expression, type ExpressionBuilder, Kysely, PostgresDialect, type Selectable, sql } from "kysely";
+import { type Expression, type ExpressionBuilder, Kysely, type NotNull, PostgresDialect, type Selectable, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
 import { channelAgentHistoryLimit, includeSelectedAgentMessage, recentAgentMessages } from "./agent-conversation.js";
+import { readAgentEventBatch, type AgentMessageEventRow } from "./agent-event-batch.js";
 import { createChannelBatches } from "./channel-batches.js";
 import type { ChannelDeltaReader, ChannelDeltaResult } from "./channel-delta-batches.js";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
@@ -34,6 +35,7 @@ import { ManagedFederationError, requireFederationPeerOrigin, type FederationPee
 import { RequestError, unavailable } from "./request-error.js";
 import type { SignInCapabilities, SignInMethod, SignInMethods } from "./sign-in-methods.js";
 import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store-access.js";
+import { agentOAuthGrantOf, effectiveAgentOAuthScopes, liveAgentCredential, type AgentOAuthGrantInput, type VerifiedAgentOAuthAccess } from "./store-agent-oauth.js";
 import { conversationName, isDirectChannel, isRoomChannel, unreadConversation, unreadRoom } from "./store-channel-queries.js";
 import { selectHistoryPage, type HistoryBounds } from "./store-chat-history.js";
 import { checkCommunityMessage, consumeCommunityPost, restrictsCommunityMember } from "./store-community.js";
@@ -106,6 +108,7 @@ type HandoffInput = {
 };
 type AgentReplyInput = { threadId: string; body: string; idempotencyKey: string; handoffId?: string };
 type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: number | null };
+type AgentChannelHistory = { messages: ChatMessage[]; nextCursor: number | null };
 type ThreadParticipants = { participants: { id: string; name: string }[]; nextCursor: string | null };
 type WorkspaceMemberRecord = Pick<WorkspaceMember, "id" | "name" | "email" | "role"> & {
   joined_at: Date; revoked_at: Date | null;
@@ -171,12 +174,11 @@ function groupMessageRows<Row extends { message_id: string }>(rows: Row[]) {
   return groups;
 }
 
-export interface AgentPrincipal {
+export type AgentPrincipal = {
   id: string;
   ownerId: string;
   scopes: readonly AgentScope[];
-  credentialDigest: string;
-}
+} & ({ credentialDigest: string; oauth?: never } | { credentialDigest?: never; oauth: Pick<VerifiedAgentOAuthAccess, "grantId" | "clientId" | "expiresAt"> });
 
 const REPLAY_LIMIT = 256;
 // Bound the shared scan even if a subscriber reconnects from a very old cursor.
@@ -322,8 +324,8 @@ function agentDetails(row: AgentRecord) {
   return { id: row.id, name: row.name, createdAt: row.created_at.toISOString(), revokedAt: row.revoked_at?.toISOString() ?? null };
 }
 
-function managedAgentOf(row: AgentRecord & { channel_ids: string[] }): ManagedAgentConnection {
-  return { ...agentDetails(row), channelIds: row.channel_ids };
+function managedAgentOf(row: AgentRecord & { channel_ids: string[]; public_channel_workspace_id: string | null }): ManagedAgentConnection {
+  return { ...agentDetails(row), channelIds: row.channel_ids, ...(row.public_channel_workspace_id && { allPublicChannels: true }) };
 }
 
 export function connect(connectionString: string, attachmentQuota?: number, pushEnabled = false): { pool: Pool; store: ChatStore } {
@@ -1033,6 +1035,9 @@ export class ChatStore {
     // An owner can have a live credential with no grants in this installation.
     await transaction.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
       .where("owner_id", "=", memberId).where("revoked_at", "is", null).execute();
+    await transaction.updateTable("agent_oauth_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
+      .where("agent_id", "in", transaction.selectFrom("agents").select("id").where("owner_id", "=", memberId))
+      .where("revoked_at", "is", null).execute();
     await transaction.updateTable("agent_channel_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
       .where("agent_id", "in", transaction.selectFrom("agents").select("id").where("owner_id", "=", memberId).where("built_in", "=", false))
       .where("channel_id", "in", workspaceChannels).where("revoked_at", "is", null).execute();
@@ -1526,7 +1531,9 @@ export class ChatStore {
       if (role) role.recipients.push(user_id);
       else roleAudiences.set(id, { id, name, handle, recipients: [user_id] });
     }
-    const agents = await this.availableBuiltInAgents(database, channel.id);
+    const agents = await this.builtInAgentChannel(database, channel.id).select(["agent.id", "agent.name"])
+      .unionAll(this.externalAgentChannel(database, channel.id).select(["agents.id", "agents.name"]))
+      .orderBy("name").orderBy("id").execute();
     return { users, channels, roleAudiences, agents };
   }
 
@@ -1534,9 +1541,10 @@ export class ChatStore {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const channel = await this.memberChannel(transaction, userId, channelId);
       const { users, channels, roleAudiences, agents } = await this.referenceChoices(transaction, userId, channel);
-      const roles = restrictsCommunityMember(channel.community_mode, channel.workspace_role) ? []
+      const restrictMentions = restrictsCommunityMember(channel.community_mode, channel.workspace_role);
+      const roles = restrictMentions ? []
         : [...roleAudiences.values()].map(({ id, name, handle, recipients }) => ({ id, name, handle, memberCount: recipients.length }));
-      return { users, channels, ...(roles.length && { roles }), ...(agents.length && { agents }) };
+      return { users, channels, ...(roles.length && { roles }), ...(!restrictMentions && agents.length && { agents }) };
     });
   }
 
@@ -2163,6 +2171,7 @@ export class ChatStore {
     if (removed.length) {
       await database.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
         .where("id", "in", removed.map(({ agent_id }) => agent_id)).where("revoked_at", "is", null)
+        .where("public_channel_workspace_id", "is", null)
         .where("id", "not in", database.selectFrom("agent_channel_grants").select("agent_id").where("revoked_at", "is", null)).execute();
     }
   }
@@ -3341,6 +3350,7 @@ export class ChatStore {
         push = { recipients, threadRecipients: threadRecipients.map(({ user_id }) => user_id) };
       }
       await this.recordPost(transaction, channelId, sequence, message.id, { ...push, authorId: user.id });
+      if (agentIds.length) await this.recordExternalAgentMentions(transaction, channelId, sequence, message.id, agentIds);
       return withMessageDetails(messageOf({ ...message, steered_agent: steered }, chatPerson(user.id, user.name, user.avatarId)), attachments, references);
     });
   }
@@ -3496,6 +3506,54 @@ export class ChatStore {
 
   private async availableBuiltInAgents(database: Database, channelId: string) {
     return this.builtInAgentChannel(database, channelId).select(["agent.id", "agent.name"]).orderBy("agent.name").execute();
+  }
+
+  private agentRoomEligibility(database: Database) {
+    return database.selectFrom("channels as channel")
+      .innerJoin("channel_members as membership", "membership.channel_id", "channel.id")
+      .innerJoin("agents", "agents.owner_id", "membership.user_id")
+      .innerJoin("workspace_members as workspace_member", (join) => join
+        .onRef("workspace_member.workspace_id", "=", "channel.workspace_id").onRef("workspace_member.user_id", "=", "agents.owner_id"))
+      .where(isRoomChannel).where("workspace_member.revoked_at", "is", null)
+      .where((filter) => filter.or([
+        filter.exists(filter.selectFrom("agent_channel_grants as grant").select("grant.channel_id")
+          .whereRef("grant.channel_id", "=", "channel.id").whereRef("grant.agent_id", "=", "agents.id")
+          .where("grant.revoked_at", "is", null)),
+        filter.and([
+          filter("agents.public_channel_workspace_id", "=", filter.ref("channel.workspace_id")),
+          filter("channel.visibility", "=", "workspace"),
+          filter("channel.archived_at", "is", null),
+        ]),
+      ]));
+  }
+
+  private externalAgentChannel(database: Database, channelId: string) {
+    return this.agentRoomEligibility(database).where("channel.id", "=", channelId).where("channel.archived_at", "is", null)
+      .where("agents.built_in", "=", false).where(this.communityAgentAllowed())
+      .where((filter) => filter.or([
+        filter.and([filter("agents.revoked_at", "is", null), filter("agents.secret_digest", "is not", null),
+          sql<boolean>`'channels:read' = any(agents.scopes)`]),
+        filter.exists(filter.selectFrom("agent_oauth_grants as credential").select("credential.id")
+          .whereRef("credential.agent_id", "=", "agents.id").where("credential.revoked_at", "is", null)
+          .where(sql<boolean>`'mentions:read' = any(credential.scopes)`)),
+      ]));
+  }
+
+  private async recordExternalAgentMentions(database: Database, channelId: string, channelSequence: string, messageId: string,
+    agentIds: string[]) {
+    // The channel is already locked. Order agent locks for messages that mention overlapping sets in different channels.
+    // Keep these locks compatible with the foreign key checks in saveReferences.
+    const locked = await database.selectFrom("agents").select("id").where("id", "in", agentIds)
+      .where("built_in", "=", false).orderBy("id").forNoKeyUpdate().execute();
+    if (!locked.length) return;
+    const eligible = this.externalAgentChannel(database, channelId).select("agents.id")
+      .where("agents.id", "in", locked.map(({ id }) => id));
+    const positions = await database.updateTable("agents").set("mention_sequence", sql<string>`mention_sequence + 1`)
+      .where("id", "in", eligible).returning(["id", "mention_sequence"]).execute();
+    if (!positions.length) return;
+    await database.insertInto("agent_mention_events").values(positions.map(({ id, mention_sequence }) => ({
+      agent_id: id, sequence: mention_sequence, channel_id: channelId, channel_sequence: channelSequence, message_id: messageId,
+    }))).execute();
   }
 
   private builtInAgentDetails(database: Database, workspaceId: string) {
@@ -4517,7 +4575,7 @@ export class ChatStore {
   }
 
   private managedAgents(database: Database, ownerId: string) {
-    return database.selectFrom("agents").select(["id", "name", "created_at", "revoked_at"])
+    return database.selectFrom("agents").select(["id", "name", "created_at", "revoked_at", "public_channel_workspace_id"])
       .select(sql<string[]>`array(select g.channel_id from agent_channel_grants as g
         where g.agent_id = agents.id and g.revoked_at is null order by g.channel_id)`.as("channel_ids"))
       .where("owner_id", "=", ownerId).where("built_in", "=", false);
@@ -4540,23 +4598,34 @@ export class ChatStore {
     if (!channelIds.length) return [];
     const channels = await database.selectFrom("channels as channel")
       .innerJoin("channel_members as member", "member.channel_id", "channel.id")
-      .select(["channel.id", "channel.archived_at"]).where("member.user_id", "=", ownerId)
+      .select(["channel.id", "channel.workspace_id", "channel.archived_at"]).where("member.user_id", "=", ownerId)
       .where("channel.workspace_id", "in", workspaces.map(({ workspace_id }) => workspace_id))
       .where("channel.id", "in", channelIds).where(isRoomChannel).execute();
     if (channels.length !== channelIds.length) throw unavailable();
     return channels;
   }
 
-  async createManagedAgent(ownerId: string, name: string, channelIds: string[]): Promise<IssuedAgent> {
+  private async lockManagedAgentChannels(database: Database, ownerId: string, { channelIds, allPublicChannels }: Required<AgentChannelSelection>) {
+    const channels = await this.lockAgentChannels(database, ownerId, channelIds);
+    const workspace = await this.requireCommunityAgentStaff(database, ownerId);
+    const publicWorkspaceId = allPublicChannels ? workspace.id : null;
+    if (publicWorkspaceId && channels.some((channel) => channel.workspace_id !== publicWorkspaceId)) throw unavailable();
+    return { channels, publicWorkspaceId };
+  }
+
+  async createManagedAgent(ownerId: string, name: string, selection: Required<AgentChannelSelection>): Promise<IssuedAgent> {
     return this.db.transaction().execute(async (transaction) => {
-      const channels = await this.lockAgentChannels(transaction, ownerId, channelIds);
-      await this.requireCommunityAgentStaff(transaction, ownerId);
+      const { channelIds } = selection;
+      const { channels, publicWorkspaceId } = await this.lockManagedAgentChannels(transaction, ownerId, selection);
       for (const channel of channels) requireWritableChannel(channel);
       const token = newAgentToken();
-      const row = await transaction.insertInto("agents").values({ owner_id: ownerId, name, secret_digest: digestSecret(token) })
-        .returning(["id", "name", "created_at", "revoked_at"]).executeTakeFirstOrThrow();
-      await transaction.insertInto("agent_channel_grants").values(channelIds.map((channel_id) => ({ channel_id, agent_id: row.id }))).execute();
-      return { agent: { ...agentDetails(row), channelIds }, token };
+      const row = await transaction.insertInto("agents").values({ owner_id: ownerId, name, secret_digest: digestSecret(token),
+        scopes: [...agentScopes], public_channel_workspace_id: publicWorkspaceId })
+        .returning(["id", "name", "created_at", "revoked_at", "public_channel_workspace_id"]).executeTakeFirstOrThrow();
+      if (channelIds.length) {
+        await transaction.insertInto("agent_channel_grants").values(channelIds.map((channel_id) => ({ channel_id, agent_id: row.id }))).execute();
+      }
+      return { agent: managedAgentOf({ ...row, channel_ids: channelIds }), token };
     });
   }
 
@@ -4568,10 +4637,10 @@ export class ChatStore {
     return this.managedAgents(database, ownerId).where("id", "=", agentId).executeTakeFirstOrThrow();
   }
 
-  async setAgentChannels(ownerId: string, agentId: string, channelIds: string[]): Promise<ManagedAgentConnection> {
+  async setAgentChannels(ownerId: string, agentId: string, selection: Required<AgentChannelSelection>): Promise<ManagedAgentConnection> {
     return this.db.transaction().execute(async (transaction) => {
-      const channels = await this.lockAgentChannels(transaction, ownerId, channelIds);
-      await this.requireCommunityAgentStaff(transaction, ownerId);
+      const { channelIds } = selection;
+      const { channels, publicWorkspaceId } = await this.lockManagedAgentChannels(transaction, ownerId, selection);
       const agent = await this.lockOwnedAgent(transaction, ownerId, agentId);
       const added = channels.filter(({ id }) => !agent.channel_ids.includes(id));
       for (const channel of added) requireWritableChannel(channel);
@@ -4584,7 +4653,10 @@ export class ChatStore {
         await transaction.insertInto("agent_channel_grants").values(added.map(({ id }) => ({ channel_id: id, agent_id: agentId })))
           .onConflict((conflict) => conflict.columns(["channel_id", "agent_id"]).doUpdateSet({ revoked_at: null })).execute();
       }
-      return { ...agentDetails(agent), channelIds };
+      if (agent.public_channel_workspace_id !== publicWorkspaceId) {
+        await transaction.updateTable("agents").set({ public_channel_workspace_id: publicWorkspaceId }).where("id", "=", agentId).execute();
+      }
+      return managedAgentOf({ ...agent, channel_ids: channelIds, public_channel_workspace_id: publicWorkspaceId });
     });
   }
 
@@ -4592,6 +4664,12 @@ export class ChatStore {
     const channels = await this.lockAgentChannels(database, ownerId, channelId ? [channelId] : []);
     const agent = await this.lockOwnedAgent(database, ownerId, agentId);
     if (channelId) {
+      if (agent.public_channel_workspace_id) {
+        const eligible = await this.agentRoomEligibility(database).where("agents.id", "=", agentId)
+          .where("channel.id", "=", channelId).select("agents.id").executeTakeFirst();
+        if (!eligible) throw unavailable();
+        throw new RequestError(409, "Manage this agent in Preferences because it has access to all public channels.");
+      }
       if (!agent.channel_ids.includes(channelId)) throw unavailable();
       requireWritableChannel(channels[0]!);
       if (agent.channel_ids.length > 1) throw new RequestError(409, "Manage this multi-channel agent in Preferences.");
@@ -4604,7 +4682,9 @@ export class ChatStore {
       const agent = await this.lockAgentCredential(transaction, ownerId, agentId, channelId);
       await this.requireCommunityAgentStaff(transaction, ownerId);
       const token = newAgentToken();
-      await transaction.updateTable("agents").set({ secret_digest: digestSecret(token), revoked_at: null })
+      await transaction.updateTable("agents").set({ secret_digest: digestSecret(token), revoked_at: null,
+        scopes: sql<AgentScope[]>`case when 'channels:read' = any(scopes) then scopes else array_append(scopes, 'channels:read') end`,
+      })
         .where("id", "=", agentId).execute();
       return { agent: managedAgentOf({ ...agent, revoked_at: null }), token };
     });
@@ -4623,6 +4703,7 @@ export class ChatStore {
     if (restrictsCommunityMember(workspace.community_mode, workspace.role)) {
       throw new RequestError(403, "Only staff can manage agent credentials in this community.");
     }
+    return workspace;
   }
 
   private communityAgentAllowed() {
@@ -4632,6 +4713,63 @@ export class ChatStore {
     )`;
   }
 
+  async createAgentOAuthGrant(ownerId: string, { agentId, clientId, clientName, scopes }: AgentOAuthGrantInput): Promise<AgentOAuthGrant> {
+    const allowedScopes = agentOAuthScopes.filter((scope) => scopes.includes(scope));
+    const name = clientName.replace(/\p{Cc}/gu, " ").trim().slice(0, 160) || "MCP client";
+    if (!clientId || clientId.length > 2048 || !allowedScopes.length) {
+      throw new RequestError(400, "Choose at least one bot permission for this MCP client.");
+    }
+    return this.db.transaction().execute(async (transaction) => {
+      await this.lockAgentChannels(transaction, ownerId, []);
+      await this.requireCommunityAgentStaff(transaction, ownerId);
+      await this.lockOwnedAgent(transaction, ownerId, agentId);
+      const grant = await transaction.insertInto("agent_oauth_grants").values({
+        agent_id: agentId, client_id: clientId, client_name: name, scopes: allowedScopes,
+      }).returningAll().executeTakeFirstOrThrow();
+      return agentOAuthGrantOf(grant);
+    });
+  }
+
+  async listAgentOAuthGrants(ownerId: string): Promise<AgentOAuthGrant[]> {
+    const grants = await this.db.selectFrom("agent_oauth_grants as credential")
+      .innerJoin("agents", "agents.id", "credential.agent_id").selectAll("credential")
+      .where("agents.owner_id", "=", ownerId).where("agents.built_in", "=", false)
+      .where("credential.revoked_at", "is", null).orderBy("credential.created_at").orderBy("credential.id").execute();
+    return grants.map(agentOAuthGrantOf);
+  }
+
+  async revokeAgentOAuthGrant(ownerId: string, grantId: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const grant = await transaction.selectFrom("agent_oauth_grants as credential")
+        .innerJoin("agents", "agents.id", "credential.agent_id").select("credential.agent_id")
+        .where("agents.owner_id", "=", ownerId).where("agents.built_in", "=", false)
+        .where("credential.id", "=", grantId).forUpdate("agents").executeTakeFirst();
+      if (!grant) throw unavailable();
+      await transaction.updateTable("agent_oauth_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
+        .where("id", "=", grantId).where("revoked_at", "is", null).execute();
+    });
+  }
+
+  async activeAgentOAuthGrant(grantId: string, ownerId: string, clientId: string): Promise<AgentOAuthGrant> {
+    if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(grantId)) throw new RequestError(401, "Invalid bot authorization.");
+    const grant = await this.db.selectFrom("agent_oauth_grants as credential")
+      .innerJoin("agents", "agents.id", "credential.agent_id").selectAll("credential")
+      .where("credential.id", "=", grantId).where("credential.client_id", "=", clientId).where("credential.revoked_at", "is", null)
+      .where("agents.owner_id", "=", ownerId).where("agents.built_in", "=", false).where(this.communityAgentAllowed())
+      .where((filter) => filter.exists(filter.selectFrom("workspace_members as membership").select("membership.workspace_id")
+        .whereRef("membership.user_id", "=", "agents.owner_id").where("membership.revoked_at", "is", null))).executeTakeFirst();
+    if (!grant) throw new RequestError(401, "Invalid bot authorization.");
+    return agentOAuthGrantOf(grant);
+  }
+
+  async authenticateAgentOAuth({ grantId, ownerId, clientId, scopes, expiresAt }: VerifiedAgentOAuthAccess): Promise<AgentPrincipal> {
+    if (!(expiresAt.getTime() > Date.now())) throw new RequestError(401, "Bot authorization expired.");
+    const grant = await this.activeAgentOAuthGrant(grantId, ownerId, clientId);
+    const effectiveScopes = effectiveAgentOAuthScopes(grant.scopes, scopes);
+    if (!effectiveScopes.length) throw new RequestError(401, "Invalid bot authorization.");
+    return { id: grant.agentId, ownerId, scopes: effectiveScopes, oauth: { grantId, clientId, expiresAt } };
+  }
+
   async authenticateAgent(token: string): Promise<AgentPrincipal> {
     if (!agentTokenPattern.test(token)) throw new RequestError(401, "Invalid agent credential.");
     const credentialDigest = digestSecret(token);
@@ -4639,23 +4777,25 @@ export class ChatStore {
       .where("secret_digest", "=", credentialDigest).where("revoked_at", "is", null)
       .where(this.communityAgentAllowed()).executeTakeFirst();
     if (!agent) throw new RequestError(401, "Invalid agent credential.");
-    return { id: agent.id, ownerId: agent.owner_id, scopes: agent.scopes, credentialDigest };
+    const scopes: AgentScope[] = [...agent.scopes];
+    if (scopes.includes("channels:read") && !scopes.includes("mentions:read")) scopes.push("mentions:read");
+    return { id: agent.id, ownerId: agent.owner_id, scopes, credentialDigest };
+  }
+
+  private agentChannelAccess(database: Database, agent: AgentPrincipal, scope: AgentScope) {
+    requireAgentScope(agent, scope);
+    return this.agentRoomEligibility(database)
+      .where("agents.id", "=", agent.id).where("agents.owner_id", "=", agent.ownerId)
+      .where(liveAgentCredential(agent, scope)).where(this.communityAgentAllowed());
   }
 
   private async authorizeAgent(
     database: Database, agent: AgentPrincipal, channelId: string, scope: AgentScope, writing = false,
   ): Promise<ChatAuthor> {
-    const query = database.selectFrom("agents")
-      .innerJoin("agent_channel_grants as grant", "grant.agent_id", "agents.id")
-      .innerJoin("channel_members as membership", (join) => join
-        .onRef("membership.channel_id", "=", "grant.channel_id").onRef("membership.user_id", "=", "agents.owner_id"))
-      .innerJoin("channels as channel", "channel.id", "grant.channel_id")
+    const query = this.agentChannelAccess(database, agent, scope).where("channel.id", "=", channelId)
       .innerJoin("user as owner", "owner.id", "agents.owner_id")
-      .select(["agents.id", "agents.name", "agents.scopes", "owner.id as owner_id", "owner.name as owner_name"])
-      .where("agents.id", "=", agent.id).where("agents.owner_id", "=", agent.ownerId)
-      .where("agents.secret_digest", "=", agent.credentialDigest).where("agents.revoked_at", "is", null)
-      .where(this.communityAgentAllowed())
-      .where("grant.channel_id", "=", channelId).where("grant.revoked_at", "is", null).where(isRoomChannel);
+      .select(["agents.id", "agents.name", "agents.public_channel_workspace_id",
+        "owner.id as owner_id", "owner.name as owner_name"]);
     const locked = writing ? await this.lockChannel(database, channelId) : undefined;
     // Serialize writes by this agent across channels for its per-agent idempotency keys.
     if (writing) {
@@ -4664,19 +4804,68 @@ export class ChatStore {
     // A grant may have been removed while waiting for the agent lock.
     const access = await query.executeTakeFirst();
     if (!access) throw unavailable();
-    requireAgentScope(access, scope);
-    if (locked) requireWritableChannel(locked);
+    if (locked) {
+      requireWritableChannel(locked);
+      if (access.public_channel_workspace_id) {
+        // Messages and handoffs retain this channel-agent FK after policy access ends.
+        await database.insertInto("agent_channel_grants").values({ channel_id: channelId, agent_id: agent.id,
+          revoked_at: sql<Date>`clock_timestamp()` }).onConflict((conflict) => conflict.doNothing()).execute();
+      }
+    }
     return agentAuthor(access.id, access.name, access.owner_id, access.owner_name);
+  }
+
+  async readAgentMentionEvents(agent: AgentPrincipal, channelIds: string[] | undefined, after: string | null, since?: Date) {
+    requireAgentScope(agent, "mentions:read");
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
+      const current = await database.selectFrom("agents").select("mention_sequence")
+        .where("id", "=", agent.id).where("owner_id", "=", agent.ownerId)
+        .where(liveAgentCredential(agent, "mentions:read")).where(this.communityAgentAllowed()).executeTakeFirst();
+      if (!current) throw unavailable();
+      let channels = this.agentChannelAccess(database, agent, "mentions:read").select("channel.id");
+      if (channelIds) {
+        channels = channels.where("channel.id", "in", channelIds);
+        if ((await channels.execute()).length !== channelIds.length) throw unavailable();
+      }
+
+      const events = database.selectFrom("agent_mention_events as event").innerJoin("messages", (join) => join
+        .onRef("messages.id", "=", "event.message_id").onRef("messages.channel_id", "=", "event.channel_id"))
+        .where("event.agent_id", "=", agent.id).where("event.channel_id", "in", channels)
+        .where("messages.deleted_at", "is", null).where("messages.author_id", "is not", null)
+        .select(["event.id", "event.sequence", "event.channel_id", "event.channel_sequence", "event.message_id",
+          "event.created_at", "messages.thread_id", "messages.author_id as requester_id"]).$narrowType<{ requester_id: NotNull }>();
+      return readAgentEventBatch(events, current.mention_sequence, after, since);
+    });
+  }
+
+  async readAgentMessageEvents(agent: AgentPrincipal, channelId: string, after: string | null, since?: Date) {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
+      const channel = await this.agentChannelAccess(database, agent, "channels:read").where("channel.id", "=", channelId)
+        .select("channel.event_sequence").executeTakeFirst();
+      if (!channel) throw unavailable();
+      const events = selectMessages(database, false).innerJoin("channel_events as event", (join) => join
+        .onRef("event.subject_id", "=", "messages.id").onRef("event.channel_id", "=", "messages.channel_id"))
+        .where("event.channel_id", "=", channelId).where("event.kind", "=", "message.created").where("event.viewer_id", "is", null)
+        .where("messages.deleted_at", "is", null)
+        .select(["event.id as event_id", "event.channel_id", "event.sequence as event_sequence", "event.created_at as event_at"]);
+      const batch = await readAgentEventBatch(events, channel.event_sequence, after, since);
+      const rows: AgentMessageEventRow[] = batch.rows.map((row) => {
+        const author = savedAuthor(row);
+        return { id: row.event_id, sequence: row.event_sequence, channel_id: row.channel_id, channel_sequence: row.event_sequence,
+          message_id: row.id, thread_id: row.thread_id, created_at: row.event_at, body: row.body,
+          authorId: author.id, authorKind: author.kind ?? "person" };
+      });
+      return { ...batch, rows };
+    });
   }
 
   private async agentThread(
     database: Database, agent: AgentPrincipal, threadId: string, scope: AgentScope, writing = false,
   ): Promise<{ channelId: string; author: ChatAuthor }> {
-    requireAgentScope(agent, scope);
     const root = await database.selectFrom("messages")
-      .innerJoin("agent_channel_grants as grant", "grant.channel_id", "messages.channel_id")
       .select("messages.channel_id").where("messages.id", "=", threadId)
-      .where("messages.thread_id", "is", null).where("grant.agent_id", "=", agent.id).where("grant.revoked_at", "is", null)
+      .where("messages.thread_id", "is", null)
+      .where("messages.channel_id", "in", this.agentChannelAccess(database, agent, scope).select("channel.id"))
       .where(visibleMessage("messages")).executeTakeFirst();
     if (!root) throw unavailable();
     const author = await this.authorizeAgent(database, agent, root.channel_id, scope, writing);
@@ -4684,13 +4873,28 @@ export class ChatStore {
     return { channelId: root.channel_id, author };
   }
 
-  async readAgentThread(agent: AgentPrincipal, threadId: string, after = 0): Promise<AgentThread> {
+  async readAgentChannelHistory(agent: AgentPrincipal, channelId: string,
+    page: { before?: number; beforeMessageId?: string }): Promise<AgentChannelHistory> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
+      await this.authorizeAgent(transaction, agent, channelId, "channels:read");
+      const anchor = page.beforeMessageId && await this.historyTarget(transaction, channelId, { kind: "messages", id: page.beforeMessageId });
+      const { rows, before } = await selectHistoryPage(transaction, channelId, null, {
+        before: anchor ? cursorOf(anchor.sequence) : page.before,
+      });
+      return { messages: await projectMessages(transaction, channelId, rows), nextCursor: before ?? null };
+    });
+  }
+
+  async readAgentThread(agent: AgentPrincipal, threadId: string, after = 0, throughMessageId?: string): Promise<AgentThread> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const { channelId } = await this.agentThread(transaction, agent, threadId, "threads:read");
       const root = await selectMessages(transaction, false).where("messages.id", "=", threadId).executeTakeFirstOrThrow();
-      const rows = await selectMessages(transaction, false).where("messages.channel_id", "=", channelId)
+      const anchor = throughMessageId && await this.historyTarget(transaction, channelId, { kind: "messages", id: throughMessageId });
+      if (anchor && anchor.id !== threadId && anchor.thread_id !== threadId) throw unavailable();
+      const base = selectMessages(transaction, false).where("messages.channel_id", "=", channelId)
         .where("messages.thread_id", "=", threadId).where("messages.sequence", ">", String(after))
-        .where("messages.deleted_at", "is", null)
+        .where("messages.deleted_at", "is", null);
+      const rows = await (anchor ? base.where("messages.sequence", "<=", anchor.sequence) : base)
         .orderBy("messages.sequence").limit(AGENT_PAGE_SIZE + 1).execute();
       const replies = await projectMessages(transaction, channelId, rows.slice(0, AGENT_PAGE_SIZE));
       return { root: messageOf(root, savedAuthor(root)), replies, nextCursor: rows.length > AGENT_PAGE_SIZE ? replies.at(-1)!.sequence : null };
@@ -4740,12 +4944,11 @@ export class ChatStore {
   }
 
   async pickUpAgentHandoff(agent: AgentPrincipal, handoffId: string): Promise<ChatHandoff> {
-    requireAgentScope(agent, "handoffs:pick_up");
     return this.db.transaction().execute(async (transaction) => {
       const candidate = await transaction.selectFrom("agent_handoffs")
-        .innerJoin("agent_channel_grants as grant", "grant.channel_id", "agent_handoffs.channel_id")
         .select("agent_handoffs.channel_id").where("agent_handoffs.id", "=", handoffId)
-        .where("agent_handoffs.recipient_id", "=", agent.ownerId).where("grant.agent_id", "=", agent.id).where("grant.revoked_at", "is", null).executeTakeFirst();
+        .where("agent_handoffs.recipient_id", "=", agent.ownerId)
+        .where("agent_handoffs.channel_id", "in", this.agentChannelAccess(transaction, agent, "handoffs:pick_up").select("channel.id")).executeTakeFirst();
       if (!candidate) throw unavailable();
       await this.authorizeAgent(transaction, agent, candidate.channel_id, "handoffs:pick_up", true);
       const handoff = await selectHandoffs(transaction).where("handoff.id", "=", handoffId)

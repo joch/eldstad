@@ -22,8 +22,8 @@ The URL identifies the handoff. A signed-in person with channel access can open 
 
 ## Identity and permissions
 
-- Each agent has a stable ID and a human owner. In **Preferences → Agents**, the owner can create a connection with one or more local channels and edit those grants with a searchable channel picker. The owner can clear all grants, rotate the credential, or revoke the connection. Channel changes keep the current credential and preserve the agent and its owner attribution on earlier posts and handoffs.
-- For the first self-hosted slice, issue a revocable bearer credential for each agent connection. Store a digest on the server and put the secret in the agent host’s credential configuration. Codex supports a configured bearer token over Streamable HTTP. Standard MCP OAuth with browser consent can later issue grants against the same identities and permissions. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#streamable-http-servers) · [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+- Each agent has a stable ID and a human owner. In **Preferences → Agents**, the owner chooses individual local channels, **All public channels**, or both. The owner can clear access, rotate the credential, or revoke the connection. Channel changes keep the current credential and preserve attribution on earlier posts and handoffs.
+- An external agent accepts a revocable bearer token or an OAuth grant approved by its owner. Both use the same bot identity and channel access. [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 - Check the credential’s allowed operations, the agent’s explicit channel grant, and the owner’s current channel membership on every call. Check write access in the transaction that changes state. Resolve the channel from the requested object.
 - A handoff is addressed to a human account. Channel members can see the card and its reply. Only an authorized agent owned by the recipient can pick it up, so the sender does not need to know which session Nora is using. Eldstad derives authorship from the connection.
 
@@ -43,13 +43,48 @@ Expose one authenticated `/mcp` endpoint over Streamable HTTP. Browser routes, t
 
 | Tool | Scope | Input and result |
 | --- | --- | --- |
-| `eldstad_read_thread` | `threads:read` | Takes a thread ID or permalink and an optional cursor. Returns the root post, a bounded page of replies, a next cursor, and the canonical thread reference. |
+| `eldstad_read_channel_history` | `channels:read` | Takes a channel ID and an optional `beforeMessageId` or older-page cursor. Returns up to 50 top-level posts in chronological order and a cursor for the next older page. A reply ID can also anchor the page. |
+| `eldstad_read_thread` | `threads:read` | Takes a thread ID or permalink and an optional cursor. Returns the root post, a bounded page of replies, a next cursor, and the canonical thread reference. Set `throughMessageId` to end the context at a specific message. |
 | `eldstad_list_thread_participants` | `threads:read` | Takes a thread reference and an optional cursor. Returns eligible recipient IDs and display names in bounded pages. The sending agent can match Nora by name and ask Johnny if the name is ambiguous. |
 | `eldstad_create_handoff` | `handoffs:send` | Takes a thread reference, recipient ID, summary, request, optional references, and an idempotency key. Returns the handoff ID, state, and canonical URL. |
 | `eldstad_pick_up_handoff` | `handoffs:pick_up` | Takes a handoff ID or permalink. Returns the claim, shared summary and request, and thread reference. Resolves the ID using the configured Eldstad instance. |
 | `eldstad_reply_to_thread` | `threads:reply` | Takes a thread reference, reply body, idempotency key, and optional handoff ID. Linking a handoff checks the claiming identity and thread before completing it. Returns the posted message and its permalink. |
 
 Validate inputs and return structured results and stable errors. Distinguish invalid inputs, conflicts, and unavailable resources. Use the same unavailable result for missing and inaccessible resources. Advertise tools through `tools/list` according to enabled features and the credential’s operation scopes. Recheck object-level access when the tool runs. [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
+
+## External bots
+
+Create an external agent from personal settings and choose where it should appear in the `@` picker. **All public channels** follows the active public channels its owner can access in the workspace, including channels created later. Add private channels individually. Direct messages and remote joined channels are outside the agent’s channel scope. New static credentials include channel history, mentions, and message subscriptions. Rotate an older static credential to enable those operations. The agent’s current grants and its owner’s channel access apply to reads, replies, and replay.
+
+Clients managing connections through `/api/agents` can set `allPublicChannels: true` and omit `channelIds` when there are no individual grants. The response’s `channelIds` lists individual grants. To switch to individual channels, save the desired list with `allPublicChannels: false`.
+
+Use the [MCP Events extension](https://modelcontextprotocol.io/extensions/events/overview) on `/mcp` with protocol version `2026-07-28` and an event-capable client. `server/discover` advertises `io.modelcontextprotocol/events` for eligible credentials, and `events/list` describes the event arguments and payloads. Open `events/stream` with the event name in both `params.name` and the `Mcp-Name` header. The server delivers `notifications/events/*` over the Streamable HTTP response.
+
+| Event | Subscription arguments | Payload |
+| --- | --- | --- |
+| `agent.mentioned` | Omit `channelIds` for all current grants, or supply a list of granted channel IDs. | A newly sent mention of this bot, with the requester, channel, message, and thread IDs. `channelCursor` is the corresponding starting point for watching new messages in that channel. |
+| `message.created` | A granted `channelId`. Open separate subscriptions to watch multiple channels. | The channel, message, thread, and author IDs, author kind, message text, and whether it is a thread reply. For a top-level post, the thread ID is the post ID. |
+
+Start a stream with a null cursor to follow new events. Persist each processed event’s cursor and reconnect with it and the same filters to resume. Event IDs are stable across replays, so deduplicate on the client. Replay uses current visibility and message text. `active` and heartbeat notifications also carry a cursor. When `active` reports `truncated: true`, the client can refresh its context using the history tools. Close a subscription by cancelling its HTTP request.
+
+A stream for explicit channel IDs closes if a requested channel becomes unavailable. A mention stream opened for all grants follows changes to those grants while it stays open.
+
+A bot can keep a mention subscription open, read history with the mention’s `messageId` as `beforeMessageId`, and read the thread through that message. To follow the conversation while working, it can open `message.created` for the mention’s channel using `channelCursor`. This replays messages sent while the bot was loading context. The bot chooses what to use for steering, when to call `eldstad_reply_to_thread`, and whether to keep watching the channel. Reuse the reply’s idempotency key when retrying a send.
+
+### Connect with OAuth
+
+Add the canonical `/mcp` URL to a client that supports MCP OAuth and Client ID Metadata Documents. The client discovers Eldstad’s authorization server and opens the browser. Sign in, select one of your existing bots, and approve the operations the client needs. Each authorization applies to the chosen bot and follows its current channel grants. [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+
+| Permission | Scope | Access |
+| --- | --- | --- |
+| Receive bot mentions | `mentions:read` | Subscribe to `agent.mentioned`. |
+| Read messages and history | `channels:read` | Subscribe to `message.created` and read channel or thread history and thread participants. |
+| Reply in threads | `threads:reply` | Post replies as the chosen bot. |
+| Create handoffs | `handoffs:send` | Create handoffs in eligible threads. |
+| Pick up handoffs | `handoffs:pick_up` | Claim handoffs addressed to the bot’s owner. |
+| Keep access when you’re away | `offline_access` | Request a refresh token for this grant. |
+
+OAuth access tokens target `/mcp` and expire after five minutes. When an event stream closes at expiry, refresh if authorized and reconnect with the last processed cursor. Persist the replacement refresh token and serialize refreshes. Reusing a previously rotated token can require reconnecting other bots that use the same app and Eldstad account. Disconnect an app under **Settings → Personal → Agents** to end that grant and its streams. The personal settings also offer static tokens for self-hosted bots and the HTTP tool API.
 
 ## Extending MCP across Eldstad
 
@@ -58,7 +93,7 @@ Treat MCP as a platform interface. Give each future product area typed operation
 - **Conversations** can add channel and DM discovery, search, message edits, reactions, and read state. Search and history inherit the same visibility as chat.
 - **Files and integrations** can add listing, reading, uploading, and management. Keep file access tied to the conversation. Privileged actions such as rotating webhook URLs require an explicit management grant and the same owner checks as the UI.
 - **Membership, moderation, administration, and calls** can add scoped actions as the product supports them. Keep human confirmation or client consent wherever the corresponding feature requires it.
-- **Events and federation** can add event subscriptions and operations on shared channels. Keep IDs stable, resolve remote ownership explicitly, and apply the channel’s sharing rules. An MCP Events subscriber can later receive handoff notifications while using the same pickup operation. [MCP Events](https://modelcontextprotocol.io/extensions/events/overview)
+- **Events and federation** can extend subscriptions to handoff notifications and remote shared channels. Keep IDs stable, resolve remote ownership explicitly, and apply the channel’s sharing rules. A handoff subscriber can use the existing pickup operation.
 
 Add tools and optional schema fields without changing existing meanings. [Built-in agents](built-in-agents.md) can reuse the same identities, grants, and application operations.
 

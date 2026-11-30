@@ -398,8 +398,22 @@ export interface ChatAuthor extends ChatPerson {
   guest?: boolean;
 }
 
-export const agentScopes = ["threads:read", "threads:reply", "handoffs:send", "handoffs:pick_up"] as const;
-export type AgentScope = typeof agentScopes[number];
+export const agentScopes = ["threads:read", "threads:reply", "handoffs:send", "handoffs:pick_up", "channels:read"] as const;
+export type AgentScope = typeof agentScopes[number] | "mentions:read";
+
+export const agentOAuthScopes = ["mentions:read", "channels:read", "threads:reply", "handoffs:send", "handoffs:pick_up"] as const;
+export type AgentOAuthScope = typeof agentOAuthScopes[number];
+export const agentOAuthConsentScopes = [...agentOAuthScopes, "offline_access"] as const;
+export type AgentOAuthConsentScope = typeof agentOAuthConsentScopes[number];
+
+export interface AgentOAuthGrant {
+  id: string;
+  agentId: string;
+  clientId: string;
+  clientName: string;
+  scopes: AgentOAuthScope[];
+  createdAt: string;
+}
 
 export interface AgentConnection {
   id: string;
@@ -415,13 +429,32 @@ export interface AgentCredentials {
   mcpUrl: string;
 }
 
+export interface AgentChannelSelection {
+  channelIds?: string[];
+  allPublicChannels?: boolean;
+}
+
 export interface ManagedAgentConnection extends Omit<AgentConnection, "channelId"> {
   channelIds: string[];
+  allPublicChannels?: true;
 }
 
 export interface ManagedAgentCredentials extends Omit<AgentCredentials, "agent"> {
   agent: ManagedAgentConnection;
 }
+
+export interface AgentOAuthConsentDetails {
+  clientName: string;
+  clientOrigin?: string;
+  scopes: AgentOAuthConsentScope[];
+  agents: ManagedAgentConnection[];
+}
+
+export type AgentOAuthConsentResponse = AgentOAuthConsentDetails | { signInRequired: true };
+
+export type AgentOAuthConsentDecision = { request: string } & (
+  { accept: false } | { accept: true; agentId: string; scopes: AgentOAuthConsentScope[] }
+);
 
 export interface ChatHandoff {
   id: string;

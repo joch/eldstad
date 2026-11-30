@@ -55,10 +55,22 @@ jobs:
       - name: Build and run unit tests
         run: pnpm test
       - name: Build and start the Compose demo
-        run: docker compose up --build --wait --wait-timeout 60
+        id: demo
+        run: |
+          override="$RUNNER_TEMP/eldstad-demo-database.yaml"
+          cat > "$override" <<'YAML'
+          services:
+            db:
+              ports:
+                - "127.0.0.1::5432"
+          YAML
+          docker compose -f compose.yaml -f "$override" up --build --wait --wait-timeout 60
+          address=$(docker compose -f compose.yaml -f "$override" port db 5432)
+          printf 'oauth_database_url=postgres://eldstad:eldstad@%s/eldstad\n' "$address" >> "$GITHUB_OUTPUT"
       - name: Run integration tests
         run: pnpm test:integration
         env:
+          ELDSTAD_AGENT_OAUTH_TEST_DATABASE_URL: ${{ steps.demo.outputs.oauth_database_url }}
           ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/built_in_agents
       - name: Show demo logs on failure
         if: failure()

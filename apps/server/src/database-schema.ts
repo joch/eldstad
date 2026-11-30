@@ -1,5 +1,5 @@
 import type {
-  AgentApprovalDraftEdits, AgentScope, AiProviderKind, BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
+  AgentApprovalDraftEdits, AgentOAuthScope, AgentScope, AiProviderKind, BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
   ChannelAgentWorkflowInput, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
   ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
 } from "@eldstad/protocol";
@@ -322,8 +322,18 @@ export interface Tables {
     created_at: Generated<Date>;
     revoked_at: Date | null;
     built_in: Generated<boolean>;
+    mention_sequence: Generated<string>;
+    public_channel_workspace_id: Generated<string | null>;
   };
   agent_channel_grants: { channel_id: string; agent_id: string; revoked_at: Generated<Date | null> };
+  agent_oauth_grants: {
+    id: Generated<string>; agent_id: string; client_id: string; client_name: string; scopes: AgentOAuthScope[];
+    created_at: Generated<Date>; revoked_at: Generated<Date | null>;
+  };
+  agent_mention_events: {
+    id: Generated<string>; agent_id: string; sequence: string; channel_id: string; message_id: string;
+    channel_sequence: string; created_at: Generated<Date>;
+  };
   built_in_agent_settings: BuiltInAgentRecord;
   built_in_agent_connectors: BuiltInAgentConnectorRecord;
   built_in_agent_oauth_flows: Omit<BuiltInAgentOAuthFlow, "id"> & { id: Generated<string> };
@@ -412,6 +422,7 @@ export interface Tables {
     kind: "message.created" | "message.updated" | "read.updated" | "handoff.updated" | "share.updated" | "follow.updated" | "reaction.updated" | "channel.updated";
     subject_id: string;
     viewer_id: string | null;
+    created_at: Generated<Date>;
   };
 }
 

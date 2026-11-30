@@ -53,7 +53,9 @@ function optionGroups(choices: MessageReferenceChoices | undefined, token: Token
 
   const personal = personalName && matches(personalName) ? personalName : undefined;
   const roles = (choices?.roles ?? []).filter(({ name, handle }) => matches(name) || matches(handle));
-  const agents = allowAgentMentions ? (choices?.agents ?? []).filter(({ name }) => matches(name)).slice(0, 1) : [];
+  const exactAgentName = ({ name }: ChatPerson) => name.toLocaleLowerCase() === term;
+  const agents = allowAgentMentions ? (choices?.agents ?? []).filter(({ name }) => matches(name))
+    .sort((left, right) => Number(exactAgentName(right)) - Number(exactAgentName(left))).slice(0, 3) : [];
   const people = (choices?.users ?? []).filter(({ name }) => matches(name));
   const available = 8 - agents.length - Number(Boolean(personal));
   const shownPeople = people.slice(0, available - Math.min(roles.length, 3));
@@ -62,7 +64,7 @@ function optionGroups(choices: MessageReferenceChoices | undefined, token: Token
     { label: "Roles", options: roles.slice(0, available - shownPeople.length).map((role) => ({ ...role, kind: "role" })) },
   ];
   const agentGroup: OptionGroup = { label: "Agents", options: agents.map((agent) => ({ ...agent, kind: "agent" })) };
-  if (agents.some(({ name }) => name.toLocaleLowerCase() === term)) groups.unshift(agentGroup);
+  if (agents.some(exactAgentName)) groups.unshift(agentGroup);
   else if (agents.length) groups.push(agentGroup);
   if (personal) {
     const option: OptionGroup = { label: "Your agent", options: [{ kind: "personal-agent", id: "personal", name: personal }] };
