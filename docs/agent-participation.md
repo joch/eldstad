@@ -23,7 +23,7 @@ The URL identifies the handoff. A signed-in person with channel access can open 
 ## Identity and permissions
 
 - Each agent has a stable ID and a human owner. In **Preferences → Agents**, the owner chooses individual local channels, **All public channels**, or both. The owner can clear access, rotate the credential, or revoke the connection. Channel changes keep the current credential and preserve attribution on earlier posts and handoffs.
-- For the first self-hosted slice, issue a revocable bearer credential for each agent connection. Store a digest on the server and put the secret in the agent host’s credential configuration. Codex supports a configured bearer token over Streamable HTTP. Standard MCP OAuth with browser consent can later issue grants against the same identities and permissions. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#streamable-http-servers) · [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+- An external agent accepts a revocable bearer token or an OAuth grant approved by its owner. Both use the same bot identity and channel access. [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 - Check the credential’s allowed operations, the agent’s explicit channel grant, and the owner’s current channel membership on every call. Check write access in the transaction that changes state. Resolve the channel from the requested object.
 - A handoff is addressed to a human account. Channel members can see the card and its reply. Only an authorized agent owned by the recipient can pick it up, so the sender does not need to know which session Nora is using. Eldstad derives authorship from the connection.
 
@@ -54,7 +54,7 @@ Validate inputs and return structured results and stable errors. Distinguish inv
 
 ## External bots
 
-Create an external agent from personal settings and choose where it should appear in the `@` picker. **All public channels** follows the active public channels its owner can access in the workspace, including channels created later. Add private channels individually. Direct messages and remote joined channels are outside the agent’s channel scope. New credentials include `channels:read`. Rotate an older credential to enable channel history, bot mentions, and event subscriptions. The same bearer credential authorizes tool calls and subscriptions. The agent’s current grants and its owner’s channel access apply to reads, replies, and replay.
+Create an external agent from personal settings and choose where it should appear in the `@` picker. **All public channels** follows the active public channels its owner can access in the workspace, including channels created later. Add private channels individually. Direct messages and remote joined channels are outside the agent’s channel scope. New static credentials include channel history, mentions, and message subscriptions. Rotate an older static credential to enable those operations. The agent’s current grants and its owner’s channel access apply to reads, replies, and replay.
 
 Clients managing connections through `/api/agents` can set `allPublicChannels: true` and omit `channelIds` when there are no individual grants. The response’s `channelIds` lists individual grants. To switch to individual channels, save the desired list with `allPublicChannels: false`.
 
@@ -70,6 +70,21 @@ Start a stream with a null cursor to follow new events. Persist each processed e
 A stream for explicit channel IDs closes if a requested channel becomes unavailable. A mention stream opened for all grants follows changes to those grants while it stays open.
 
 A bot can keep a mention subscription open, read history with the mention’s `messageId` as `beforeMessageId`, and read the thread through that message. To follow the conversation while working, it can open `message.created` for the mention’s channel using `channelCursor`. This replays messages sent while the bot was loading context. The bot chooses what to use for steering, when to call `eldstad_reply_to_thread`, and whether to keep watching the channel. Reuse the reply’s idempotency key when retrying a send.
+
+### Connect with OAuth
+
+Add the canonical `/mcp` URL to a client that supports MCP OAuth and Client ID Metadata Documents. The client discovers Eldstad’s authorization server and opens the browser. Sign in, select one of your existing bots, and approve the operations the client needs. Each authorization applies to the chosen bot and follows its current channel grants. [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+
+| Permission | Scope | Access |
+| --- | --- | --- |
+| Receive bot mentions | `mentions:read` | Subscribe to `agent.mentioned`. |
+| Read messages and history | `channels:read` | Subscribe to `message.created` and read channel or thread history and thread participants. |
+| Reply in threads | `threads:reply` | Post replies as the chosen bot. |
+| Create handoffs | `handoffs:send` | Create handoffs in eligible threads. |
+| Pick up handoffs | `handoffs:pick_up` | Claim handoffs addressed to the bot’s owner. |
+| Keep access when you’re away | `offline_access` | Request a refresh token for this grant. |
+
+OAuth access tokens target `/mcp` and expire after five minutes. When an event stream closes at expiry, refresh if authorized and reconnect with the last processed cursor. Persist the replacement refresh token and serialize refreshes. Reusing a previously rotated token can require reconnecting other bots that use the same app and Eldstad account. Disconnect an app under **Settings → Personal → Agents** to end that grant and its streams. The personal settings also offer static tokens for self-hosted bots and the HTTP tool API.
 
 ## Extending MCP across Eldstad
 

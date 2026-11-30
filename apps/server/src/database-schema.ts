@@ -1,5 +1,5 @@
 import type {
-  AgentApprovalDraftEdits, AgentScope, AiProviderKind, BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
+  AgentApprovalDraftEdits, AgentOAuthScope, AgentScope, AiProviderKind, BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
   ChannelAgentWorkflowInput, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
   ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
 } from "@eldstad/protocol";
@@ -326,6 +326,10 @@ export interface Tables {
     public_channel_workspace_id: Generated<string | null>;
   };
   agent_channel_grants: { channel_id: string; agent_id: string; revoked_at: Generated<Date | null> };
+  agent_oauth_grants: {
+    id: Generated<string>; agent_id: string; client_id: string; client_name: string; scopes: AgentOAuthScope[];
+    created_at: Generated<Date>; revoked_at: Generated<Date | null>;
+  };
   agent_mention_events: {
     id: Generated<string>; agent_id: string; sequence: string; channel_id: string; message_id: string;
     channel_sequence: string; created_at: Generated<Date>;

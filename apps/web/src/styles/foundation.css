@@ -138,6 +138,12 @@ button:disabled { cursor: default; opacity: .6; }
 .sign-in-emergency { padding: 0; border: 0; background: none; }
 .sign-in-fallback:not([hidden]) { display: grid; gap: 20px; }
 .company-sso-provider { text-align: center; }
+.agent-oauth-consent { width: min(100%, 460px); overflow-wrap: anywhere; }
+.agent-oauth-client { font-size: 14px; }
+.agent-oauth-client small { display: block; margin-top: 4px; color: var(--quiet); }
+.agent-oauth-scopes { min-width: 0; margin: 7px 0; padding: 0; border: 0; }
+.agent-oauth-scopes legend { margin-bottom: 4px; font-size: 13px; font-weight: 650; }
+.agent-oauth-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 :is(.google-action, .sign-in-methods) { display: grid; gap: 8px; }
 .sign-in-method-links { display: grid; justify-items: start; gap: 8px; }
 .google-action-divider { display: flex; align-items: center; gap: 10px; color: var(--quiet); font-size: 12px; }

@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { json, request, signInDemo } from "./demo-api.mjs";
+
+const database = process.env.ELDSTAD_AGENT_OAUTH_TEST_DATABASE_URL;
+const origin = new URL(process.env.ELDSTAD_TEST_URL ?? "http://localhost:4178").origin;
+const resource = `${origin}/mcp`;
+const callback = "http://127.0.0.1:49383/agent-oauth-callback";
+const metadataPath = "/.well-known/oauth-protected-resource/mcp";
+const issuerPath = "/.well-known/oauth-authorization-server/api/auth";
+const consentPath = "/api/agents/oauth-consent";
+const grantPath = "/api/agents/oauth-grants";
+const version = "2026-07-28";
+const extension = "io.modelcontextprotocol/events";
+const allScopes = "mentions:read channels:read threads:reply handoffs:send handoffs:pick_up offline_access";
+const skip = !database && "Set ELDSTAD_AGENT_OAUTH_TEST_DATABASE_URL to the disposable demo database.";
+
+async function oauthFixture(t) {
+  assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(new URL(database).hostname), "OAuth test database must be on loopback");
+  const { Pool } = createRequire(new URL("../apps/server/package.json", import.meta.url))("pg");
+  const pool = new Pool({ connectionString: database });
+  t.after(async () => pool.end());
+  const clientId = `eldstad-test-${randomUUID()}`;
+  await pool.query(`insert into "oauthClient" ("id", "clientId", "name", "redirectUris", "tokenEndpointAuthMethod",
+      "applicationType", "grantTypes", "responseTypes", "requirePKCE")
+    values ($1, $2, $3, $4::jsonb, 'none', 'native', '["authorization_code","refresh_token"]'::jsonb, '["code"]'::jsonb, true)`,
+  [randomUUID(), clientId, "Local MCP test client", JSON.stringify([callback])]);
+  await pool.query(`insert into "oauthResource" (id, identifier, name) values ($1, $2, 'Eldstad MCP') on conflict (identifier) do nothing`,
+    [randomUUID(), resource]);
+  await pool.query(`insert into "oauthClientResource" (id, "clientId", "resourceId") values ($1, $2, $3)`,
+    [randomUUID(), clientId, resource]);
+
+  const [owner, member] = await signInDemo();
+  const { channel } = await json("/api/chat/channels", { method: "POST", cookie: owner,
+    body: { name: `oauth-${randomUUID().slice(0, 8)}`, visibility: "workspace" } }, 201);
+  async function bot(label, cookie = owner) {
+    return json("/api/agents", { method: "POST", cookie, body: { name: label, channelIds: [channel.id] } }, 201);
+  }
+  async function post(body, agent) {
+    const text = agent ? `@${agent.name} ${body}` : body;
+    const { message } = await json(`/api/chat/messages?channelId=${channel.id}`, { method: "POST", cookie: member,
+      body: { body: text, threadId: null, idempotencyKey: randomUUID(),
+        ...(agent && { references: [{ kind: "agent", id: agent.id, start: 0, end: agent.name.length + 1 }] }) } });
+    return message;
+  }
+  return { clientId, owner, member, channel, bot, post };
+}
+
+async function authorize(clientId, { cookie, prompt, scope = allScopes } = {}) {
+  const verifier = randomBytes(32).toString("base64url");
+  const state = randomUUID();
+  const qs = new URLSearchParams({ client_id: clientId, redirect_uri: callback, response_type: "code", scope, state,
+    resource, code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    ...(prompt && { prompt }),
+  });
+  const url = new URL(`/api/auth/oauth2/authorize?${qs}`, origin);
+  const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+  // Node fetch overwrites Sec-Fetch-Mode. Send the headers a browser sends on navigation.
+  const response = await new Promise((resolve, reject) => {
+    const req = send(url, { signal: AbortSignal.timeout(5000),
+      headers: { Accept: "text/html", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", ...(cookie && { Cookie: cookie }) },
+    }, resolve);
+    req.on("error", reject);
+    req.end();
+  });
+  let body = "";
+  for await (const chunk of response.setEncoding("utf8")) body += chunk;
+  assert.equal(response.statusCode, 302, body);
+  const next = new URL(response.headers.location, origin);
+  assert.equal(next.origin + next.pathname, `${origin}/mcp/connect`);
+  const id = next.searchParams.get("request");
+  assert.match(id ?? "", /^[\da-f-]{36}$/);
+  return { id, state, verifier };
+}
+
+function tokenExchange(clientId, input, proof) {
+  return fetch(`${origin}/api/auth/oauth2/token`, { method: "POST", redirect: "error",
+    ...(proof && { headers: { DPoP: proof } }),
+    body: new URLSearchParams({ client_id: clientId, resource, ...input }) });
+}
+
+function mcp(token, method, params, name, proof) {
+  return fetch(resource, { method: "POST", redirect: "error", signal: AbortSignal.timeout(5000), headers: {
+    ...(token && { Authorization: `${proof ? "DPoP" : "Bearer"} ${token}` }), ...(proof && { DPoP: proof }),
+    "Content-Type": "application/json", Accept: "application/json, text/event-stream",
+    "Mcp-Protocol-Version": version, "Mcp-Method": method, ...(name && { "Mcp-Name": name }),
+  }, body: JSON.stringify({ jsonrpc: "2.0", id: randomUUID(), method, params: { ...params, _meta: {
+    "io.modelcontextprotocol/protocolVersion": version,
+    "io.modelcontextprotocol/clientInfo": { name: "eldstad-oauth-test", version: "1.0.0" },
+    "io.modelcontextprotocol/clientCapabilities": { extensions: { [extension]: {} } },
+  } } }) });
+}
+
+async function* frames(response) {
+  assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+  let tail = "";
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    const chunks = (tail + chunk).split(/\r?\n\r?\n/);
+    tail = chunks.pop();
+    for (const frame of chunks) {
+      const data = frame.split(/\r?\n/).filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart()).join("\n");
+      if (data) yield JSON.parse(data);
+    }
+  }
+}
+
+async function exchange(token, method, params, name, proof) {
+  const response = await mcp(token, method, params, name, proof);
+  if (response.headers.get("content-type")?.startsWith("application/json")) return response.json();
+  for await (const value of frames(response)) return value;
+  assert.fail(`MCP returned no ${method} result.`);
+}
+
+test("MCP OAuth discovery, signed-out authorization, scoped tools, refresh and stream revocation", { skip }, async (t) => {
+  const { clientId, owner, member, channel, bot, post } = await oauthFixture(t);
+  const chosen = await bot("OAuth demo bot");
+  const other = await bot("Other OAuth bot");
+  const teammateBot = await bot("Teammate’s OAuth bot", member);
+  const denied = await mcp(undefined, "server/discover", {});
+  assert.equal(denied.status, 401);
+  assert.ok(denied.headers.get("www-authenticate")?.includes(`${origin}${metadataPath}`));
+  const metadata = await json(metadataPath);
+  assert.equal(metadata.resource, resource);
+  assert.deepEqual(metadata.authorization_servers, [`${origin}/api/auth`]);
+  const issuer = await json(issuerPath);
+  assert.equal(issuer.authorization_endpoint, `${origin}/api/auth/oauth2/authorize`);
+  assert.equal(issuer.client_id_metadata_document_supported, true);
+  assert.ok(issuer.code_challenge_methods_supported.includes("S256"));
+  assert.equal(issuer.introspection_endpoint, undefined);
+  assert.equal(issuer.revocation_endpoint, undefined);
+
+  const { id, verifier, state } = await authorize(clientId);
+  const consent = `${consentPath}?request=${id}`;
+  const page = await request(`/mcp/connect?request=${id}`, { headers: { Accept: "text/html" } });
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get("content-security-policy"), "frame-ancestors 'none'");
+  assert.equal(page.headers.get("referrer-policy"), "no-referrer");
+  assert.equal((await request(consent)).status, 401);
+  const response = await request(consent, { cookie: owner });
+  assert.equal(response.status, 200, await (response.status === 200 ? "" : response.text()));
+  const preview = await response.json();
+  assert.equal(preview.clientName, "Local MCP test client");
+  assert.deepEqual(new Set(preview.scopes), new Set(allScopes.split(" ")));
+  assert.ok(preview.agents.some(({ id: agentId }) => agentId === chosen.agent.id));
+  assert.ok(!preview.agents.some(({ id: agentId }) => agentId === teammateBot.agent.id));
+
+  const scopes = ["mentions:read", "threads:reply", "offline_access"];
+  const approve = (agentId, status) => json(consentPath, { method: "POST", cookie: owner,
+    body: { request: id, accept: true, agentId, scopes } }, status);
+  await approve(teammateBot.agent.id, 404);
+  const approved = await approve(chosen.agent.id, 200);
+  const redirect = new URL(approved.redirectTo);
+  assert.equal(redirect.origin + redirect.pathname, callback);
+  assert.equal(redirect.searchParams.get("state"), state);
+  const code = redirect.searchParams.get("code");
+  assert.ok(code);
+  await approve(chosen.agent.id, 400);
+  const exchangeCode = { grant_type: "authorization_code", code, redirect_uri: callback, code_verifier: verifier };
+  assert.equal((await tokenExchange(clientId, { ...exchangeCode, resource: `${origin}/api/chat` })).status, 400);
+  const issued = await tokenExchange(clientId, exchangeCode);
+  assert.equal(issued.status, 200, await (issued.status === 200 ? "" : issued.text()));
+  const tokens = await issued.json();
+  assert.ok(tokens.access_token && tokens.refresh_token);
+  assert.deepEqual(new Set(tokens.scope.split(" ")), new Set(scopes));
+
+  const { grants } = await json(grantPath, { cookie: owner });
+  const grant = grants.find(({ agentId }) => agentId === chosen.agent.id);
+  assert.deepEqual(new Set(grant.scopes), new Set(["mentions:read", "threads:reply"]));
+  assert.equal((await request(`${grantPath}/${grant.id}`, { method: "DELETE", cookie: member })).status, 404);
+  assert.equal((await request("/api/v1/agent/tools", { headers: { Authorization: `Bearer ${tokens.access_token}` } })).status, 401);
+  const catalog = await exchange(tokens.access_token, "events/list", {});
+  assert.deepEqual(catalog.result?.events.map(({ name }) => name), ["agent.mentioned"]);
+  const tools = await exchange(tokens.access_token, "tools/list", {});
+  assert.deepEqual(tools.result?.tools.map(({ name }) => name), ["eldstad_reply_to_thread"]);
+  const deniedMessage = await exchange(tokens.access_token, "events/stream", { name: "message.created", arguments: { channelId: channel.id } }, "message.created");
+  assert.equal(deniedMessage.error?.code, -32024);
+
+  // The separate static credential can be revoked without disconnecting the OAuth bot.
+  assert.equal((await request(`/api/agents/${chosen.agent.id}`, { method: "DELETE", cookie: owner })).status, 204);
+  assert.equal((await mcp(chosen.token, "tools/list", {})).status, 401);
+  const refreshed = await tokenExchange(clientId, { grant_type: "refresh_token", refresh_token: tokens.refresh_token });
+  assert.equal(refreshed.status, 200, await (refreshed.status === 200 ? "" : refreshed.text()));
+  const current = await refreshed.json();
+  assert.ok(current.refresh_token && current.refresh_token !== tokens.refresh_token);
+  const watch = await mcp(current.access_token, "events/stream", { name: "agent.mentioned", cursor: null }, "agent.mentioned");
+  const stream = frames(watch);
+  t.after(async () => stream.return());
+  assert.equal((await stream.next()).value.method, "notifications/events/active");
+  await post("A mention for another identity.", other.agent);
+  const mention = await post("Please reply using OAuth.", chosen.agent);
+  const delivered = (await stream.next()).value;
+  assert.equal(delivered.method, "notifications/events/event");
+  assert.equal(delivered.params.data.messageId, mention.id);
+  const answer = await exchange(current.access_token, "tools/call", { name: "eldstad_reply_to_thread",
+    arguments: { threadRef: mention.id, body: "OAuth reply", idempotencyKey: randomUUID() } }, "eldstad_reply_to_thread");
+  assert.equal(answer.result?.structuredContent.message.author.id, chosen.agent.id);
+
+  assert.equal((await request(`${grantPath}/${grant.id}`, { method: "DELETE", cookie: owner })).status, 204);
+  assert.equal((await stream.next()).value.method, "notifications/events/terminated");
+  assert.equal((await mcp(current.access_token, "tools/list", {})).status, 401);
+  assert.equal((await tokenExchange(clientId, { grant_type: "refresh_token", refresh_token: current.refresh_token })).status, 400);
+  assert.equal((await tokenExchange(clientId, exchangeCode)).status, 400);
+});
+
+test("MCP OAuth binds consent to the authorizing browser session and the requested operations", { skip }, async (t) => {
+  const { clientId, owner, member, bot } = await oauthFixture(t);
+  const { agent } = await bot("Consent check");
+  const pending = await authorize(clientId, { cookie: owner, scope: "channels:read" });
+  const preview = await json(`${consentPath}?request=${pending.id}`, { cookie: owner });
+  assert.deepEqual(preview.scopes, ["channels:read"]);
+  await json(consentPath, { method: "POST", cookie: owner,
+    body: { request: pending.id, accept: true, agentId: agent.id, scopes: ["threads:reply"] } }, 400);
+  assert.equal((await request(`${consentPath}?request=${pending.id}`, { cookie: member })).status, 400);
+  const wrongSession = await json(consentPath, { method: "POST", cookie: member,
+    body: { request: pending.id, accept: false } }, 400);
+  assert.match(wrongSession.message, /session/i);
+
+  const refused = await json(consentPath, { method: "POST", cookie: owner, body: { request: pending.id, accept: false } });
+  const refusedUrl = new URL(refused.redirectTo);
+  assert.equal(refusedUrl.searchParams.get("error"), "access_denied");
+  assert.equal(refusedUrl.searchParams.get("state"), pending.state);
+});
+
+test("read-only OAuth with proof-bound tokens grants history without mentions, write tools or refresh", { skip }, async (t) => {
+  const { clientId, owner, channel, bot, post } = await oauthFixture(t);
+  const { agent } = await bot("Read-only bot");
+  const { id, verifier } = await authorize(clientId, { cookie: owner, scope: "channels:read" });
+  const { redirectTo } = await json(consentPath, { method: "POST", cookie: owner,
+    body: { request: id, accept: true, agentId: agent.id, scopes: ["channels:read"] } });
+  const code = new URL(redirectTo).searchParams.get("code");
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const encoded = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  function proof(htu, token) {
+    const header = encoded({ typ: "dpop+jwt", alg: "ES256", jwk: publicKey.export({ format: "jwk" }) });
+    const claims = encoded({ htm: "POST", htu, iat: Math.floor(Date.now() / 1000), jti: randomUUID(),
+      ...(token && { ath: createHash("sha256").update(token).digest("base64url") }) });
+    const signature = sign("sha256", Buffer.from(`${header}.${claims}`), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
+    return `${header}.${claims}.${signature}`;
+  }
+  const response = await tokenExchange(clientId, { grant_type: "authorization_code", code, redirect_uri: callback, code_verifier: verifier },
+    proof(`${origin}/api/auth/oauth2/token`));
+  assert.equal(response.status, 200, await (response.status === 200 ? "" : response.text()));
+  const tokens = await response.json();
+  assert.equal(tokens.token_type.toLowerCase(), "dpop");
+  assert.equal(tokens.refresh_token, undefined);
+  const token = tokens.access_token;
+  assert.equal((await mcp(token, "tools/list", {})).status, 401);
+  const listingProof = proof(resource, token);
+  const tools = await exchange(token, "tools/list", {}, undefined, listingProof);
+  assert.deepEqual(new Set(tools.result?.tools.map(({ name }) => name)), new Set([
+    "eldstad_read_channel_history", "eldstad_read_thread", "eldstad_list_thread_participants",
+  ]));
+  const replay = await mcp(token, "tools/list", {}, undefined, listingProof);
+  assert.equal(replay.status, 401);
+  assert.match(replay.headers.get("www-authenticate") ?? "", /^DPoP\b/);
+  const catalog = await exchange(token, "events/list", {}, undefined, proof(resource, token));
+  assert.deepEqual(catalog.result?.events.map(({ name }) => name), ["message.created"]);
+  const message = await post("Public test context for the read-only grant.");
+  const history = await exchange(token, "tools/call", { name: "eldstad_read_channel_history", arguments: { channelId: channel.id } },
+    "eldstad_read_channel_history", proof(resource, token));
+  assert.equal(history.result?.structuredContent.messages.at(-1)?.id, message.id);
+});

@@ -11,6 +11,8 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { type Pool } from "pg";
 import { registerActivityRoutes } from "./activity.js";
 import { createAgentEvents } from "./agent-events.js";
+import { agentOAuthAuthorizePath, agentOAuthLoginPath, createAgentOAuthProvider } from "./agent-oauth-provider.js";
+import { registerAgentOAuthRoutes } from "./agent-oauth-routes.js";
 import { registerAgentRoutes } from "./agents.js";
 import { readAiProviders } from "./ai-providers.js";
 import { registerAttachmentRoutes } from "./attachments.js";
@@ -222,6 +224,8 @@ async function serve(config: Config): Promise<void> {
   });
   const auth = makeAuth(pool, config, false, config.demo ? undefined : store,
     config.google && googleAuthOptions(config.google, store));
+  const agentOAuth = createAgentOAuthProvider({ pool, origin: config.origin, secret: config.secret,
+    activeGrant: (grantId, ownerId, clientId) => store.activeAgentOAuthGrant(grantId, ownerId, clientId) });
   const passwordResetMailer = config.passwordResetMail && createPasswordResetMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send password reset email."));
   const signupMailer = config.passwordResetMail && createWorkspaceSignupMailer(store, config.passwordResetMail,
@@ -265,6 +269,12 @@ async function serve(config: Config): Promise<void> {
   });
   app.addHook("onClose", () => store.close());
   app.addHook("onRequest", async (request, reply) => {
+    const path = request.url.split("?", 1)[0];
+    if (path === agentOAuthLoginPath || path === `${agentOAuthLoginPath}/`) {
+      reply.header("Cache-Control", "no-store");
+      reply.header("Content-Security-Policy", "frame-ancestors 'none'");
+      reply.header("Referrer-Policy", "no-referrer");
+    }
     if (/^\/(?:reset-password|guest-join|join|signup)\/?(?:\?|$)/.test(request.url)) {
       reply.header("Referrer-Policy", "no-referrer");
     }
@@ -275,7 +285,8 @@ async function serve(config: Config): Promise<void> {
       ((config.aiProviders && request.routeOptions.url === mcpOAuthCallbackPath) ||
        (hasPersonalAgentCredentials && request.routeOptions.url === personalMcpOAuthCallbackPath));
     // OAuth providers return the browser by top-level navigation. Each callback validates its own state.
-    if (((config.google && isGoogleCallback(request)) || (!config.demo && isCompanyOidcCallback(request)) || mcpOAuthCallback) && origin === undefined
+    if (((config.google && isGoogleCallback(request)) || (!config.demo && isCompanyOidcCallback(request)) || mcpOAuthCallback
+      || (request.method === "GET" && request.routeOptions.url === agentOAuthAuthorizePath)) && origin === undefined
         && (request.headers["sec-fetch-mode"] === "navigate" || request.headers["sec-fetch-site"] !== "cross-site")) return;
     if ((origin !== undefined && origin !== config.origin) || request.headers["sec-fetch-site"] === "cross-site") {
       throw new RequestError(403, "This request must come from the Eldstad application.");
@@ -497,7 +508,8 @@ async function serve(config: Config): Promise<void> {
   });
   registerIncomingWebhooks(app, store);
   registerActivityRoutes(app, store, requireUser, personalAgents, limitChatRead);
-  registerAgentRoutes(app, store, config.origin, requireUser, agentEvents);
+  registerAgentOAuthRoutes(app, pool, store, agentOAuth, config.origin, requireUser);
+  registerAgentRoutes(app, store, config.origin, requireUser, agentEvents, agentOAuth);
   if (config.aiProviders) {
     const fallback = fallbackPersonalProvider && { kind: fallbackPersonalProvider.kind, model: fallbackPersonalProvider.model };
     registerBuiltInAgentRoutes(app, store, config.secret, config.origin, config.aiProviders, requireUser, fallback);

@@ -9,6 +9,9 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1176.0",
+    "@better-auth/cimd": "1.7.27",
+    "@better-auth/mcp": "1.7.27",
+    "@better-auth/oauth-provider": "1.7.27",
     "@better-auth/passkey": "1.7.27",
     "@eldstad/protocol": "workspace:*",
     "@fastify/static": "^10.1.12",

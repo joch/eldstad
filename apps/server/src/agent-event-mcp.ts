@@ -127,7 +127,8 @@ export function registerAgentEventMcp(server: McpServer, events: EventSource, ag
 async function streamAgentEvents(events: EventSource, agent: AgentPrincipal, name: "agent.mentioned" | "message.created",
   params: z.infer<typeof streamParams>, request: ServerContext["mcpReq"], flow: StreamFlow,
   watch: ReturnType<AgentEvents["watch"]>, warn: (error: unknown) => void) {
-  const signal = AbortSignal.any([request.signal, watch.signal]);
+  const expiration = agent.oauth && AbortSignal.timeout(Math.max(0, agent.oauth.expiresAt.getTime() - Date.now()));
+  const signal = AbortSignal.any([request.signal, watch.signal, ...(expiration ? [expiration] : [])]);
   const meta = { [SUBSCRIPTION_ID_META_KEY]: request.id };
   const heartbeatMs = Math.min(60_000, Math.max(1_000, params.heartbeatMs ?? 30_000));
   let cursor = params.cursor ?? null;

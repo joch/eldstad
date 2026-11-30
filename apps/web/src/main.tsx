@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { ChatUser } from "@eldstad/protocol";
 import { api, messageForError } from "./api";
 import type { BrowserSession, CompanySso, CompanySsoResult } from "./api";
+import { AgentOAuthConsent } from "./agent-oauth-consent";
 import { initializeAppearance } from "./appearance";
 import { Brand, Chat } from "./chat";
 import { moderationNotificationPath, openModerationEvent } from "./chat-navigation";
@@ -241,6 +242,11 @@ function App() {
     };
   });
   const [joinPage, setJoinPage] = useState(currentJoinPage);
+  const [agentOAuthRequest] = useState(() => {
+    if (!/^\/mcp\/connect\/?$/.test(window.location.pathname)) return;
+    const request = new URLSearchParams(window.location.search).get("request") ?? "";
+    return /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(request) ? request : "";
+  });
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
@@ -307,6 +313,11 @@ function App() {
     setAttempt((previous) => previous + 1);
   }, []);
 
+  const signInForAgentOAuth = useCallback(() => {
+    setUser(null);
+    setNotice("Sign in to continue connecting your bot.");
+  }, []);
+
   async function accountCreated(email: string, password: string) {
     try {
       const result = await api.signIn(email, password);
@@ -336,6 +347,20 @@ function App() {
         </div>
       </main>
     );
+  }
+  if (agentOAuthRequest !== undefined) {
+    if (!agentOAuthRequest || setupRequired || user?.guest) return <main className="gate">
+      <section className="sign-in">
+        <Brand />
+        <h1>Connect an app to a bot</h1>
+        <p role="alert">{agentOAuthRequest ? "Workspace membership is required to connect a bot." : "Start the connection again from your app."}</p>
+        <a className="gate-link" href="/">Return to Eldstad</a>
+      </section>
+    </main>;
+    if (user) return <AgentOAuthConsent request={agentOAuthRequest} user={user} onSessionExpired={signInForAgentOAuth} />;
+    return <SignIn demo={demo} openSignup={false} passwordSignIn={passwordSignIn} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn}
+      googleError={authReturn.googleError} companySso={companySso} ssoResult={authReturn.ssoResult}
+      notice={notice || "Sign in to connect an app to your bot."} onSuccess={setUser} />;
   }
   if (joinPage?.kind === "invalid") return <InvitationGate onSignOut={signedOut} />;
   if (joinPage?.kind === "open") {
@@ -391,7 +416,7 @@ if (/^\/reset-password\/?$/.test(path)) {
 }
 
 if ("serviceWorker" in navigator) {
-  if (!/^\/(?:reset-password|guest-join|join|signup|share)\/?$/.test(path)) {
+  if (!/^\/(?:reset-password|guest-join|join|signup|share|mcp\/connect)\/?$/.test(path)) {
     navigator.serviceWorker.addEventListener("message", openNotification);
   }
   void navigator.serviceWorker.register("/sw.js").catch(() => {

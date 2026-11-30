@@ -4,6 +4,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { checkEventStreamHeaders, createEventStreamFlow, registerAgentEventMcp } from "./agent-event-mcp.js";
 import type { AgentEvents } from "./agent-events.js";
+import { AgentOAuthAuthenticationError, agentOAuthResourceMetadataPath, type AgentOAuthProvider } from "./agent-oauth-provider.js";
 import { availableTools, makeAgentTools, toolAnnotations, toolDescriptor } from "./agent-tools.js";
 import { RequestError, type AgentPrincipal, type ChatStore } from "./store.js";
 
@@ -51,9 +52,14 @@ function toolError(error: RequestError) {
   return { code: errorCodes[error.statusCode] ?? "request_failed", message: error.message };
 }
 
-function sendAgentError(reply: FastifyReply, error: unknown) {
+function sendAgentError(reply: FastifyReply, error: unknown, resourceMetadata?: string) {
   if (!(error instanceof RequestError)) throw error;
-  if (error.statusCode === 401) reply.header("WWW-Authenticate", 'Bearer realm="Eldstad"');
+  if (error.statusCode === 401) {
+    const challenge = error instanceof AgentOAuthAuthenticationError ? error.challenge : null;
+    reply.header("WWW-Authenticate", challenge ?? (resourceMetadata
+      ? `Bearer realm="Eldstad", resource_metadata="${resourceMetadata}"`
+      : 'Bearer realm="Eldstad"'));
+  }
   return reply.code(error.statusCode).send({ error: toolError(error) });
 }
 
@@ -63,8 +69,10 @@ export function registerAgentRoutes(
   origin: string,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
   events: AgentEvents,
+  oauth: AgentOAuthProvider,
 ) {
   const mcpUrl = `${origin}/mcp`;
+  const resourceMetadata = `${origin}${agentOAuthResourceMetadataPath}`;
   const tools = makeAgentTools(store, origin);
   const expectedHost = new URL(origin);
   const expectedHosts = new Set([expectedHost.host]);
@@ -74,10 +82,18 @@ export function registerAgentRoutes(
     }
   }
 
-  async function authenticate(request: FastifyRequest) {
-    const bearer = /^Bearer ([\w-]{20,256})$/i.exec(request.headers.authorization ?? "")?.[1];
-    if (!bearer) throw new RequestError(401, "Supply an Eldstad agent credential.");
-    return store.authenticateAgent(bearer);
+  async function authenticate(request: FastifyRequest, allowOAuth = false) {
+    const credential = /^(Bearer|DPoP) ([\w.~+/=-]{20,8192})$/i.exec(request.headers.authorization ?? "");
+    if (!credential) throw new RequestError(401, "Supply an Eldstad agent credential.");
+    const [, scheme, token] = credential;
+    const proofBound = scheme.toLowerCase() === "dpop";
+    if (!proofBound && (!allowOAuth || token.startsWith("eld_agent_"))) return store.authenticateAgent(token);
+    if (!allowOAuth) throw new RequestError(401, "Supply an Eldstad agent credential.");
+    const proof = request.headers.dpop;
+    return store.authenticateAgentOAuth(await oauth.authenticate(new Request(mcpUrl, {
+      method: request.method,
+      headers: { Authorization: `${proofBound ? "DPoP" : "Bearer"} ${token}`, ...(typeof proof === "string" && { DPoP: proof }) },
+    })));
   }
 
   app.get<{ Params: ChannelParams }>(collection, { schema: { params: channelParams } }, async (request) => {
@@ -161,7 +177,7 @@ export function registerAgentRoutes(
     // Passed only by the authenticated HTTP adapter below.
     const agent = authInfo?.extra?.agent as AgentPrincipal | undefined;
     if (!agent) return server;
-    if (era === "modern" && agent.scopes.includes("channels:read")) {
+    if (era === "modern" && events.definitions(agent).length) {
       const flow = authInfo?.extra?.eventFlow as ReturnType<typeof createEventStreamFlow> | undefined;
       registerAgentEventMcp(server, events, agent, flow, (error) => app.log.warn(error, "Eldstad MCP event check failed"));
     }
@@ -196,7 +212,7 @@ export function registerAgentRoutes(
         return sendAgentError(reply, new RequestError(403, "This MCP request is for a different origin."));
       }
       try {
-        const agent = await authenticate(request);
+        const agent = await authenticate(request, true);
         const headers = fromNodeHeaders(request.headers);
         headers.delete("content-length");
         headers.delete("authorization");
@@ -215,10 +231,10 @@ export function registerAgentRoutes(
           headers,
           body: request.body === undefined ? undefined : JSON.stringify(request.body),
           signal: controller?.signal,
-        }), { authInfo: { token: "", clientId: agent.id, scopes: [...agent.scopes], extra: { agent, eventFlow } } });
+        }), { authInfo: { token: "", clientId: agent.oauth?.grantId ?? agent.id, scopes: [...agent.scopes], extra: { agent, eventFlow } } });
         return reply.send(eventFlow?.wrap(response) ?? response);
       } catch (error) {
-        return sendAgentError(reply, error);
+        return sendAgentError(reply, error, resourceMetadata);
       }
     },
   });

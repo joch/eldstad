@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { agentScopes, carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
+import { agentOAuthScopes, agentScopes, carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
-  AgentApprovalDraftEdits, AgentChannelSelection, AgentConnection, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription, ChatWorkspaceUpdate,
+  AgentApprovalDraftEdits, AgentChannelSelection, AgentConnection, AgentOAuthGrant, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription, ChatWorkspaceUpdate,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChannelAgentWorkflowField, ChannelAgentWorkflowInput, ChannelAgentWorkflowRun, ChannelAgentWorkflowSnapshot, StartChannelAgentWorkflowInput,
   ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflow, ChannelSupportWorkflowInput, ChannelSupportWorkflowSnapshot,
@@ -35,6 +35,7 @@ import { ManagedFederationError, requireFederationPeerOrigin, type FederationPee
 import { RequestError, unavailable } from "./request-error.js";
 import type { SignInCapabilities, SignInMethod, SignInMethods } from "./sign-in-methods.js";
 import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store-access.js";
+import { agentOAuthGrantOf, effectiveAgentOAuthScopes, liveAgentCredential, type AgentOAuthGrantInput, type VerifiedAgentOAuthAccess } from "./store-agent-oauth.js";
 import { conversationName, isDirectChannel, isRoomChannel, unreadConversation, unreadRoom } from "./store-channel-queries.js";
 import { selectHistoryPage, type HistoryBounds } from "./store-chat-history.js";
 import { checkCommunityMessage, consumeCommunityPost, restrictsCommunityMember } from "./store-community.js";
@@ -173,12 +174,11 @@ function groupMessageRows<Row extends { message_id: string }>(rows: Row[]) {
   return groups;
 }
 
-export interface AgentPrincipal {
+export type AgentPrincipal = {
   id: string;
   ownerId: string;
   scopes: readonly AgentScope[];
-  credentialDigest: string;
-}
+} & ({ credentialDigest: string; oauth?: never } | { credentialDigest?: never; oauth: Pick<VerifiedAgentOAuthAccess, "grantId" | "clientId" | "expiresAt"> });
 
 const REPLAY_LIMIT = 256;
 // Bound the shared scan even if a subscriber reconnects from a very old cursor.
@@ -1035,6 +1035,9 @@ export class ChatStore {
     // An owner can have a live credential with no grants in this installation.
     await transaction.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
       .where("owner_id", "=", memberId).where("revoked_at", "is", null).execute();
+    await transaction.updateTable("agent_oauth_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
+      .where("agent_id", "in", transaction.selectFrom("agents").select("id").where("owner_id", "=", memberId))
+      .where("revoked_at", "is", null).execute();
     await transaction.updateTable("agent_channel_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
       .where("agent_id", "in", transaction.selectFrom("agents").select("id").where("owner_id", "=", memberId).where("built_in", "=", false))
       .where("channel_id", "in", workspaceChannels).where("revoked_at", "is", null).execute();
@@ -3526,8 +3529,14 @@ export class ChatStore {
 
   private externalAgentChannel(database: Database, channelId: string) {
     return this.agentRoomEligibility(database).where("channel.id", "=", channelId).where("channel.archived_at", "is", null)
-      .where("agents.built_in", "=", false).where("agents.revoked_at", "is", null).where("agents.secret_digest", "is not", null)
-      .where(sql<boolean>`'channels:read' = any(agents.scopes)`).where(this.communityAgentAllowed());
+      .where("agents.built_in", "=", false).where(this.communityAgentAllowed())
+      .where((filter) => filter.or([
+        filter.and([filter("agents.revoked_at", "is", null), filter("agents.secret_digest", "is not", null),
+          sql<boolean>`'channels:read' = any(agents.scopes)`]),
+        filter.exists(filter.selectFrom("agent_oauth_grants as credential").select("credential.id")
+          .whereRef("credential.agent_id", "=", "agents.id").where("credential.revoked_at", "is", null)
+          .where(sql<boolean>`'mentions:read' = any(credential.scopes)`)),
+      ]));
   }
 
   private async recordExternalAgentMentions(database: Database, channelId: string, channelSequence: string, messageId: string,
@@ -4703,6 +4712,63 @@ export class ChatStore {
     )`;
   }
 
+  async createAgentOAuthGrant(ownerId: string, { agentId, clientId, clientName, scopes }: AgentOAuthGrantInput): Promise<AgentOAuthGrant> {
+    const allowedScopes = agentOAuthScopes.filter((scope) => scopes.includes(scope));
+    const name = clientName.replace(/\p{Cc}/gu, " ").trim().slice(0, 160) || "MCP client";
+    if (!clientId || clientId.length > 2048 || !allowedScopes.length) {
+      throw new RequestError(400, "Choose at least one bot permission for this MCP client.");
+    }
+    return this.db.transaction().execute(async (transaction) => {
+      await this.lockAgentChannels(transaction, ownerId, []);
+      await this.requireCommunityAgentStaff(transaction, ownerId);
+      await this.lockOwnedAgent(transaction, ownerId, agentId);
+      const grant = await transaction.insertInto("agent_oauth_grants").values({
+        agent_id: agentId, client_id: clientId, client_name: name, scopes: allowedScopes,
+      }).returningAll().executeTakeFirstOrThrow();
+      return agentOAuthGrantOf(grant);
+    });
+  }
+
+  async listAgentOAuthGrants(ownerId: string): Promise<AgentOAuthGrant[]> {
+    const grants = await this.db.selectFrom("agent_oauth_grants as credential")
+      .innerJoin("agents", "agents.id", "credential.agent_id").selectAll("credential")
+      .where("agents.owner_id", "=", ownerId).where("agents.built_in", "=", false)
+      .where("credential.revoked_at", "is", null).orderBy("credential.created_at").orderBy("credential.id").execute();
+    return grants.map(agentOAuthGrantOf);
+  }
+
+  async revokeAgentOAuthGrant(ownerId: string, grantId: string): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const grant = await transaction.selectFrom("agent_oauth_grants as credential")
+        .innerJoin("agents", "agents.id", "credential.agent_id").select("credential.agent_id")
+        .where("agents.owner_id", "=", ownerId).where("agents.built_in", "=", false)
+        .where("credential.id", "=", grantId).forUpdate("agents").executeTakeFirst();
+      if (!grant) throw unavailable();
+      await transaction.updateTable("agent_oauth_grants").set({ revoked_at: sql<Date>`clock_timestamp()` })
+        .where("id", "=", grantId).where("revoked_at", "is", null).execute();
+    });
+  }
+
+  async activeAgentOAuthGrant(grantId: string, ownerId: string, clientId: string): Promise<AgentOAuthGrant> {
+    if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(grantId)) throw new RequestError(401, "Invalid bot authorization.");
+    const grant = await this.db.selectFrom("agent_oauth_grants as credential")
+      .innerJoin("agents", "agents.id", "credential.agent_id").selectAll("credential")
+      .where("credential.id", "=", grantId).where("credential.client_id", "=", clientId).where("credential.revoked_at", "is", null)
+      .where("agents.owner_id", "=", ownerId).where("agents.built_in", "=", false).where(this.communityAgentAllowed())
+      .where((filter) => filter.exists(filter.selectFrom("workspace_members as membership").select("membership.workspace_id")
+        .whereRef("membership.user_id", "=", "agents.owner_id").where("membership.revoked_at", "is", null))).executeTakeFirst();
+    if (!grant) throw new RequestError(401, "Invalid bot authorization.");
+    return agentOAuthGrantOf(grant);
+  }
+
+  async authenticateAgentOAuth({ grantId, ownerId, clientId, scopes, expiresAt }: VerifiedAgentOAuthAccess): Promise<AgentPrincipal> {
+    if (!(expiresAt.getTime() > Date.now())) throw new RequestError(401, "Bot authorization expired.");
+    const grant = await this.activeAgentOAuthGrant(grantId, ownerId, clientId);
+    const effectiveScopes = effectiveAgentOAuthScopes(grant.scopes, scopes);
+    if (!effectiveScopes.length) throw new RequestError(401, "Invalid bot authorization.");
+    return { id: grant.agentId, ownerId, scopes: effectiveScopes, oauth: { grantId, clientId, expiresAt } };
+  }
+
   async authenticateAgent(token: string): Promise<AgentPrincipal> {
     if (!agentTokenPattern.test(token)) throw new RequestError(401, "Invalid agent credential.");
     const credentialDigest = digestSecret(token);
@@ -4710,22 +4776,24 @@ export class ChatStore {
       .where("secret_digest", "=", credentialDigest).where("revoked_at", "is", null)
       .where(this.communityAgentAllowed()).executeTakeFirst();
     if (!agent) throw new RequestError(401, "Invalid agent credential.");
-    return { id: agent.id, ownerId: agent.owner_id, scopes: agent.scopes, credentialDigest };
+    const scopes: AgentScope[] = [...agent.scopes];
+    if (scopes.includes("channels:read") && !scopes.includes("mentions:read")) scopes.push("mentions:read");
+    return { id: agent.id, ownerId: agent.owner_id, scopes, credentialDigest };
   }
 
-  private agentChannelAccess(database: Database, agent: AgentPrincipal) {
+  private agentChannelAccess(database: Database, agent: AgentPrincipal, scope: AgentScope) {
+    requireAgentScope(agent, scope);
     return this.agentRoomEligibility(database)
       .where("agents.id", "=", agent.id).where("agents.owner_id", "=", agent.ownerId)
-      .where("agents.secret_digest", "=", agent.credentialDigest).where("agents.revoked_at", "is", null)
-      .where(this.communityAgentAllowed());
+      .where(liveAgentCredential(agent, scope)).where(this.communityAgentAllowed());
   }
 
   private async authorizeAgent(
     database: Database, agent: AgentPrincipal, channelId: string, scope: AgentScope, writing = false,
   ): Promise<ChatAuthor> {
-    const query = this.agentChannelAccess(database, agent).where("channel.id", "=", channelId)
+    const query = this.agentChannelAccess(database, agent, scope).where("channel.id", "=", channelId)
       .innerJoin("user as owner", "owner.id", "agents.owner_id")
-      .select(["agents.id", "agents.name", "agents.scopes", "agents.public_channel_workspace_id",
+      .select(["agents.id", "agents.name", "agents.public_channel_workspace_id",
         "owner.id as owner_id", "owner.name as owner_name"]);
     const locked = writing ? await this.lockChannel(database, channelId) : undefined;
     // Serialize writes by this agent across channels for its per-agent idempotency keys.
@@ -4735,7 +4803,6 @@ export class ChatStore {
     // A grant may have been removed while waiting for the agent lock.
     const access = await query.executeTakeFirst();
     if (!access) throw unavailable();
-    requireAgentScope(access, scope);
     if (locked) {
       requireWritableChannel(locked);
       if (access.public_channel_workspace_id) {
@@ -4748,14 +4815,13 @@ export class ChatStore {
   }
 
   async readAgentMentionEvents(agent: AgentPrincipal, channelIds: string[] | undefined, after: string | null, since?: Date) {
+    requireAgentScope(agent, "mentions:read");
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
-      const current = await database.selectFrom("agents").select(["scopes", "mention_sequence"])
+      const current = await database.selectFrom("agents").select("mention_sequence")
         .where("id", "=", agent.id).where("owner_id", "=", agent.ownerId)
-        .where("secret_digest", "=", agent.credentialDigest).where("revoked_at", "is", null)
-        .where(this.communityAgentAllowed()).executeTakeFirst();
+        .where(liveAgentCredential(agent, "mentions:read")).where(this.communityAgentAllowed()).executeTakeFirst();
       if (!current) throw unavailable();
-      requireAgentScope(current, "channels:read");
-      let channels = this.agentChannelAccess(database, agent).select("channel.id");
+      let channels = this.agentChannelAccess(database, agent, "mentions:read").select("channel.id");
       if (channelIds) {
         channels = channels.where("channel.id", "in", channelIds);
         if ((await channels.execute()).length !== channelIds.length) throw unavailable();
@@ -4773,10 +4839,9 @@ export class ChatStore {
 
   async readAgentMessageEvents(agent: AgentPrincipal, channelId: string, after: string | null, since?: Date) {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
-      const channel = await this.agentChannelAccess(database, agent).where("channel.id", "=", channelId)
-        .select(["agents.scopes", "channel.event_sequence"]).executeTakeFirst();
+      const channel = await this.agentChannelAccess(database, agent, "channels:read").where("channel.id", "=", channelId)
+        .select("channel.event_sequence").executeTakeFirst();
       if (!channel) throw unavailable();
-      requireAgentScope(channel, "channels:read");
       const events = selectMessages(database, false).innerJoin("channel_events as event", (join) => join
         .onRef("event.subject_id", "=", "messages.id").onRef("event.channel_id", "=", "messages.channel_id"))
         .where("event.channel_id", "=", channelId).where("event.kind", "=", "message.created").where("event.viewer_id", "is", null)
@@ -4796,11 +4861,10 @@ export class ChatStore {
   private async agentThread(
     database: Database, agent: AgentPrincipal, threadId: string, scope: AgentScope, writing = false,
   ): Promise<{ channelId: string; author: ChatAuthor }> {
-    requireAgentScope(agent, scope);
     const root = await database.selectFrom("messages")
       .select("messages.channel_id").where("messages.id", "=", threadId)
       .where("messages.thread_id", "is", null)
-      .where("messages.channel_id", "in", this.agentChannelAccess(database, agent).select("channel.id"))
+      .where("messages.channel_id", "in", this.agentChannelAccess(database, agent, scope).select("channel.id"))
       .where(visibleMessage("messages")).executeTakeFirst();
     if (!root) throw unavailable();
     const author = await this.authorizeAgent(database, agent, root.channel_id, scope, writing);
@@ -4879,12 +4943,11 @@ export class ChatStore {
   }
 
   async pickUpAgentHandoff(agent: AgentPrincipal, handoffId: string): Promise<ChatHandoff> {
-    requireAgentScope(agent, "handoffs:pick_up");
     return this.db.transaction().execute(async (transaction) => {
       const candidate = await transaction.selectFrom("agent_handoffs")
         .select("agent_handoffs.channel_id").where("agent_handoffs.id", "=", handoffId)
         .where("agent_handoffs.recipient_id", "=", agent.ownerId)
-        .where("agent_handoffs.channel_id", "in", this.agentChannelAccess(transaction, agent).select("channel.id")).executeTakeFirst();
+        .where("agent_handoffs.channel_id", "in", this.agentChannelAccess(transaction, agent, "handoffs:pick_up").select("channel.id")).executeTakeFirst();
       if (!candidate) throw unavailable();
       await this.authorizeAgent(transaction, agent, candidate.channel_id, "handoffs:pick_up", true);
       const handoff = await selectHandoffs(transaction).where("handoff.id", "=", handoffId)

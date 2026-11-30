@@ -42,6 +42,9 @@
 .agents-heading button { flex: none; }
 .agent-list > li { padding-block: 12px; }
 .agent-list-row { display: grid; gap: 7px; align-items: start; }
+.agent-oauth-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.agent-oauth-list-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.agent-oauth-list-row p { color: var(--quiet); font-size: 13px; }
 .agent-editor { display: grid; min-width: 0; gap: 10px; }
 .agent-editor .agent-row-actions { justify-content: flex-end; }
 .agent-editor .form-error, .agent-credentials p { overflow-wrap: anywhere; }

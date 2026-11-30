@@ -22,6 +22,10 @@ export type AgentEventOccurrence = {
 type Subscription = { name: "agent.mentioned"; channelIds?: string[] } | { name: "message.created"; channelId: string };
 export type AgentEventWake = { channelId?: string; memberId?: string; agentId?: string; access?: boolean };
 
+function maySubscribe(agent: AgentPrincipal, name: AgentEventName) {
+  return agent.scopes.includes(name === "agent.mentioned" ? "mentions:read" : "channels:read");
+}
+
 const catalog = [
   { name: "agent.mentioned", description: "A person mentioned this agent. Omit channelIds to include all its granted channels.",
     delivery: ["push"], inputSchema: z.toJSONSchema(mentionInput), payloadSchema: z.toJSONSchema(mentionPayload) },
@@ -67,15 +71,15 @@ export function createAgentEvents(store: Pick<ChatStore, "readAgentMentionEvents
   const ownerCounts = new Map<string, number>();
   let closing = false;
 
-  function requireAccess(agent: AgentPrincipal) {
-    if (!agent.scopes.includes("channels:read")) throw new RequestError(403, "This agent credential cannot subscribe to channel events.");
+  function requireAccess(agent: AgentPrincipal, name: AgentEventName) {
+    if (!maySubscribe(agent, name)) throw new RequestError(403, "This agent credential cannot subscribe to this event.");
   }
 
   return {
-    definitions(agent: AgentPrincipal) { return agent.scopes.includes("channels:read") ? [...catalog] : []; },
+    definitions(agent: AgentPrincipal) { return catalog.filter(({ name }) => maySubscribe(agent, name)); },
     async read(agent: AgentPrincipal, name: string, args: unknown, cursor: string | null, since?: Date) {
-      requireAccess(agent);
       const target = subscription(name, args);
+      requireAccess(agent, target.name);
       const prefix = cursorPrefix(agent.id, target);
       const after = readCursor(prefix, cursor);
       const batch = target.name === "agent.mentioned"
@@ -92,8 +96,8 @@ export function createAgentEvents(store: Pick<ChatStore, "readAgentMentionEvents
       return { events, startCursor: prefix + batch.start, cursor: prefix + batch.end, truncated: batch.truncated, hasMore: batch.hasMore };
     },
     watch(agent: AgentPrincipal, name: string, args: unknown) {
-      requireAccess(agent);
       const target = subscription(name, args);
+      requireAccess(agent, target.name);
       const count = ownerCounts.get(agent.ownerId) ?? 0;
       if (closing) throw new RequestError(503, "Agent events are shutting down.");
       if (count >= perOwnerLimit) throw new RequestError(429, "Too many agent event streams are open for this account.");

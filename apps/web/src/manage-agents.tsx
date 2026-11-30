@@ -1,19 +1,23 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { AgentChannelSelection, ChatChannel, ManagedAgentConnection, ManagedAgentCredentials } from "@eldstad/protocol";
+import type { AgentChannelSelection, AgentOAuthGrant, ChatChannel, ManagedAgentConnection, ManagedAgentCredentials } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { AgentChannelPicker, type AgentChannelOption } from "./agent-channel-picker";
+import { agentOAuthPermissionLabels } from "./agent-oauth-permissions";
+import { useTimeFormatters } from "./time-format";
 
 type ChannelSelection = Required<AgentChannelSelection>;
 
 type Editor =
   | { kind: "create"; access: ChannelSelection }
   | { kind: "channels"; agent: ManagedAgentConnection; access: ChannelSelection }
-  | { kind: "revoke"; agent: ManagedAgentConnection };
+  | { kind: "revoke"; agent: ManagedAgentConnection }
+  | { kind: "revokeOAuth"; grant: AgentOAuthGrant };
 
 type Change =
   | { kind: "create"; name: string; access: ChannelSelection }
   | { kind: "channels"; agent: ManagedAgentConnection; access: ChannelSelection }
-  | { kind: "rotate" | "revoke"; agent: ManagedAgentConnection };
+  | { kind: "rotate" | "revoke"; agent: ManagedAgentConnection }
+  | { kind: "revokeOAuth"; grant: AgentOAuthGrant };
 
 function AgentChannelAccessPicker({ options, value, onChange, pending, focusSearch }: {
   options: AgentChannelOption[];
@@ -44,6 +48,7 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
   onPendingChange: (pending: boolean) => void;
   onSessionExpired: () => void;
 }) {
+  const { dateTime } = useTimeFormatters();
   const headingId = useId();
   const nameId = useId();
   const credentialsId = useId();
@@ -55,6 +60,8 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
   const credentialsHeading = useRef<HTMLHeadingElement>(null);
   const [agents, setAgents] = useState<ManagedAgentConnection[]>();
   const [loadError, setLoadError] = useState("");
+  const [grants, setGrants] = useState<AgentOAuthGrant[]>([]);
+  const [grantsError, setGrantsError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
@@ -95,10 +102,22 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
     return () => controller.abort();
   }, [loadAttempt, onSessionExpired]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    api.agentOAuthGrants(controller.signal).then(({ grants: connections }) => {
+      if (!controller.signal.aborted) setGrants(connections);
+    }).catch((cause: unknown) => {
+      if (controller.signal.aborted) return;
+      if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
+      else setGrantsError(messageForError(cause, "Could not load OAuth connections. Try again."));
+    });
+    return () => controller.abort();
+  }, [loadAttempt, onSessionExpired]);
+
   const editorKind = editor?.kind;
   useEffect(() => {
     if (editorKind === "create") nameField.current?.focus();
-    if (editorKind === "revoke") cancelButton.current?.focus();
+    if (editorKind === "revoke" || editorKind === "revokeOAuth") cancelButton.current?.focus();
   }, [editorKind]);
 
   function openEditor(next: Editor, opener: HTMLButtonElement) {
@@ -134,6 +153,17 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
         replaceAgent(agent);
         closeEditor();
         setAnnouncement(`Channel access updated for ${agent.name}.`);
+        return;
+      }
+
+      if (change.kind === "revokeOAuth") {
+        await api.revokeAgentOAuthGrant(change.grant.id, signal);
+        if (signal.aborted) return;
+        const agentRow = editorOpener.current?.closest(".agent-list > li");
+        setGrants((list) => list.filter(({ id }) => id !== change.grant.id));
+        setEditor(undefined);
+        setAnnouncement(`Disconnected ${change.grant.clientName}.`);
+        requestAnimationFrame(() => agentRow?.querySelector<HTMLButtonElement>("[data-agent-edit]")?.focus());
         return;
       }
 
@@ -240,7 +270,7 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
       <p className="sr-only" role="status">{announcement}</p>
       {credentials && <section className="agent-credentials" aria-labelledby={credentialsId}>
         <h4 id={credentialsId} ref={credentialsHeading} tabIndex={-1}>Credentials for {credentials.agent.name}</h4>
-        <p>Add the MCP URL and bearer token to your agent app. Copy the token now. Eldstad displays it only when issued.</p>
+        <p>Add the MCP URL to your app. Apps that support OAuth can ask for access. Copy the bearer token now if your app needs it. Eldstad displays it only when issued.</p>
         {[
           { id: `${credentialsId}-mcp-url`, label: "MCP URL", copyLabel: "URL", value: credentials.mcpUrl },
           { id: `${credentialsId}-bearer-token`, label: "Bearer token", copyLabel: "token", value: credentials.token },
@@ -253,6 +283,13 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
         </div>)}
         {copyStatus && <p role="status">{copyStatus}</p>}
       </section>}
+      {grantsError && <div className="agent-list-error">
+        <p role="alert" className="form-error">{grantsError}</p>
+        <button type="button" className="secondary" onClick={() => {
+          setGrantsError("");
+          setLoadAttempt((attempt) => attempt + 1);
+        }}>Try again</button>
+      </div>}
       {agents.length > 0 ? <ul className="agent-list" aria-labelledby={headingId}>
         {agents.map((agent) => {
           const labels = agent.channelIds.map((id) => {
@@ -260,6 +297,7 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
             return detail === "Archived" ? `${label} (archived)` : label;
           });
           if (agent.allPublicChannels) labels.unshift("All public channels");
+          const connections = grants.filter(({ agentId }) => agentId === agent.id);
           const editing = editor?.kind === "channels" && editor.agent.id === agent.id ? editor : undefined;
           const access = editing && { ...editing.access,
             channelIds: editing.access.channelIds.filter((id) => activeOptions.has(id) || agent.channelIds.includes(id)),
@@ -270,11 +308,11 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
             <div className="agent-list-row">
               <div>
                 <strong>{agent.name}</strong>
-                {agent.revokedAt && <p>Token revoked</p>}
+                {agent.revokedAt && <p>Bearer token revoked</p>}
                 <p>{labels.length ? labels.join(", ") : "No channel access"}</p>
               </div>
               <div className="agent-row-actions">
-                <button type="button" className="secondary" disabled={actionsDisabled}
+                <button type="button" className="secondary" disabled={actionsDisabled} data-agent-edit
                   aria-label={`Edit channels for ${agent.name}`}
                   onClick={(event) => openEditor({ kind: "channels", agent,
                     access: { channelIds: agent.channelIds, allPublicChannels: Boolean(agent.allPublicChannels) },
@@ -289,6 +327,31 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
                   onClick={(event) => openEditor({ kind: "revoke", agent }, event.currentTarget)}>Revoke token</button>}
               </div>
             </div>
+            {connections.length > 0 && <ul className="agent-oauth-list" aria-label={`OAuth connections for ${agent.name}`}>
+              {connections.map((grant) => <li key={grant.id}>
+                <div className="agent-oauth-list-row">
+                  <div>
+                    <strong>{grant.clientName}</strong>
+                    <p>{grant.scopes.map((scope) => agentOAuthPermissionLabels[scope]).join(", ")}</p>
+                    <p>Connected <time dateTime={grant.createdAt}>{dateTime.format(new Date(grant.createdAt))}</time></p>
+                  </div>
+                  <button type="button" className="secondary agent-revoke" disabled={actionsDisabled}
+                    aria-label={`Disconnect ${grant.clientName} from ${agent.name}`}
+                    onClick={(event) => openEditor({ kind: "revokeOAuth", grant }, event.currentTarget)}>Disconnect</button>
+                </div>
+                {editor?.kind === "revokeOAuth" && editor.grant.id === grant.id && <div className="agent-confirmation" role="group"
+                  aria-label={`Confirm disconnecting ${grant.clientName}`}>
+                  <p>Disconnect {grant.clientName} to withdraw its OAuth permissions for {agent.name}.</p>
+                  {error && <p className="form-error" role="alert">{error}</p>}
+                  <div className="agent-row-actions">
+                    <button type="button" className="secondary" ref={cancelButton} disabled={pending} onClick={closeEditor}>Cancel</button>
+                    <button type="button" className="primary" disabled={pending} onClick={() => void changeConnection({ kind: "revokeOAuth", grant })}>
+                      {pending ? "Disconnecting…" : "Disconnect app"}
+                    </button>
+                  </div>
+                </div>}
+              </li>)}
+            </ul>}
             {editing && access && <form className="agent-editor" aria-label={`Edit channels for ${agent.name}`} onSubmit={(event) => {
               event.preventDefault();
               if (edited) void changeConnection({ kind: "channels", agent, access });
@@ -303,7 +366,7 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
             </form>}
             {editor?.kind === "revoke" && editor.agent.id === agent.id && <div className="agent-confirmation" role="group"
               aria-label={`Confirm revoking ${agent.name}’s token`}>
-              <p>Revoke {agent.name}’s token to stop its access to all channels. Its past posts stay in their channels.</p>
+              <p>Revoke the bearer token to stop apps using it from accessing {agent.name}. Its past posts stay in their channels.</p>
               {error && <p className="form-error" role="alert">{error}</p>}
               <div className="agent-row-actions">
                 <button type="button" className="secondary" ref={cancelButton} disabled={pending} onClick={closeEditor}>Cancel</button>
