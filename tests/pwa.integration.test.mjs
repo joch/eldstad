@@ -30,7 +30,7 @@ test("Eldstad serves an installable manifest, app icons, and a root-scoped servi
   assert.equal(manifest.start_url, "/");
   assert.equal(manifest.scope, "/");
   assert.equal(manifest.display, "standalone");
-  for (const [size, purpose] of [["192x192", "any"], ["512x512", "any"], ["512x512", "maskable"]]) {
+  for (const [size, purpose] of [["192x192", "any"], ["512x512", "any"], ["1024x1024", "maskable"]]) {
     const icon = manifest.icons.find((entry) => entry.sizes === size && (entry.purpose ?? "any").split(" ").includes(purpose));
     assert.ok(icon?.src.startsWith("/"), `missing local ${size} ${purpose} icon`);
     await assertPng(icon.src, size);
