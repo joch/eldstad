@@ -176,12 +176,20 @@ export interface WorkspaceJoining {
 }
 
 export type ChannelVisibility = "workspace" | "private";
+export const channelPostingPolicies = ["everyone", "moderators"] as const;
+export type ChannelPostingPolicy = typeof channelPostingPolicies[number];
 
 export interface CreateChannelInput {
   name: string;
   description?: string;
   visibility: ChannelVisibility;
   groupId?: string;
+}
+
+export interface ChannelSettingsInput {
+  name: string;
+  description: string;
+  postingPolicy?: ChannelPostingPolicy;
 }
 
 export type ConversationLinkKind = "threads" | "messages" | "handoffs";
@@ -192,6 +200,8 @@ export interface ChatChannel {
   name: string;
   description: string;
   visibility: ChannelVisibility;
+  postingPolicy: ChannelPostingPolicy;
+  canPost: boolean;
   canManageSettings: boolean;
   canManageWebhooks: boolean;
   canManageMembers: boolean;
@@ -399,6 +409,7 @@ export interface FederationChannel {
   description: string;
   origin: string;
   workspaceName: string;
+  canPost?: boolean;
 }
 
 export interface FederationPending {

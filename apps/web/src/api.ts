@@ -1,5 +1,5 @@
 import type {
-  ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelWebhook, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, CreateChannelInput,
+  ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelSettingsInput, ChannelWebhook, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, CreateChannelInput,
   ChannelPeople, ChatActivitySummary, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   AgentChannelSelection, AgentOAuthConsentDecision, AgentOAuthConsentResponse, AgentOAuthGrant, CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
@@ -494,7 +494,7 @@ export const api = {
   },
   createChannel: (input: CreateChannelInput, signal: AbortSignal) =>
     post<{ channel: ChatChannel }>("/api/chat/channels", input, signal),
-  updateChannel: (channelId: string, input: { name: string; description: string }, signal: AbortSignal) =>
+  updateChannel: (channelId: string, input: ChannelSettingsInput, signal: AbortSignal) =>
     request<{ channel: ChatChannel }>(channelPath(channelId), {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
     }),

@@ -1,4 +1,4 @@
-import { channelPushModes, maxDirectMessageRecipients, type ChannelPushPreferences, type ChatUser,
+import { channelPostingPolicies, channelPushModes, maxDirectMessageRecipients, type ChannelPushPreferences, type ChannelSettingsInput, type ChatUser,
   type ConversationLinkKind, type CreateChannelInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ChatReadLimiter } from "./chat-read-limiter.js";
@@ -6,7 +6,6 @@ import { RequestError, type ChatStore } from "./store.js";
 
 type ChannelParams = { id: string };
 type MemberParams = ChannelParams & { memberId: string };
-type ChannelSettingsInput = { name: string; description: string };
 type LinkParams = { kind: ConversationLinkKind; id: string };
 type DirectMessageInput = { userId: string } | { userIds: string[] };
 
@@ -34,7 +33,8 @@ const createChannelSchema = {
   },
 };
 const updateChannelSchema = {
-  type: "object", additionalProperties: false, required: ["name", "description"], properties: channelDetails,
+  type: "object", additionalProperties: false, required: ["name", "description"],
+  properties: { ...channelDetails, postingPolicy: { type: "string", enum: channelPostingPolicies } },
 };
 const groupNameSchema = {
   type: "object", additionalProperties: false, required: ["name"], properties: { name: channelDetails.name },
@@ -53,7 +53,7 @@ function groupName(input: string): string {
   return name;
 }
 
-function normalizeChannelDetails(body: { name: string; description?: string }): ChannelSettingsInput {
+function normalizeChannelDetails(body: { name: string; description?: string }): Pick<ChannelSettingsInput, "name" | "description"> {
   const name = body.name.trim().toLowerCase();
   const description = body.description?.trim() ?? "";
   if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name)) {
@@ -129,7 +129,9 @@ export function registerChannelRoutes(
   app.patch<{ Params: ChannelParams; Body: ChannelSettingsInput }>("/api/chat/channels/:id", {
     schema: { params: channelParams, body: updateChannelSchema },
   }, async (request) => ({
-    channel: await store.updateChannel((await requireUser(request)).id, request.params.id.toLowerCase(), normalizeChannelDetails(request.body)),
+    channel: await store.updateChannel((await requireUser(request)).id, request.params.id.toLowerCase(), {
+      ...normalizeChannelDetails(request.body), postingPolicy: request.body.postingPolicy,
+    }),
   }));
   app.patch<{ Params: ChannelParams; Body: { archived: boolean } }>("/api/chat/channels/:id/archive", {
     schema: { params: channelParams, body: {

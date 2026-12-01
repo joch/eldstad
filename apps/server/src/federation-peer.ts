@@ -43,7 +43,7 @@ type Outgoing = JoinedChannel & {
 type AccessEndedCode = "federation_access_ended" | "federation_share_ended";
 type OnAccessEnded = (relationshipId: string, grantId: string, code: AccessEndedCode) => Promise<void>;
 
-type HomeChannel = { channel: Pick<FederationChannel, "id" | "name" | "description">; workspaceName: string; origin: string };
+type HomeChannel = { channel: Pick<FederationChannel, "id" | "name" | "description" | "canPost">; workspaceName: string; origin: string };
 
 class PeerError extends Error {
   constructor(readonly status: number, readonly resourceUnavailable = false, readonly code?: string) {
@@ -89,7 +89,8 @@ function isHomeChannel(value: unknown, expectedOrigin: string): value is HomeCha
   return isRecord(value) && value.origin === expectedOrigin && typeof value.workspaceName === "string" && value.workspaceName.length <= 120
     && isRecord(value.channel) && typeof value.channel.id === "string" && uuid.test(value.channel.id)
     && typeof value.channel.name === "string" && /^[a-z0-9-]{1,60}$/.test(value.channel.name)
-    && typeof value.channel.description === "string" && Array.from(value.channel.description).length <= 240;
+    && typeof value.channel.description === "string" && Array.from(value.channel.description).length <= 240
+    && (value.channel.canPost === undefined || typeof value.channel.canPost === "boolean");
 }
 
 function isHomeMessage(value: unknown): value is ChatMessage {
@@ -144,7 +145,8 @@ class FederationPeer {
       });
       const data = await readJson(response);
       if (!response.ok) throw new PeerError(response.status,
-        response.status === 404 && isRecord(data) && data.message === "Resource unavailable.");
+        response.status === 404 && isRecord(data) && data.message === "Resource unavailable.",
+        isRecord(data) && typeof data.code === "string" ? data.code : undefined);
       return data;
     } catch (error) {
       if (error instanceof PeerError) throw error;
@@ -320,7 +322,7 @@ class FederationPeer {
       author: message.author.id === ownAuthor ? { id: userId, name: message.author.name }
         : { id: message.author.id, name: message.author.name, workspaceName: message.author.workspaceName },
     }));
-    const { name, description } = result.channel;
+    const { name, description, canPost } = result.channel;
     const { workspaceName } = result;
     if (name !== joined.name || description !== joined.description || workspaceName !== joined.home_workspace_name) {
       // Cache home metadata for the directory and offline view without overwriting a concurrent refresh.
@@ -335,7 +337,7 @@ class FederationPeer {
     }
     const pending = await this.pending(joined, userId);
     const current = await this.recheck(userId, joined);
-    return { channel: channelOf(current), messages, pending, ...(people && { people }) };
+    return { channel: { ...channelOf(current), ...(canPost === false && { canPost }) }, messages, pending, ...(people && { people }) };
   }
 
   async personalAgentContext(userId: string, id: string, threadId?: string, sourceIds?: string[], selectedMessageId?: string): Promise<PersonalAgentChannelContext> {
@@ -462,9 +464,11 @@ class FederationPeer {
       if (!(error instanceof PeerError)) throw error;
       const shareEnded = error.status === 404 && (error.resourceUnavailable || error.code === "federation_share_ended");
       const accessEnded = error.status === 404 && error.code === "federation_access_ended";
-      if (shareEnded || accessEnded || [400, 409, 422].includes(error.status)) {
+      const postingRestricted = error.status === 403 && error.code === "federation_channel_posting_restricted";
+      if (shareEnded || accessEnded || postingRestricted || [400, 409, 422].includes(error.status)) {
         await this.ended(error, item);
         const reason = shareEnded ? "The channel is no longer shared." : accessEnded ? "Access ended."
+          : postingRestricted ? "Only moderators can post to this channel."
           : error.status === 422 ? "That thread is unavailable." : rejectedMessage;
         await this.pool.query("update shared_channel_outbox set status = 'rejected', error = $2 where id = $1 and status = 'pending'",
           [item.delivery_id, reason]);

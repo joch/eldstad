@@ -455,6 +455,23 @@ test("a workspace channel shares two-way threads only after an owner invite and 
   const { message: hostReply } = await postLocal(home, hosting.owner, shared.id, messageInput("The host can reply to the remote topic.", remoteRoot.id));
   assert.ok((await getShared()).messages.some(({ id, threadId }) => id === hostReply.id && threadId === remoteRoot.id));
 
+  const setPostingPolicy = (postingPolicy) => home.json(`${localChannels}/${shared.id}`, {
+    method: "PATCH", cookie: hosting.owner, body: { ...metadata, postingPolicy },
+  });
+  await setPostingPolicy("moderators");
+  assert.equal((await getShared()).channel.canPost, false);
+  const blockedRoot = messageInput("A remote top-level post in a restricted channel.");
+  const allowedReply = messageInput("A remote reply while top-level posting is restricted.", homeRoot.id);
+  await sendShared(blockedRoot, 202);
+  await sendShared(allowedReply, 202);
+  await eventually(getShared, ({ messages, pending }) =>
+    messages.some(({ body, threadId }) => body === allowedReply.body && threadId === homeRoot.id)
+    && pending.some(({ idempotencyKey, status, error }) => idempotencyKey === blockedRoot.idempotencyKey
+      && status === "rejected" && /Only moderators/.test(error)), "the restricted post is rejected and the subsequent reply is delivered");
+  assert.ok(!(await snapshot(home, hosting.owner, shared.id)).messages.some(({ body }) => body === blockedRoot.body));
+  await setPostingPolicy("everyone");
+  assert.notEqual((await getShared()).channel.canPost, false);
+
   if (process.env.ELDSTAD_FEDERATION_AGENT_TEST === "true") {
     const { message: selected } = await postLocal(home, hosting.owner, shared.id, messageInput(askAgentSelectedText, remoteRoot.id));
     const origin = { kind: "shared", channelId: mounted.id, threadId: remoteRoot.id, messageId: selected.id, surface: "chat" };

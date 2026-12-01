@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { ChannelMemberChoice, ChannelVisibility, ChatChannel, ChatPerson, WorkspaceChannelGroup, WorkspaceRole } from "@eldstad/protocol";
+import type { ChannelMemberChoice, ChannelPostingPolicy, ChannelVisibility, ChatChannel, ChatPerson, WorkspaceChannelGroup, WorkspaceRole } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ChannelLifecyclePanel } from "./channel-lifecycle";
 import { ChannelOwnership } from "./channel-ownership";
@@ -13,6 +13,10 @@ import type { SettingsSection } from "./settings-dialog";
 
 type ChannelSettingsPage = "general" | "members" | "webhooks" | "sharing" | "ownership";
 type ChannelPanelProps = { channel: ChatChannel; onSessionExpired: () => void; onPendingChange: (pending: boolean) => void };
+const postingOptions = [
+  { id: "everyone", label: "Everyone with access" },
+  { id: "moderators", label: "Owners and admins" },
+] as const satisfies readonly { id: ChannelPostingPolicy; label: string }[];
 
 function AllChannelsButton({ pending, onBack }: { pending: boolean; onBack: () => void }) {
   return <button type="button" className="text-button settings-channel-back" disabled={pending} onClick={onBack}>
@@ -41,9 +45,11 @@ export function ChannelSettings({ channel, workspaceRole, communityMode, canMana
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [postingPolicy, setPostingPolicy] = useState<ChannelPostingPolicy>();
   const heading = useRef<HTMLHeadingElement>(null);
   const [page, setPage] = useState<ChannelSettingsPage>(() => channel.canManageSettings ? "general" : "sharing");
   const [visited, setVisited] = useState<ReadonlySet<ChannelSettingsPage>>(() => new Set([page]));
+  const selectedPostingPolicy = postingPolicy ?? channel.postingPolicy ?? "everyone";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -54,6 +60,9 @@ export function ChannelSettings({ channel, workspaceRole, communityMode, canMana
   useLayoutEffect(() => heading.current?.focus({ preventScroll: true }), []);
   useLayoutEffect(() => onPendingChange(pending), [onPendingChange, pending]);
   useLayoutEffect(() => () => onPendingChange(false), [onPendingChange]);
+  useEffect(() => {
+    if (postingPolicy === channel.postingPolicy) setPostingPolicy(undefined);
+  }, [channel.postingPolicy, postingPolicy]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -67,7 +76,7 @@ export function ChannelSettings({ channel, workspaceRole, communityMode, canMana
     setError("");
     setSaved(false);
     try {
-      await api.updateChannel(channel.id, { name, description }, signal);
+      await api.updateChannel(channel.id, { name, description, postingPolicy }, signal);
       if (!signal.aborted) {
         setSaved(true);
         onSaved();
@@ -107,6 +116,16 @@ export function ChannelSettings({ channel, workspaceRole, communityMode, canMana
     <p className="input-hint" id="channel-settings-name-hint">Use lowercase letters, numbers, or hyphens between words.</p>
     <label htmlFor="channel-settings-description">Description</label>
     <textarea id="channel-settings-description" name="description" defaultValue={channel.description} rows={2} maxLength={240} readOnly={pending} />
+    <OptionPicker label="Who can start new posts?" value={selectedPostingPolicy}
+      options={postingOptions} descriptionId="channel-settings-posting-hint" disabled={pending} stacked onChange={(policy) => {
+        setPostingPolicy(policy);
+        setSaved(false);
+      }} />
+    <p className="input-hint" id="channel-settings-posting-hint">
+      {selectedPostingPolicy === "moderators"
+        ? "The channel owner, workspace owners and admins can start new posts. Everyone with access can still react and reply in threads."
+        : "Everyone with access can react and reply in threads."}
+    </p>
     {error && <p className="form-error" role="alert">{error}</p>}
     {saved && <p className="members-notice" role="status">Channel settings saved.</p>}
     <button type="submit" className="primary" disabled={pending}>{pending ? "Saving…" : "Save changes"}</button>
