@@ -1,3 +1,9 @@
 packages:
   - apps/*
   - packages/*
+
+# Keep the lockfile in a single document for GitHub's dependency graph.
+pmOnFail: ignore
+
+# Keep the workspace's existing release-age behavior on pnpm 12.
+minimumReleaseAge: 0

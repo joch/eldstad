@@ -1,7 +1,8 @@
-FROM node:24-bookworm-slim AS toolchain
+FROM node:26-trixie-slim AS toolchain
 WORKDIR /app
-RUN npm install --global pnpm@10.18.3
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY package.json ./
+RUN npm install --global "$(node -p 'require("./package.json").packageManager')"
+COPY pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/server/package.json apps/server/package.json
 COPY packages/protocol/package.json packages/protocol/package.json
 
@@ -17,7 +18,7 @@ COPY packages ./packages
 RUN pnpm build
 RUN find apps/server/dist packages/protocol/dist \( -name '*.test.js' -o -name '*.test.js.map' \) -delete
 
-FROM node:24-bookworm-slim
+FROM node:26-trixie-slim
 ARG ELDSTAD_REVISION
 ARG ELDSTAD_VERSION
 ARG ELDSTAD_SOURCE=https://github.com/joch/eldstad

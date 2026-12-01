@@ -381,7 +381,7 @@ HTTP clients can discover the same tools with `GET /api/v1/agent/tools` and call
 
 ## Development checks
 
-Use Node.js 24 and the pnpm version from `package.json` to install, build, and run unit tests.
+Use Node.js 26 and the pnpm version from `package.json` to install, build, and run unit tests.
 
 ```sh
 pnpm install --frozen-lockfile
