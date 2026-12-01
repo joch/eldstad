@@ -73,7 +73,7 @@ export function PersonalAgentConnectors({ onClose, onSaved, onSessionExpired }: 
       <header className="members-dialog-header">
         <div>
           <h2 id={title}>MCP connections</h2>
-          <p>Your agent discovers tools automatically. Changes require your approval.</p>
+          <p>Your agent discovers tools automatically. Every connector call requires your approval of its exact arguments.</p>
         </div>
         <button type="button" className="icon-button" aria-label="Close MCP connections" autoFocus disabled={pending} onClick={onClose}>
           <ChatIcon name="close" />

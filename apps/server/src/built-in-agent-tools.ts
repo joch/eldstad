@@ -118,7 +118,7 @@ async function loadConnectorTools(config: ConnectorConnection, access: ToolAcces
   const fetchDisconnect = publicAgentFetch({ ...access, endpoint, timeout: 1_000, maxBytes: 2_048 });
   const oauth = config.oauth;
   let token = oauth ? await oauth.token() : config.token;
-  let writeInProgress = false;
+  let approvedCallInProgress = false;
   const fetchMcp: typeof fetch = async (input, options) => {
     const disconnect = options?.method === "DELETE";
     const send = (accessToken?: string) => {
@@ -128,7 +128,7 @@ async function loadConnectorTools(config: ConnectorConnection, access: ToolAcces
     };
     const presented = token;
     const response = await send(presented);
-    if (response.status !== 401 || disconnect || writeInProgress || !oauth || !presented) return response;
+    if (response.status !== 401 || disconnect || approvedCallInProgress || !oauth || !presented) return response;
     await response.body?.cancel();
     const refreshed = await oauth.token(presented);
     token = refreshed;
@@ -155,13 +155,13 @@ async function loadConnectorTools(config: ConnectorConnection, access: ToolAcces
       entries.set(entry.name, entries.has(entry.name) ? null : entry);
     }
     const callApprovedTool = async (name: string, args: Record<string, unknown>) => {
-      // A failed response can leave an action's outcome unknown. Never replay an approved write.
-      if (writeInProgress) throw new Error("An approved tool call is already in progress.");
-      writeInProgress = true;
+      // A failed response can leave an action's outcome unknown. Never replay an approved call.
+      if (approvedCallInProgress) throw new Error("An approved tool call is already in progress.");
+      approvedCallInProgress = true;
       try {
         return await client.callTool({ name, arguments: args }, { timeout: toolTimeout, signal: access.signal });
       } finally {
-        writeInProgress = false;
+        approvedCallInProgress = false;
       }
     };
     return { client, entries, close, callApprovedTool };
@@ -196,6 +196,7 @@ export async function openBuiltInAgentConnector(
   access: ToolAccess,
   connectionNumber: number,
   approval?: McpApprovalControl,
+  requireApproval = false,
 ): Promise<{ tools: Tool[]; approvalTargets: McpApprovalTarget[]; close: () => Promise<void> }> {
   const { client, entries, close, callApprovedTool } = await loadConnectorTools(config, access);
   const toolPrefix = connectionNumber === 1 ? "connector" : `connector_${connectionNumber}`;
@@ -209,7 +210,8 @@ export async function openBuiltInAgentConnector(
         throw new Error("A selected connector tool was unavailable or no longer marked read-only.");
       }
       const readOnly = markedReadOnly(entry);
-      if (!readOnly && (!approval || !config.approvalBinding)) return [];
+      const needsApproval = requireApproval || !readOnly;
+      if (needsApproval && (!approval || !config.approvalBinding)) return [];
       const parameters = {
         ...entry.inputSchema,
         properties: (entry.inputSchema.properties ?? {}) as Record<string, Record<string, unknown>>,
@@ -218,18 +220,18 @@ export async function openBuiltInAgentConnector(
       };
       const alias = `${toolPrefix}_${index + 1}`;
       const draft = !readOnly && discoverMcpApprovalDraft(name, entry.inputSchema);
-      const target: McpApprovalTarget | undefined = readOnly ? undefined : {
+      const target: McpApprovalTarget | undefined = needsApproval ? {
         alias, toolName: name, serverUrl: config.url,
         binding: createHash("sha256").update(JSON.stringify([config.approvalBinding, entry])).digest("hex"),
         ...(draft && { draft }),
-      };
+      } : undefined;
       if (target) approvalTargets.push(target);
       return [tool<typeof parameters>({
         name: alias,
-        description: `${readOnly ? "Read-only tool" : "Tool that requires approval"} ${entry.name} from MCP server ${connectionNumber}. ${entry.description ?? ""}`.slice(0, 600),
+        description: `${needsApproval ? "Tool that requires approval" : "Read-only tool"} ${entry.name} from MCP server ${connectionNumber}. ${entry.description ?? ""}`.slice(0, 600),
         parameters,
         strict: false,
-        needsApproval: !readOnly,
+        needsApproval,
         execute: async (args, _context, details) => {
           let approvedArguments: Record<string, unknown> | undefined;
           let editedFields: string[] = [];

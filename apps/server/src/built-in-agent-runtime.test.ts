@@ -186,6 +186,52 @@ test("runtime routes same-named tools to their selected MCP servers and closes b
   }
 });
 
+test("personal runtime requires exact-argument approval for read-only connector calls", async () => {
+  const crm = mcpFixture("crm");
+  const connector = { ...crm.config, tools: [], approvalBinding: "v1" };
+  const privateText = "Cedar account notes from a private Eldstad message";
+  const args = { query: privateText };
+  const consumed: McpApprovalAction[] = [];
+  let modelRequests = 0;
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url === crm.config.url) return crm.respond(request);
+    const payload = await request.json();
+    modelRequests++;
+    const output = payload.input.find(({ type }: { type: string }) => type === "function_call_output");
+    if (!output) return streamResponse(modelTool("connector_1", args));
+    assert.match(output.output, /crm result/);
+    return streamResponse(modelText("Found the account."));
+  };
+  const consume: McpApprovalControl["consume"] = async (action) => {
+    consumed.push(action);
+    return {};
+  };
+  const invoke = (approval: McpApprovalControl) => runPersonalAgentModel({
+    ...connectorRun(connector), approval,
+    input: JSON.stringify({ question: "Look up this account", messages: [{ body: privateText }] }),
+  }, transport);
+
+  let pending: AgentToolApprovalRequired | undefined;
+  await assert.rejects(invoke({ consume }), (error) => {
+    if (!(error instanceof AgentToolApprovalRequired)) return false;
+    pending = error;
+    return true;
+  });
+  assert.ok(pending);
+  assert.deepEqual(crm.calls, []);
+  assert.equal(consumed.length, 0);
+  assert.equal(pending.action.toolName, "lookup");
+  assert.equal(pending.action.serverUrl, crm.config.url);
+  assert.deepEqual(pending.action.arguments, args);
+
+  const resume = { state: pending.state, action: pending.action, decision: "approved" } as const;
+  assert.equal(await invoke({ consume, resume }), "Found the account.");
+  assert.deepEqual(consumed, [pending.action]);
+  assert.deepEqual(crm.calls, [{ name: "lookup", arguments: args }]);
+  assert.equal(modelRequests, 2);
+});
+
 test("runtime closes open MCP sessions and skips the model when a selected tool is unsafe", async () => {
   const crm = mcpFixture("crm");
   const catalog = mcpFixture("catalog", { readOnlyHint: true, destructiveHint: true });
