@@ -1,6 +1,6 @@
 # Contributing to Eldstad
 
-Open an issue for a bug or feature idea. Include the Eldstad version or commit and steps to reproduce a bug. Share test data or redacted logs. Use the [private reporting process](SECURITY.md) for vulnerabilities.
+Report bugs and feature requests through [GitHub Issues](https://github.com/joch/eldstad/issues/new/choose). Include the Eldstad version or commit and steps to reproduce a bug. Share test data or redacted logs. Use the [private reporting process](SECURITY.md) for vulnerabilities.
 
 ## Build and test
 
