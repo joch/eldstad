@@ -99,15 +99,20 @@ test("Slack webhooks are post-only, idempotent, threadable, and can be retired i
   assert.ok(history.some((message) => message.id === reply.message.id && message.threadId === post.id));
 });
 
-test("Discord webhook embeds post to the configured channel and share the sender's credential lifecycle", async () => {
+test("one incoming webhook accepts Slack messages and Discord embeds with a shared credential lifecycle", async () => {
   const [owner, member] = await signInDemo();
   const settings = "/api/chat/webhooks";
   const suffix = randomUUID();
-  const name = `Discord alerts ${suffix}`;
+  const name = `Alerts ${suffix}`;
   const issued = await json(settings, { method: "POST", cookie: owner, body: { name } }, 201);
-  assert.equal(typeof issued.discordUrl, "string");
-  assert.equal((await request(issued.discordUrl)).status, 404);
-  const confirmed = new URL(issued.discordUrl);
+  assert.deepEqual(Object.keys(issued).sort(), ["url", "webhook"]);
+  const incoming = new URL(issued.url);
+  assert.match(incoming.pathname, /^\/api\/hooks\/incoming\/[a-f0-9-]+\/[A-Za-z0-9_-]+$/);
+  const oldSlackUrl = incoming.pathname.replace("/incoming/", "/");
+  const oldDiscordUrl = incoming.pathname.replace("/incoming/", "/discord/");
+  assert.equal((await request(oldSlackUrl, { method: "POST", body: { text: "Old Slack URL" } })).status, 404);
+  assert.equal((await request(oldDiscordUrl, { method: "POST", body: { content: "Old Discord URL" } })).status, 404);
+  const confirmed = new URL(incoming);
   confirmed.searchParams.set("wait", "true");
   const key = `alert:${suffix}`;
   const payload = {
@@ -127,14 +132,17 @@ test("Discord webhook embeds post to the configured channel and share the sender
   };
   const first = await json(confirmed, { method: "POST", body: payload, key });
   assert.deepEqual(await json(confirmed, { method: "POST", body: payload, key }), first);
-  const summary = await request(issued.discordUrl, {
+  const summary = await request(incoming, {
     method: "POST", body: { embeds: [{ title: "Recovered", description: "Latency is normal." }] },
   });
   assert.equal(summary.status, 204);
   assert.equal(await summary.text(), "");
+  const slackBody = { text: `*Slack alert* ${suffix}` };
+  await deliver(incoming, slackBody, { key, status: 409, result: "idempotency_conflict" });
+  await deliver(incoming, slackBody);
 
   const posts = (await json("/api/chat", { cookie: member })).messages.filter((message) => message.author.id === issued.webhook.id);
-  assert.equal(posts.length, 2);
+  assert.equal(posts.length, 3);
   const post = posts.find((message) => message.id === first.id);
   assert.ok(post);
   assert.deepEqual(post.author, { id: issued.webhook.id, name, kind: "integration" });
@@ -149,6 +157,8 @@ test("Discord webhook embeds post to the configured channel and share the sender
   assert.deepEqual(post.slack.cards[0].parts[3].fields[0], [{ type: "bold", text: "Service\n" }, { type: "code", text: "api" }]);
   assert.deepEqual(post.slack.cards[1].parts[0].text, [{ type: "text", text: "Unsafe link" }]);
   assert.ok(posts.some((message) => message.body === "Recovered\nLatency is normal."));
+  assert.ok(posts.some((message) => message.body === `Slack alert ${suffix}`
+    && message.slack.text[0]?.type === "bold"));
 
   const send = (url, body, options = {}) => request(url, { method: "POST", body, ...options });
   assert.equal((await send(confirmed, { ...payload, content: "Different" }, { key })).status, 409);
@@ -161,19 +171,27 @@ test("Discord webhook embeds post to the configured channel and share the sender
     { embeds: [{ description: "A".repeat(4000) }, { description: "A".repeat(4000) }] },
     { content: "Forum message", thread_name: "Wrong destination" },
   ]) {
-    assert.equal((await send(issued.discordUrl, body)).status, 400);
+    const response = await send(incoming, body);
+    assert.equal(response.status, 400);
+    assert.match(response.headers.get("content-type") ?? "", /^application\/json/);
   }
-  assert.equal((await send(`${issued.discordUrl}?thread_id=123456`, payload)).status, 400);
-  assert.equal((await send(issued.discordUrl, new URLSearchParams({ payload: JSON.stringify(payload) }).toString(), {
+  await deliver(incoming, { text: "Slack", embeds: [{ title: "Discord" }] }, { status: 400, result: "invalid_payload" });
+  await deliver(incoming, { blocks: [], content: "Discord" }, { status: 400, result: "invalid_payload" });
+  assert.equal((await send(`${incoming}?thread_id=123456`, payload)).status, 400);
+  assert.equal((await send(`${incoming}?wait=yes`, payload)).status, 400);
+  assert.equal((await send(incoming, new URLSearchParams({ payload: JSON.stringify(payload) }).toString(), {
     type: "application/x-www-form-urlencoded",
   })).status, 415);
 
   const replacement = await json(`${settings}/${issued.webhook.id}/rotate`, { method: "POST", cookie: owner, body: {} });
-  assert.notEqual(replacement.discordUrl, issued.discordUrl);
-  assert.equal((await send(issued.discordUrl, payload)).status, 403);
-  assert.equal((await send(replacement.discordUrl, payload, { key })).status, 204);
+  assert.notEqual(replacement.url, incoming.href);
+  assert.equal((await send(incoming, payload)).status, 403);
+  await deliver(incoming, slackBody, { status: 403, result: "invalid_token" });
+  assert.equal((await send(replacement.url, payload, { key })).status, 204);
+  await deliver(replacement.url, slackBody);
   const { webhooks } = await json(settings, { cookie: owner });
-  assert.ok(webhooks.every((webhook) => !("discordUrl" in webhook)));
+  assert.ok(webhooks.every((webhook) => !("url" in webhook)));
   assert.equal((await request(`${settings}/${issued.webhook.id}`, { method: "DELETE", cookie: owner })).status, 204);
-  assert.equal((await send(replacement.discordUrl, payload)).status, 403);
+  assert.equal((await send(replacement.url, payload)).status, 403);
+  await deliver(replacement.url, slackBody, { status: 403, result: "invalid_token" });
 });

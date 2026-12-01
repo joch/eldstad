@@ -327,11 +327,17 @@ The host stores and orders shared human text posts and thread replies. This work
 
 ## Incoming webhooks
 
-Sign in as Johnny, the demo channel owner, and choose **Webhooks** in **Channel settings**. Create a named sender and copy the Slack- or Discord-compatible URL for your alerting tool. Both URLs post to the configured channel as the named sender. Treat each URL as a secret and redact webhook paths in any reverse-proxy access logs. The dialog shows the URLs when issued. Rotating the webhook replaces both URLs. Deleting it stops delivery to both URLs and preserves past posts and replies.
+Sign in as Johnny, the demo channel owner, and choose **Webhooks** in **Channel settings**. Create a named sender and copy its webhook URL into your alerting tool. The URL accepts Slack and Discord payloads and delivers them to the configured channel as the named sender. Send one format per request. Treat the URL as a secret and redact webhook paths in reverse proxy access logs. Eldstad shows the URL only when you create or rotate the webhook. Rotation issues a new URL. Deleting the webhook stops delivery and preserves past posts and replies.
+
+To migrate an existing webhook, change the path to `/api/hooks/incoming/<id>/<secret>` in your alerting tool, keeping the ID, secret, and any query parameters. If you need a fresh URL, rotate the webhook in **Channel settings** and copy the new URL to every sender that uses it. Both previous paths return `404`.
 
 ### Slack payloads
 
 Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad supports Slack-style message text, legacy attachments, and Block Kit headers, sections, fields, context, dividers, and URL buttons.
+
+```sh
+curl --json '{"text":"Deploy complete","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*Staging* is ready."}}]}' "$ELDSTAD_WEBHOOK_URL"
+```
 
 | Response | Meaning |
 | --- | --- |
@@ -345,13 +351,13 @@ Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad support
 
 ### Discord payloads
 
-Send a JSON POST to the **Discord-compatible URL**. It accepts `content` and text embeds with titles, descriptions, fields, author names, footers, colors, and HTTP(S) links. Supported inline formatting includes bold, italic, strikethrough, code, and links. The configured sender and channel take precedence over Discord identity and destination fields. Discord mention syntax is displayed as text.
+Send a JSON POST with `content`, `embeds`, or both. Eldstad supports text embeds with titles, descriptions, fields, author names, footers, colors, and HTTP(S) links. Supported inline formatting includes bold, italic, strikethrough, code, and links. The configured sender and channel take precedence over Discord identity and destination fields. Discord mention syntax is displayed as text.
 
 ```sh
-curl --json '{"content":"**Deploy complete**","embeds":[{"title":"Staging","description":"Build 184 is ready.","color":3066993}]}' "$ELDSTAD_DISCORD_WEBHOOK_URL"
+curl --json '{"content":"**Deploy complete**","embeds":[{"title":"Staging","description":"Build 184 is ready.","color":3066993}]}' "$ELDSTAD_WEBHOOK_URL"
 ```
 
-Eldstad returns `204 No Content` after saving the message. Append `?wait=true` to receive a `200` JSON response with the Eldstad message `id` and its plain-text `content`. Errors return JSON with a `message` code. The endpoint supports a subset of Discord's Execute Webhook API for incoming alerts. File uploads, rich media, interactive components, polls, and Discord thread routing are outside this subset. [Discord Execute Webhook API](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+Eldstad returns `204 No Content` after saving the message. Append `?wait=true` to receive a `200` JSON response with the Eldstad message `id` and its plain-text `content`. For requests Eldstad recognizes as Discord, errors return JSON with a `message` code. The endpoint supports a subset of Discord's Execute Webhook API for incoming alerts. File uploads, rich media, interactive components, polls, and Discord thread routing are outside this subset. [Discord Execute Webhook API](https://docs.discord.com/developers/resources/webhook#execute-webhook)
 
 Senders that control retries can set `Idempotency-Key` to a stable delivery ID of up to 128 printable ASCII characters without spaces. The key is scoped to the webhook. Each request without a key is a separate delivery.
 

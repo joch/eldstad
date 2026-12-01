@@ -531,7 +531,6 @@ export interface ChannelWebhook {
 export interface WebhookCredentials {
   webhook: ChannelWebhook;
   url: string;
-  discordUrl: string;
 }
 
 export const reactionEmojis = ["👍", "👀", "✅"] as const;

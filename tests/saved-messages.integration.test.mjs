@@ -73,10 +73,10 @@ test("saved messages preserve save order across rooms and retain integration aut
   const integrationRoom = await createChannel(owner, "workspace");
   const conversationRoom = await createChannel(owner, "workspace");
   const name = "Build notifications";
-  const { webhook, discordUrl } = await json(`${chat}/webhooks?channelId=${integrationRoom.id}`, {
+  const { webhook, url } = await json(`${chat}/webhooks?channelId=${integrationRoom.id}`, {
     method: "POST", cookie: owner, body: { name },
   }, 201);
-  const delivery = new URL(discordUrl);
+  const delivery = new URL(url);
   delivery.searchParams.set("wait", "true");
   const content = "Build complete";
   const { id: integrationPostId } = await json(delivery, { method: "POST", body: { content } });
