@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
 import type { Database } from "./database-schema.js";
 import { RequestError } from "./request-error.js";
 import { workspaceForRole } from "./store-access.js";
@@ -30,7 +31,8 @@ export async function setJoinAnnouncementChannel(database: Database, userId: str
     await transaction.updateTable("workspaces").set({ join_announcement_channel_id: channelId }).where("id", "=", workspace.id).execute();
     if (previousChannelId) {
       await transaction.updateTable("built_in_agent_runs").set({ status: "cancelled", claim_id: null, claim_until: null })
-        .where("channel_id", "=", previousChannelId).where("member_join", "=", true).where("status", "in", ["queued", "running"]).execute();
+        .where("channel_id", "=", previousChannelId).where(sql<boolean>`listen_event ->> 'type' = 'member_join'`)
+        .where("status", "in", ["queued", "running"]).execute();
     }
   });
 }
@@ -52,12 +54,14 @@ export async function announceWorkspaceJoin(database: Database, workspaceId: str
     const agents = await database.selectFrom("built_in_agent_settings as settings")
       .innerJoin("agent_channel_grants as grant", "grant.agent_id", "settings.agent_id")
       .select(["settings.agent_id", "settings.revision"]).where("settings.workspace_id", "=", workspaceId).where("grant.channel_id", "=", channelId)
-      .where("grant.revoked_at", "is", null).where("settings.enabled", "=", true).where("settings.member_join_instructions", "is not", null)
+      .where("grant.revoked_at", "is", null).where("settings.enabled", "=", true)
+      .where(sql<boolean>`(settings.listen_subscriptions -> ${channelId}::text) ? 'member_join'`)
       .execute();
     if (agents.length) {
       await database.insertInto("built_in_agent_runs").values(agents.map(({ agent_id, revision }) => ({
         agent_id, revision, channel_id: channelId, thread_id: message.id, trigger_message_id: message.id, requester_id: userId,
-        member_join: true, error: null, claim_id: null, claim_until: null, reply_message_id: null,
+        listen_event: { type: "member_join" as const }, listen_event_sequence: sequence,
+        error: null, claim_id: null, claim_until: null, reply_message_id: null,
       }))).execute();
     }
   }

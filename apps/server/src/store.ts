@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { agentOAuthScopes, agentScopes, carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
+import { agentOAuthScopes, agentScopes, builtInAgentListenEvents, carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
   AgentApprovalDraftEdits, AgentChannelSelection, AgentConnection, AgentOAuthGrant, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription, ChatWorkspaceUpdate,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
@@ -25,7 +25,7 @@ import type { ChannelDeltaReader, ChannelDeltaResult } from "./channel-delta-bat
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
 import type {
   AttachmentRow, BuiltInAgentConnectorRecord, BuiltInAgentOAuthFlow, BuiltInAgentRecord, BuiltInAgentRunRecord,
-  ChannelWorkflowAgentInput, CompanyOidcRecord, Database, MessageReferenceRow, PasswordResetSource, Tables,
+  ChannelAgentListenTrigger, ChannelWorkflowAgentInput, CompanyOidcRecord, Database, MessageReferenceRow, PasswordResetSource, Tables,
 } from "./database-schema.js";
 import type { McpApprovalAction } from "./mcp-agent-approval.js";
 import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCheckpoint, expiredApproval, invalidApprovalDraft, missingApprovalDraft, uncertainAction,
@@ -83,11 +83,14 @@ type OAuthChange<T> = { value: T; secret?: string; reconnect?: true };
 type BuiltInAgentDetails = BuiltInAgentRecord & { name: string; avatar_id: string | null; channel_ids: string[] };
 
 function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAgentConnectorRecord[]): BuiltInAgentConfig {
-  const { agent_id, name, channel_id, channel_ids, listen_channel_ids, member_join_instructions,
+  const { agent_id, name, channel_id, channel_ids, listen_subscriptions,
     enabled, instructions, web, provider_kind, provider_model, avatar_id } = settings;
   return {
-    id: agent_id, name, channelId: channel_id, channelIds: channel_ids,
-    listenChannelIds: listen_channel_ids, memberJoinInstructions: member_join_instructions, enabled, instructions, web,
+    id: agent_id, name, channelId: channel_id, channelIds: channel_ids, enabled, instructions, web,
+    listenSubscriptions: channel_ids.flatMap((channelId) => {
+      const events = listen_subscriptions[channelId];
+      return events?.length ? [{ channelId, events }] : [];
+    }),
     provider: { kind: provider_kind, model: provider_model },
     ...(avatar_id && { avatarId: avatar_id }),
     connectors: connectors.map(({ url, tools, token, oauth_state, oauth_needs_reconnect }) => ({
@@ -2186,8 +2189,8 @@ export class ChatStore {
     if (removed.length) {
       const agentIds = removed.map(({ agent_id }) => agent_id);
       await database.updateTable("built_in_agent_settings")
-        .set({ listen_channel_ids: sql<string[]>`array_remove(listen_channel_ids, ${channelId}::uuid)` })
-        .where("agent_id", "in", agentIds).where(sql<boolean>`${channelId}::uuid = any(listen_channel_ids)`).execute();
+        .set({ listen_subscriptions: sql<BuiltInAgentRecord["listen_subscriptions"]>`listen_subscriptions - ${channelId}::text` })
+        .where("agent_id", "in", agentIds).where(sql<boolean>`listen_subscriptions ? ${channelId}::text`).execute();
       await database.updateTable("agents").set({ secret_digest: null, revoked_at: sql<Date>`clock_timestamp()` })
         .where("id", "in", agentIds).where("revoked_at", "is", null)
         .where("public_channel_workspace_id", "is", null)
@@ -3347,8 +3350,9 @@ export class ChatStore {
       await this.saveReferences(transaction, channelId, message.id, resolvedReferences);
       const agentIds = [...new Set(resolvedReferences.filter(({ kind }) => kind === "agent").map(({ id }) => id))];
       const steered = agentIds.length > 0 && await this.enqueueOrSteerBuiltInAgents(transaction, user.id, channelId, message, agentIds);
-      if (!isDirect && !community_mode && input.body.trim()) {
-        await this.enqueueListeningAgents(transaction, user.id, channelId, message, agentIds.length > 0);
+      if (!isDirect && !community_mode) {
+        await this.enqueueListeningAgents(transaction, user.id, channelId, message, sequence,
+          { type: message.thread_id ? "thread_reply" : "channel_message" }, agentIds.length > 0);
       }
       const mentionRecipients = resolvedReferences.length
         ? await this.syncMentionRecipients(transaction, channelId, message.id, resolvedReferences) : [];
@@ -3374,7 +3378,7 @@ export class ChatStore {
 
   async editMessage(user: ChatUser, selectedChannelId: string, messageId: string, input: EditMessageInput): Promise<ChatMessage> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId, workspaceId, community_mode, workspaceRole } =
+      const { channel_id: channelId, isDirect, workspaceId, community_mode, workspaceRole } =
         await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       let message = await transaction.selectFrom("messages").selectAll().select(steeredAgent)
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("author_id", "=", user.id)
@@ -3425,6 +3429,10 @@ export class ChatStore {
         await transaction.insertInto("channel_events").values({
           channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
         }).execute();
+        if (!isDirect && !community_mode) {
+          await this.enqueueListeningAgents(transaction, user.id, channelId, message, sequence,
+            { type: "message_edit", editVersion: edited.edit_version });
+        }
       }
 
       const reactions = (await selectReactions(transaction, channelId, user.id)
@@ -4123,10 +4131,14 @@ export class ChatStore {
       const previous = updateId ? await this.managedBuiltInAgent(transaction, workspaceId, userId, updateId) : undefined;
       const [primary, ...additional] = input.channelIds;
       const channelIds = [primary, ...additional.sort()];
-      const listening = input.listenChannelIds ?? previous?.listen_channel_ids ?? [];
-      const listenChannelIds = channelIds.filter((id) => listening.includes(id));
-      const memberJoinInstructions = input.memberJoinInstructions === undefined
-        ? previous?.member_join_instructions ?? null : input.memberJoinInstructions;
+      const requestedSubscriptions: BuiltInAgentRecord["listen_subscriptions"] = input.listenSubscriptions
+        ? Object.fromEntries(input.listenSubscriptions.map(({ channelId, events }) => [channelId, events]))
+        : previous?.listen_subscriptions ?? {};
+      const listenSubscriptions: BuiltInAgentRecord["listen_subscriptions"] = {};
+      for (const channelId of channelIds) {
+        const events = requestedSubscriptions[channelId];
+        if (events?.length) listenSubscriptions[channelId] = builtInAgentListenEvents.filter((event) => events.includes(event));
+      }
       const affected = [...new Set([...channelIds, ...previous?.channel_ids ?? []])];
       await transaction.selectFrom("channels").select("id").where("id", "in", affected).orderBy("id").forUpdate().execute();
       const selected = await this.ownedBuiltInAgentRooms(transaction, workspaceId, userId)
@@ -4167,7 +4179,7 @@ export class ChatStore {
           oauth_state: oauthState, oauth_needs_reconnect: needsReconnect });
       }
       if (previous?.name === input.name && isDeepStrictEqual(previous.channel_ids, channelIds) && previous.enabled === input.enabled
-        && isDeepStrictEqual(previous.listen_channel_ids, listenChannelIds) && previous.member_join_instructions === memberJoinInstructions
+        && isDeepStrictEqual(previous.listen_subscriptions, listenSubscriptions)
         && previous.instructions === input.instructions && previous.web === input.web
         && previous.provider_kind === input.provider.kind && previous.provider_model === input.provider.model
         && isDeepStrictEqual(savedConnectors, connectors)) {
@@ -4185,8 +4197,7 @@ export class ChatStore {
         .onConflict((conflict) => conflict.columns(["channel_id", "agent_id"]).doUpdateSet({ revoked_at: null })).execute();
       const settings: BuiltInAgentRecord = {
         workspace_id: workspaceId, agent_id: agentId, channel_id: primary, revision: randomUUID(),
-        enabled: input.enabled, instructions: input.instructions, web: input.web, listen_channel_ids: listenChannelIds,
-        member_join_instructions: memberJoinInstructions,
+        enabled: input.enabled, instructions: input.instructions, web: input.web, listen_subscriptions: listenSubscriptions,
         provider_kind: input.provider.kind, provider_model: input.provider.model,
       };
       await transaction.insertInto("built_in_agent_settings").values(settings)
@@ -4208,7 +4219,7 @@ export class ChatStore {
       .innerJoin("messages as trigger", (join) => join.onRef("trigger.channel_id", "=", "run.channel_id")
         .onRef("trigger.id", "=", "run.trigger_message_id"))
       .where("run.channel_id", "=", channelId).where("run.thread_id", "=", threadId).where("run.requester_id", "=", userId)
-      .where("run.ambient", "=", false).where("run.member_join", "=", false)
+      .where("run.listen_event", "is", null)
       .where("run.status", "in", ["queued", "running"]).where("trigger.deleted_at", "is", null)
       .where((eb) => eb.or([
         eb.and([eb("run.workflow_input", "is not", null), eb("trigger.author_id", "=", userId), eb("trigger.thread_id", "is", null)]),
@@ -4271,25 +4282,28 @@ export class ChatStore {
   }
 
   private async enqueueListeningAgents(database: Database, userId: string, channelId: string,
-    message: { id: string; thread_id: string | null }, hasAgentMention: boolean) {
+    message: { id: string; thread_id: string | null }, sequence: string, event: ChannelAgentListenTrigger, hasAgentMention = false) {
     const threadId = message.thread_id ?? message.id;
     const listeners = hasAgentMention ? [] : await this.builtInAgentChannel(database, channelId)
-      .where(sql<boolean>`channel.id = any(settings.listen_channel_ids)`)
-      .where((eb) => eb.not(eb.exists(eb.selectFrom("built_in_agent_runs as active").select("active.id")
+      .where(sql<boolean>`settings.listen_subscriptions -> channel.id::text ? ${event.type}`)
+      .$if(event.type === "thread_reply" || event.type === "channel_message", (query) => query
+        .where((eb) => eb.not(eb.exists(eb.selectFrom("built_in_agent_runs as active").select("active.id")
         .whereRef("active.agent_id", "=", "agent.id").where("active.channel_id", "=", channelId)
-        .where("active.thread_id", "=", threadId).where("active.ambient", "=", false)
-        .where("active.status", "in", ["queued", "running", "waiting_approval"]))))
+        .where("active.thread_id", "=", threadId).where("active.listen_event", "is", null)
+        .where("active.status", "in", ["queued", "running", "waiting_approval"])))))
       .select(["agent.id", "settings.revision"]).execute();
-    if (message.thread_id && (listeners.length || hasAgentMention)) {
+    if (event.type === "thread_reply" && (listeners.length || hasAgentMention)) {
       // The newest message carries the earlier thread context. Cancel an older unsolicited reply if it is still in flight.
-      await database.updateTable("built_in_agent_runs").set({ status: "cancelled", claim_id: null, claim_until: null })
+      const pending = database.updateTable("built_in_agent_runs").set({ status: "cancelled", claim_id: null, claim_until: null })
         .where("channel_id", "=", channelId).where("thread_id", "=", threadId)
-        .where("ambient", "=", true).where("status", "in", ["queued", "running"]).execute();
+        .where(sql<boolean>`listen_event ->> 'type' in ('channel_message', 'thread_reply')`)
+        .where("status", "in", ["queued", "running"]);
+      await (hasAgentMention ? pending : pending.where("agent_id", "in", listeners.map(({ id }) => id))).execute();
     }
     if (!listeners.length) return;
     await database.insertInto("built_in_agent_runs").values(listeners.map((agent) => ({
       agent_id: agent.id, channel_id: channelId, thread_id: threadId, trigger_message_id: message.id,
-      requester_id: userId, revision: agent.revision, ambient: true,
+      requester_id: userId, revision: agent.revision, listen_event: event, listen_event_sequence: sequence,
       error: null, claim_id: null, claim_until: null, reply_message_id: null,
     }))).execute();
   }
@@ -4332,7 +4346,7 @@ export class ChatStore {
       await this.memberChannel(transaction, userId, channelId);
       await this.checkThread(transaction, channelId, threadId);
       const runs = await this.builtInAgentRuns(transaction).where("run.channel_id", "=", channelId)
-        .where("run.thread_id", "=", threadId).where("run.ambient", "=", false).where("run.member_join", "=", false)
+        .where("run.thread_id", "=", threadId).where("run.listen_event", "is", null)
         .orderBy("run.created_at", "desc").limit(50).execute();
       return await Promise.all(runs.map(async (run) => {
         const action = run.status === "waiting_approval" && run.requester_id === userId
@@ -4349,7 +4363,7 @@ export class ChatStore {
       await this.lockMemberChannel(transaction, userId, channelId, { allowArchived: action === "cancel" });
       const run = await this.builtInAgentRuns(transaction).where("run.id", "=", runId).where("run.channel_id", "=", channelId)
         .where("run.thread_id", "=", threadId).where("run.requester_id", "=", userId)
-        .where("run.ambient", "=", false).where("run.member_join", "=", false)
+        .where("run.listen_event", "is", null)
         .forUpdate("run").executeTakeFirst();
       if (!run) throw unavailable();
       const cancellable = run.status === "queued" || run.status === "running" || run.status === "waiting_approval";
@@ -4385,8 +4399,9 @@ export class ChatStore {
       const candidate = await transaction.selectFrom("built_in_agent_runs").select("id")
         .where((eb) => eb.or([eb("status", "=", "queued"),
           eb.and([eb("status", "=", "running"), eb("claim_until", "<", sql<Date>`clock_timestamp()`)])]))
-        .where((eb) => eb.or([eb("ambient", "=", false), eb("created_at", "<=", sql<Date>`clock_timestamp() - interval '2 seconds'`)]))
-        .orderBy(sql<boolean>`ambient or member_join`).orderBy("created_at").orderBy("id").limit(1)
+        .where(sql<boolean>`(coalesce(listen_event ->> 'type' not in ('thread_reply', 'channel_message'), true)
+          or created_at <= clock_timestamp() - interval '2 seconds')`)
+        .orderBy(sql<boolean>`listen_event is not null`).orderBy("created_at").orderBy("id").limit(1)
         .forUpdate().skipLocked().executeTakeFirst();
       if (!candidate) return undefined;
       const claim_id = randomUUID();
@@ -4408,20 +4423,23 @@ export class ChatStore {
       .where("agent.id", "=", run.agent_id).where("settings.revision", "=", run.revision)
       .where("trigger.deleted_at", "is", null).where("root.deleted_at", "is", null)
       .where("requester.revoked_at", "is", null);
+    const event = run.listen_event;
     let eligible = query;
-    if (run.member_join) {
-      eligible = query.where("settings.member_join_instructions", "is not", null)
-        .whereRef("workspace.join_announcement_channel_id", "=", "channel.id").where("channel.visibility", "=", "workspace")
-        .where("trigger.system_kind", "=", "workspace_join").where("trigger.workspace_join_user_id", "=", run.requester_id);
-    } else if (run.ambient) {
-      eligible = query.where("trigger.author_id", "=", run.requester_id)
-        .where(sql<boolean>`channel.id = any(settings.listen_channel_ids) and coalesce(trigger.thread_id, trigger.id) = root.id
-          and btrim(trigger.body) <> ''`);
-    } else {
+    if (!event) {
       eligible = query.where((eb) => run.workflow_input
         ? eb.and([eb("trigger.author_id", "=", run.requester_id), eb("trigger.thread_id", "is", null)])
         : eb.exists(eb.selectFrom("message_references").select("agent_id")
           .where("message_id", "=", run.trigger_message_id).where("agent_id", "=", run.agent_id)));
+    } else {
+      eligible = query.where(sql<boolean>`settings.listen_subscriptions -> channel.id::text ? ${event.type}`)
+        .where(sql<boolean>`coalesce(trigger.thread_id, trigger.id) = root.id`);
+      if (event.type === "member_join") {
+        eligible = eligible.whereRef("workspace.join_announcement_channel_id", "=", "channel.id").where("channel.visibility", "=", "workspace")
+          .where("trigger.system_kind", "=", "workspace_join").where("trigger.workspace_join_user_id", "=", run.requester_id);
+      } else if (event.type !== "reaction") {
+        eligible = eligible.where("trigger.author_id", "=", run.requester_id);
+        if (event.type === "message_edit") eligible = eligible.where("trigger.edit_version", "=", event.editVersion);
+      }
     }
     return eligible
       .selectAll("settings").select(["agent.name", "trigger.sequence as trigger_sequence", "channel.name as channel_name", "channel.visibility"])
@@ -4533,15 +4551,17 @@ export class ChatStore {
       const run = await this.currentBuiltInAgentJob(transaction, job);
       const agent = run && await this.authorizedBuiltInAgentRun(transaction, run);
       if (!run || !agent) return undefined;
+      const listenEvent = run.listen_event;
       const recent = transaction.selectFrom("messages").select("id").where("channel_id", "=", run.channel_id)
-        .where("sequence", "<", agent.trigger_sequence)
+        .where("sequence", "<", run.listen_event_sequence ?? agent.trigger_sequence)
         .where("deleted_at", "is", null).orderBy("sequence", "desc").limit(channelAgentHistoryLimit);
-      const recentMessages = run.ambient && run.thread_id === run.trigger_message_id
+      const recentMessages = listenEvent && run.thread_id === run.trigger_message_id
         ? recent.where("thread_id", "is", null)
         : recent.where("thread_id", "=", run.thread_id);
       const messages = await selectMessages(transaction, false).where("messages.channel_id", "=", run.channel_id)
         .where((eb) => eb.or([
-          eb("messages.id", "in", [run.thread_id, run.trigger_message_id]), eb("messages.id", "in", recentMessages),
+          eb("messages.id", "in", [run.thread_id, run.trigger_message_id]),
+          ...(listenEvent?.type !== "member_join" ? [eb("messages.id", "in", recentMessages)] : []),
         ])).orderBy("messages.sequence").execute();
       const trigger = messages.find(({ id }) => id === run.trigger_message_id);
       const root = messages.find(({ id }) => id === run.thread_id);
@@ -4550,13 +4570,15 @@ export class ChatStore {
       const precedingReplies = recentAgentMessages(messages.filter(({ id }) => id !== root.id && id !== trigger.id)
         .map((reply) => builtInAgentMessageOf(reply)), channelAgentHistoryLimit);
       const request = builtInAgentMessageOf(trigger, 8_000);
-      const memberJoin = run.member_join && agent.member_join_instructions ? {
-        memberName: (await transaction.selectFrom("user").select("name").where("id", "=", run.requester_id).executeTakeFirstOrThrow()).name,
-        announcement: request, instructions: agent.member_join_instructions,
+      const eventActor = listenEvent?.type === "member_join" || listenEvent?.type === "reaction"
+        ? await transaction.selectFrom("user").select("name").where("id", "=", run.requester_id).executeTakeFirstOrThrow()
+        : undefined;
+      const event = listenEvent ? { ...listenEvent, message: request,
+        ...(listenEvent.type === "member_join" && { memberName: eventActor?.name }),
+        ...(listenEvent.type === "reaction" && { actorName: eventActor?.name }),
       } : undefined;
-      const connectors = run.ambient || run.member_join ? []
-        : await this.builtInAgentConnectors(transaction).where("agent_id", "=", run.agent_id).execute();
-      return { agent, thread, precedingReplies, request, connectors, workflow: run.workflow_input, ambient: run.ambient, memberJoin,
+      const connectors = listenEvent ? [] : await this.builtInAgentConnectors(transaction).where("agent_id", "=", run.agent_id).execute();
+      return { agent, thread, precedingReplies, request, connectors, workflow: run.workflow_input, event,
         steeringVersion: run.steering_version };
     });
   }
@@ -4637,12 +4659,12 @@ export class ChatStore {
         await this.recordPost(transaction, run.channel_id, sequence, message.id);
         replyMessageId = message.id;
       }
-      if (run.member_join && output.reaction) {
-        await transaction.insertInto("message_reactions").values({
+      if (run.listen_event && output.reaction) {
+        const reaction = await transaction.insertInto("message_reactions").values({
           channel_id: run.channel_id, message_id: run.trigger_message_id, agent_id: run.agent_id,
           user_id: null, emoji: output.reaction, custom_emoji_id: null,
-        }).execute();
-        await this.recordReactionUpdate(transaction, run.channel_id, run.trigger_message_id);
+        }).onConflict((conflict) => conflict.doNothing()).returning("message_id").executeTakeFirst();
+        if (reaction) await this.recordReactionUpdate(transaction, run.channel_id, run.trigger_message_id);
       }
       await result.set({ ...release, status: "succeeded", reply_message_id: replyMessageId }).execute();
       await this.closeBuiltInAgentApprovals(transaction, [run.id]);
@@ -5230,19 +5252,21 @@ export class ChatStore {
 
   async setReaction(userId: string, selectedChannelId: string, messageId: string, input: SetReactionInput): Promise<MessageReaction[]> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId, workspaceId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
-      const message = await transaction.selectFrom("messages").select("id")
+      const { channel_id: channelId, workspaceId, community_mode, isDirect } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
+      const message = await transaction.selectFrom("messages").select(["id", "thread_id"])
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
       if (!message) throw unavailable();
 
       let emoji: string;
+      let customEmojiName: string | undefined;
       const customId = input.customEmojiId ?? null;
       if (input.customEmojiId !== undefined) {
-        const custom = await transaction.selectFrom("workspace_emojis").select("retired_at")
+        const custom = await transaction.selectFrom("workspace_emojis").select(["retired_at", "name"])
           .where("workspace_id", "=", workspaceId).where("id", "=", input.customEmojiId).forShare().executeTakeFirst();
         if (!custom) throw unavailable();
         if (input.reacted && custom.retired_at) throw new RequestError(409, "This custom emoji has been retired.");
         emoji = `custom:${input.customEmojiId}`;
+        customEmojiName = custom.name;
       } else {
         emoji = input.emoji;
       }
@@ -5255,7 +5279,14 @@ export class ChatStore {
         : await transaction.deleteFrom("message_reactions").where("channel_id", "=", channelId)
           .where("message_id", "=", messageId).where("user_id", "=", userId).where("emoji", "=", emoji)
           .returning("message_id").executeTakeFirst();
-      if (changed) await this.recordReactionUpdate(transaction, channelId, messageId);
+      if (changed) {
+        const sequence = await this.recordReactionUpdate(transaction, channelId, messageId);
+        if (!isDirect && !community_mode) {
+          await this.enqueueListeningAgents(transaction, userId, channelId, message, sequence, {
+            type: "reaction", emoji: customEmojiName ? `:${customEmojiName}:` : emoji, added: input.reacted,
+          });
+        }
+      }
 
       const reactions = await selectReactions(transaction, channelId, userId).where("reaction.message_id", "=", messageId).execute();
       return reactions.map(reactionOf);
@@ -5267,6 +5298,7 @@ export class ChatStore {
     await database.insertInto("channel_events").values({
       channel_id: channelId, sequence, kind: "reaction.updated", subject_id: messageId, viewer_id: null,
     }).execute();
+    return sequence;
   }
 
   async setMessagePin(userId: string, selectedChannelId: string, messageId: string, pinned: boolean): Promise<void> {

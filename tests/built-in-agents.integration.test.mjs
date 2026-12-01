@@ -729,7 +729,7 @@ test("channel agents can run independently with separate MCP credentials", {
   const agentId = configResult.agent.id;
   const agentPath = `${settingsPath}/${agentId}`;
   assert.deepEqual(configResult.agent, {
-    ...setup, id: agentId, channelIds: [channel.id], listenChannelIds: [], memberJoinInstructions: null,
+    ...setup, id: agentId, channelIds: [channel.id], listenSubscriptions: [],
   });
   const savedSettings = await json(settingsPath, { cookie: owner });
   assert.deepEqual(savedSettings.providers.toSorted(byKind), providerList.providers.toSorted(byKind));
@@ -771,16 +771,18 @@ test("channel agents can run independently with separate MCP credentials", {
     await write(`${channelsPath}/${secondary.id}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
     await write(agentPath, put({ ...setup, channelIds: [channel.id, channel.id] }, owner), 400);
     const assigned = { ...setup, channelIds: [channel.id, secondary.id] };
-    await write(agentPath, put({ ...assigned, listenChannelIds: [defaultChannelId] }, owner), 400);
-    await write(agentPath, put({ ...assigned, listenChannelIds: [secondary.id, secondary.id] }, owner), 400);
-    await write(agentPath, put({ ...assigned, memberJoinInstructions: "a".repeat(4001) }, owner), 400);
-    const memberJoinInstructions = "Welcome new members in the announcement thread.";
-    const { agent } = await json(agentPath, put({
-      ...assigned, listenChannelIds: [secondary.id], memberJoinInstructions: `  ${memberJoinInstructions}  `,
-    }, owner));
+    const subscription = { channelId: secondary.id, events: ["channel_message", "thread_reply", "member_join", "reaction", "message_edit"] };
+    for (const listenSubscriptions of [
+      [{ ...subscription, channelId: defaultChannelId }],
+      [subscription, subscription],
+      [{ ...subscription, events: [] }],
+      [{ ...subscription, events: ["unknown_event"] }],
+      [{ ...subscription, events: ["thread_reply", "thread_reply"] }],
+    ]) await write(agentPath, put({ ...assigned, listenSubscriptions }, owner), 400);
+    const withListening = { ...assigned, listenSubscriptions: [{ ...subscription, events: subscription.events.toReversed() }] };
+    const { agent } = await json(agentPath, put(withListening, owner));
     assert.deepEqual(agent.channelIds, [channel.id, secondary.id]);
-    assert.deepEqual(agent.listenChannelIds, [secondary.id]);
-    assert.equal(agent.memberJoinInstructions, memberJoinInstructions);
+    assert.deepEqual(agent.listenSubscriptions, [subscription]);
     assert.equal(agent.id, agentId);
     assert.deepEqual((await json(settingsPath, { cookie: owner })).agents, [agent]);
     assert.deepEqual((await json(agentPath, put(assigned, owner))).agent, agent);
@@ -799,16 +801,18 @@ test("channel agents can run independently with separate MCP credentials", {
     const otherRoom = await json(`/api/chat?channelId=${secondary.id}`, { cookie: requester.cookie });
     assert.equal(otherRoom.messages.find(({ id }) => id === otherRun.replyMessageId)?.author.kind, "agent");
     assert.equal((await getThread(root.id)).length, 1, "the second channel's run replies only in that channel");
-    const { agent: reassigned } = await json(agentPath, put({ ...setup, memberJoinInstructions: "  " }, owner));
-    assert.deepEqual(reassigned.listenChannelIds, []);
-    assert.equal(reassigned.memberJoinInstructions, null);
+    const { agent: stopped } = await json(agentPath, put({ ...assigned, listenSubscriptions: [] }, owner));
+    assert.deepEqual(stopped.listenSubscriptions, []);
+    await json(agentPath, put(withListening, owner));
+    const { agent: reassigned } = await json(agentPath, put(setup, owner));
+    assert.deepEqual(reassigned.listenSubscriptions, []);
     assert.equal((await choices(requester.cookie, secondary.id)).agents?.length ?? 0, 0);
     await write(otherPath, post(draft("@sales after removing the assignment"), requester.cookie), [400, 422]);
-    await json(agentPath, put({ ...setup, channelIds: [channel.id, secondary.id], listenChannelIds: [secondary.id] }, owner));
+    await json(agentPath, put(withListening, owner));
     await write(`${channelsPath}/${secondary.id}`, { method: "DELETE", cookie: owner, body: { name: secondary.name } }, 204);
     const [remaining] = (await json(settingsPath, { cookie: owner })).agents;
     assert.deepEqual(remaining.channelIds, [channel.id]);
-    assert.deepEqual(remaining.listenChannelIds, []);
+    assert.deepEqual(remaining.listenSubscriptions, []);
   });
 
   const avatarSettingsPath = `${agentPath}/avatar`;
@@ -833,12 +837,13 @@ test("channel agents can run independently with separate MCP credentials", {
 
   await t.test("listens only in opted-in channels, joins threads quietly, and stops when disabled", async () => {
     const storedRuns = async (messageId) => (await pool.query(
-      "select id, status, reply_message_id from built_in_agent_runs where trigger_message_id = $1 and ambient", [messageId],
+      `select id, status, reply_message_id, listen_event
+        from built_in_agent_runs where trigger_message_id = $1 and listen_event is not null order by listen_event_sequence`, [messageId],
     )).rows;
-    async function listeningRun(messageId, wanted) {
+    async function listeningRun(messageId, wanted, index = 0) {
       let run;
       for (let attempt = 0; attempt < 75; attempt += 1) {
-        [run] = await storedRuns(messageId);
+        run = (await storedRuns(messageId))[index];
         if (run?.status === wanted) return run;
         if (["failed", "cancelled", "skipped", "succeeded"].includes(run?.status)) break;
         await wait(100);
@@ -848,7 +853,8 @@ test("channel agents can run independently with separate MCP credentials", {
     const plain = (body, threadId = null) => draft(body, threadId, false);
     const previous = await send(plain(listeningFixtures.previous));
     assert.deepEqual(await storedRuns(previous.id), []);
-    await json(agentPath, put({ ...setup, channelIds: [channel.id, defaultChannelId], listenChannelIds: [channel.id], web: true,
+    await json(agentPath, put({ ...setup, channelIds: [channel.id, defaultChannelId],
+      listenSubscriptions: [{ channelId: channel.id, events: ["channel_message", "thread_reply"] }], web: true,
       connectors: [{ url: connectorUrl, tools: ["customer_lookup"], token: connectorToken }],
     }, owner));
     try {
@@ -872,9 +878,9 @@ test("channel agents can run independently with separate MCP credentials", {
       const followUpRun = await listeningRun(followUp.id, "succeeded");
       assert.equal((await getThread(postToChannel.id)).find(({ id }) => id === followUpRun.reply_message_id)?.body,
         listeningFixtures.threadReply);
-      for (const body of [listeningFixtures.quiet, listeningFixtures.malformed]) {
+      for (const [body, expected] of [[listeningFixtures.quiet, "skipped"], [listeningFixtures.malformed, "failed"]]) {
         const message = await send(plain(body, postToChannel.id));
-        assert.equal((await listeningRun(message.id, "skipped")).reply_message_id, null);
+        assert.equal((await listeningRun(message.id, expected)).reply_message_id, null);
       }
       assert.deepEqual(await getRuns(postToChannel.id), [], "listening jobs add no run cards to the conversation");
 
@@ -883,13 +889,40 @@ test("channel agents can run independently with separate MCP credentials", {
       await status(postToChannel.id, "succeeded", mention.id);
       const pending = await send(plain(listeningFixtures.revoke, postToChannel.id));
       await app.waitForSteeringRequest("listening-revoke");
-      await json(agentPath, put({ ...setup, listenChannelIds: [] }, owner));
+      await json(agentPath, put({ ...setup, listenSubscriptions: [] }, owner));
       await app.releaseSteeringRequest("listening-revoke");
       assert.equal((await listeningRun(pending.id, "cancelled")).reply_message_id, null);
       const afterDisable = await send(plain(listeningFixtures.root));
       assert.deepEqual(await storedRuns(afterDisable.id), []);
+
+      await json(agentPath, put({ ...setup,
+        listenSubscriptions: [{ channelId: channel.id, events: ["message_edit", "reaction"] }],
+      }, owner));
+      const target = await send(plain(listeningFixtures.editOriginal));
+      assert.deepEqual(await storedRuns(target.id), [], "an edit subscription does not wake the agent on the initial post");
+      const targetPath = `${channelPath}/messages/${target.id}`;
+      const edit = { method: "PATCH", cookie: requester.cookie, body: { body: listeningFixtures.editUpdated, expectedVersion: 0 } };
+      await json(targetPath, edit);
+      await json(targetPath, edit);
+      const editRun = await listeningRun(target.id, "succeeded");
+      assert.equal(editRun.listen_event.type, "message_edit");
+      assert.equal((await getThread(target.id)).find(({ id }) => id === editRun.reply_message_id)?.body, listeningFixtures.editReply);
+      const react = (reacted) => json(`${targetPath}/reactions`, post({ emoji: "👀", reacted }, requester.cookie));
+      await react(true);
+      await react(true);
+      const added = await listeningRun(target.id, "succeeded", 1);
+      assert.deepEqual(added.listen_event, { type: "reaction", emoji: "👀", added: true });
+      assert.equal(added.reply_message_id, null);
+      await react(false);
+      await react(false);
+      const removed = await listeningRun(target.id, "succeeded", 2);
+      assert.deepEqual(removed.listen_event, { type: "reaction", emoji: "👀", added: false });
+      assert.equal((await getThread(target.id)).find(({ id }) => id === removed.reply_message_id)?.body, listeningFixtures.reactionRemovedReply);
+      const { reactions } = (await json(`/api/chat?channelId=${channel.id}`, { cookie: requester.cookie })).messages.find(({ id }) => id === target.id);
+      assert.deepEqual(reactions, [{ emoji: "🎈", count: 1, reacted: false }]);
+      assert.equal((await storedRuns(target.id)).length, 3, "retries and agent reactions do not trigger additional runs");
     } finally {
-      await json(agentPath, put({ ...setup, listenChannelIds: [] }, owner));
+      await json(agentPath, put({ ...setup, listenSubscriptions: [] }, owner));
     }
   });
 
@@ -1594,13 +1627,21 @@ test("channel agents can run independently with separate MCP credentials", {
       name: "greeter", instructions: "Greet new members.", channelIds: [welcome.id], enabled: true, provider, web: false, connectors: [],
     };
     const createAgent = (input) => json(settingsPath, post({ ...welcomeConfig, ...input }, cookie), 201);
-    const joinReaction = { memberJoinInstructions: memberJoinFixtures.react };
+    const listenFor = (channelId, ...events) => [{ channelId, events }];
+    const listenToJoins = listenFor(welcome.id, "member_join");
+    const joinReaction = { instructions: memberJoinFixtures.react, listenSubscriptions: listenToJoins };
     const { agent: greeter } = await createAgent({ ...joinReaction, web: true });
-    const { agent: replier } = await createAgent({ name: "join-replier", memberJoinInstructions: memberJoinFixtures.both });
-    const { agent: silent } = await createAgent({ name: "join-silent", memberJoinInstructions: memberJoinFixtures.silent });
-    await createAgent({ name: "no-join-instructions" });
+    const { agent: replier } = await createAgent({
+      name: "join-replier", instructions: memberJoinFixtures.both, listenSubscriptions: listenToJoins,
+    });
+    const { agent: silent } = await createAgent({
+      name: "join-silent", instructions: memberJoinFixtures.silent, listenSubscriptions: listenToJoins,
+    });
+    await createAgent({ name: "thread-only", listenSubscriptions: listenFor(welcome.id, "thread_reply") });
     await createAgent({ ...joinReaction, name: "disabled-greeter", enabled: false });
-    await createAgent({ ...joinReaction, name: "greeter-elsewhere", channelIds: [defaultChannelId] });
+    await createAgent({
+      ...joinReaction, name: "greeter-elsewhere", channelIds: [defaultChannelId], listenSubscriptions: listenFor(defaultChannelId, "member_join"),
+    });
 
     async function waitForJoinRuns(triggerId, expected) {
       let runs;
@@ -1639,7 +1680,9 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.deepEqual(await reactAsMember(false), { emoji: "🎉", count: 1, reacted: false });
 
     for (const agent of [replier, silent]) {
-      await json(`${settingsPath}/${agent.id}`, put({ ...welcomeConfig, name: agent.name, memberJoinInstructions: null }, cookie));
+      await json(`${settingsPath}/${agent.id}`, put({
+        ...welcomeConfig, name: agent.name, instructions: agent.instructions, listenSubscriptions: [],
+      }, cookie));
     }
     await acceptInvite("Holdwelcome", cookie);
     const held = (await welcomeMessages()).find(({ body }) => body === "Holdwelcome joined the workspace.");

@@ -183,6 +183,21 @@
 .built-in-agent-form .settings-picker { width: 100%; }
 .built-in-agent-toggle { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .built-in-agent-toggle input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
+.built-in-agent-listen-channels {
+  display: grid;
+  gap: 12px;
+  max-block-size: min(320px, 45dvh);
+  overflow: auto;
+  padding: 9px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+}
+.built-in-agent-listen-channels legend { padding-block-end: 2px; font-size: 13px; overflow-wrap: anywhere; }
+.built-in-agent-listen-events {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  column-gap: 8px;
+}
 .built-in-agent-form .input-hint, .ai-providers-intro { margin: 0; }
 .built-in-agent-connector {
   display: grid;

@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import {
-  maxBuiltInAgentChannels, maxMemberJoinInstructionsLength, type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings,
+  builtInAgentListenEvents, maxBuiltInAgentChannels, maxBuiltInAgentInstructionsLength,
+  type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings,
 } from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -13,7 +14,7 @@ import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } fr
 import { approvalDecisionInput, approvalDraftRevisionInput, readAgentCheckpoint, sealAgentCheckpoint } from "./agent-approval-checkpoint.js";
 import { reviseMcpApprovalDraft } from "./agent-approval-draft.js";
 import {
-  BuiltInAgentRuntimeError, listeningAgentReply, memberJoinAgentActions, runBuiltInAgent, testBuiltInAgentProvider,
+  BuiltInAgentRuntimeError, channelAgentEventActions, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
 import { discoverBuiltInAgentConnector } from "./built-in-agent-tools.js";
 import {
@@ -42,14 +43,17 @@ const providerTestInput = z.strictObject({ model: providerModel });
 const connectorOwner = { channelId: uuid, agentId: uuid.optional() };
 const connectorToolCatalogInput = connectorConnectionInput.extend(connectorOwner).refine(validConnectorAuth);
 const oauthStartInput = z.strictObject({ ...connectorOwner, url: connectorUrl });
+const listenSubscriptionInput = z.strictObject({
+  channelId: uuid,
+  events: z.array(z.enum(builtInAgentListenEvents)).min(1).max(builtInAgentListenEvents.length)
+    .refine((events) => new Set(events).size === events.length),
+});
 const configInput = z.strictObject({
   name: z.string().trim().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/),
-  instructions: z.string().trim().min(1).max(8_000),
+  instructions: z.string().trim().min(1).max(maxBuiltInAgentInstructionsLength),
   channelId: uuid.optional(),
   channelIds: z.array(uuid).min(1).max(maxBuiltInAgentChannels).optional(),
-  listenChannelIds: z.array(uuid).max(maxBuiltInAgentChannels).optional(),
-  memberJoinInstructions: z.string().trim().max(maxMemberJoinInstructionsLength).nullable()
-    .transform((instructions) => instructions || null).optional(),
+  listenSubscriptions: z.array(listenSubscriptionInput).max(maxBuiltInAgentChannels).optional(),
   enabled: z.boolean(),
   provider: providerInput,
   web: z.boolean(),
@@ -58,8 +62,10 @@ const configInput = z.strictObject({
   ? new Set(channelIds).size === channelIds.length && (channelId === undefined || channelId === channelIds[0])
   : channelId !== undefined)
   .transform((input) => ({ ...input, channelIds: input.channelIds ?? [input.channelId!] }))
-  .refine(({ channelIds, listenChannelIds = [] }) =>
-    new Set(listenChannelIds).size === listenChannelIds.length && listenChannelIds.every((id) => channelIds.includes(id)));
+  .refine(({ channelIds, listenSubscriptions = [] }) => {
+    const listeningChannels = listenSubscriptions.map(({ channelId }) => channelId);
+    return new Set(listeningChannels).size === listeningChannels.length && listeningChannels.every((id) => channelIds.includes(id));
+  });
 
 function parse<T>(schema: z.ZodType<T>, input: unknown, message: string): T {
   const result = schema.safeParse(input);
@@ -300,8 +306,8 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
       await store.finishBuiltInAgentRun(job, { error: "The agent or conversation is no longer available.", retryable: false });
       return;
     }
-    const { agent, thread, precedingReplies, request, connectors, workflow, ambient, memberJoin } = work;
-    const automatic = ambient || Boolean(memberJoin);
+    const { agent, thread, precedingReplies, request, connectors, workflow, event } = work;
+    const automatic = Boolean(event);
     contextDigest = automatic ? undefined : builtInAgentContextDigest(work);
     const pending = !automatic && await store.builtInAgentApprovalForJob(job);
     const previous = pending && await readAgentCheckpoint<string>(secret, job.id, pending.checkpoint);
@@ -319,14 +325,13 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
       name: agent.name,
       instructions: agent.instructions,
       workflowInvocation: Boolean(workflow),
-      ambient,
-      memberJoinInstructions: memberJoin?.instructions,
+      listenEvent: automatic,
       input: JSON.stringify({
         channel: { name: agent.channel_name, visibility: agent.visibility },
         threadUrl: new URL(`/threads/${encodeURIComponent(job.thread_id)}`, origin).href,
         thread,
-        ...(memberJoin ? { memberJoin: { memberName: memberJoin.memberName, announcement: memberJoin.announcement } }
-          : ambient ? { precedingMessages: precedingReplies, message: request } : { precedingReplies, request }),
+        ...(event ? { event, ...(event.type !== "member_join" && { precedingMessages: precedingReplies }) }
+          : { precedingReplies, request }),
         ...(workflow && { workflow }),
         currentTime: { timestamp: startedAt.toISOString(), timezone: "UTC" },
       }),
@@ -358,12 +363,7 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
         ...(oauth_state && { oauth: mcpOAuthCredentials(store, secret, origin, { agentId: agent.agent_id, url }, { signal, authorize }) }),
       }))),
     });
-    if (memberJoin) output = memberJoinAgentActions(body);
-    else {
-      const reply = ambient ? listeningAgentReply(body) : body.trim();
-      if (reply) output = { body: reply.slice(0, 16_000) };
-      else output = ambient ? "skip" : { error: "The model returned an empty reply.", retryable: true };
-    }
+    output = event ? channelAgentEventActions(body) : { body: body.trim().slice(0, 16_000) };
   } catch (error) {
     if (error instanceof AgentToolApprovalRequired && contextDigest && steeringVersion !== undefined && !shutdown.aborted) {
       const checkpoint = await sealAgentCheckpoint(secret, job.id, error.state, contextDigest);

@@ -18,6 +18,10 @@ export const listeningFixtures = {
   revoke: "Check a listening reply while the option is being turned off.",
   rootReply: "Contoso renewed on Tuesday, according to the note above.",
   threadReply: "The renewal was on Tuesday.",
+  editOriginal: "The fixture owner is unknown.",
+  editUpdated: "Correction: the fixture owner is Riley.",
+  editReply: "Thanks for the correction. Riley owns the fixture.",
+  reactionRemovedReply: "The eye reaction was removed.",
 };
 export const memberJoinFixtures = {
   react: "React with 🎉 for new members.",
@@ -317,36 +321,50 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         content: [{ type: "output_text", text: output, annotations: [] }],
       }]);
     }
-    if (Object.values(listeningFixtures).includes(context?.message?.body)) {
+    if (context?.event?.type !== "member_join" && Object.values(listeningFixtures).includes(context?.event?.message?.body)) {
       assert.deepEqual(body.tools, [], "listening never receives web or MCP tools");
       assert.match(body.instructions, /Nobody explicitly invoked you/);
       assert.match(body.instructions, /Help with sales questions/);
-      assert.equal(context.message.author.kind, "person");
-      let text = "SKIP";
-      if (context.message.body === listeningFixtures.root) {
+      const { event } = context;
+      assert.equal(event.message.author.kind, "person");
+      let action = { reply: null, reaction: null };
+      if (event.message.body === listeningFixtures.root) {
+        assert.equal(event.type, "channel_message");
         assert.ok(context.precedingMessages.some(({ body }) => body === listeningFixtures.previous));
-        text = `REPLY\n${listeningFixtures.rootReply}`;
+        action.reply = listeningFixtures.rootReply;
       }
-      if (context.message.body === listeningFixtures.followUp) {
+      if (event.message.body === listeningFixtures.followUp) {
+        assert.equal(event.type, "thread_reply");
         assert.equal(context.thread.body, listeningFixtures.root);
         assert.ok(context.precedingMessages.some(({ body }) => body === listeningFixtures.older));
-        text = `REPLY\n${listeningFixtures.threadReply}`;
+        action.reply = listeningFixtures.threadReply;
       }
-      if (context.message.body === listeningFixtures.malformed) text = "This reply is missing the required marker.";
-      if (context.message.body === listeningFixtures.revoke) {
+      if (event.message.body === listeningFixtures.revoke) {
         await holdSteeringRequest("listening-revoke", request);
-        text = `REPLY\n${listeningFixtures.rootReply}`;
+        action.reply = listeningFixtures.rootReply;
       }
+      if (event.type === "message_edit") {
+        assert.equal(event.editVersion, 1);
+        assert.equal(event.message.body, listeningFixtures.editUpdated);
+        action.reply = listeningFixtures.editReply;
+      }
+      if (event.type === "reaction") {
+        assert.equal(event.actorName, "Requester");
+        assert.equal(event.emoji, "👀");
+        action = { reply: event.added ? null : listeningFixtures.reactionRemovedReply, reaction: "🎈" };
+      }
+      const text = event.message.body === listeningFixtures.malformed ? "This output is missing the required JSON structure."
+        : JSON.stringify(action);
       return streamResponse(body, [{ type: "message", id: "msg_listening_fixture", role: "assistant", status: "completed",
         content: [{ type: "output_text", text, annotations: [] }] }]);
     }
-    if (context?.memberJoin) {
+    if (context?.event?.type === "member_join") {
       assert.deepEqual(body.tools, [], "join runs never receive web or MCP tools");
-      assert.deepEqual(Object.keys(context).sort(), ["channel", "currentTime", "memberJoin", "threadUrl"]);
+      assert.deepEqual(Object.keys(context).sort(), ["channel", "currentTime", "event", "threadUrl"]);
       assert.equal(context.channel.name, "welcome-joins");
-      const { memberName, announcement } = context.memberJoin;
-      assert.equal(announcement.body, `${memberName} joined the workspace.`);
-      assert.equal(announcement.author.kind, "system");
+      const { memberName, message } = context.event;
+      assert.equal(message.body, `${memberName} joined the workspace.`);
+      assert.equal(message.author.kind, "system");
 
       let action;
       if (body.instructions.includes(memberJoinFixtures.react)) {
@@ -355,7 +373,7 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       } else if (body.instructions.includes(memberJoinFixtures.both)) {
         action = { reply: memberJoinFixtures.reply, reaction: "🙌🏽" };
       } else {
-        assert.ok(body.instructions.includes(memberJoinFixtures.silent), "the provider receives the configured join instructions");
+        assert.ok(body.instructions.includes(memberJoinFixtures.silent), "the provider receives the agent's configured instructions");
         action = { reply: null, reaction: null };
       }
       return streamResponse(body, [{ type: "message", id: "msg_join_fixture", role: "assistant", status: "completed",

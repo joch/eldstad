@@ -1,7 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentSettings } from "@eldstad/protocol";
-import { maxBuiltInAgentChannels, maxMemberJoinInstructionsLength } from "@eldstad/protocol";
+import type {
+  AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentListenEvent, BuiltInAgentListenSubscription, BuiltInAgentSettings,
+} from "@eldstad/protocol";
+import { builtInAgentListenEvents, maxBuiltInAgentChannels, maxBuiltInAgentInstructionsLength } from "@eldstad/protocol";
 import { AgentChannelPicker } from "./agent-channel-picker";
 import { api, ApiError, messageForError } from "./api";
 import { Avatar } from "./avatar";
@@ -14,8 +16,15 @@ import { aiProviderLabels } from "./workspace-ai-providers";
 
 type Provider = BuiltInAgentConfigInput["provider"];
 const agentName = /^[a-z0-9](?:[a-z0-9\x2d]{0,38}[a-z0-9])?$/;
+const listenEventLabels: Record<BuiltInAgentListenEvent, string> = {
+  channel_message: "New channel messages",
+  thread_reply: "Thread replies",
+  member_join: "Member joins",
+  reaction: "Reactions",
+  message_edit: "Message edits",
+};
 type AgentDraft = Omit<BuiltInAgentConfigInput, "channelId" | "connectors">
-  & { channelIds: string[]; listenChannelIds: string[]; memberJoinInstructions: string; connectors: ConnectorDraft[] };
+  & { channelIds: string[]; listenSubscriptions: BuiltInAgentListenSubscription[]; connectors: ConnectorDraft[] };
 
 function assignedChannels(config: BuiltInAgentConfig | undefined): string[] {
   return config?.channelIds ?? (config?.channelId ? [config.channelId] : []);
@@ -26,8 +35,7 @@ function draftFor(config: BuiltInAgentConfig | undefined, defaultProvider: AiPro
     name: config?.name ?? "",
     instructions: config?.instructions ?? "",
     channelIds: assignedChannels(config),
-    listenChannelIds: config?.listenChannelIds ?? [],
-    memberJoinInstructions: config?.memberJoinInstructions ?? "",
+    listenSubscriptions: config?.listenSubscriptions ?? [],
     enabled: config?.enabled ?? false,
     web: config?.web ?? false,
     provider: { kind: config?.provider.kind ?? defaultProvider, model: config?.provider.model ?? "" },
@@ -71,24 +79,25 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
   const providerConfigured = settings.providers.some(({ kind, configured }) => kind === provider.kind && configured);
   const availableChannels = new Set(settings.channels.map(({ id }) => id));
   const currentChannels = assignedChannels(saved);
-  const currentListeningChannels = saved?.listenChannelIds ?? [];
+  const savedSubscriptions = saved?.listenSubscriptions ?? [];
   const connectorChannel = (channelIds: string[]) => channelIds.find((id) => availableChannels.has(id)) ?? "";
   const connectorChannelId = connectorChannel(draft.channelIds);
   const unavailableChannels = draft.channelIds.filter((id) => !availableChannels.has(id));
   const canKeepUnavailableChannels = !draft.enabled && unavailableChannels.every((id) => currentChannels.includes(id));
   const connectors = connectorDraftState(draft.connectors, saved?.connectors ?? []);
   const input: BuiltInAgentConfigInput = {
-    name: draft.name, instructions: draft.instructions.trim(), channelIds: draft.channelIds, listenChannelIds: draft.listenChannelIds,
-    memberJoinInstructions: draft.memberJoinInstructions.trim() || null,
+    name: draft.name, instructions: draft.instructions.trim(), channelIds: draft.channelIds, listenSubscriptions: draft.listenSubscriptions,
     enabled: draft.enabled, provider, web: draft.web, connectors: connectors.input,
   };
   const unchanged = saved && connectors.unchanged && input.name === saved.name && input.instructions === saved.instructions
     && draft.channelIds.length === currentChannels.length && draft.channelIds[0] === currentChannels[0]
     && draft.channelIds.every((id) => currentChannels.includes(id)) && input.enabled === saved.enabled && input.provider.kind === saved.provider.kind
     && input.provider.model === saved.provider.model && input.web === saved.web
-    && draft.listenChannelIds.length === currentListeningChannels.length
-    && draft.listenChannelIds.every((id) => currentListeningChannels.includes(id))
-    && input.memberJoinInstructions === (saved.memberJoinInstructions ?? null);
+    && draft.listenSubscriptions.length === savedSubscriptions.length
+    && draft.listenSubscriptions.every(({ channelId, events }) => {
+      const previous = savedSubscriptions.find((subscription) => subscription.channelId === channelId);
+      return previous?.events.length === events.length && events.every((event) => previous.events.includes(event));
+    });
   const canSave = !unchanged && Boolean(provider.model) && (!draft.enabled || providerConfigured)
     && draft.channelIds.length > 0 && draft.channelIds.length <= maxBuiltInAgentChannels
     && (unavailableChannels.length === 0 || canKeepUnavailableChannels)
@@ -98,11 +107,19 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
     const settingsChannelChanged = connectorChannel(channelIds) !== connectorChannelId;
     edit({
       channelIds,
-      listenChannelIds: draft.listenChannelIds.filter((id) => channelIds.includes(id)),
+      listenSubscriptions: draft.listenSubscriptions.filter(({ channelId }) => channelIds.includes(channelId)),
       ...(settingsChannelChanged && { connectors: draft.connectors.map((connector) => ({ ...connector,
         catalog: undefined, discovering: false, oauthFlowId: undefined, oauthPending: false, oauthReconnect: false, error: undefined,
       })) }),
     });
+  }
+
+  function editListenEvent(channelId: string, event: BuiltInAgentListenEvent, checked: boolean) {
+    const previous = draft.listenSubscriptions.find((subscription) => subscription.channelId === channelId)?.events ?? [];
+    const events = checked ? [...previous, event] : previous.filter((previousEvent) => previousEvent !== event);
+    const listenSubscriptions = draft.listenSubscriptions.filter((subscription) => subscription.channelId !== channelId);
+    if (events.length) listenSubscriptions.push({ channelId, events });
+    edit({ listenSubscriptions });
   }
 
   async function runAction(change: NonNullable<typeof pending>, update: (signal: AbortSignal) => Promise<void>) {
@@ -197,7 +214,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       {unavailableChannels.length > 0 && draft.enabled && <p className="input-hint">Deselect unavailable channels or disable the agent.</p>}
       {!channelOptions.length && <p className="input-hint">You need a local channel you can manage to set up an agent.</p>}
       <label htmlFor={id + "-instructions"}>Instructions</label>
-      <textarea id={id + "-instructions"} rows={3} value={draft.instructions} maxLength={8000} required
+      <textarea id={id + "-instructions"} rows={3} value={draft.instructions} maxLength={maxBuiltInAgentInstructionsLength} required
         onChange={(event) => edit({ instructions: event.currentTarget.value })} />
       <label className="built-in-agent-toggle">
         <input type="checkbox" checked={draft.enabled} disabled={!providerConfigured && !draft.enabled}
@@ -206,28 +223,27 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       </label>
     </fieldset>
     {listeningOptions.length > 0 && <fieldset disabled={Boolean(pending)}>
-      <legend>Listen for conversations</legend>
-      <p className="input-hint">The agent can join conversations in these channels and their threads when it has something to add.</p>
-      <div className="agent-channel-options">
+      <legend>Listen for</legend>
+      <p className="input-hint">Choose events in each channel. Use Instructions to describe how the agent should respond.</p>
+      <div className="built-in-agent-listen-channels">
         {listeningOptions.map(({ id, label }) => {
-          const checked = draft.listenChannelIds.includes(id);
-          return <label key={id} className="agent-channel-option">
-            <input type="checkbox" checked={checked} disabled={!checked && !availableChannels.has(id)}
-              onChange={(event) => edit({ listenChannelIds: event.currentTarget.checked
-                ? [...draft.listenChannelIds, id] : draft.listenChannelIds.filter((channelId) => channelId !== id) })} />
-            <span>{label}</span>
-          </label>;
+          const events = draft.listenSubscriptions.find(({ channelId }) => channelId === id)?.events ?? [];
+          return <fieldset key={id}>
+            <legend>{label}</legend>
+            <div className="built-in-agent-listen-events">
+              {builtInAgentListenEvents.map((event) => {
+                const checked = events.includes(event);
+                return <label key={event} className="built-in-agent-toggle">
+                  <input type="checkbox" checked={checked} disabled={!checked && !availableChannels.has(id)}
+                    onChange={(change) => editListenEvent(id, event, change.currentTarget.checked)} />
+                  {listenEventLabels[event]}
+                </label>;
+              })}
+            </div>
+          </fieldset>;
         })}
       </div>
     </fieldset>}
-    <fieldset disabled={Boolean(pending)}>
-      <label htmlFor={id + "-member-joins"}>Member join instructions</label>
-      <textarea id={id + "-member-joins"} rows={3} value={draft.memberJoinInstructions} maxLength={maxMemberJoinInstructionsLength}
-        aria-describedby={id + "-member-joins-hint"} onChange={(event) => edit({ memberJoinInstructions: event.currentTarget.value })} />
-      <p className="input-hint" id={id + "-member-joins-hint"}>
-        Tell the agent how to respond to join announcements in its assigned channels. Leave blank to turn this off.
-      </p>
-    </fieldset>
     <fieldset disabled={Boolean(pending)}>
       <legend>Model provider</legend>
       <OptionPicker label="Provider" stacked options={providerOptions} value={provider.kind}

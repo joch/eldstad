@@ -12,17 +12,17 @@ A workspace admin can set up named agents and assign each to one or more local c
 2. In **Workspace settings → Agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channels where it is available. Public web search and page reading are optional. The admin can connect up to eight remote MCP servers. Choose credentials appropriate for every assigned channel's audience.
 3. The admin saves and enables the agent. After saving, they can upload or replace its photo, which appears on its replies. The agent appears in the mention picker for eligible members in each selected channel. Disabling it removes it from the pickers and stops pending runs while preserving attribution on earlier replies.
 
-### Listen for conversations
+### Listen for channel events
 
-In the agent editor, use **Listen for conversations** to choose which assigned channels the agent can listen to. Listening starts off for every channel. In selected channels, new messages from workspace members can prompt the agent to join in without a mention. A reply to a channel post appears in a thread under that post. Replies to thread messages appear in the same thread.
+In the agent editor, use **Listen for** to pick the events that can wake the agent in each assigned channel. Options include new channel messages, thread replies, message edits, reactions added or removed by members, and member joins. Listening starts off for each channel.
 
-The provider receives the new message and a bounded amount of recent context from the same channel or thread. The agent can stay silent, and listening uses the conversation alone. Mentions and workflow buttons retain the agent’s configured web and MCP tools.
+Use the agent’s **Instructions** to say how to handle each event. It can add an emoji to the event’s message, post in its thread, do both, or stay silent. Listening sends the event and limited conversation context to the configured model. Mentions and workflow buttons can use the agent’s configured web and MCP tools.
 
 ### Welcome new members
 
 In **Workspace settings → People**, set **Announcement channel** to an active, unshared workspace channel. Eldstad posts there when a new member joins. Select **Off** to stop posting announcements.
 
-Assign an agent to the announcement channel and enter **Member join instructions** in its editor. For example, ask it to react with 🎉 or reply in the announcement’s thread. The agent can react, reply, do both, or stay silent according to its instructions. Join runs are independent of channel listening and use only the join announcement and member name as context, without web or MCP tools.
+Assign an agent to the announcement channel and select **Member joins** under **Listen for**. Use the agent’s **Instructions** to say how to welcome new members. For example, ask it to react with 🎉 to the announcement or reply in its thread. Join runs use the announcement and member name as context.
 
 ### Ask and follow the reply
 
