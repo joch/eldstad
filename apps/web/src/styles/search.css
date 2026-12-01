@@ -211,6 +211,11 @@
 .settings-picker > span { min-height: 0; font-weight: 650; }
 .settings-picker .search-scope-picker { width: 100%; }
 .settings-picker .search-scope-trigger { min-height: 40px; background: var(--paper); }
+.settings-picker :is(.search-scope-trigger, .search-scope-options [role="option"]) > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.settings-picker :is(.search-scope-trigger, .search-scope-options) .chat-icon { flex: none; }
 .search-results { min-height: 0; padding: 9px 12px 14px; overflow: auto; overscroll-behavior: contain; border-top: 1px solid var(--divider); }
 .search-status, .search-error { margin: 2px 6px 6px; color: var(--quiet); font-size: 13px; }
 .search-error { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
