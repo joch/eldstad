@@ -10,7 +10,7 @@ import { ChannelGroupRows } from "./sidebar-organization";
 export function SidebarChannels({
   directory, channels, sharedChannels, canJoinShared, selectedLocalId, selectedSharedId, unreadChannel,
   draftConversations, collapsedGroups, activeChannel, joinButton, toggleGroup, showUnread,
-  selectChannel, selectSharedChannel, openSettings, openJoin, archivedExpanded, onArchivedToggle,
+  selectChannel, selectSharedChannel, openSettings, openJoin,
 }: {
   directory?: ChatChannelDirectory;
   channels: ChatChannel[];
@@ -20,8 +20,6 @@ export function SidebarChannels({
   selectedSharedId?: string;
   unreadChannel?: boolean;
   showUnread?: boolean;
-  archivedExpanded?: boolean;
-  onArchivedToggle?: (expanded: boolean) => void;
   draftConversations: ReadonlySet<string>;
   collapsedGroups: ReadonlySet<string>;
   activeChannel: Ref<HTMLButtonElement>;
@@ -33,7 +31,6 @@ export function SidebarChannels({
   openJoin: () => void;
 }) {
   const groups = directory?.channelGroups ?? [];
-  const archivedChannels = directory?.archivedChannels ?? [];
   const grouped = groupedChannelKeys(groups);
   const selectedGroupKey = selectedSharedId ? channelGroupKey("shared", selectedSharedId)
     : selectedLocalId ? channelGroupKey("channel", selectedLocalId) : undefined;
@@ -97,12 +94,6 @@ export function SidebarChannels({
       <ChannelGroupRows groups={groups} rows={groupRows} collapsedGroups={collapsedGroups} selectedKey={selectedGroupKey}
         currentRef={activeChannel} onToggle={toggleGroup} />
       {channels.filter(({ id }) => !grouped.has(channelGroupKey("channel", id))).map((channel) => localRow(channel))}
-      {archivedChannels.length > 0 && <details className="archived-channel-list"
-        open={archivedExpanded ?? archivedChannels.some(({ id }) => id === selectedLocalId)}
-        onToggle={onArchivedToggle && ((event) => onArchivedToggle(event.currentTarget.open))}>
-        <summary>Archived channels</summary>
-        {archivedChannels.map((channel) => localRow(channel))}
-      </details>}
     </nav>
     {(canJoinShared || ungroupedShared.length > 0) && <nav aria-label="Shared channels" className="channel-nav">
       <div className="channel-nav-heading">

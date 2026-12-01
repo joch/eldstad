@@ -14,14 +14,16 @@ import { useWorkspaceSettings } from "./workspace-settings";
 import type { WorkspaceSection } from "./workspace-settings";
 
 type AccountSection = ProfileSection | WorkspaceSection | "channels" | "invitations" | "about";
-type SettingsPage = AccountSection | "access" | "workspace-ai";
+type WorkspaceGroup = "access" | "workspace-ai";
+type SettingsPage = AccountSection | WorkspaceGroup;
 type ChannelView = { kind: "details"; id: string } | { kind: "create" };
 export type SettingsEntry = { section: AccountSection; channelView?: ChannelView; showDirectory?: boolean };
 type LifecycleAction = "archived" | "restored" | "deleted";
 
 export function AccountSettings({ entry, user, directory, sharedChannels, googleSignIn, passkeySignIn, googleLinkError,
   demo, signingOut, companySsoResult, onSignInOptionsChanged, refreshFailed, onRefresh, onClose,
-  onSignedOut, onProfileUpdated, onWorkspaceChanged, onFederationChanged, onChannelCreated, onChannelSaved, onChannelLifecycle, onOwnershipTransferred,
+  onSignedOut, onProfileUpdated, onWorkspaceChanged, onFederationChanged, onOpenArchivedChannel,
+  onChannelCreated, onChannelSaved, onChannelLifecycle, onOwnershipTransferred,
 }: {
   entry: SettingsEntry;
   user: ChatUser;
@@ -41,12 +43,14 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   onProfileUpdated: (user: ChatUser) => void;
   onWorkspaceChanged: () => void;
   onFederationChanged: () => void;
+  onOpenArchivedChannel: (id: string) => void;
   onChannelCreated: (channel: ChatChannel) => void;
   onChannelSaved: () => void;
   onChannelLifecycle: (channel: ChatChannel, action: LifecycleAction) => void;
   onOwnershipTransferred: (previous: ChatChannel, updated: ChatChannel, owner: ChatPerson) => void;
 }) {
   const [section, setSection] = useState<AccountSection>(entry.section);
+  const [groupSelection, setGroupSelection] = useState<Partial<Record<WorkspaceGroup, WorkspaceSection>>>({});
   const [channelView, setChannelView] = useState(entry.channelView);
   const [detailPending, setDetailPending] = useState(false);
   const [groupsPending, setGroupsPending] = useState(false);
@@ -110,13 +114,20 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
 
   const pending = profile.pending || workspaceSettings.pending || groupsPending || detailPending || invitationsPending;
 
-  function workspaceGroup(id: "access" | "workspace-ai", label: string, icon: SettingsSection<SettingsPage>["icon"],
+  function workspaceGroupSection(group: WorkspaceGroup, children: SettingsSection<WorkspaceSection>[]) {
+    const remembered = groupSelection[group] ?? entry.section;
+    return children.find(({ id }) => id === active)?.id ?? children.find(({ id }) => id === remembered)?.id ?? children[0]?.id;
+  }
+
+  function workspaceGroup(id: WorkspaceGroup, label: string, icon: SettingsSection<SettingsPage>["icon"],
     children: SettingsSection<WorkspaceSection>[]): SettingsSection<SettingsPage>[] {
-    const first = children[0];
-    if (!first) return [];
+    const selected = workspaceGroupSection(id, children);
+    if (!selected) return [];
     return [{ id, label, icon, group: "Workspace", panel: <SettingsSectionView title={label}
-      sections={children} pending={pending} onSelect={setSection}
-      active={children.find(({ id }) => id === active)?.id ?? first.id} /> }];
+      sections={children} pending={pending} active={selected} onSelect={(next) => {
+        setGroupSelection((previous) => ({ ...previous, [id]: next }));
+        setSection(next);
+      }} /> }];
   }
 
   const sections: SettingsSection<SettingsPage>[] = [
@@ -131,6 +142,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
         {notice && <p className="members-notice" role="status">{notice}</p>}
         <WorkspaceChannels directory={directory} sharedChannels={sharedChannels} refreshFailed={refreshFailed}
           onRefresh={onRefresh} onSessionExpired={onSignedOut} onPendingChange={setGroupsPending} onOpenChannel={openChannel}
+          onOpenArchivedChannel={onOpenArchivedChannel}
           onCreateChannel={() => { setNotice(""); setChannelView({ kind: "create" }); }} />
       </> },
     ...workspaceGroup("access", "People & access", "people", access),
@@ -147,7 +159,8 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
     onClose={() => { if (profile.canClose()) onClose(); }}
     onSelect={(next) => {
       if (next !== activePage) {
-        const destination = next === "access" ? access[0]?.id : next === "workspace-ai" ? workspaceAi[0]?.id : next;
+        const destination = next === "access" ? workspaceGroupSection(next, access)
+          : next === "workspace-ai" ? workspaceGroupSection(next, workspaceAi) : next;
         if (destination) setSection(destination);
       }
       showChannels(false);

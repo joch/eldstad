@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { FederationManagement, FederationParticipant, FederationRelationship } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
+import { OptionPicker } from "./search-channel-picker";
 import { useTimeFormatters } from "./time-format";
 
 type SettingsCallbacks = {
@@ -189,7 +190,6 @@ function FederationMembers({ relationship, invitees, pending, act }: {
   pending: boolean;
   act: Action;
 }) {
-  const selectId = useId();
   const [selection, setSelection] = useState("");
   const [removal, setRemoval] = useState<string>();
   const blocked = new Set(relationship.members.filter((member) => member.side === relationship.side
@@ -246,13 +246,10 @@ function FederationMembers({ relationship, invitees, pending, act }: {
       A workspace owner or admin who belongs to this channel can invite host participants.
     </p>}
     {relationship.canInvite && options.length > 0 && <form className="channel-form" onSubmit={invite}>
-      <label htmlFor={selectId}>Invite someone from your workspace</label>
-      <select id={selectId} value={selected?.id ?? ""} disabled={pending} onChange={(event) => setSelection(event.currentTarget.value)}>
-        <option value="" disabled>Choose a person</option>
-        {options.map(({ id, name, email }) => <option value={id} key={id}>
-          {(nameCounts.get(name.toLocaleLowerCase()) ?? 0) > 1 ? `${name} · ${email}` : name}
-        </option>)}
-      </select>
+      <OptionPicker label="Invite someone from your workspace" value={selected?.id ?? ""} disabled={pending} stacked floating
+        fallbackLabel="Choose a person" onChange={setSelection} options={options.map(({ id, name, email }) => ({
+          id, label: (nameCounts.get(name.toLocaleLowerCase()) ?? 0) > 1 ? `${name} · ${email}` : name,
+        }))} />
       <button type="submit" className="primary" disabled={!selected || pending}>Invite member</button>
     </form>}
   </>;
