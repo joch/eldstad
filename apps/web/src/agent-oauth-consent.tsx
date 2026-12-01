@@ -109,7 +109,7 @@ export function AgentOAuthConsent({ request, user, onSessionExpired }: {
               </label>)}
             </fieldset>
           </> : <p className="input-hint">
-            Create a bot in <a className="gate-link" href="/" target="_blank" rel="noopener noreferrer">Eldstad</a> under Settings → Personal → Agents,
+            Create a bot in <a className="gate-link" href="/" target="_blank" rel="noopener noreferrer">Eldstad</a> under Settings → Personal → External agents,
             then reload this page.
           </p>}
           {decisionError && <p role="alert" className="form-error">{decisionError}</p>}

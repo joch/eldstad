@@ -4,6 +4,7 @@ import { maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDoma
 import type { WorkspaceInviteLink, WorkspaceSignupMode } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ShareInviteLink } from "./channel-sharing";
+import { OptionPicker } from "./search-channel-picker";
 import { useTimeFormatters } from "./time-format";
 import "./workspace-joining.css";
 
@@ -352,18 +353,14 @@ export function WorkspaceInviteSettings(props: JoiningProps) {
     <header className="people-section-header"><h3 id={`${id}-announcements`}>Join announcements</h3></header>
     <p className="members-notice" id={`${id}-announcements-description`}>Post a message when a new member joins the workspace.</p>
     <form className="members-form" onSubmit={changeAnnouncementChannel}>
-      <label htmlFor={`${id}-announcement-channel`}>Announcement channel</label>
-      <select id={`${id}-announcement-channel`} aria-describedby={`${id}-announcements-description`}
-        disabled={busy || showCreate || Boolean(revokeId)} value={announcementChannel} onChange={(event) => {
-          setAnnouncementDraft(event.currentTarget.value);
+      <OptionPicker label="Announcement channel" descriptionId={`${id}-announcements-description`} stacked floating
+        disabled={busy || showCreate || Boolean(revokeId)} value={announcementChannel} fallbackLabel="Unavailable channel"
+        options={[{ id: "", label: "Off" }, ...announcement.channels.map(({ id, name }) => ({ id, label: `#${name}` }))]}
+        onChange={(channelId) => {
+          setAnnouncementDraft(channelId);
           setAnnouncementError("");
           setAnnouncementSaved(false);
-        }}>
-        <option value="">Off</option>
-        {announcement.channelId && !announcement.channels.some(({ id: channelId }) => channelId === announcement.channelId)
-          && <option value={announcement.channelId} disabled>Unavailable channel</option>}
-        {announcement.channels.map(({ id: channelId, name }) => <option key={channelId} value={channelId}>#{name}</option>)}
-      </select>
+        }} />
       {announcementError && <p className="form-error" role="alert">{announcementError}</p>}
       {announcementSaved && <p className="members-notice" role="status">Join announcements saved.</p>}
       <button className="primary" disabled={busy || showCreate || Boolean(revokeId) || !announcementChanged}>Save join announcements</button>

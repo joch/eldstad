@@ -3,6 +3,7 @@ import type { ComponentProps, KeyboardEvent, ReactNode } from "react";
 import { ChatIcon } from "./chat-icons";
 
 const narrowLayout = "(max-width: 680px)";
+type SettingsDetail = { label: string; content: ReactNode };
 
 export type SettingsSection<Id extends string> = {
   id: Id;
@@ -61,7 +62,7 @@ function SettingsTabs<Id extends string>({
       {!horizontal && group && group !== sections[index - 1]?.group &&
         <span className="settings-tab-group" aria-hidden="true">{group}</span>}
       <button type="button" role="tab" id={`${id}-${key}-tab`}
-        aria-label={group ? `${group} ${label}` : undefined} aria-controls={`${id}-${key}-panel`}
+        aria-label={group && !label.startsWith(`${group} `) ? `${group} ${label}` : undefined} aria-controls={`${id}-${key}-panel`}
         aria-selected={active === key} aria-disabled={pending || undefined} tabIndex={(focusedTab ?? active) === key ? 0 : -1}
         onClick={() => { if (!pending) { setFocusedTab(undefined); onSelect(key); } }}>
         {!horizontal && <ChatIcon name={icon} />}<span>{label}</span>
@@ -74,7 +75,7 @@ function SettingsPanels<Id extends string>({
   id, sections, active, detail, scoped = false,
 }: Pick<SectionSelection<Id>, "sections" | "active"> & {
   id: string;
-  detail?: ReactNode;
+  detail?: SettingsDetail;
   scoped?: boolean;
 }) {
   const showTabs = sections.length > 1;
@@ -97,7 +98,8 @@ function SettingsPanels<Id extends string>({
           {panel}
         </div>
       </section>
-      {showingDetail && <section className="settings-panel" id={panelId} {...identity} tabIndex={0}>{detail}</section>}
+      {showingDetail && <section className="settings-panel" id={panelId} role={identity.role}
+        aria-label={detail.label} tabIndex={0}>{detail.content}</section>}
     </Fragment>;
   });
 }
@@ -113,19 +115,19 @@ export function SettingsSectionView<Id extends string>(
 }
 
 export function SettingsDialog<Id extends string>({
-  title, subtitle, closeLabel, onClose, detail, ...selection
+  title, subtitle, closeLabel, onClose, detail, startInDirectory = false, ...selection
 }: SectionSelection<Id> & {
   title: string;
   subtitle?: string;
   closeLabel: string;
   onClose: () => void;
-  detail?: ReactNode;
+  detail?: SettingsDetail;
+  startInDirectory?: boolean;
 }) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
-  const back = useRef<HTMLButtonElement>(null);
   const directory = useRef<HTMLDivElement>(null);
-  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [directoryOpen, setDirectoryOpen] = useState(startInDirectory);
   const { sections, active, onSelect, pending } = selection;
   const showTabs = sections.length > 1;
   const showingDirectory = showTabs && directoryOpen && detail == null;
@@ -133,14 +135,19 @@ export function SettingsDialog<Id extends string>({
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
+    if (startInDirectory && window.matchMedia(narrowLayout).matches) {
+      directory.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+    }
     return () => element?.close();
-  }, []);
+  }, [startInDirectory]);
 
   function select(next: Id) {
     onSelect(next);
     if (!directoryOpen) return;
     setDirectoryOpen(false);
-    requestAnimationFrame(() => back.current?.focus());
+    if (window.matchMedia(narrowLayout).matches) {
+      requestAnimationFrame(() => document.getElementById(`${id}-${next}-panel`)?.focus());
+    }
   }
 
   function openDirectory() {
@@ -166,8 +173,8 @@ export function SettingsDialog<Id extends string>({
       {showTabs && <div className="settings-directory" ref={directory}>
         <SettingsTabs id={id} title={title} {...selection} onSelect={select} />
       </div>}
-      {showTabs && detail == null && <button type="button" className="text-button settings-back" ref={back}
-        disabled={pending} onClick={openDirectory}><ChatIcon name="chevronDown" />Settings menu</button>}
+      {showTabs && detail == null && <button type="button" className="text-button settings-back"
+        disabled={pending} onClick={openDirectory}><ChatIcon name="chevronDown" />All settings</button>}
       <SettingsPanels id={id} sections={sections} active={active} detail={detail} />
     </div>
   </dialog>;

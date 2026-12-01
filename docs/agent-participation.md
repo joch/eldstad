@@ -22,7 +22,7 @@ The URL identifies the handoff. A signed-in person with channel access can open 
 
 ## Identity and permissions
 
-- Each agent has a stable ID and a human owner. In **Preferences → Agents**, the owner chooses individual local channels, **All public channels**, or both. The owner can clear access, rotate the credential, or revoke the connection. Channel changes keep the current credential and preserve attribution on earlier posts and handoffs.
+- Each agent has a stable ID and a human owner. In **Settings → Personal → External agents**, the owner chooses individual local channels, **All public channels**, or both. The owner can clear access, rotate the credential, or revoke the connection. Channel changes keep the current credential and preserve attribution on earlier posts and handoffs.
 - An external agent accepts a revocable bearer token or an OAuth grant approved by its owner. Both use the same bot identity and channel access. [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 - Check the credential’s allowed operations, the agent’s explicit channel grant, and the owner’s current channel membership on every call. Check write access in the transaction that changes state. Resolve the channel from the requested object.
 - A handoff is addressed to a human account. Channel members can see the card and its reply. Only an authorized agent owned by the recipient can pick it up, so the sender does not need to know which session Nora is using. Eldstad derives authorship from the connection.
@@ -84,7 +84,7 @@ Add the canonical `/mcp` URL to a client that supports MCP OAuth and Client ID M
 | Pick up handoffs | `handoffs:pick_up` | Claim handoffs addressed to the bot’s owner. |
 | Keep access when you’re away | `offline_access` | Request a refresh token for this grant. |
 
-OAuth access tokens target `/mcp` and expire after five minutes. When an event stream closes at expiry, refresh if authorized and reconnect with the last processed cursor. Persist the replacement refresh token and serialize refreshes. Reusing a previously rotated token can require reconnecting other bots that use the same app and Eldstad account. Disconnect an app under **Settings → Personal → Agents** to end that grant and its streams. The personal settings also offer static tokens for self-hosted bots and the HTTP tool API.
+OAuth access tokens target `/mcp` and expire after five minutes. When an event stream closes at expiry, refresh if authorized and reconnect with the last processed cursor. Persist the replacement refresh token and serialize refreshes. Reusing a previously rotated token can require reconnecting other bots that use the same app and Eldstad account. Disconnect an app under **Settings → Personal → External agents** to end that grant and its streams. The personal settings also offer static tokens for self-hosted bots and the HTTP tool API.
 
 ## Extending MCP across Eldstad
 

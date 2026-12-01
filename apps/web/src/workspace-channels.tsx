@@ -22,7 +22,7 @@ function GroupHeading({ name, actions }: { name: string; actions?: ReactNode }) 
 }
 
 export function WorkspaceChannels({
-  directory, sharedChannels, refreshFailed, onRefresh, onSessionExpired, onPendingChange, onOpenChannel, onCreateChannel,
+  directory, sharedChannels, refreshFailed, onRefresh, onSessionExpired, onPendingChange, onOpenChannel, onOpenArchivedChannel, onCreateChannel,
 }: {
   directory?: ChatChannelDirectory;
   sharedChannels: readonly FederationChannel[];
@@ -31,6 +31,7 @@ export function WorkspaceChannels({
   onSessionExpired: () => void;
   onPendingChange: (pending: boolean) => void;
   onOpenChannel: (id: string) => void;
+  onOpenArchivedChannel: (id: string) => void;
   onCreateChannel: () => void;
 }) {
   const id = useId();
@@ -45,7 +46,7 @@ export function WorkspaceChannels({
 
   const groups = directory?.channelGroups ?? [];
   const localChannels = (directory?.channels ?? []).filter((channel) => !channel.direct);
-  const archivedChannels = (directory?.archivedChannels ?? []).filter((channel) => channel.canManageSettings || channel.canShare);
+  const archivedChannels = directory?.archivedChannels ?? [];
   const channelRows = new Map<string, ChannelRow>();
   for (const channel of localChannels) channelRows.set(channelGroupKey("channel", channel.id), { kind: "channel", channel });
   for (const channel of sharedChannels) channelRows.set(channelGroupKey("shared", channel.id), { kind: "shared", channel });
@@ -220,6 +221,8 @@ export function WorkspaceChannels({
   function renderChannel(row: ChannelRow, key: string) {
     const { channel } = row;
     const local = row.kind === "channel" ? row.channel : undefined;
+    const archived = Boolean(local?.archivedAt);
+    const canManage = local?.canManageSettings || local?.canShare;
     const options = moveOptions(row, key);
     const isMoving = editor?.kind === "move" && editor.channelKey === key;
     const description = row.kind === "shared" ? `Shared from ${row.channel.workspaceName}`
@@ -232,12 +235,17 @@ export function WorkspaceChannels({
     </span></>;
     return <li key={key}>
       <div className="workspace-channel-row">
-        {local && (local.canManageSettings || local.canShare)
+        {archived ? <button className="workspace-channel-open" type="button" aria-label={`View #${channel.name} history`}
+          disabled={Boolean(pending)} onClick={() => onOpenArchivedChannel(channel.id)}>{label}</button>
+          : canManage
           ? <button className="workspace-channel-open" id={`workspace-channel-settings-${channel.id}`} type="button"
             aria-label={`Open #${channel.name} settings`} disabled={Boolean(pending)} onClick={() => onOpenChannel(channel.id)}>
             {label}<span className="workspace-channel-chevron"><ChatIcon name="chevronDown" /></span>
           </button>
           : <span className="workspace-channel-label-static">{label}</span>}
+        {archived && canManage && <button className="text-button workspace-channel-action" type="button"
+          id={`workspace-channel-settings-${channel.id}`} aria-label={`Open #${channel.name} settings`} disabled={Boolean(pending)}
+          onClick={() => onOpenChannel(channel.id)}>Settings</button>}
         {options.length > 0 && <button className="text-button workspace-channel-action" type="button" disabled={!canChange}
           id={`workspace-channel-move-${key}`} aria-label={`Move #${channel.name}`} aria-expanded={isMoving}
           onClick={(event) => toggleEditor({ kind: "move", channelKey: key, destinationId: options[0].id }, event.currentTarget, isMoving)}>
@@ -325,6 +333,7 @@ export function WorkspaceChannels({
     </section>}
     {archivedChannels.length > 0 && <section className="workspace-channel-group" aria-label="Archived channels">
       <GroupHeading name="Archived channels" />
+      <p className="input-hint workspace-channel-archive-hint">Select a channel to read its history.</p>
       <ul className="workspace-channel-rows" aria-label="Archived channels">{archivedChannels.map((channel) =>
         renderChannel({ kind: "channel", channel }, channelGroupKey("channel", channel.id)))}</ul>
     </section>}

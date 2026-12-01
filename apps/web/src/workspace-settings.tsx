@@ -177,19 +177,25 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
       <label htmlFor={`${id}-name`}>Workspace name</label>
       <input id={`${id}-name`} type="text" maxLength={80} required value={name} readOnly={changing}
         onChange={(event) => edit({ name: event.currentTarget.value })} />
-      <OptionPicker label="Default channel" descriptionId={`${id}-channel-hint`} disabled={changing} value={defaultChannelId} stacked
-        options={settings.channels.map(({ id, name }) => ({ id, label: `#${name}` }))}
-        onChange={(defaultChannelId) => edit({ defaultChannelId })} />
-      <p id={`${id}-channel-hint`} className="input-hint">Members land here when they open the workspace without a conversation link.</p>
-      <OptionPicker label="Who can create channels?" disabled={changing} value={channelCreationPolicy} stacked
-        options={channelCreationOptions} onChange={(channelCreationPolicy) => edit({ channelCreationPolicy })} />
-      {settings.workspace.role === "owner" && <OptionPicker label="Community safeguards" disabled={changing} stacked
-        value={communityMode ? "enabled" : "disabled"} options={[{ id: "disabled", label: "Off" }, { id: "enabled", label: "On" }]}
-        descriptionId={`${id}-community-hint`} onChange={(value) => edit({ communityMode: value === "enabled" })} />}
-      {settings.workspace.role === "owner" && <p id={`${id}-community-hint`} className="input-hint">
-        Restricts channels, new direct messages, links, uploads, and mentions for members. Pauses guests, federation,
-        incoming webhooks, and built-in AI. Choose who can join under Sign-in.
-      </p>}
+      <fieldset className="workspace-settings-fields">
+        <legend>Channel defaults</legend>
+        <OptionPicker label="Default channel" descriptionId={`${id}-channel-hint`} disabled={changing} value={defaultChannelId} stacked
+          options={settings.channels.map(({ id, name }) => ({ id, label: `#${name}` }))}
+          onChange={(defaultChannelId) => edit({ defaultChannelId })} />
+        <p id={`${id}-channel-hint`} className="input-hint">Members land here when they open the workspace without a conversation link.</p>
+        <OptionPicker label="Who can create channels?" disabled={changing} value={channelCreationPolicy} stacked
+          options={channelCreationOptions} onChange={(channelCreationPolicy) => edit({ channelCreationPolicy })} />
+      </fieldset>
+      {settings.workspace.role === "owner" && <fieldset className="workspace-settings-fields">
+        <legend>Community</legend>
+        <OptionPicker label="Community safeguards" disabled={changing} stacked
+          value={communityMode ? "enabled" : "disabled"} options={[{ id: "disabled", label: "Off" }, { id: "enabled", label: "On" }]}
+          descriptionId={`${id}-community-hint`} onChange={(value) => edit({ communityMode: value === "enabled" })} />
+        <p id={`${id}-community-hint`} className="input-hint">
+          Restricts channels, new direct messages, links, uploads, and mentions for members. Pauses guests, federation,
+          incoming webhooks, and built-in AI. Choose who can join under People &amp; access → Sign-in.
+        </p>
+      </fieldset>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {saved && <p className="members-notice" role="status">Workspace settings saved.</p>}
       <button type="submit" className="primary" disabled={changing || !canSave}>
@@ -249,10 +255,22 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
     onRoleRetired: (retired) => setRoles((previous = []) => previous.filter(({ id }) => id !== retired)),
   };
   if (workspace?.canManageSettings) {
-    sections.push({ id: "general", label: "General", icon: "settings",
+    sections.push({ id: "general", label: "Workspace details", icon: "settings",
       panel: (visited.has("general") || active === "general") && <WorkspaceGeneral
         onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
-    if (workspace.role === "owner") sections.push({ id: "signin", label: "Sign-in", icon: "lock",
+  }
+  if (workspace?.canManageMembers) {
+    sections.push({ id: "people", label: "People", icon: "people",
+      panel: (visited.has("people") || active === "people") && <WorkspacePeople workspace={workspace} channels={channels}
+        active={active === "people"} onChanged={onChanged}
+        roleCatalog={roleCatalog} onMemberRevoked={() => { reloadRoles(); setPeopleRevision((previous) => previous + 1); }}
+        onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
+    sections.push({ id: "roles", label: "Roles", icon: "settings",
+      panel: (visited.has("roles") || active === "roles") && <WorkspaceRoles catalog={roleCatalog} peopleRevision={peopleRevision}
+        onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
+  }
+  if (workspace?.canManageSettings && workspace.role === "owner") {
+    sections.push({ id: "signin", label: "Sign-in", icon: "lock",
       panel: (visited.has("signin") || active === "signin") && <WorkspaceCompanySso active={active === "signin"}
         result={companySsoResult} onPendingChange={setPending} onSessionExpired={onSessionExpired}
         onSignInOptionsChanged={onSignInOptionsChanged} /> });
@@ -267,22 +285,14 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
     sections.push({ id: "custom-emoji", label: "Custom emoji", icon: "smile",
       panel: active === "custom-emoji" && <WorkspaceEmojiSettings onChanged={onChanged}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
+    if (!workspace.communityMode) sections.push({ id: "built-in-agent", label: "Channel agents", icon: "agent",
+      panel: (visited.has("built-in-agent") || active === "built-in-agent") && <WorkspaceBuiltInAgent
+        onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
     if (!workspace.communityMode) sections.push({ id: "ai-providers", label: "AI providers", icon: "link",
       panel: (visited.has("ai-providers") || active === "ai-providers") && <WorkspaceAiProviders
         canSetPersonalAgentModel={workspace.role === "owner"} onChanged={onChanged} onPendingChange={setPending}
         onSessionExpired={onSessionExpired} /> });
-    if (!workspace.communityMode) sections.push({ id: "built-in-agent", label: "Agents", icon: "agent",
-      panel: (visited.has("built-in-agent") || active === "built-in-agent") && <WorkspaceBuiltInAgent
-        onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
-    sections.push({ id: "people", label: "People", icon: "people",
-      panel: (visited.has("people") || active === "people") && <WorkspacePeople workspace={workspace} channels={channels}
-        active={active === "people"} onChanged={onChanged}
-        roleCatalog={roleCatalog} onMemberRevoked={() => { reloadRoles(); setPeopleRevision((previous) => previous + 1); }}
-        onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
-    sections.push({ id: "roles", label: "Roles", icon: "settings",
-      panel: (visited.has("roles") || active === "roles") && <WorkspaceRoles catalog={roleCatalog} peopleRevision={peopleRevision}
-        onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
-    if (!workspace.communityMode) sections.push({ id: "federation", label: "Federation", icon: "link",
+    if (!workspace.communityMode) sections.push({ id: "federation", label: "Channel federation", icon: "link",
       panel: active === "federation" && <WorkspaceFederation active onChanged={onFederationChanged}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }

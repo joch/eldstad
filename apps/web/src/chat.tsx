@@ -77,7 +77,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const { resolution, retry: retryLinkResolution } = useChannelLinkResolution(route, onSignOut);
   const { link, knownChannelId } = route;
   const [phoneLayout, setPhoneLayout] = useState(() => window.matchMedia(phoneLayoutQuery).matches);
-  const [mobileArchivesOpen, setMobileArchivesOpen] = useState(false);
   const mobileHome = phoneLayout && !link;
   const directsOpen = link?.kind === "dms";
   const activityOpen = link?.kind === "activity";
@@ -950,7 +949,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return <SidebarChannels directory={directory} channels={channels} sharedChannels={sharedChannels}
       canJoinShared={sharedDirectory?.canJoin} selectedLocalId={selectedLocalId} selectedSharedId={sharedLink?.id}
       unreadChannel={unreadChannel} showUnread={mobileHome} draftConversations={draftConversations} collapsedGroups={collapsedGroups}
-      archivedExpanded={mobileHome ? mobileArchivesOpen : undefined} onArchivedToggle={mobileHome ? setMobileArchivesOpen : undefined}
       activeChannel={activeChannel} joinButton={joinButton} toggleGroup={toggleGroup} selectChannel={selectChannel}
       selectSharedChannel={(id) => {
         if (mobileList) {
@@ -1014,7 +1012,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       }}><ChatIcon name="people" /> View profile</button>
       <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
         close();
-        openSettings({ section: "profile" }, accountButton.current);
+        openSettings({ section: "profile", showDirectory: true }, accountButton.current);
       }}><ChatIcon name="settings" /> Settings</button>
       <button type="button" aria-disabled={signingOut} onClick={() => void signOut()}>
         <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
@@ -1112,6 +1110,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         refreshSharedDirectory();
         local.refresh();
         shared.refresh();
+      }} onOpenArchivedChannel={(id) => {
+        if (link?.kind === "channels" && link.id === id) {
+          setAccountPanel(undefined);
+          requestAnimationFrame(() => conversationHeading.current?.focus({ preventScroll: true }));
+        } else {
+          focusConversation.current = { kind: "channels", id };
+          selectChannel(id);
+        }
       }} onChannelCreated={(created) => {
         selectChannel(created.id);
         refreshDirectory();

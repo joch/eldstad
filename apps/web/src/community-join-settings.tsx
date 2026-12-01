@@ -6,6 +6,7 @@ import {
 } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { communityPolicyLabels } from "./community-join";
+import { OptionPicker } from "./search-channel-picker";
 
 const policyKinds = ["rules", "privacy"] as const;
 const settingFields = ["rulesUrl", "rulesText", "privacyUrl", "privacyText", "abuseContactUrl"] as const;
@@ -140,13 +141,9 @@ function CommunityPolicyField({ id, kind, policy, hosted, pending, onChange }: {
   const label = communityPolicyLabels[kind];
   return <fieldset className="community-join-field community-policy-field">
     <legend>{label}</legend>
-    <label className="sr-only" htmlFor={`${id}-source`}>{label} source</label>
-    <select id={`${id}-source`} value={policy.source} disabled={pending}
-      onChange={(event) => onChange({ ...policy, source: event.currentTarget.value as PolicySource })}>
-      <option value="none">None</option>
-      <option value="text">Write in Eldstad</option>
-      <option value="url">Link to a page</option>
-    </select>
+    <OptionPicker<PolicySource> label={`${label} source`} value={policy.source} disabled={pending} stacked hideLabel floating
+      options={[{ id: "none", label: "None" }, { id: "text", label: "Write in Eldstad" }, { id: "url", label: "Link to a page" }]}
+      onChange={(source) => onChange({ ...policy, source })} />
     {policy.source === "text" && <>
       <label className="sr-only" htmlFor={`${id}-text`}>{label} text</label>
       <textarea id={`${id}-text`} rows={8} maxLength={communityPolicyTextLimit} value={policy.text} readOnly={pending} required

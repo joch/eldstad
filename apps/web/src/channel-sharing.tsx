@@ -3,6 +3,7 @@ import type { FormEvent, ReactNode, RefObject } from "react";
 import type { ChannelPerson, ChatChannel, FederationChannel, WorkspaceRole } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { FederationFeedback, FederationLoadError, federationRelationshipStatus, hasOpenFederation, useFederationPanel } from "./federation-settings";
+import { OptionPicker } from "./search-channel-picker";
 import { useTimeFormatters } from "./time-format";
 
 type DialogCallbacks = { onClose: () => void; onSessionExpired: () => void };
@@ -165,7 +166,7 @@ export function ChannelSharing({ channel, active, workspaceRole, canManageFedera
     </> : managedShare ? <>
       <p><strong>{managedShare.peerName}</strong> · {federationRelationshipStatus(managedShare)}</p>
       <div><button type="button" className="secondary" disabled={pending} onClick={onOpenFederation}>
-        Open workspace federation settings
+        Open channel federation settings
       </button></div>
     </> : peers.length && roster ? <>
       <div className="federation-roster">
@@ -181,12 +182,9 @@ export function ChannelSharing({ channel, active, workspaceRole, canManageFedera
         <p>Proposing records your workspace’s approval. Once the partner approves, your workspace owners and admins in this channel can invite host participants.</p>
         <p id={workspaceId + "-history"} className="input-hint">Partner participants can read messages in threads opened since the share became active.</p>
         {containsGuests && <p className="input-hint">Remove channel guests before proposing a share.</p>}
-        <label htmlFor={workspaceId}>Partner workspace</label>
-        <select id={workspaceId} value={peer?.id ?? ""} disabled={pending || containsGuests}
-          aria-describedby={workspaceId + "-history"} onChange={(event) => setTarget(event.currentTarget.value)}>
-          <option value="" disabled>Choose a workspace</option>
-          {peers.map(({ id, origin }) => <option key={id} value={id}>{origin}</option>)}
-        </select>
+        <OptionPicker label="Partner workspace" value={peer?.id ?? ""} disabled={pending || containsGuests} stacked floating
+          descriptionId={workspaceId + "-history"} fallbackLabel="Choose a workspace" onChange={setTarget}
+          options={peers.map(({ id, origin }) => ({ id, label: origin }))} />
         <button type="submit" className="primary" disabled={pending || containsGuests || !peer}>Propose share</button>
       </form>
     </> : peers.length ? <p>Choose a private channel to propose a share with a partner workspace.</p>

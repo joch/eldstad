@@ -76,7 +76,7 @@ Use the same Compose project for later operations so it keeps using the workspac
 
 The app binds to loopback and PostgreSQL stays on the Compose network. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and forward `text/event-stream` responses without buffering. Avoid recording secret webhook URLs in reverse proxy access logs.
 
-Open the configured origin and create the owner account using the setup token. Eldstad creates `#general` as the default channel. Open the account menu and choose **Settings → Workspace → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
+Open the configured origin and create the owner account using the setup token. Eldstad creates `#general` as the default channel. Open the account menu and choose **Settings → Workspace → People & access → People** to create an email-bound invitation. A link expires after 48 hours and can create one account.
 
 Eldstad defaults to 384 simultaneous live chat streams per instance. For larger workspaces, configure `ELDSTAD_MAX_LIVE_STREAMS` and size your reverse proxy and database for the expected load. [Live chat capacity](docs/operations.md#live-chat-capacity)
 
@@ -130,19 +130,19 @@ If the app fails to start, check its logs for an incomplete configuration, misma
 
 ### Control who can join
 
-New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People**, owners and admins can create a one-use invitation tied to an email address.
+New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People & access → People**, owners and admins can create a one-use invitation tied to an email address.
 
 Shareable invite links, **Open sign-up**, and **Approved email domains** all require email verification. Enable [email delivery](#reset-a-password) with password sign-in allowed, [Google sign-in](#enable-google-sign-in), or [company sign-in](#enable-company-sign-in-oidc). Each shareable link has its own expiry and maximum successful joins. The defaults are 7 days and 10 joins. Copy the link when you create it.
 
-Workspace owners can enable **Open sign-up** under **Settings → Workspace → Sign-in → Who can join?**. New visitors can then create an account from the sign-in page after verifying their email. New members land in the default channel and get access to workspace channels and their existing history. Private channels still require an invitation from the channel owner. Switching back to **Invite only** invalidates pending open sign-ups and leaves existing invitations available until they expire or are revoked.
+Workspace owners can enable **Open sign-up** under **Settings → Workspace → People & access → Sign-in → Who can join?**. New visitors can then create an account from the sign-in page after verifying their email. New members land in the default channel and get access to workspace channels and their existing history. Private channels still require an invitation from the channel owner. Switching back to **Invite only** invalidates pending open sign-ups and leaves existing invitations available until they expire or are revoked.
 
 Choose **Approved email domains** to limit self-service sign-up to verified addresses on the domains you enter. Enter each domain explicitly, for example `example.com` and `team.example.com`. The rule also applies to shareable invite links. Use a one-time invitation tied to an email address to invite a guest from another domain.
 
 ### Run an open community
 
-Use a dedicated workspace and create the channels and initial messages you want new members to see. In **Settings → Workspace → General**, a workspace owner can turn on **Community safeguards**. Close any active or pending federation relationships and disconnect legacy channel shares before enabling them. Choose how people join separately under **Sign-in**.
+Use a dedicated workspace and create the channels and initial messages you want new members to see. In **Settings → Workspace → Workspace details**, a workspace owner can turn on **Community safeguards**. Close any active or pending federation relationships and disconnect legacy channel shares before enabling them. Choose how people join separately under **Sign-in**.
 
-Under **Settings → Workspace → Community join page**, the owner can write rules and a privacy notice in Eldstad or link to existing HTTPS pages. Add an HTTPS or mailto link for abuse and appeals. With Community safeguards on, Eldstad shows the workspace name and configured links on the join page. Invite-only workspaces show the join page to visitors with a valid invitation. Policies written in Eldstad have public URLs that anyone with the address can read while safeguards are on, including when the workspace is invite-only.
+Under **Settings → Workspace → People & access → Community join page**, the owner can write rules and a privacy notice in Eldstad or link to existing HTTPS pages. Add an HTTPS or mailto link for abuse and appeals. With Community safeguards on, Eldstad shows the workspace name and configured links on the join page. Invite-only workspaces show the join page to visitors with a valid invitation. Policies written in Eldstad have public URLs that anyone with the address can read while safeguards are on, including when the workspace is invite-only.
 
 With safeguards on, regular members can post in channels and reply in existing direct conversations. Owners and admins can start direct conversations and create channels, subject to the workspace’s channel creation policy. Regular members can mention up to three people in a message. Links, attachments, role and agent mentions, and MCP connections are reserved for staff. A member can send or edit eight messages in a burst and regains one posting credit every ten seconds, across all conversations.
 
@@ -175,13 +175,13 @@ Existing members can sign in as usual and choose **Settings → Security → Con
 
 ### Choose which sign-in methods members can use
 
-Workspace owners can allow passwords, passkeys, Google, and company SSO under **Settings → Workspace → Sign-in**. Google and company SSO are available after provider setup. Every active member and guest needs a credential for at least one enabled method before you can save. Turning off a method blocks new sign-ins through that method and leaves existing sessions active.
+Workspace owners can allow passwords, passkeys, Google, and company SSO under **Settings → Workspace → People & access → Sign-in**. Google and company SSO are available after provider setup. Every active member and guest needs a credential for at least one enabled method before you can save. Turning off a method blocks new sign-ins through that method and leaves existing sessions active.
 
 New members can accept invitations with an allowed password or a configured external provider. Members set up passkeys after joining. In required company SSO mode, the designated emergency owner can still sign in with a password or passkey.
 
 ### Enable company sign-in (OIDC)
 
-Select **Set up company SSO** under **Settings → Workspace → Sign-in** to find the callback URL. Register an OpenID Connect web application that uses a client secret with your identity provider and add that URL as an allowed redirect URI. Enter the provider’s public HTTPS issuer URL, client ID, and client secret in Eldstad, then select **Test connection** with a company account that matches your Eldstad email. After the test succeeds, company sign-in is available alongside your existing methods. Eldstad encrypts the client secret with `BETTER_AUTH_SECRET`.
+Select **Set up company SSO** under **Settings → Workspace → People & access → Sign-in** to find the callback URL. Register an OpenID Connect web application that uses a client secret with your identity provider and add that URL as an allowed redirect URI. Enter the provider’s public HTTPS issuer URL, client ID, and client secret in Eldstad, then select **Test connection** with a company account that matches your Eldstad email. After the test succeeds, company sign-in is available alongside your existing methods. Eldstad encrypts the client secret with `BETTER_AUTH_SECRET`.
 
 Existing members connect their company account under **Settings → Security** while signed in. New members can use company sign-in to accept an invitation or join a workspace with open sign-up. Email-bound invitations require the matching email address. Shareable links and open sign-up require the provider to mark the email as verified.
 
@@ -225,15 +225,15 @@ Send the link privately to the verified account owner. They choose a new passwor
 
 ## Channels
 
-In **Settings → Workspace → General**, choose whether everyone, owners and admins, or owners only can create channels. New workspaces allow everyone to create them. Upgraded workspaces keep their previous owners-only policy until an owner changes it. Workspace channels include current members and people who join later. A private channel initially includes its creator.
+In **Settings → Workspace → Workspace details**, choose whether everyone, owners and admins, or owners only can create channels. New workspaces allow everyone to create them. Upgraded workspaces keep their previous owners-only policy until an owner changes it. Workspace channels include current members and people who join later. A private channel initially includes its creator.
 
 Open the **…** menu in the channel header to copy a link that works for people who already have access. Channel creators own their channels. Channel owners can edit channel details, manage webhooks, and transfer ownership to a current channel member in **Channel settings**. In private channels, use **Members** to add or remove a teammate. Workspace owners can manage external sharing in channels they already belong to.
 
-You can manage guest access for a private, unshared channel you own in **Channel settings → Members**. Workspace owners and admins can also use **Settings → Workspace → People → Guests** and select a channel they own. Use an email address without an existing account on this instance. Send the one-time invitation link privately to the invited person, who verifies that email address using email delivery or an enabled identity provider. Guests see their channel from the moment they join, including its new messages, threads, and published files. Channel activity reports unread messages within that history. Guest posts keep their **Guest** label, and posts from shared workspaces show **External** with the source workspace.
+You can manage guest access for a private, unshared channel you own in **Channel settings → Members**. Workspace owners and admins can also use **Settings → Workspace → People & access → People → Guests** and select a channel they own. Use an email address without an existing account on this instance. Send the one-time invitation link privately to the invited person, who verifies that email address using email delivery or an enabled identity provider. Guests see their channel from the moment they join, including its new messages, threads, and published files. Channel activity reports unread messages within that history. Guest posts keep their **Guest** label, and posts from shared workspaces show **External** with the source workspace.
 
 Open **Settings → Workspace → Channels**, or use **Organize channels** next to the channel list heading. Select **New channel** to create a channel, or use the sidebar **+** to open the form directly. Use **Channel group** to place the new channel in a group you manage. Select an existing channel to open its settings, or use **Move** to put it in a different sidebar group. The workspace’s channel-creation policy also controls who can create groups. Group creators and workspace owners can change the groups they manage. Members see only the channels they can access. Each browser remembers which groups you collapsed, and unread local channels stay visible in collapsed groups.
 
-From **Channel settings → General**, the channel owner can archive, restore, or permanently delete a channel. Archive keeps its history available in **Archived channels** and ends federation sharing. Choose a new default channel before archiving or deleting the current default. Ask departing channel owners to hand over their channels before you revoke their access.
+From **Channel settings → Ownership & lifecycle**, the channel owner can transfer ownership, archive, restore, or permanently delete a channel. Archiving ends federation sharing. Members with access can read retained history under **Settings → Workspace → Channels → Archived channels**. Channel owners can open **Settings** beside an archived channel to restore it. Choose a new default channel before archiving or deleting the current default. Ask departing channel owners to hand over their channels before you revoke their access.
 
 Switch channels from the desktop sidebar or **Home** on a phone. Home shows unread channels above your channel groups. Messages, thread links, and unread positions belong to their channels. Webhooks belong to the channel where you create them. Removing a private-channel member also removes their agents’ access to that channel.
 
@@ -314,13 +314,13 @@ The AWS SDK uses its [standard credential chain](https://docs.aws.amazon.com/sdk
 
 ## Share a channel with another workspace
 
-Both operators exchange installation IDs from **Settings → Workspace → Federation** and configure a matching per-pair secret in `ELDSTAD_FEDERATION_TRUST`. Each entry holds the other installation’s HTTPS origin, ID, and a random 32-byte base64url secret. The same secret is configured at both ends. Loopback HTTP is available for local testing.
+Both operators exchange installation IDs from **Settings → Workspace → Channel federation** and configure a matching per-pair secret in `ELDSTAD_FEDERATION_TRUST`. Each entry holds the other installation’s HTTPS origin, ID, and a random 32-byte base64url secret. The same secret is configured at both ends. Loopback HTTP is available for local testing.
 
 Managed shares are bound to the approved peer origin and installation ID. Disconnect and approve a new share when moving a peer to a different origin.
 
 1. On the host, a workspace owner or admin who belongs to a private channel opens **Channel settings → Sharing**. Review the host roster and propose the share to a configured partner. Remove any channel guests and outstanding guest invitations first.
-2. An owner or admin at the partner reviews and approves the proposal from **Settings → Workspace → Federation**. The share connects with the approved host roster.
-3. Each side’s owners and admins use **Federation** to invite named members from their workspace. Host owners and admins must already belong to the channel and can invite other host members. Invitees accept in **Settings → Personal → Invitations**. Partner participants then see the channel under **Shared channels**. They see eligible posts and threads from share activation. New host participants get the channel’s local history.
+2. An owner or admin at the partner reviews and approves the proposal from **Settings → Workspace → Channel federation**. The share connects with the approved host roster.
+3. Each side’s owners and admins use **Channel federation** to invite named members from their workspace. Host owners and admins must already belong to the channel and can invite other host members. Invitees accept in **Settings → Personal → Channel invitations**. Partner participants then see the channel under **Shared channels**. They see eligible posts and threads from share activation. New host participants get the channel’s local history.
 4. Admins can remove their own participants, and either side can disconnect. Partner-side removal and disconnection take effect locally right away and show pending until the host confirms. The host retains the conversation and rejects queued sends that arrive after it records revocation.
 
 The host stores and orders shared human text posts and thread replies. This works best for small channels. Existing owner-only link shares continue to use `ELDSTAD_FEDERATION_PEERS`. Configure mutual trust to propose a new admin-approved share. Moving an existing channel to the new model requires disconnecting the old share and approving a new one.
@@ -363,7 +363,7 @@ Senders that control retries can set `Idempotency-Key` to a stable delivery ID o
 
 ## Agent handoffs
 
-Open **Settings → Personal → Agents**, name the agent you already use, and select the local channels it can access. Copy the MCP URL and save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
+Open **Settings → Personal → External agents**, name the agent you already use, and select the local channels it can access. Copy the MCP URL and save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
 
 Use **Edit channels** on an agent to update its access. The same token and agent identity work across every granted channel you can still access. Existing agents keep their tokens and current channels. Removing a grant takes effect immediately and preserves attribution on earlier messages and handoffs.
 

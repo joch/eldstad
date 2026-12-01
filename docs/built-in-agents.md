@@ -8,8 +8,8 @@ A workspace admin can set up named agents and assign each to one or more local c
 
 ### Set up the agent
 
-1. The server operator supplies an API key and optional HTTPS base URL for Opper AI or OpenAI. In **Workspace settings → AI providers**, a workspace owner or admin can see which providers are configured and use **Test connection** to check a streamed tool call with synthetic data.
-2. In **Workspace settings → Agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channels where it is available. Public web search and page reading are optional. The admin can connect up to eight remote MCP servers. Choose credentials appropriate for every assigned channel's audience.
+1. The server operator supplies an API key and optional HTTPS base URL for Opper AI or OpenAI. In **Settings → Workspace → AI & agents → AI providers**, a workspace owner or admin can see which providers are configured and use **Test connection** to check a streamed tool call with synthetic data.
+2. In **Settings → Workspace → AI & agents → Channel agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channels where it is available. Public web search and page reading are optional. The admin can connect up to eight remote MCP servers. Choose credentials appropriate for every assigned channel's audience.
 3. The admin saves and enables the agent. After saving, they can upload or replace its photo, which appears on its replies. The agent appears in the mention picker for eligible members in each selected channel. Disabling it removes it from the pickers and stops pending runs while preserving attribution on earlier replies.
 
 ### Listen for channel events
@@ -57,7 +57,7 @@ Set the provider key and optional base URL in the server environment or Compose 
 | OpenAI | `OPENAI_API_KEY` | `OPENAI_BASE_URL` | `https://api.openai.com/v1` |
 | Opper AI | `OPPER_API_KEY` | `OPPER_BASE_URL` | `https://api.opper.ai/v3/compat` |
 
-Open **Settings → AI providers** as a workspace owner or admin to test a model with synthetic data. Under **Workspace → Agents**, choose an unshared local channel you own, a provider, and a model. Both model fields offer searchable suggestions from the provider’s model endpoint and accept a model ID typed directly. Provider keys stay in the server environment. MCP connector tokens are encrypted separately with the instance secret and are write-only in the agent form.
+Open **Settings → Workspace → AI & agents → AI providers** as a workspace owner or admin to test a model with synthetic data. Under **Workspace → AI & agents → Channel agents**, choose an unshared local channel you own, a provider, and a model. Both model fields offer searchable suggestions from the provider’s model endpoint and accept a model ID typed directly. Provider keys stay in the server environment. MCP connector tokens are encrypted separately with the instance secret and are write-only in the agent form.
 
 With **Allow public web access** enabled, OpenAI uses the Responses web search tool. Page opening depends on model support. Opper AI uses its public search and page-fetch endpoints with the configured Opper AI key. It can open a public HTTPS link or domain named in the conversation, or a public HTTPS link returned by search.
 
@@ -85,7 +85,7 @@ The OAuth callback is `/api/workspace/built-in-agent/connector/oauth/callback` o
 
 ## Personal agent
 
-Configure the provider key and optional base URL from the table above. A workspace owner can then open **Settings → AI providers → Personal agent model** and save a Responses-compatible model that supports function calls. The selected model applies to new personal agent runs and scheduled tasks without a restart. The provider processes questions and relevant chat messages.
+Configure the provider key and optional base URL from the table above. A workspace owner can then open **Settings → Workspace → AI & agents → AI providers → Personal agent model** and save a Responses-compatible model that supports function calls. The selected model applies to new personal agent runs and scheduled tasks without a restart. The provider processes questions and relevant chat messages.
 
 Existing `ELDSTAD_PERSONAL_AGENT_PROVIDER` and `ELDSTAD_PERSONAL_AGENT_MODEL` environment values provide the default until an owner saves a model in Settings.
 

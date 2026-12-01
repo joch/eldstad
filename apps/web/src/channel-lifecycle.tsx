@@ -74,7 +74,7 @@ export function ChannelLifecyclePanel({ channel, isDefault, onChanged, onPending
     }
   }
 
-  if (isDefault) return <p className="members-notice">Choose a different default channel in Workspace settings before archiving or deleting this one.</p>;
+  if (isDefault) return <p className="members-notice">Choose a different default channel in Workspace details before archiving or deleting this one.</p>;
 
   return <div className="settings-panel-stack" onKeyDown={(event) => {
     if (event.key !== "Escape" || !confirmation || pending) return;

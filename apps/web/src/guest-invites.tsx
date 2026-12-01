@@ -44,7 +44,8 @@ export function WorkspaceGuestAccess({ channels, pending, paused, ...controls }:
           : "You can invite guests to private channels you own with sharing turned off."}</p>
       </div>
       {eligible.length > 0 && <OptionPicker label="Guest channel" stacked hideLabel value={channel?.id ?? ""} disabled={controls.blocked || pending}
-        options={eligible.map(({ id, name }) => ({ id, label: `#${name}` }))} onChange={setChannelId} />}
+        options={[{ id: "", label: channel ? "Clear selection" : "Choose a channel" },
+          ...eligible.map(({ id, name }) => ({ id, label: `#${name}` }))]} onChange={setChannelId} />}
     </header>
     {channel && <ManageGuestAccess key={channel.id} channelId={channel.id} channelName={channel.name}
       shared={false} paused={paused} embedded {...controls} />}

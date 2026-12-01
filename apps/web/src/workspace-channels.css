@@ -34,6 +34,7 @@
 .workspace-channel-rows { list-style: none; margin: 0; padding: 0; border-block-start: 1px solid var(--divider); }
 .workspace-channel-rows > li, .workspace-channel-empty { border-block-end: 1px solid var(--divider); }
 .workspace-channel-empty { margin: 0; padding: 9px 8px; }
+.workspace-channel-archive-hint { margin: 0 0 8px; }
 .workspace-channel-row { padding-inline-end: 2px; gap: 4px; }
 
 .workspace-channel-open, .workspace-channel-label-static {
