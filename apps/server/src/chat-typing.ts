@@ -11,7 +11,7 @@ const maxTypingSources = 8;
 const maxTypingRequests = 4;
 
 type TypingActor = ChatTypingEvent["actor"];
-type TypingScope = { sources: Map<string, number>; shownUntil: number; lastPulse: number };
+type TypingScope = { sources: Map<string, number>; shownUntil: number; lastPulse: number; lastQuickRestart: number };
 
 function pruneSources({ sources }: TypingScope, now: number) {
   for (const [source, expiresAt] of sources) {
@@ -19,7 +19,7 @@ function pruneSources({ sources }: TypingScope, now: number) {
   }
 }
 
-export function createChatTyping(publish: (event: ChatTypingEvent) => void, clock = Date.now) {
+export function createChatTyping(publish: (event: ChatTypingEvent, expiresAt: number) => void, clock = () => performance.now()) {
   const scopes = new Map<string, TypingScope>();
   let nextSweep = 0;
   return (actor: TypingActor, channelId: string, threadId: string | null, active: boolean, sourceId = actor.id) => {
@@ -36,7 +36,7 @@ export function createChatTyping(publish: (event: ChatTypingEvent) => void, cloc
     let scope = scopes.get(key);
     if (!scope) {
       if (!active || scopes.size >= maxTypingScopes) return;
-      scope = { sources: new Map(), shownUntil: 0, lastPulse: -Infinity };
+      scope = { sources: new Map(), shownUntil: 0, lastPulse: -Infinity, lastQuickRestart: -Infinity };
       scopes.set(key, scope);
     }
     pruneSources(scope, now);
@@ -45,14 +45,18 @@ export function createChatTyping(publish: (event: ChatTypingEvent) => void, cloc
     if (active) {
       if (!scope.sources.has(sourceId) && scope.sources.size >= maxTypingSources) return;
       scope.sources.set(sourceId, expiresAt);
-      if (now - scope.lastPulse < typingRefresh) return;
+      if (now - scope.lastPulse < typingRefresh) {
+        // One quick restart after a stop can bypass the refresh throttle.
+        if (scope.shownUntil || now - scope.lastQuickRestart < typingRefresh) return;
+        scope.lastQuickRestart = now;
+      }
       scope.lastPulse = now;
       scope.shownUntil = expiresAt;
     } else {
       if (!scope.sources.delete(sourceId) || scope.sources.size || scope.shownUntil <= now) return;
       scope.shownUntil = 0;
     }
-    publish({ channelId, threadId, actor, active, expiresAt });
+    publish({ channelId, threadId, actor, active, ttlMs: typingLifetime }, expiresAt);
   };
 }
 

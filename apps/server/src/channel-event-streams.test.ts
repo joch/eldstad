@@ -98,10 +98,11 @@ test("typing reaches only other modern viewers of the selected channel and never
   const otherRoom = streams.reserve("other", "other-room", true, true);
   const event = {
     actor: { id: "actor", name: "Anna", kind: "person" as const }, channelId: "room", threadId: "thread",
-    active: true, expiresAt: Date.now() + 6_000,
+    active: true, ttlMs: 6_000,
   };
-  streams.publishTyping(event);
-  streams.publishTyping({ ...event, active: false });
+  const expiresAt = performance.now() + 6_000;
+  streams.publishTyping(event, expiresAt);
+  streams.publishTyping({ ...event, active: false }, expiresAt);
 
   assert.equal(await viewer.waitForChange(0), true);
   assert.equal(viewer.takeChannelChange(), false);
@@ -113,9 +114,9 @@ test("typing reaches only other modern viewers of the selected channel and never
     assert.equal(stream.takeTypingFrames(), "");
   }
 
-  streams.publishTyping({ ...event, expiresAt: Date.now() - 1 });
+  streams.publishTyping(event, performance.now() - 1);
   assert.equal(viewer.takeTypingFrames(), "");
-  streams.publishTyping(event);
+  streams.publishTyping(event, expiresAt);
   streams.wake({ channelId: "room", memberId: "viewer", access: true });
   assert.equal(viewer.takeTypingFrames(), "");
 

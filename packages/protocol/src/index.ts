@@ -831,7 +831,7 @@ export interface ChatTypingEvent {
   threadId: string | null;
   actor: { id: string; name: string; kind: "person" | "agent" };
   active: boolean;
-  expiresAt: number;
+  ttlMs: number;
 }
 
 export interface ChatActivitySummary {

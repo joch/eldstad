@@ -46,12 +46,12 @@ export function ConversationTyping({ channelId, threadId, ownId, live }: TypingS
   const [text, setText] = useState("");
 
   useEffect(() => {
-    const active = new Map<string, ChatTypingEvent>();
+    const active = new Map<string, { actor: ChatTypingEvent["actor"]; expiresAt: number }>();
     let timer: number | undefined;
 
     function update() {
       window.clearTimeout(timer);
-      const now = Date.now();
+      const now = performance.now();
       let nextExpiry = Infinity;
       for (const [id, event] of active) {
         if (event.expiresAt <= now) active.delete(id);
@@ -68,7 +68,7 @@ export function ConversationTyping({ channelId, threadId, ownId, live }: TypingS
         const { actor } = event;
         if (event.channelId !== channelId || event.threadId !== threadId || actor.kind === "person" && actor.id === ownId) return;
         const id = `${actor.kind}:${actor.id}`;
-        if (event.active) active.set(id, event);
+        if (event.active) active.set(id, { actor, expiresAt: performance.now() + event.ttlMs });
         else if (!active.delete(id)) return;
       }
       update();

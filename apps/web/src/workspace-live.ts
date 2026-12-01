@@ -97,10 +97,9 @@ export function createWorkspaceLive(random = Math.random) {
         let state: ChatTypingEvent;
         try { state = JSON.parse(event.data); } catch { return; }
         if (!state || typeof state.channelId !== "string" || (state.threadId !== null && typeof state.threadId !== "string")
-          || typeof state.active !== "boolean" || !Number.isFinite(state.expiresAt)
+          || typeof state.active !== "boolean" || !Number.isFinite(state.ttlMs) || state.ttlMs <= 0
           || typeof state.actor?.id !== "string" || typeof state.actor.name !== "string"
           || (state.actor.kind !== "person" && state.actor.kind !== "agent")) return;
-        if (state.active && state.expiresAt <= Date.now()) return;
         publishTyping(state);
       };
       source.addEventListener("workspace-ready", ready);

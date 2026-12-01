@@ -220,11 +220,12 @@ test("typing is authorized, delivered separately from messages, and not replayed
   assert.equal(started.id, undefined);
   assert.deepEqual(started.data, {
     channelId: room.id, threadId: thread.id, actor: { id: user.id, name: user.name, kind: "person" },
-    active: true, expiresAt: started.data.expiresAt,
+    active: true, ttlMs: 6_000,
   });
-  assert.ok(started.data.expiresAt > Date.now());
   assert.equal((await typing(owner, room.id, thread.id, false)).status, 204);
   assert.equal((await selected.until(({ event }) => event === "typing")).data.active, false);
+  assert.equal((await typing(owner, room.id, thread.id, true)).status, 204);
+  assert.equal((await selected.until(({ event }) => event === "typing")).data.active, true);
 
   const sentinel = await send(owner, otherRoom.id, "The other room still delivers messages.");
   await other.until(({ event, data }) => {

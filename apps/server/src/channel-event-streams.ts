@@ -85,7 +85,7 @@ export function createChannelEventStreams({ instanceLimit = 384, perMemberLimit 
         },
         takeTypingFrames() {
           if (!typing.size) return "";
-          const now = Date.now();
+          const now = performance.now();
           const frames = [...typing.values()].filter(({ expiresAt }) => expiresAt > now).map(({ frame }) => frame).join("");
           typing.clear();
           return frames;
@@ -145,10 +145,10 @@ export function createChannelEventStreams({ instanceLimit = 384, perMemberLimit 
     publishWorkspace(memberId: string, update: ChatWorkspaceUpdate) {
       for (const push of workspaceMembers.get(memberId) ?? []) push(update);
     },
-    publishTyping(event: ChatTypingEvent) {
+    publishTyping(event: ChatTypingEvent, expiresAt: number) {
       const subscriptions = typingChannels.get(event.channelId);
       if (!subscriptions?.size) return;
-      const { actor, threadId, expiresAt } = event;
+      const { actor, threadId } = event;
       const frame = {
         key: JSON.stringify([threadId, actor.kind, actor.id]),
         excludeMemberId: actor.kind === "person" ? actor.id : undefined,

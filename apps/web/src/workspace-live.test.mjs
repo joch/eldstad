@@ -91,7 +91,7 @@ test("a detached retry cancels its timer and preserves reconciliation for the ne
 });
 
 test("typing goes only to live typing subscribers and clears when the stream disconnects", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const live = createWorkspaceLive();
   const updates = [];
   const typing = [];
@@ -100,11 +100,11 @@ test("typing goes only to live typing subscribers and clears when the stream dis
   const stream = new Stream();
   const detach = live.attach(stream);
   const signal = { channelId: "room", threadId: "thread", actor: { id: "alice", name: "Alice", kind: "person" },
-    active: true, expiresAt: 7_000 };
+    active: true, ttlMs: 6_000 };
   const pushTyping = (data) => stream.dispatchEvent(new MessageEvent("typing", { data }));
   pushTyping(JSON.stringify(signal));
   stream.ready();
-  pushTyping(JSON.stringify({ ...signal, expiresAt: 1_000 }));
+  pushTyping(JSON.stringify({ ...signal, ttlMs: 0 }));
   pushTyping("not json");
   pushTyping(JSON.stringify({ ...signal, actor: null }));
   pushTyping(JSON.stringify(signal));
