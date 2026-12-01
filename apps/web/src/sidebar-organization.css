@@ -6,12 +6,12 @@
 .rail-channel-group-toggle {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   min-height: 32px;
-  padding: 4px 7px;
+  padding: 4px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--quiet);
   font: inherit;
@@ -22,11 +22,10 @@
 
 .rail-channel-group-toggle .chat-icon { flex: none; width: 13px; height: 13px; }
 .rail-channel-group-toggle[aria-expanded="false"] .chat-icon { transform: rotate(-90deg); }
-.rail-channel-group-toggle:hover { background: var(--panel); color: var(--ink); }
+.rail-channel-group-toggle:hover { background: var(--hover); color: var(--ink); }
 .rail-channel-group-toggle[data-current] { color: var(--accent); }
-.rail-channel-group-rows:not([hidden]) { display: grid; gap: 2px; padding-inline-start: 10px; }
+.rail-channel-group-rows:not([hidden]) { display: grid; gap: 2px; padding-inline-start: 12px; }
 .rail-channel-group-rows p { padding: 5px 8px; color: var(--quiet); font-size: 12px; }
-.channel-nav .channel-entry[data-unread="true"] { font-weight: 650; }
 
 .direct-message-row {
   --dismiss-size: 29px;
@@ -72,7 +71,7 @@
 }
 
 .direct-message-row:is(:hover, :focus-within) .direct-message-dismiss { opacity: 1; pointer-events: auto; }
-.direct-message-dismiss:hover { background: var(--panel); color: var(--ink); }
+.direct-message-dismiss:hover { background: var(--hover); color: var(--ink); }
 .direct-message-dismiss:disabled { color: color-mix(in srgb, var(--quiet) 55%, transparent); }
 
 @media (max-width: 680px), (pointer: coarse) {

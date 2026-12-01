@@ -13,15 +13,12 @@
 .personal-agent-private .chat-icon { width: 14px; height: 14px; }
 
 .personal-agent-setup {
-  width: min(100%, 405px);
+  width: min(100%, 440px);
   margin: 14px auto 20px;
   gap: 10px;
   padding: clamp(16px, 4vw, 26px);
-  border: 1px solid var(--hair);
-  border-radius: 12px;
-  background: var(--panel);
 }
-.personal-agent-setup h2 { margin: 0; font-size: 18px; }
+.personal-agent-setup h2 { margin: 0; font-size: 21px; line-height: 1.25; letter-spacing: -.025em; }
 .personal-agent-setup .personal-agent-buttons .primary { margin-top: 0; }
 .personal-agent-setup label { margin-top: 4px; }
 .personal-agent-setup input { min-width: 0; }
@@ -40,7 +37,7 @@
 .personal-agent-connectors-footer .primary { margin-top: 0; }
 
 .personal-agent-avatar {
-  background: var(--heat-wash);
+  background: var(--selected);
   color: var(--accent);
 }
 .personal-agent-avatar .chat-icon { width: 20px; height: 20px; }
@@ -64,11 +61,11 @@
   overflow: auto;
   display: grid;
   align-content: start;
-  gap: 6px;
+  gap: 8px;
   margin: 2px clamp(12px, 2.1vw, 20px) 7px;
   padding: 10px 12px;
-  border: 1px solid var(--hair);
-  border-radius: 9px;
+  border: 1px solid var(--divider);
+  border-radius: 7px;
   background: var(--panel);
   overflow-wrap: anywhere;
 }
@@ -87,8 +84,8 @@
   justify-self: start;
   max-width: 100%;
   margin: 2px 5px;
-  border: 1px solid var(--hair);
-  border-radius: 7px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
   background: var(--panel);
   font-size: 12px;
 }
@@ -114,7 +111,7 @@
   color: var(--quiet);
   cursor: pointer;
 }
-.personal-agent-context button:hover { color: var(--ink); }
+.personal-agent-context button:hover { color: var(--ink); background: var(--hover); }
 .personal-agent-context .chat-icon { width: 14px; height: 14px; flex: none; }
 .personal-agent-draft-status { margin: 0 4px 6px; color: var(--quiet); font-size: 13px; }
 
@@ -128,9 +125,9 @@
   color: var(--ink);
   font: inherit;
   line-height: 1.5;
-  border: 1px solid var(--hair);
-  border-radius: 8px;
-  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--paper);
 }
 .personal-writing-draft-feedback { display: grid; gap: 4px; justify-items: start; }
 .personal-writing-draft .secondary { display: inline-flex; gap: 6px; align-items: center; min-height: 34px; }

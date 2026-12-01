@@ -76,7 +76,7 @@ export function Composer({ label, placeholder, draft, allowAttachments, channelI
             personalAgent={personalAgent} focusAtEnd={focusAtEnd} enableFormatting onSubmit={() => form.current?.requestSubmit()} />
           <button type="submit" className="send" disabled={!ready}
             aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
-            {draft.sending ? "…" : draft.attempt ? "Retry" : <span aria-hidden="true">↑</span>}
+            {draft.sending ? "…" : draft.attempt ? "Retry" : <ChatIcon name="arrowUp" />}
           </button>
         </div>
       </div>

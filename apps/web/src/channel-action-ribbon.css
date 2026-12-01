@@ -1,9 +1,8 @@
 .channel-action-ribbon {
   flex: none;
   min-width: 0;
-  padding: 6px clamp(12px, 2.1vw, 24px);
-  border-bottom: 1px solid var(--hair);
-  background: var(--paper);
+  padding: 7px var(--conversation-gutter, 16px);
+  border-bottom: 1px solid var(--divider);
 }
 
 .channel-action-ribbon-row {
@@ -21,10 +20,10 @@
   gap: 5px;
   min-height: 32px;
   margin: 0;
-  padding: 0 10px;
-  border: 1px solid var(--hair);
+  padding: 0 9px;
+  border: 1px solid var(--divider);
   border-radius: 6px;
-  background: var(--paper);
+  background: transparent;
   color: var(--ink);
   font: inherit;
   font-size: 13px;
@@ -33,11 +32,12 @@
   white-space: nowrap;
 }
 
-.channel-action-ribbon-first,
-.channel-action-ribbon-button:not(:disabled):hover,
-.channel-action-overflow[open] > summary {
-  background: var(--panel);
+.channel-action-ribbon-first, .channel-action-overflow[open] > summary {
+  border-color: color-mix(in srgb, var(--accent) 25%, var(--divider));
+  background: var(--selected);
+  color: var(--accent);
 }
+.channel-action-ribbon-button:not(:disabled):hover { background: var(--hover); }
 
 .channel-action-overflow {
   flex: none;

@@ -154,7 +154,7 @@ export function SettingsDialog<Id extends string>({
     <div className="settings-layout" data-tabs={showTabs || undefined}
       data-directory={showingDirectory || undefined} data-detail={detail != null || undefined}>
       <header className="settings-header">
-        <span className="brand settings-brand" aria-hidden="true"><span className="brand-mark" />Eldstad</span>
+        <span className="brand-mark settings-brand" aria-hidden="true" />
         <div className="settings-dialog-heading">
           <h2 id={`${id}-title`}>{title}</h2>
           {subtitle && <p>{subtitle}</p>}

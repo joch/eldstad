@@ -1045,39 +1045,41 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           <WorkspaceLogo logoId={workspace?.logoId} />
           <h2 className="rail-workspace-name" title={workspaceName}>{workspaceName}</h2>
         </div>
-        <div className="rail-tools">
-          <button type="button" className="channel-entry rail-search" aria-haspopup="dialog" aria-label="Search" ref={railSearch}
-            aria-keyshortcuts="Meta+K Control+K" onClick={(event) => openSearch(event.currentTarget)}>
-            <ChatIcon name="search" /><span className="channel-label">Search</span>
-            <kbd className="search-shortcut" aria-hidden="true">{/Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd>
-          </button>
-          <button type="button" className="channel-entry" aria-current={activityOpen ? "page" : undefined}
-            aria-label={unreadActivityCount ? "Activity, " + activityBadgeLabel : "Activity"} ref={activityOpen ? activeChannel : undefined}
-            onClick={selectActivity}>
-            <ChatIcon name="inbox" /><span>Activity</span>
-            {unreadActivityCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadActivityCount}</span>}
-          </button>
-          <button type="button" className="channel-entry" aria-current={savedOpen ? "page" : undefined}
-            ref={savedOpen ? activeChannel : undefined} onClick={selectSaved}>
-            <ChatIcon name="bookmark" /><span>Saved</span>
-          </button>
-          {renderModerationShortcut()}
-          {!communityMode && <button type="button" className="channel-entry" aria-current={personalAgentLink ? "page" : undefined}
-            ref={personalAgentLink ? activeChannel : undefined} onClick={() => selectPersonalAgent()}>
-            <ChatIcon name="sparkles" /><span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
-          </button>}
-        </div>
-        {renderChannelSections(unreadChannel)}
-        {directory?.directMessages && <nav aria-labelledby="rail-messages-title" className="channel-nav">
-          <div className="channel-nav-heading">
-            <h2 id="rail-messages-title">Messages</h2>
-            {!communityMember && <button type="button" className="text-button add-channel" aria-label="New direct message"
-              title="New direct message" aria-haspopup="dialog" ref={directMessageButton}
-              onClick={(event) => openSearch(event.currentTarget, [])}>+</button>}
+        <div className="rail-scroll">
+          <div className="rail-tools">
+            <button type="button" className="channel-entry rail-search" aria-haspopup="dialog" aria-label="Search" ref={railSearch}
+              aria-keyshortcuts="Meta+K Control+K" onClick={(event) => openSearch(event.currentTarget)}>
+              <ChatIcon name="search" /><span className="channel-label">Search</span>
+              <kbd className="search-shortcut" aria-hidden="true">{/Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd>
+            </button>
+            <button type="button" className="channel-entry" aria-current={activityOpen ? "page" : undefined}
+              aria-label={unreadActivityCount ? "Activity, " + activityBadgeLabel : "Activity"} ref={activityOpen ? activeChannel : undefined}
+              onClick={selectActivity}>
+              <ChatIcon name="inbox" /><span>Activity</span>
+              {unreadActivityCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadActivityCount}</span>}
+            </button>
+            <button type="button" className="channel-entry" aria-current={savedOpen ? "page" : undefined}
+              ref={savedOpen ? activeChannel : undefined} onClick={selectSaved}>
+              <ChatIcon name="bookmark" /><span>Saved</span>
+            </button>
+            {renderModerationShortcut()}
+            {!communityMode && <button type="button" className="channel-entry" aria-current={personalAgentLink ? "page" : undefined}
+              ref={personalAgentLink ? activeChannel : undefined} onClick={() => selectPersonalAgent()}>
+              <ChatIcon name="sparkles" /><span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
+            </button>}
           </div>
-          {sidebarError && <p className="form-error" role="alert">{sidebarError}</p>}
-          {renderDirectMessages()}
-        </nav>}
+          {renderChannelSections(unreadChannel)}
+          {directory?.directMessages && <nav aria-labelledby="rail-messages-title" className="channel-nav">
+            <div className="channel-nav-heading">
+              <h2 id="rail-messages-title">Messages</h2>
+              {!communityMember && <button type="button" className="text-button add-channel" aria-label="New direct message"
+                title="New direct message" aria-haspopup="dialog" ref={directMessageButton}
+                onClick={(event) => openSearch(event.currentTarget, [])}>+</button>}
+            </div>
+            {sidebarError && <p className="form-error" role="alert">{sidebarError}</p>}
+            {renderDirectMessages()}
+          </nav>}
+        </div>
         <div className="account">{renderAccountMenu()}</div>
       </aside>
     );
@@ -1548,7 +1550,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   return (
     <div className={`workspace${parentMessage ? " has-thread" : ""}`}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && openThreadId) closeThread();
+        if (event.key !== "Escape" || !openThreadId || event.defaultPrevented) return;
+        if (!event.currentTarget.querySelector(":is(dialog[open], :popover-open)")) closeThread();
       }}>
       {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>}
       <main className="channel" ref={sidebarSwipeRef}>

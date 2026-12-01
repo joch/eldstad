@@ -4,14 +4,14 @@
 .channel-workflow-panel {
   display: grid;
   align-content: start;
-  gap: 14px;
+  gap: 16px;
   min-height: 0;
-  padding: 14px 18px 20px;
+  padding: 16px 20px 20px;
   overflow: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
 }
-.channel-workflow-form { display: grid; gap: 13px; min-width: 0; }
+.channel-workflow-form { display: grid; gap: 14px; min-width: 0; }
 .channel-workflow-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
 .channel-workflow-form label { min-width: 0; display: grid; gap: 5px; font-size: 13px; font-weight: 650; }
 .channel-workflow-form :is(input:not([type="checkbox"]), textarea) {
@@ -20,8 +20,8 @@
   min-height: 44px;
   margin: 0;
   padding: 8px 10px;
-  border: 1px solid var(--hair);
-  border-radius: 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
   background: var(--paper);
   color: var(--ink);
   font: inherit;
@@ -46,9 +46,9 @@
 .channel-workflow-field-list { display: grid; gap: 10px; margin-block-start: 5px; }
 .channel-workflow-field {
   display: grid;
-  gap: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--hair);
+  gap: 10px;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--divider);
   border-radius: 8px;
 }
 .channel-workflow-field > legend { padding-inline: 4px; color: var(--quiet); }
@@ -56,7 +56,7 @@
 .channel-workflow-field-heading button { width: 44px; height: 44px; }
 
 .channel-workflow-list { list-style: none; margin: 0; padding: 0; }
-.channel-workflow-list li + li { border-top: 1px solid var(--hair); }
+.channel-workflow-list li + li { border-block-start: 1px solid var(--divider); }
 .channel-workflow-list button {
   display: flex;
   align-items: center;
@@ -64,19 +64,19 @@
   width: 100%;
   min-height: 46px;
   gap: 10px;
-  padding: 8px 6px;
+  padding: 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   text-align: start;
 }
-.channel-workflow-list button:not(:disabled):hover { background: var(--panel); }
+.channel-workflow-list button:not(:disabled):hover { background: var(--hover); }
 .channel-workflow-list button > span:first-child { display: grid; gap: 1px; min-width: 0; }
 .channel-workflow-status {
   flex: none;
   padding: 2px 7px;
-  border: 1px solid var(--hair);
-  border-radius: 7px;
+  border: 1px solid var(--divider);
+  border-radius: 5px;
   color: var(--quiet);
   background: var(--paper);
   font-size: 12px;

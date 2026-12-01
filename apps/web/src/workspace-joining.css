@@ -16,7 +16,7 @@
 
 .workspace-joining-options {
   display: grid;
-  gap: 6px;
+  gap: 2px;
   padding: 0;
   margin: 0;
   border: 0;
@@ -27,15 +27,15 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
-  gap: 8px;
-  min-block-size: 44px;
-  padding: 7px 10px;
-  background: var(--paper);
-  border: 1px solid var(--hair);
-  border-radius: 7px;
+  gap: 10px;
+  min-block-size: 48px;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
 }
 
-.workspace-joining-option:has(:checked) { border-color: var(--accent); background: var(--panel); }
+.workspace-joining-option:hover { background: var(--hover); }
+.workspace-joining-option:has(:checked) { background: var(--selected); }
 .workspace-joining-option input { margin: 3px 0 0; accent-color: var(--accent); }
 .workspace-joining-option small { display: block; color: var(--quiet); font-size: 12px; font-weight: 400; }
 
@@ -43,9 +43,9 @@
 .workspace-join-domains textarea {
   width: 100%;
   min-height: 72px;
-  padding: 7px 9px;
-  border: 1px solid var(--hair);
-  border-radius: 7px;
+  padding: 8px 11px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
   background: var(--paper);
   resize: vertical;
 }
@@ -54,13 +54,17 @@
 .workspace-invite-limits label { display: grid; align-content: start; gap: 4px; min-width: 0; }
 .workspace-invite-limits input {
   width: 100%;
-  min-height: 43px;
-  padding: 7px 9px;
-  border: 1px solid var(--hair);
-  border-radius: 7px;
+  min-height: 40px;
+  padding: 8px 11px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
   background: var(--paper);
 }
 
 @media (max-width: 680px), (pointer: coarse) {
   .workspace-invite-limits input, .workspace-join-domains textarea, .workspace-join-announcements select { min-height: 44px; font-size: 16px; }
+}
+
+@media (forced-colors: active) {
+  .workspace-joining-option:has(:checked) { border-color: Highlight; }
 }

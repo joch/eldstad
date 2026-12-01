@@ -10,29 +10,37 @@
   position: absolute;
   z-index: 1;
   inset-block-end: 10px;
-  inset-inline-end: clamp(18px, 2.5vw, 30px);
+  inset-inline-end: var(--conversation-gutter, 16px);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  min-height: 34px;
-  padding: 4px 11px 4px 8px;
+  gap: 6px;
+  min-height: 36px;
+  padding: 5px 11px 5px 9px;
   border: 1px solid var(--hair);
-  border-radius: 999px;
-  background: var(--paper);
+  border-radius: 8px;
+  background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 2px 12px color-mix(in srgb, var(--ink) 12%, transparent);
+  box-shadow: var(--shadow-popover);
   font-size: 12px;
   font-weight: 650;
 }
 
 .timeline-jump .chat-icon { color: var(--quiet); }
-.timeline-jump:hover { border-color: var(--accent); color: var(--accent); }
+.timeline-jump:hover:not(:disabled) { background: var(--hover); color: var(--accent); }
 
 .timeline-history {
+  margin-block: 2px 12px;
   text-align: center;
-  margin: 0.35rem 0;
 }
 
+.timeline-history .text-button {
+  min-height: 32px;
+  padding-inline: 10px;
+  border: 1px solid var(--divider);
+  background: var(--surface);
+}
+.timeline-history .text-button:hover:not(:disabled) { background: var(--hover); }
+
 @media (max-width: 680px), (pointer: coarse) {
-  .timeline-jump { min-height: 44px; }
+  .timeline-jump, .timeline-history .text-button { min-height: 44px; }
 }
