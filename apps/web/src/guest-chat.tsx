@@ -134,7 +134,7 @@ function GuestComposer({ name, threadId, draft, onDraftChange, onSent, onAccessC
   return <form className="guest-composer" aria-label={label} onSubmit={send}>
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="guest-composer-row">
-      <textarea aria-label={label} placeholder={label} value={draft.body} readOnly={pending} maxLength={8000} rows={1}
+      <textarea aria-label={label} placeholder={label} value={draft.body} readOnly={pending} maxLength={8000} rows={2}
         onChange={(event) => { onDraftChange({ body: event.currentTarget.value }); setError(""); }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;

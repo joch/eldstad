@@ -176,6 +176,10 @@
 .guest-composer textarea::placeholder { color: var(--quiet); opacity: 1; }
 .guest-composer .form-error { margin-block-end: 7px; }
 
+@supports not (field-sizing: content) {
+  .guest-composer textarea { resize: vertical; }
+}
+
 .guest-search input {
   flex: 1 1 150px;
   min-width: 0;
