@@ -1,5 +1,5 @@
-import type { SlackCard, SlackMessageContent, SlackPart, SlackSpan } from "@eldstad/protocol";
-import { record, safeUrl, validText, WebhookPayloadError as SlackPayloadError } from "./webhook-payload.js";
+import type { SlackCard, SlackImage, SlackMessageContent, SlackPart, SlackSpan } from "@eldstad/protocol";
+import { record, safeUrl, validText, webhookImage, webhookImageSummary, WebhookPayloadError as SlackPayloadError } from "./webhook-payload.js";
 
 type RecordValue = Record<string, unknown>;
 
@@ -97,13 +97,18 @@ function textObject(value: unknown): SlackSpan[] {
   return readSpans(object.text, object.type === "mrkdwn");
 }
 
-function addText(parts: SlackPart[], type: "heading" | "text" | "context", text: SlackSpan[]): void {
-  if (plainText(text)) parts.push({ type, text });
+function addText(parts: SlackPart[], type: "heading" | "text" | "context", text: SlackSpan[], thumbnail?: SlackImage): void {
+  if (plainText(text)) parts.push({ type, text, ...(thumbnail ? { thumbnail } : {}) });
 }
 
-function addFields(parts: SlackPart[], fields: SlackSpan[][]): void {
+function addFields(parts: SlackPart[], fields: SlackSpan[][], thumbnail?: SlackImage): void {
   const nonempty = fields.filter((field) => plainText(field));
-  if (nonempty.length > 0) parts.push({ type: "fields", fields: nonempty });
+  if (nonempty.length > 0) parts.push({ type: "fields", fields: nonempty, ...(thumbnail ? { thumbnail } : {}) });
+}
+
+function blockImage(value: unknown): SlackImage | undefined {
+  const image = record(value);
+  if (image?.type === "image") return webhookImage(image.image_url, image.alt_text);
 }
 
 function appendButton(parts: SlackPart[], value: unknown): void {
@@ -122,20 +127,39 @@ function blockParts(value: unknown): SlackPart[] {
       case "header":
         addText(parts, "heading", textObject(block.text));
         break;
-      case "section":
-        addText(parts, "text", textObject(block.text));
-        addFields(parts, members(block.fields, MAX_FIELDS).map(textObject));
+      case "section": {
+        const start = parts.length;
+        const thumbnail = blockImage(block.accessory);
+        addText(parts, "text", textObject(block.text), thumbnail);
+        addFields(parts, members(block.fields, MAX_FIELDS).map(textObject), parts.length === start ? thumbnail : undefined);
+        if (thumbnail && parts.length === start) parts.push({ type: "image", image: thumbnail, compact: true });
         appendButton(parts, block.accessory);
         break;
+      }
       case "context": {
-        const spans: SlackSpan[] = [];
+        let spans: SlackSpan[] = [];
         for (const element of members(block.elements, MAX_FIELDS)) {
+          const image = blockImage(element);
+          if (image) {
+            addText(parts, "context", spans);
+            parts.push({ type: "image", image, compact: true });
+            spans = [];
+            continue;
+          }
           const text = textObject(element);
           if (!plainText(text)) continue;
           if (spans.length > 0) appendSpan(spans, { type: "text", text: " · " });
           for (const span of text) appendSpan(spans, span);
         }
         addText(parts, "context", spans);
+        break;
+      }
+      case "image": {
+        const image = blockImage(block);
+        if (image) {
+          addText(parts, "heading", textObject(block.title));
+          parts.push({ type: "image", image });
+        }
         break;
       }
       case "divider":
@@ -176,16 +200,23 @@ function attachmentCard(attachment: RecordValue): SlackCard | undefined {
   for (const action of members(attachment.actions, MAX_ACTIONS)) appendButton(parts, action);
   addText(parts, "context", readSpans(attachment.footer, false));
 
-  if (parts.length === 0) addText(parts, "text", readSpans(attachment.fallback, false));
-  if (parts.length === 0) return undefined;
+  if (!parts.some((part) => part.type !== "image" && part.type !== "divider")) {
+    const fallback = readSpans(attachment.fallback, false);
+    if (plainText(fallback)) parts.unshift({ type: "text", text: fallback });
+  }
+  const image = webhookImage(attachment.image_url);
+  const thumbnail = webhookImage(attachment.thumb_url);
+  if (image) parts.push({ type: "image", image });
+  if (parts.length === 0 && !thumbnail) return undefined;
   const color = attachmentColor(attachment.color);
-  return { parts, ...(color ? { color } : {}) };
+  return { parts, ...(color ? { color } : {}), ...(thumbnail ? { thumbnail } : {}) };
 }
 
 function describeCard(card: SlackCard): string {
   return card.parts.flatMap((part) => {
     switch (part.type) {
       case "divider": return [];
+      case "image": return [];
       case "link": return [part.label];
       case "fields": return part.fields.map(plainText);
       default: return [plainText(part.text)];
@@ -210,7 +241,7 @@ export function normalizeSlackPayload(payload: unknown): { body: string; content
     summaries.push(plainText(readSpans(attachment.fallback, false)) || describeCard(card));
   }
 
-  const body = plainText(text) || summaries.join("\n").trim();
+  const body = plainText(text) || summaries.filter(Boolean).join("\n").trim() || webhookImageSummary(cards);
   if (!body) throw new SlackPayloadError("no_text");
   if (body.length > MAX_TEXT_LENGTH || cards.map(describeCard).join("\n").length > MAX_RICH_TEXT_LENGTH) {
     throw new SlackPayloadError("invalid_payload");

@@ -105,7 +105,7 @@ test("derives a readable summary from supported parts and shows fallback when ne
   }).body, "A heading\nTeam: deploy");
   assert.deepEqual(normalizeSlackPayload({
     text: "Original fallback",
-    blocks: [{ type: "image", image_url: "https://ci.example.test/chart" }, { type: "divider" }],
+    blocks: [{ type: "image", image_url: "data:image/png;base64,invalid" }, { type: "divider" }],
   }), { body: "Original fallback", content: { text: [{ type: "text", text: "Original fallback" }], cards: [] } });
   assert.deepEqual(normalizeSlackPayload({ attachments: [{ fallback: "Attachment fallback" }] }), {
     body: "Attachment fallback",

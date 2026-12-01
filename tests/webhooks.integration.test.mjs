@@ -195,3 +195,65 @@ test("one incoming webhook accepts Slack messages and Discord embeds with a shar
   assert.equal((await send(replacement.url, payload)).status, 403);
   await deliver(replacement.url, slackBody, { status: 403, result: "invalid_token" });
 });
+
+test("Discord and Slack webhook images survive delivery and appear in channel history", async () => {
+  const [owner, member] = await signInDemo();
+  const { url, webhook } = await json("/api/chat/webhooks", {
+    method: "POST", cookie: owner, body: { name: `Media ${randomUUID()}` },
+  }, 201);
+  const confirmed = new URL(url);
+  confirmed.searchParams.set("wait", "true");
+  const backdrop = { url: "https://example.test/backdrop.jpg", alt: "Movie still" };
+  const poster = { url: "https://example.test/poster.jpg", alt: "Movie poster" };
+  const title = "New movie";
+  const embeds = [{
+    title,
+    image: { url: backdrop.url, description: backdrop.alt },
+    thumbnail: { url: poster.url, description: poster.alt },
+  }];
+  const key = randomUUID();
+  const discord = await json(confirmed, { method: "POST", body: { embeds }, key });
+  assert.equal(discord.content, title);
+  assert.deepEqual(await json(confirmed, { method: "POST", body: { embeds }, key }), discord);
+  const changedImage = await request(confirmed, {
+    method: "POST", key, body: { embeds: [{ ...embeds[0], image: { url: poster.url } }] },
+  });
+  assert.equal(changedImage.status, 409);
+  const thumbnailOnly = await json(confirmed, {
+    method: "POST", body: { embeds: [{ thumbnail: embeds[0].thumbnail }] },
+  });
+  assert.equal(thumbnailOnly.content, poster.alt);
+  const unsafe = await request(confirmed, {
+    method: "POST", body: { embeds: [{ image: { url: "javascript:alert(1)" }, thumbnail: { url: "attachment://poster.png" } }] },
+  });
+  assert.equal(unsafe.status, 400);
+  assert.deepEqual(await unsafe.json(), { message: "no_text" });
+
+  await deliver(url, {
+    text: "Slack movie alert",
+    blocks: [
+      { type: "section", text: { type: "plain_text", text: title }, accessory: { type: "image", image_url: poster.url, alt_text: poster.alt } },
+      { type: "image", image_url: backdrop.url, alt_text: backdrop.alt },
+      { type: "context", elements: [{ type: "image", image_url: poster.url, alt_text: poster.alt }] },
+      { type: "image", image_url: "data:image/svg+xml,bad", alt_text: "Unsupported" },
+    ],
+    attachments: [{ title: "Legacy image", image_url: backdrop.url }, { title: "Legacy thumbnail", thumb_url: poster.url }],
+  });
+  await deliver(url, { blocks: [{ type: "image", image_url: backdrop.url, alt_text: backdrop.alt }] });
+
+  const posts = (await json("/api/chat", { cookie: member })).messages.filter((message) => message.author.id === webhook.id);
+  assert.equal(posts.length, 4);
+  const [discordCard] = posts.find((message) => message.id === discord.id).slack.cards;
+  assert.deepEqual(discordCard.thumbnail, poster);
+  assert.deepEqual(discordCard.parts.at(-1), { type: "image", image: backdrop });
+  assert.deepEqual(posts.find((message) => message.id === thumbnailOnly.id).slack.cards[0].thumbnail, poster);
+  const [blockCard, legacyImage, legacyThumbnail] = posts.find((message) => message.body === "Slack movie alert").slack.cards;
+  assert.deepEqual(blockCard.parts, [
+    { type: "text", text: [{ type: "text", text: title }], thumbnail: poster },
+    { type: "image", image: backdrop },
+    { type: "image", image: poster, compact: true },
+  ]);
+  assert.deepEqual(legacyImage.parts.at(-1), { type: "image", image: { url: backdrop.url } });
+  assert.deepEqual(legacyThumbnail.thumbnail, { url: poster.url });
+  assert.equal(posts.find((message) => message.body === backdrop.alt).slack.cards[0].parts[0].image.url, backdrop.url);
+});

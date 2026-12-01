@@ -505,15 +505,22 @@ export type SlackSpan =
   | { type: "text" | "bold" | "italic" | "strike" | "code"; text: string }
   | { type: "link"; text: string; href: string };
 
+export interface SlackImage {
+  url: string;
+  alt?: string;
+}
+
 export type SlackPart =
-  | { type: "heading" | "text" | "context"; text: SlackSpan[] }
-  | { type: "fields"; fields: SlackSpan[][] }
+  | { type: "heading" | "text" | "context"; text: SlackSpan[]; thumbnail?: SlackImage }
+  | { type: "fields"; fields: SlackSpan[][]; thumbnail?: SlackImage }
+  | { type: "image"; image: SlackImage; compact?: true }
   | { type: "divider" }
   | { type: "link"; label: string; href: string };
 
 export interface SlackCard {
   parts: SlackPart[];
   color?: string;
+  thumbnail?: SlackImage;
 }
 
 export interface SlackMessageContent {
