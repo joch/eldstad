@@ -1,24 +1,15 @@
 import { Fragment, lazy, memo, Suspense } from "react";
-import { httpLinkSpans, type MessageReference } from "@eldstad/protocol";
+import type { MessageReference } from "@eldstad/protocol";
 import { codeBlockSpans, inlineCodeSpans } from "./message-code";
 import { inlineFormatSpans, unescapeLinkLabel } from "./message-format";
-import { SafeLink } from "./safe-link";
+import { renderLinkedText, SafeLink } from "./safe-link";
 
 const AgentMarkdown = lazy(() => import("./agent-markdown"));
 
 const displayText = (text: string) => text.replace(/\r\n?/g, "\n");
 
 function renderPlainText(text: string) {
-  const links = httpLinkSpans(text);
-  if (!links.length) return displayText(text);
-
-  let cursor = 0;
-  const parts = links.map(({ start, end, url }) => {
-    const prefix = displayText(text.slice(cursor, start));
-    cursor = end;
-    return <Fragment key={start}>{prefix}<SafeLink href={url} className="message-link" text={text.slice(start, end)} /></Fragment>;
-  });
-  return <>{parts}{displayText(text.slice(cursor))}</>;
+  return renderLinkedText(displayText(text), "message-link");
 }
 
 function renderReferences(body: string, start: number, end: number, references: MessageReference[] | undefined,
