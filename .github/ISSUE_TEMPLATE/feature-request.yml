@@ -1,0 +1,16 @@
+name: Feature request
+description: Suggest an improvement to Eldstad.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What would you like to do?
+      description: Describe your workflow and where it gets stuck today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: Describe the behavior you’d like and any workarounds you’ve tried.

@@ -1,0 +1,38 @@
+name: Bug report
+description: Report a problem with Eldstad.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For vulnerabilities, follow the [security policy](https://github.com/joch/eldstad/security/policy).
+        Redact credentials, webhook URLs, and private workspace data before sharing logs or screenshots.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe what you saw and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the steps and say how often the problem occurs.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Eldstad version or commit
+      description: Look in Settings → About Eldstad. If you build from source, include the commit SHA.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: For client issues, include your browser, OS, and whether you use Eldstad as an installed app. For server issues, include how you deployed it.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs or screenshots
+      description: Share a redacted excerpt or screenshot if it helps show the problem.
