@@ -72,15 +72,6 @@
   background: var(--selected);
 }
 .conversation-timeline .message[data-thread-open]:is(:hover, :focus-visible) { background: var(--selected); }
-.conversation-timeline .message[data-thread-open]::before {
-  position: absolute;
-  inset-block: 8px;
-  inset-inline-start: 0;
-  inline-size: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-  content: "";
-}
 .message[data-continuation] .message-content { grid-column: 2; display: flow-root; }
 .message[data-continuation] .message-header { display: contents; }
 .message[data-continuation] .message-controls { float: right; float: inline-end; margin: -1px 0 0; margin-inline-start: 7px; }
