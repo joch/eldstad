@@ -146,6 +146,13 @@ test("a single-channel guest sees only eligible messages, replies, activity, sea
   await denied(guestPath + "/chat", [401, 403, 404], { cookie: owner });
   await denied(sharing, 409, { method: "POST", cookie: owner });
 
+  await json(`${channelsPath}/${channelId}`, 200, { method: "PATCH", cookie: owner, body: {
+    name: "assigned-guest-channel", description: "Announcements for guests", postingPolicy: "moderators",
+  } });
+  assert.equal((await json(guestPath + "/chat", 200, { cookie: guest })).channel.canPost, false);
+  await denied(guestPath + "/messages", 403, { method: "POST", cookie: guest, body: {
+    body: "A guest cannot start a conversation in this channel.", threadId: null, idempotencyKey: randomUUID(),
+  } });
   const reply = { body: "A guest reply", threadId: visible.id, idempotencyKey: randomUUID() };
   await denied(guestPath + "/messages", 404, { method: "POST", cookie: guest, body: { ...reply, threadId: preJoin.id } });
   const sent = await json(guestPath + "/messages", 201, { method: "POST", cookie: guest, body: reply });

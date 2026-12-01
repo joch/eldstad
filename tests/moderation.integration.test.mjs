@@ -113,6 +113,30 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
   await expect(queue, undefined, 401);
   await expect(queue, reporter, 403);
 
+  await t.test("staff posting privileges still require channel access", async (postingTest) => {
+    const { channel } = await json(`${chat}/channels`, post(author.cookie, { name: "staff-posting", visibility: "private" }), 201);
+    const roomPath = channelPath(channel.id);
+    postingTest.after(() => expect(roomPath, { ...author, method: "DELETE", body: { name: channel.name } }, 204));
+    const conversation = `${chat}?channelId=${channel.id}`;
+    const policy = { name: channel.name, description: "Staff announcements", postingPolicy: "moderators" };
+    const setPolicy = (person, body = policy) => ({ ...person, method: "PATCH", body });
+    assert.equal((await json(roomPath, setPolicy(author))).channel.canPost, true);
+    await send(author, channel.id, "A moderator-only channel post by the channel owner.");
+
+    for (const staff of [owner, moderator]) {
+      await expect(conversation, staff, 404);
+      await expect(`${chat}/messages?channelId=${channel.id}`, post(staff.cookie, {
+        body: "A post without channel access", threadId: null, idempotencyKey: randomUUID(),
+      }), 404);
+      await expect(`${roomPath}/members/${staff.id}`, { ...author, method: "PUT" }, 204);
+      const { channel: staffView } = await json(conversation, staff);
+      assert.equal(staffView.canPost, true);
+      assert.equal(staffView.canManageSettings, false);
+      await expect(roomPath, setPolicy(staff, { ...policy, postingPolicy: "everyone" }), 403);
+      await send(staff, channel.id, "A post by workspace staff with channel access.");
+    }
+  });
+
   await t.test("message evidence gives staff no surrounding visibility and hiding uses normal deletion", async () => {
     const { channel: dm } = await json(`${chat}/direct-messages`, post(reporter.cookie, { userId: author.id }));
     const fileId = randomUUID();

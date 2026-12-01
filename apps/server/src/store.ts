@@ -5,6 +5,7 @@ import type {
   AgentApprovalDraftEdits, AgentChannelSelection, AgentConnection, AgentOAuthGrant, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription, ChatWorkspaceUpdate,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChannelAgentWorkflowField, ChannelAgentWorkflowInput, ChannelAgentWorkflowRun, ChannelAgentWorkflowSnapshot, StartChannelAgentWorkflowInput,
+  ChannelPostingPolicy, ChannelSettingsInput,
   ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflow, ChannelSupportWorkflowInput, ChannelSupportWorkflowSnapshot,
   CreateChannelSupportCaseInput,
   ChatChannelDelta, ChatHandoff, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatThreadHistory, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
@@ -116,6 +117,7 @@ type WorkspaceMemberRecord = Pick<WorkspaceMember, "id" | "name" | "email" | "ro
 type ProfileChange = { name: string } | { avatar: RasterImage | null };
 type ChannelRecord = {
   id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member";
+  posting_policy: ChannelPostingPolicy;
   workspace_role: WorkspaceRole; community_mode: boolean; archived_at?: Date | null;
   shared_with?: string | null; is_direct?: boolean; direct_peer_id?: string | null; direct_peer_avatar_id?: string | null; direct_unread?: boolean;
   room_unread?: boolean; direct_sidebar_closed?: boolean; managed_federation?: boolean;
@@ -159,6 +161,7 @@ type ManagedReader = { peer: FederationPeerIdentity; grantId: string };
 type SharedGrant = {
   id: string; channel_id: string; peer_id: string; peer_name: string; start_sequence: string;
   name: string; description: string; workspace_id: string; workspace_name: string; installation_id: string;
+  posting_policy: ChannelPostingPolicy;
   participant?: GrantParticipant;
 };
 type FederatedPost = SendMessageInput & { author: { id: string; name: string } };
@@ -219,6 +222,16 @@ function ownsRoom({ role, is_direct }: Pick<ChannelRecord, "role" | "is_direct">
   return role === "owner" && !is_direct;
 }
 
+function canPostToChannel({ posting_policy, role, workspace_role }: Pick<ChannelRecord, "posting_policy" | "role" | "workspace_role">): boolean {
+  return posting_policy === "everyone" || role === "owner" || workspace_role === "owner" || workspace_role === "admin";
+}
+
+const channelPostingRestricted = "Only channel owners and workspace admins or owners can post to this channel.";
+
+function requireChannelPosting(canPost: boolean): void {
+  if (!canPost) throw new RequestError(403, channelPostingRestricted);
+}
+
 function supportsWorkflows(channel: ChannelWorkflowRoom): boolean {
   return !channel.demo && !channel.community_mode && !channel.is_direct
     && !channel.archived_at && !channel.shared_with && !channel.managed_federation;
@@ -246,9 +259,10 @@ function requireWritableChannel({ archived_at }: { archived_at: Date | null }): 
   if (archived_at) throw new RequestError(409, "This channel is archived and read-only.");
 }
 
-function channelOf({ id, name, description, visibility, role, workspace_role, community_mode, archived_at, shared_with, managed_federation,
-  is_direct, direct_peer_id, direct_peer_avatar_id, direct_group_participants, direct_unread, room_unread,
-  direct_sidebar_closed, direct_latest_body, direct_latest_created_at }: ChannelRecord): ChatChannel {
+function channelOf(channel: ChannelRecord): ChatChannel {
+  const { id, name, description, visibility, posting_policy, role, workspace_role, community_mode, archived_at, shared_with, managed_federation,
+    is_direct, direct_peer_id, direct_peer_avatar_id, direct_group_participants, direct_unread, room_unread,
+    direct_sidebar_closed, direct_latest_body, direct_latest_created_at } = channel;
   const isOwner = ownsRoom({ role, is_direct });
   const sidebar = {
     unread: direct_unread ?? false, ...(direct_sidebar_closed && { sidebarClosed: true }),
@@ -260,6 +274,8 @@ function channelOf({ id, name, description, visibility, role, workspace_role, co
     : direct_group_participants ? { participants: direct_group_participants, ...sidebar } : undefined;
   return {
     id, name, description, visibility,
+    postingPolicy: posting_policy,
+    canPost: !archived_at && canPostToChannel(channel),
     canManageSettings: isOwner,
     canManageWebhooks: isOwner && !archived_at && !community_mode,
     canManageMembers: isOwner && !archived_at && visibility === "private" && !managed_federation,
@@ -1115,7 +1131,7 @@ export class ChatStore {
         ]).as("direct_group"), (join) => join.onTrue())
       .leftJoin("channel_shares as share", (join) => join.onRef("share.channel_id", "=", "channel.id")
         .on("share.revoked_at", "is", null).on("share.peer_id", "is not", null))
-      .select(["channel.id", "channel.description", "channel.visibility", "channel.event_sequence", "channel.archived_at", "direct_peer.id as direct_peer_id",
+      .select(["channel.id", "channel.description", "channel.visibility", "channel.posting_policy", "channel.event_sequence", "channel.archived_at", "direct_peer.id as direct_peer_id",
         "channel.direct_group_ids", "direct_peer_avatar.id as direct_peer_avatar_id", "direct_group.participants as direct_group_participants",
         "workspace.id as workspace_id", "workspace.name as workspace_name", "workspace.demo", "workspace.default_channel_id",
         "workspace_logo.id as workspace_logo_id",
@@ -1561,7 +1577,7 @@ export class ChatStore {
       if (groupId) await this.requireGroupManager(transaction, userId, workspace, groupId);
       const channel = await transaction.insertInto("channels").values({ workspace_id: workspace.id, ...input, group_id: groupId ?? null })
         .onConflict((conflict) => conflict.columns(["workspace_id", "name"]).doNothing())
-        .returning(["id", "name", "description", "visibility"]).executeTakeFirst();
+        .returning(["id", "name", "description", "visibility", "posting_policy"]).executeTakeFirst();
       if (!channel) throw new RequestError(409, "That channel name is already in use.");
       await transaction.insertInto("channel_members").values({ channel_id: channel.id, user_id: userId, role: "owner" }).execute();
       if (channel.visibility === "workspace") {
@@ -1575,7 +1591,7 @@ export class ChatStore {
     });
   }
 
-  async updateChannel(userId: string, channelId: string, input: { name: string; description: string }): Promise<ChatChannel> {
+  async updateChannel(userId: string, channelId: string, { name, description, postingPolicy }: ChannelSettingsInput): Promise<ChatChannel> {
     const requireOwner = (channel: ChannelRecord) => {
       if (!ownsRoom(channel)) throw new RequestError(403, "Only the channel owner can edit channel settings.");
     };
@@ -1588,15 +1604,20 @@ export class ChatStore {
         requireWritableChannel(await this.lockChannel(transaction, channelId));
         const channel = await this.memberChannel(transaction, userId, channelId);
         requireOwner(channel);
-        if (channel.name === input.name && channel.description === input.description) return channelOf(channel);
-        const proposed = await transaction.selectFrom("federation_relationships").select("id")
-          .where("channel_id", "=", channelId).where("state", "=", "pending")
-          .where("expires_at", ">", sql<Date>`clock_timestamp()`).executeTakeFirst();
-        if (proposed) throw new RequestError(409, "Withdraw the federation proposal before changing the channel name or description.");
+        const posting_policy = postingPolicy ?? channel.posting_policy;
+        const detailsChanged = channel.name !== name || channel.description !== description;
+        if (!detailsChanged && posting_policy === channel.posting_policy) return channelOf(channel);
+        if (detailsChanged) {
+          const proposed = await transaction.selectFrom("federation_relationships").select("id")
+            .where("channel_id", "=", channelId).where("state", "=", "pending")
+            .where("expires_at", ">", sql<Date>`clock_timestamp()`).executeTakeFirst();
+          if (proposed) throw new RequestError(409, "Withdraw the federation proposal before changing the channel name or description.");
+        }
 
-        await transaction.updateTable("channels").set(input).where("id", "=", channelId).execute();
+        const changes = { name, description, posting_policy };
+        await transaction.updateTable("channels").set(changes).where("id", "=", channelId).execute();
         await this.recordChannelUpdate(transaction, channelId);
-        return channelOf({ ...channel, ...input });
+        return channelOf({ ...channel, ...changes });
       });
     } catch (error) {
       if (error instanceof DatabaseError && error.code === "23505" && error.constraint === "channels_workspace_id_name_key") {
@@ -1965,7 +1986,7 @@ export class ChatStore {
       .innerJoin("channels as channel", "channel.id", "share.channel_id")
       .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
       .select(["share.id", "share.channel_id", "share.peer_id", "share.peer_name", "share.start_sequence",
-        "channel.name", "channel.description", "channel.workspace_id", "workspace.name as workspace_name", "workspace.installation_id"])
+        "channel.name", "channel.description", "channel.posting_policy", "channel.workspace_id", "workspace.name as workspace_name", "workspace.installation_id"])
       .where(isRoomChannel).where("channel.archived_at", "is", null).where("share.revoked_at", "is", null)
       .where("workspace.community_mode", "=", false);
   }
@@ -2037,7 +2058,7 @@ export class ChatStore {
         people = [...members.map(({ id, name }) => ({ id: `${grant.installation_id}:${id}`, name, role: "member" as const,
           workspaceName: grant.workspace_name })), ...await this.partnerRoster(transaction, grant.id, grant.peer_id, grant.peer_name)];
       }
-      return { channel: { id: channelId, name: grant.name, description: grant.description }, workspaceName: grant.workspace_name,
+      return { channel: { id: channelId, name: grant.name, description: grant.description, canPost: grant.posting_policy === "everyone" }, workspaceName: grant.workspace_name,
         messages, ...(people && { people }) };
     });
   }
@@ -2071,6 +2092,9 @@ export class ChatStore {
       }
       return messageOf(existing, federatedAuthor(grant.peer_id, grant.peer_name,
         { id: input.author.id, name: existing.federated_author_name ?? input.author.name }));
+    }
+    if (input.threadId === null && grant.posting_policy === "moderators") {
+      throw new ManagedFederationError(403, channelPostingRestricted, "federation_channel_posting_restricted");
     }
     if (input.threadId !== null) {
       const root = await transaction.selectFrom("messages").select("id")
@@ -2915,11 +2939,12 @@ export class ChatStore {
 
   async guestSnapshot(userId: string) {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
-      const { id, name, description, joined_sequence, read_through, archived_at } = await this.guestGrant(transaction, userId);
+      const { id, name, description, joined_sequence, read_through, archived_at, posting_policy } = await this.guestGrant(transaction, userId);
       const rows = await this.guestMessages(transaction, id, joined_sequence).orderBy("messages.sequence").execute();
       const messages = await this.guestMessageDetails(transaction, id, joined_sequence, rows);
       const through = cursorOf(read_through) - cursorOf(joined_sequence);
-      return { channel: { id, name, description, ...(archived_at && { archived: true }) }, messages, readThrough: through,
+      return { channel: { id, name, description, canPost: !archived_at && posting_policy === "everyone", ...(archived_at && { archived: true }) },
+        messages, readThrough: through,
         activity: messages.filter(({ author, sequence, deleted }) => sequence > through && author.id !== userId && !deleted)
           .slice(-50).reverse() };
     });
@@ -2962,6 +2987,7 @@ export class ChatStore {
         }
         return project(existing);
       }
+      if (input.threadId === null) requireChannelPosting(grant.posting_policy === "everyone");
       if (input.threadId !== null) {
         const thread = await this.guestMessages(transaction, grant.id, grant.joined_sequence)
           .where("messages.id", "=", input.threadId).where("messages.thread_id", "is", null).executeTakeFirst();
@@ -3003,8 +3029,9 @@ export class ChatStore {
     });
   }
 
-  private async lockChannel(database: Database, channelId: string): Promise<{ archived_at: Date | null; workspace_id: string }> {
-    const channel = await database.selectFrom("channels").select(["archived_at", "workspace_id"]).where("id", "=", channelId).forUpdate().executeTakeFirst();
+  private async lockChannel(database: Database, channelId: string) {
+    const channel = await database.selectFrom("channels").select(["archived_at", "workspace_id", "posting_policy"])
+      .where("id", "=", channelId).forUpdate().executeTakeFirst();
     if (!channel) throw unavailable();
     return channel;
   }
@@ -3022,7 +3049,8 @@ export class ChatStore {
     if (!membership) throw channelId === undefined ? new RequestError(403, "You do not have access to this channel.") : unavailable();
     if (!allowArchived) requireWritableChannel(locked);
     return { ...membership, role: channel.is_direct ? "member" as const : membership.role, isDirect: channel.is_direct,
-      directPeerId: channel.direct_peer_id, directGroupIds: channel.direct_group_ids, workspaceId: channel.workspace_id };
+      directPeerId: channel.direct_peer_id, directGroupIds: channel.direct_group_ids, workspaceId: channel.workspace_id,
+      canPost: canPostToChannel({ ...locked, role: membership.role, workspace_role: membership.workspaceRole }) };
   }
 
   private requireOwner(role: "owner" | "member"): void {
@@ -3271,7 +3299,7 @@ export class ChatStore {
     const references = checkedReferenceRanges(input.body, input.references ?? []);
     const referenceDigest = references.length ? createHash("sha256").update(JSON.stringify(references)).digest("hex") : null;
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId, directPeerId, directGroupIds, isDirect, workspaceId, community_mode, workspaceRole } =
+      const { channel_id: channelId, directPeerId, directGroupIds, isDirect, workspaceId, community_mode, workspaceRole, canPost } =
         await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       const existing = await transaction.selectFrom("messages").selectAll().select(steeredAgent)
         .where("channel_id", "=", channelId).where("author_id", "=", user.id)
@@ -3293,6 +3321,7 @@ export class ChatStore {
         return withMessageDetails(messageOf(existing, chatPerson(user.id, user.name, user.avatarId)), attachments, saved);
       }
 
+      if (input.threadId === null) requireChannelPosting(canPost);
       if (restrictsCommunityMember(community_mode, workspaceRole)) {
         if (isDirect && !await this.startedCommunityDirectMessage(transaction, channelId)) {
           throw new RequestError(403, "Only staff can start a direct message in this community.");
@@ -3633,7 +3662,8 @@ export class ChatStore {
     const availableAgents = liveAgents.filter(({ id }) => managedIds.has(id));
     const workflows = configured.map((row) => {
       const canEdit = managedIds.has(row.agent_id);
-      return supportWorkflowOf(row, canEdit, row.enabled && liveIds.has(row.agent_id) && (row.audience === "members" || canEdit));
+      const canStart = canPostToChannel(room) && row.enabled && liveIds.has(row.agent_id) && (row.audience === "members" || canEdit);
+      return supportWorkflowOf(row, canEdit, canStart);
     });
     const workflow = workflows[0] ?? null;
     const workflowIds = new Set(workflows.map(({ id }) => id));
@@ -3723,6 +3753,7 @@ export class ChatStore {
         return this.supportCaseForViewer(transaction, userId, room, prior);
       }
 
+      requireChannelPosting(canPostToChannel(room));
       const workflow = await this.configuredSupportWorkflow(transaction, channelId, input.workflowId);
       if (!workflow && input.workflowId) throw unavailable();
       if (!workflow?.enabled || !await this.builtInAgentChannel(transaction, channelId).where("agent.id", "=", workflow.agent_id)
@@ -3790,7 +3821,7 @@ export class ChatStore {
     const availableIds = new Set(available.map(({ id }) => id));
     const workflows = configured.flatMap((row) => {
       const canManage = managedIds.has(row.agent_id);
-      const canStart = row.enabled && availableIds.has(row.agent_id) && (row.audience === "members" || canManage);
+      const canStart = canPostToChannel(room) && row.enabled && availableIds.has(row.agent_id) && (row.audience === "members" || canManage);
       if (!canManage && !canStart) return [];
       return [{
         id: row.id, label: row.label, agentId: row.agent_id, agentName: row.agent_name, placement: row.placement,
@@ -3858,6 +3889,7 @@ export class ChatStore {
         return { threadId: prior.thread_id, runId: prior.run_id };
       }
 
+      requireChannelPosting(canPostToChannel(room));
       const workflow = await this.channelAgentWorkflowRows(transaction, channelId).where("workflow.id", "=", workflowId).executeTakeFirst();
       if (!workflow?.enabled) throw unavailable();
       if (workflow.audience === "managers" && !await this.canManageChannelWorkflow(transaction, userId, room, workflow.agent_id)) {

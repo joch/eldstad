@@ -362,6 +362,66 @@ test("channels isolate membership, links, live updates, webhooks, and agent gran
   assert.ok((await snapshot(owner, hidden.id)).messages.some(({ id, author }) => id === hiddenReply.id && author.id === teammate.id));
 });
 
+test("channel owners can reserve top-level posts while members can reply and react", async (t) => {
+  const [owner, member] = await signInDemo();
+  const details = { name: `welcome-${randomUUID().slice(0, 12)}`, description: "Introductions and announcements" };
+  const { channel } = await json(directory, { method: "POST", cookie: owner, body: { ...details, visibility: "workspace" } }, 201);
+  const roomPath = `${directory}/${channel.id}`;
+  const update = (cookie, body) => ({ method: "PATCH", cookie, body });
+  const restricted = { ...details, postingPolicy: "moderators" };
+
+  assert.equal(channel.postingPolicy, "everyone");
+  assert.equal((await snapshot(member, channel.id)).channel.canPost, true);
+  const messagesPath = scoped(`${chat}/messages`, channel.id);
+  const post = { method: "POST", cookie: member, body: {
+    body: "A member can post before the policy changes.", threadId: null, idempotencyKey: randomUUID(),
+  } };
+  const { message: original } = await json(messagesPath, post);
+  const before = await snapshot(member, channel.id);
+  const live = await subscribe(member, channel.id, before.cursor);
+  t.after(live.cancel);
+  assert.equal(await live.frame(), ": connected");
+
+  assert.equal((await request(roomPath, update(undefined, restricted))).status, 401);
+  assert.equal((await request(roomPath, update(member, restricted))).status, 403);
+  assert.equal((await request(roomPath, update(owner, { ...details, postingPolicy: "unknown" }))).status, 400);
+  const { channel: changed } = await json(roomPath, update(owner, restricted));
+  assert.equal(changed.postingPolicy, "moderators");
+  assert.equal(changed.canPost, true);
+  assert.match(await live.frame() ?? "", new RegExp(`(^|\\n)id: ${before.cursor + 1}($|\\n)`));
+
+  const view = await snapshot(member, channel.id);
+  assert.equal(view.channel.postingPolicy, "moderators");
+  assert.equal(view.channel.canPost, false);
+  const memberDirectory = (await json(directory, { cookie: member })).channels.find(({ id }) => id === channel.id);
+  assert.equal(memberDirectory.postingPolicy, "moderators");
+  assert.equal(memberDirectory.canPost, false);
+  assert.equal((await json(messagesPath, post)).message.id, original.id);
+  const blocked = await request(messagesPath, {
+    method: "POST", cookie: member, body: { body: "This post is restricted.", threadId: null, idempotencyKey: randomUUID() },
+  });
+  assert.equal(blocked.status, 403);
+  assert.deepEqual((await snapshot(member, channel.id)).messages.map(({ id }) => id), [original.id]);
+
+  const announcement = await send(owner, channel.id, "Welcome to the workspace.");
+  const reply = await send(member, channel.id, "Thanks for the welcome!", announcement.id);
+  assert.equal(reply.threadId, announcement.id);
+  assert.deepEqual(await json(`${roomPath}/messages/${announcement.id}/reactions`, {
+    method: "POST", cookie: member, body: { emoji: "👍", reacted: true },
+  }), { reactions: [{ emoji: "👍", count: 1, reacted: true }] });
+  const ownerView = await snapshot(owner, channel.id);
+  assert.deepEqual(ownerView.messages.find(({ id }) => id === announcement.id).reactions, [{ emoji: "👍", count: 1, reacted: false }]);
+  assert.ok(ownerView.messages.some(({ id }) => id === reply.id));
+
+  const updatedDetails = { ...details, description: "Workspace announcements" };
+  assert.equal((await json(roomPath, update(owner, updatedDetails))).channel.postingPolicy, "moderators");
+  assert.equal((await snapshot(member, channel.id)).channel.canPost, false);
+  assert.equal((await request(roomPath, update(member, { ...updatedDetails, postingPolicy: "everyone" }))).status, 403);
+  assert.equal((await json(roomPath, update(owner, { ...updatedDetails, postingPolicy: "everyone" }))).channel.postingPolicy, "everyone");
+  assert.equal((await snapshot(member, channel.id)).channel.canPost, true);
+  assert.equal((await send(member, channel.id, "Posting is open again.")).threadId, null);
+});
+
 test("only channel owners can rename channels, and existing links and live readers follow the change", async (t) => {
   const [owner, member] = await signInDemo();
   const memberId = (await snapshot(member)).user.id;

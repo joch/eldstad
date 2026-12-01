@@ -1330,6 +1330,13 @@ test("channel agents can run independently with separate MCP credentials", {
     await json(definitionPath, put(input, restartedOwner));
     await write(startPath, post({ ...submission, values: {} }, requester.cookie), 400);
     await write(startPath, post({ ...submission, values: { [account]: "Contoso", [outcome]: "Unknown" } }, requester.cookie), 400);
+    const setPostingPolicy = (postingPolicy) => json(channelPath, { method: "PATCH", cookie: restartedOwner,
+      body: { name: channel.name, description: channel.description, postingPolicy } });
+    await setPostingPolicy("moderators");
+    const restrictedWorkflows = await json(workflowPath, { cookie: requester.cookie });
+    assert.ok(!restrictedWorkflows.workflows.some(({ id, canStart }) => id === workflow.id && canStart));
+    await write(startPath, post(submission, requester.cookie), 403);
+    await setPostingPolicy("everyone");
     const [started, repeated] = await Promise.all([
       json(startPath, post(submission, requester.cookie), 201),
       json(startPath, post(submission, requester.cookie), 201),
@@ -1407,6 +1414,12 @@ test("channel agents can run independently with separate MCP credentials", {
     await json(workflowPath, put(memberWorkflow, restartedOwner));
     assert.equal((await json(workflowPath, { cookie: requesterCookie })).canStart, true);
     await write(casesPath, post({ ...submission, impact: undefined }, requesterCookie), 400);
+    const setPostingPolicy = (postingPolicy) => json(roomPath, { method: "PATCH", cookie: restartedOwner,
+      body: { name: intakeRoom.name, description: intakeRoom.description, postingPolicy } });
+    await setPostingPolicy("moderators");
+    assert.equal((await json(workflowPath, { cookie: requesterCookie })).canStart, false);
+    await write(casesPath, post(submission, requesterCookie), 403);
+    await setPostingPolicy("everyone");
     const [created, retried] = await Promise.all([
       json(casesPath, post(submission, requesterCookie), 201),
       json(casesPath, post(submission, requesterCookie), 201),
