@@ -15,7 +15,7 @@ pnpm test
 `pnpm test` builds all packages and runs the server and web unit tests. To exercise the demo API, start a disposable [Compose demo](README.md#try-the-local-demo) in a separate project.
 
 ```sh
-ELDSTAD_PORT=4188 docker compose -p eldstad-test up --build --wait
+ELDSTAD_POSTGRES_IMAGE=postgres:19-alpine ELDSTAD_PORT=4188 docker compose -p eldstad-test up --build --wait
 ELDSTAD_TEST_URL=http://localhost:4188 pnpm test:integration
 ELDSTAD_PORT=4188 docker compose -p eldstad-test down --volumes
 ```

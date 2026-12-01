@@ -12,6 +12,7 @@ scratch=$(mktemp -d)
 project="eldstad-smoke-$(openssl rand -hex 6)"
 setup_token=$(openssl rand -hex 32)
 export ELDSTAD_IMAGE="$image" ELDSTAD_PORT=0 ELDSTAD_PUBLIC_ORIGIN=http://localhost:3000
+export ELDSTAD_POSTGRES_IMAGE=postgres:19-alpine ELDSTAD_POSTGRES_VOLUME=
 export ELDSTAD_AUTH_SECRET="$(openssl rand -hex 32)" ELDSTAD_DB_PASSWORD="$(openssl rand -hex 32)"
 export ELDSTAD_SETUP_TOKEN="$setup_token"
 

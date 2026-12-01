@@ -16,6 +16,8 @@ Put the workspace in a maintenance window and stop the app before taking the dat
   docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml \
     exec -T db pg_dump -U eldstad -d eldstad -Fc > "$backup_dir/eldstad.dump"
   docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml \
+    exec -T db psql -U eldstad -d eldstad -Atc 'SHOW server_version' > "$backup_dir/postgres-version.txt"
+  docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml \
     run --rm --no-deps -T app tar -C /var/lib/eldstad/uploads -czf - . > "$backup_dir/eldstad-uploads.tar.gz"
   cp .env.workspace "$backup_dir/"
   git rev-parse HEAD > "$backup_dir/revision.txt"
@@ -29,7 +31,7 @@ For an image deployment, record the running image digest and the revision from t
 
 ## Rehearse a restore
 
-Check out the Eldstad revision recorded with the backup. Create a private `.env.restore` from `.env.example` with an unused loopback port, its matching localhost origin, a fresh database password, and the backup's `ELDSTAD_AUTH_SECRET`. Use a new project name so the restore gets an empty database and uploads volume. Keep outbound network access restricted during the rehearsal to avoid delivering notifications, federation traffic, or agent tasks from restored data.
+Check out the Eldstad revision recorded with the backup. Create a private `.env.restore` from `.env.example` with an unused loopback port, its matching localhost origin, a fresh database password, and the backup's `ELDSTAD_AUTH_SECRET`. Set `ELDSTAD_POSTGRES_IMAGE` to match the backup's PostgreSQL major version. Use a new project name and leave `ELDSTAD_POSTGRES_VOLUME` unset so the restore gets an empty database and uploads volume. Keep outbound network access restricted during the rehearsal to avoid delivering notifications, federation traffic, or agent tasks from restored data.
 
 ```sh
 backup_dir=/path/to/eldstad-backup
@@ -55,6 +57,37 @@ docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml u
 ```
 
 Confirm that `/healthz` returns HTTP 200 from the public origin and that you can sign in, read an existing conversation, and open an existing attachment. Check any optional services you use. If an upgrade fails after a migration runs, recover the previous revision with its matching database, uploads, and environment backup.
+
+## Upgrade PostgreSQL from 18 to 19
+
+Update to a version of Eldstad with both Compose settings available. Use a disposable restore to rehearse this procedure and allow enough disk space for both database volumes and the backup. Schedule a maintenance window, then follow [Back up](#back-up) with PostgreSQL 18 running and leave out the last command so the app stays stopped. Verify the backup before proceeding.
+
+Use the same Compose project and environment file throughout. Set `backup_dir` to the verified backup directory.
+
+```sh
+backup_dir=/path/to/eldstad-backup
+eldstad_workspace() {
+  docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml "$@"
+}
+eldstad_workspace stop db
+```
+
+In `.env.workspace`, set `ELDSTAD_POSTGRES_IMAGE=postgres:19-alpine` and `ELDSTAD_POSTGRES_VOLUME` to an unused Docker volume name, such as `eldstad-pilot_pgdata19`. Docker Compose creates the new database volume and continues to use the project's uploads volume. Retain the PostgreSQL 18 volume for rollback.
+
+```sh
+eldstad_workspace up -d --wait db
+eldstad_workspace exec -T db psql -U eldstad -d eldstad -Atc 'SHOW server_version'
+```
+
+Confirm the reported major version is 19 before restoring the backup.
+
+```sh
+eldstad_workspace exec -T db pg_restore -U eldstad -d eldstad --single-transaction --exit-on-error < "$backup_dir/eldstad.dump"
+```
+
+After the restore completes, run `eldstad_workspace up -d --wait app`. Check readiness, sign in, and open an existing conversation and attachment before reopening the workspace to users. Keep both PostgreSQL settings in the workspace environment for future Compose commands.
+
+If you need to roll back before reopening the workspace, run `eldstad_workspace stop app db`, restore the backed-up `.env.workspace`, then run `eldstad_workspace up -d --wait`. Confirm that PostgreSQL 18 is running and verify the workspace again. The PostgreSQL 18 volume reflects the start of maintenance. If the upgraded workspace has accepted writes, preserve the PostgreSQL 19 data and reconcile those writes before rolling back.
 
 ## Release and deploy an image
 

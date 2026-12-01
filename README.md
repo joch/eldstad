@@ -28,8 +28,10 @@ Follow a thread alongside its channel on desktop. The screenshots use Northstar,
 Clone the repository with an account that has access. With Docker and Compose installed, run this from the repository root.
 
 ```sh
-docker compose up --build --wait
+ELDSTAD_POSTGRES_IMAGE=postgres:19-alpine docker compose up --build --wait
 ```
+
+Use the same database image on each startup. To reopen a demo created with PostgreSQL 18, run `docker compose up --build --wait` with its existing settings. Use a separate Compose project and loopback port to try PostgreSQL 19 alongside it.
 
 Open [http://localhost:4178](http://localhost:4178). Sign in as `johnny@example.test` or `nora@example.test` with `eldstad-demo-password`. Use a second browser profile or a private window to try both accounts. A fresh demo opens `#general` on desktop and **Home** on a phone. Set `ELDSTAD_PORT` if port 4178 is in use.
 
@@ -72,7 +74,7 @@ To build from your checkout, use this command in place of the two image commands
 docker compose --env-file .env.workspace -f compose.yaml -f compose.pilot.yaml up --build -d --wait
 ```
 
-Use the same Compose project for later operations so it keeps using the workspace's database and uploads volumes.
+Use the same Compose project for later operations so it keeps using the workspace's database and uploads volumes. New workspaces configured from `.env.example` use PostgreSQL 19. Existing environments without `ELDSTAD_POSTGRES_IMAGE` continue to use PostgreSQL 18. Follow the [database upgrade procedure](docs/operations.md#upgrade-postgresql-from-18-to-19) before changing an existing workspace to PostgreSQL 19.
 
 The app binds to loopback and PostgreSQL stays on the Compose network. For remote access, route your HTTPS hostname through a reverse proxy or named tunnel to the app’s loopback port. Preserve the public Host header and forward `text/event-stream` responses without buffering. Avoid recording secret webhook URLs in reverse proxy access logs.
 
