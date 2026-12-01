@@ -4,6 +4,7 @@ import { ChatIcon } from "./chat-icons";
 
 export function OptionPicker<Id extends string>({
   label, options, value, onChange, disabled = false, descriptionId, stacked = false, hideLabel = false, floating = false,
+  fallbackLabel = "Choose a channel",
 }: {
   label: string;
   options: readonly { id: Id; label: string }[];
@@ -14,13 +15,14 @@ export function OptionPicker<Id extends string>({
   stacked?: boolean;
   hideLabel?: boolean;
   floating?: boolean;
+  fallbackLabel?: string;
 }) {
   const id = useId();
   const picker = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState(false);
-  const selection = options.find((option) => option.id === value)?.label ?? "Choose a channel";
+  const selection = options.find((option) => option.id === value)?.label ?? fallbackLabel;
 
   useLayoutEffect(() => {
     const button = trigger.current;
