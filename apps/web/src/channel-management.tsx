@@ -47,7 +47,10 @@ export function ChannelSettings({ channel, workspaceRole, communityMode, canMana
   const [saved, setSaved] = useState(false);
   const [postingPolicy, setPostingPolicy] = useState<ChannelPostingPolicy>();
   const heading = useRef<HTMLHeadingElement>(null);
-  const [page, setPage] = useState<ChannelSettingsPage>(() => channel.canManageSettings ? "general" : "sharing");
+  const [page, setPage] = useState<ChannelSettingsPage>(() => {
+    if (!channel.canManageSettings) return "sharing";
+    return channel.archivedAt ? "ownership" : "general";
+  });
   const [visited, setVisited] = useState<ReadonlySet<ChannelSettingsPage>>(() => new Set([page]));
   const selectedPostingPolicy = postingPolicy ?? channel.postingPolicy ?? "everyone";
 
@@ -108,8 +111,7 @@ export function ChannelSettings({ channel, workspaceRole, communityMode, canMana
     }
   }
 
-  const general = <>
-    {!channel.archivedAt && <form className="channel-form" onSubmit={(event) => void submit(event)} onChange={() => setSaved(false)}>
+  const general = <form className="channel-form" onSubmit={(event) => void submit(event)} onChange={() => setSaved(false)}>
     <label htmlFor="channel-settings-name">Channel name</label>
     <input id="channel-settings-name" name="name" defaultValue={channel.name} maxLength={60} readOnly={pending}
       autoComplete="off" spellCheck={false} pattern="[a-z0-9]+(?:-+[a-z0-9]+)*" aria-describedby="channel-settings-name-hint" required />
@@ -129,21 +131,14 @@ export function ChannelSettings({ channel, workspaceRole, communityMode, canMana
     {error && <p className="form-error" role="alert">{error}</p>}
     {saved && <p className="members-notice" role="status">Channel settings saved.</p>}
     <button type="submit" className="primary" disabled={pending}>{pending ? "Saving…" : "Save changes"}</button>
-    </form>}
-    <div className={channel.archivedAt ? undefined : "channel-lifecycle"}>
-      <ChannelLifecyclePanel channel={channel} isDefault={isDefault} onPendingChange={setPending}
-        onChanged={onLifecycleChanged} onSessionExpired={onSessionExpired} />
-    </div>
-  </>;
+  </form>;
 
   const sections: SettingsSection<ChannelSettingsPage>[] = [];
   const panelProps = { channel, onSessionExpired, onPendingChange: setPending };
   if (channel.canManageSettings) {
-    sections.push({ id: "general", label: "General", icon: "settings", panel: general });
+    if (!channel.archivedAt) sections.push({ id: "general", label: "Details", icon: "settings", panel: general });
     if (channel.canManageMembers) sections.push({ id: "members", label: "Members", icon: "people",
       panel: visited.has("members") && <ManageChannelMembers {...panelProps} active={page === "members"} communityMode={communityMode} /> });
-    if (channel.canManageWebhooks) sections.push({ id: "webhooks", label: "Webhooks", icon: "inbox",
-      panel: visited.has("webhooks") && <ManageWebhooks {...panelProps} /> });
   }
   if (channel.canShare) {
     const active = page === "sharing" || !channel.canManageSettings;
@@ -151,9 +146,21 @@ export function ChannelSettings({ channel, workspaceRole, communityMode, canMana
       panel: (active || visited.has("sharing")) && <ChannelSharing {...panelProps} active={active} workspaceRole={workspaceRole}
         canManageFederation={canManageFederation} onChanged={onSharingChanged} onOpenFederation={onOpenFederation} /> });
   }
-  if (channel.canManageSettings) sections.push({ id: "ownership", label: "Ownership", icon: "people",
-    panel: page === "ownership" && <ChannelOwnership channel={channel} pending={pending}
-      onTransfer={transferOwnership} onSessionExpired={onSessionExpired} /> });
+  if (channel.canManageSettings) {
+    if (channel.canManageWebhooks) sections.push({ id: "webhooks", label: "Webhooks", icon: "inbox",
+      panel: visited.has("webhooks") && <ManageWebhooks {...panelProps} /> });
+    sections.push({ id: "ownership", label: "Ownership & lifecycle", icon: "people",
+      panel: <>
+        {page === "ownership" && <div className="members-group">
+          <h3>Transfer ownership</h3>
+          <ChannelOwnership channel={channel} pending={pending} onTransfer={transferOwnership} onSessionExpired={onSessionExpired} />
+        </div>}
+        <div className={channel.archivedAt ? undefined : "channel-lifecycle"}>
+          <ChannelLifecyclePanel channel={channel} isDefault={isDefault} onPendingChange={setPending}
+            onChanged={onLifecycleChanged} onSessionExpired={onSessionExpired} />
+        </div>
+      </> });
+  }
 
   const active = sections.find(({ id }) => id === page)?.id ?? sections[0]?.id;
   if (!active) return null;

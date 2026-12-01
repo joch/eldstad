@@ -323,7 +323,7 @@ export function useProfileSettings({ user, channels, archivedChannels, active, g
     { id: "notifications", label: "Notifications", icon: "bell",
       panel: (visited.has("notifications") || active === "notifications") && <MentionNotifications userId={user.id}
         signingOut={signingOut} onSessionExpired={onSignedOut} /> },
-    { id: "agents", label: "Agents", icon: "link", panel: (visited.has("agents") || active === "agents") && <AgentsPreference channels={channels}
+    { id: "agents", label: "External agents", icon: "link", panel: (visited.has("agents") || active === "agents") && <AgentsPreference channels={channels}
       archivedChannels={archivedChannels} onPendingChange={setAgentPending} onSessionExpired={onSignedOut} /> },
   ];
   return { sections, pending: disabled, canClose: () => !changing.current && !securityPending && !detailsPending };

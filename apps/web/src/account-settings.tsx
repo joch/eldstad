@@ -7,15 +7,16 @@ import { FederationInvitations } from "./federation-settings";
 import { useProfileSettings } from "./profile-settings";
 import type { ProfileSection } from "./profile-settings";
 import { SafeLink } from "./safe-link";
-import { SettingsDialog } from "./settings-dialog";
+import { SettingsDialog, SettingsSectionView } from "./settings-dialog";
 import type { SettingsSection } from "./settings-dialog";
 import { WorkspaceChannels } from "./workspace-channels";
 import { useWorkspaceSettings } from "./workspace-settings";
 import type { WorkspaceSection } from "./workspace-settings";
 
 type AccountSection = ProfileSection | WorkspaceSection | "channels" | "invitations" | "about";
+type SettingsPage = AccountSection | "access" | "workspace-ai";
 type ChannelView = { kind: "details"; id: string } | { kind: "create" };
-export type SettingsEntry = { section: AccountSection; channelView?: ChannelView };
+export type SettingsEntry = { section: AccountSection; channelView?: ChannelView; showDirectory?: boolean };
 type LifecycleAction = "archived" | "restored" | "deleted";
 
 export function AccountSettings({ entry, user, directory, sharedChannels, googleSignIn, passkeySignIn, googleLinkError,
@@ -58,22 +59,25 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
   const workspace = directory?.workspace;
   const canViewInvitations = !demo && !user.guest && !workspace?.communityMode;
   const canManageAgents = !workspace?.communityMode || workspace.role !== "member";
-  const active = section === "invitations" && !canViewInvitations ? "profile"
+  const requested = section === "invitations" && !canViewInvitations ? "profile"
     : section === "agents" && !canManageAgents ? "profile"
-    : (section === "general" || section === "signin" || section === "community-join") && !workspace?.canManageSettings
-    || (section === "signin" || section === "community-join") && workspace?.role !== "owner"
-    || (section === "people" || section === "roles" || section === "built-in-agent" || section === "ai-providers" || section === "federation" || section === "custom-emoji" || section === "moderation")
-      && !workspace?.canManageMembers ? "channels" : section;
-  const personalActive = active === "profile" || active === "security" || active === "appearance" || active === "notifications" || active === "agents";
+    : section;
+  const personalActive = requested === "profile" || requested === "security" || requested === "appearance"
+    || requested === "notifications" || requested === "agents";
   const profile = useProfileSettings({ user, channels: directory?.channels ?? [], archivedChannels: directory?.archivedChannels ?? [],
-    active: personalActive ? active : undefined, googleSignIn, passkeySignIn, googleLinkError, demo, signingOut,
+    active: personalActive ? requested : undefined, googleSignIn, passkeySignIn, googleLinkError, demo, signingOut,
     companySsoResult: entry.section === "security" ? companySsoResult : undefined, onUpdated: onProfileUpdated, onSignedOut });
   const workspaceSettings = useWorkspaceSettings({ workspace, channels: directory?.channels ?? [], onSignInOptionsChanged,
-    active: active === "channels" || active === "about" || active === "invitations" || personalActive ? undefined : active,
+    active: requested === "channels" || requested === "about" || requested === "invitations" || personalActive ? undefined : requested,
     companySsoResult: entry.section === "signin" ? companySsoResult : undefined,
     onChanged: onWorkspaceChanged, onFederationChanged, onSessionExpired: onSignedOut });
-  const manageable = channel && (channel.canManageSettings || channel.canShare);
-  const showingChannel = active === "channels" && manageable;
+  const access = workspaceSettings.sections.filter(({ id }) => id === "people" || id === "roles" || id === "signin" || id === "community-join");
+  const workspaceAi = workspaceSettings.sections.filter(({ id }) => id === "built-in-agent" || id === "ai-providers");
+  const active = personalActive || requested === "invitations" || requested === "about"
+    || workspaceSettings.sections.some(({ id }) => id === requested) ? requested : "channels";
+  const activePage = access.some(({ id }) => id === active) ? "access"
+    : workspaceAi.some(({ id }) => id === active) ? "workspace-ai" : active;
+  const showingChannel = active === "channels" && channel && workspace && (channel.canManageSettings || channel.canShare);
   const showingCreate = active === "channels" && channelView?.kind === "create" && directory?.canCreateChannel;
 
   useLayoutEffect(() => {
@@ -104,11 +108,22 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
     setReturnFocus("heading");
   }
 
-  const sections: SettingsSection<AccountSection>[] = [
+  const pending = profile.pending || workspaceSettings.pending || groupsPending || detailPending || invitationsPending;
+
+  function workspaceGroup(id: "access" | "workspace-ai", label: string, icon: SettingsSection<SettingsPage>["icon"],
+    children: SettingsSection<WorkspaceSection>[]): SettingsSection<SettingsPage>[] {
+    const first = children[0];
+    if (!first) return [];
+    return [{ id, label, icon, group: "Workspace", panel: <SettingsSectionView title={label}
+      sections={children} pending={pending} onSelect={setSection}
+      active={children.find(({ id }) => id === active)?.id ?? first.id} /> }];
+  }
+
+  const sections: SettingsSection<SettingsPage>[] = [
     ...profile.sections.filter(({ id }) => id !== "agents" || canManageAgents).map((item) => ({ ...item, group: "Personal" })),
-    ...(canViewInvitations ? [{ id: "invitations", label: "Invitations", icon: "inbox", group: "Personal",
+    ...(canViewInvitations ? [{ id: "invitations", label: "Channel invitations", icon: "inbox", group: "Personal",
       panel: active === "invitations" && <FederationInvitations active onChanged={onFederationChanged}
-        onPendingChange={setInvitationsPending} onSessionExpired={onSignedOut} /> } satisfies SettingsSection<AccountSection>] : []),
+        onPendingChange={setInvitationsPending} onSessionExpired={onSignedOut} /> } satisfies SettingsSection<SettingsPage>] : []),
     ...workspaceSettings.sections.filter(({ id }) => id === "general").map((item) => ({ ...item, group: "Workspace" })),
     { id: "channels", label: "Channels", icon: "settings", group: "Workspace",
       hideHeading: true,
@@ -118,18 +133,29 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
           onRefresh={onRefresh} onSessionExpired={onSignedOut} onPendingChange={setGroupsPending} onOpenChannel={openChannel}
           onCreateChannel={() => { setNotice(""); setChannelView({ kind: "create" }); }} />
       </> },
-    ...workspaceSettings.sections.filter(({ id }) => id !== "general").map((item) => ({ ...item, group: "Workspace" })),
+    ...workspaceGroup("access", "People & access", "people", access),
+    ...workspaceSettings.sections.filter(({ id }) => id === "moderation" || id === "custom-emoji")
+      .map((item) => ({ ...item, group: "Workspace" })),
+    ...workspaceGroup("workspace-ai", "AI & agents", "agent", workspaceAi),
+    ...workspaceSettings.sections.filter(({ id }) => id === "federation").map((item) => ({ ...item, group: "Workspace" })),
     { id: "about", label: "About Eldstad", icon: "info", group: "Application",
       panel: active === "about" ? <AboutEldstad /> : null },
   ];
 
   return <SettingsDialog title="Settings" subtitle={workspace?.name} closeLabel="Close settings"
-    sections={sections} active={active} pending={profile.pending || workspaceSettings.pending || groupsPending || detailPending || invitationsPending}
+    sections={sections} active={activePage} pending={pending} startInDirectory={entry.showDirectory}
     onClose={() => { if (profile.canClose()) onClose(); }}
-    onSelect={(next) => { setSection(next); showChannels(false); }}
-    detail={showingCreate ? <CreateChannel channelGroups={directory.channelGroups} onBack={showChannels} onCreated={onChannelCreated}
-      onPendingChange={setDetailPending} onSessionExpired={onSignedOut} />
-      : showingChannel && workspace ? <ChannelSettings key={channel.id} channel={channel} workspaceRole={workspace.role} communityMode={workspace.communityMode}
+    onSelect={(next) => {
+      if (next !== activePage) {
+        const destination = next === "access" ? access[0]?.id : next === "workspace-ai" ? workspaceAi[0]?.id : next;
+        if (destination) setSection(destination);
+      }
+      showChannels(false);
+    }}
+    detail={showingCreate ? { label: "New channel", content: <CreateChannel channelGroups={directory.channelGroups}
+      onBack={showChannels} onCreated={onChannelCreated} onPendingChange={setDetailPending} onSessionExpired={onSignedOut} /> }
+      : showingChannel ? { label: `Settings for #${channel.name}`, content: <ChannelSettings key={channel.id} channel={channel}
+      workspaceRole={workspace.role} communityMode={workspace.communityMode}
       canManageFederation={workspace.canManageMembers} isDefault={directory?.defaultChannelId === channel.id}
       onBack={showChannels} onSessionExpired={onSignedOut} onPendingChange={setDetailPending} onSaved={onChannelSaved}
       onSharingChanged={onFederationChanged} onOpenFederation={() => {
@@ -144,7 +170,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
       onOwnershipTransferred={(updated, owner) => {
         finishChannelChange(`${owner.name} now owns #${updated.name}.`);
         onOwnershipTransferred(channel, updated, owner);
-      }} /> : undefined} />;
+      }} /> } : undefined} />;
 }
 
 function AboutEldstad() {

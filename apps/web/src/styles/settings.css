@@ -433,6 +433,15 @@
 .profile-avatar-controls h3, .workspace-logo-controls h4 { margin: 0; font-size: 14px; }
 :is(.profile-avatar-buttons, .workspace-logo-buttons) { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-block-start: 3px; }
 .workspace-logo-section { padding-block-end: 18px; border-block-end: 1px solid var(--divider); }
+.workspace-settings-fields {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+.workspace-settings-fields legend { margin-block-end: 8px; padding: 0; font-size: 15px; font-weight: 650; }
 .workspace-logo-preview {
   display: grid;
   flex: none;

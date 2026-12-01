@@ -1014,7 +1014,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       }}><ChatIcon name="people" /> View profile</button>
       <button type="button" aria-haspopup="dialog" disabled={signingOut} onClick={() => {
         close();
-        openSettings({ section: "profile" }, accountButton.current);
+        openSettings({ section: "profile", showDirectory: true }, accountButton.current);
       }}><ChatIcon name="settings" /> Settings</button>
       <button type="button" aria-disabled={signingOut} onClick={() => void signOut()}>
         <ChatIcon name="signOut" /> {signingOut ? "Signing out…" : "Sign out"}
