@@ -335,7 +335,7 @@ To migrate an existing webhook, change the path to `/api/hooks/incoming/<id>/<se
 
 ### Slack payloads
 
-Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad supports Slack-style message text, legacy attachments, and Block Kit headers, sections, fields, context, dividers, and URL buttons.
+Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad supports Slack-style message text, legacy attachments, and Block Kit headers, sections, fields, context, dividers, and URL buttons. For images, send a Block Kit `image` block, an image in a section's `accessory` or a context block's `elements`, or a legacy attachment with `image_url` or `thumb_url`.
 
 ```sh
 curl --json '{"text":"Deploy complete","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*Staging* is ready."}}]}' "$ELDSTAD_WEBHOOK_URL"
@@ -353,13 +353,15 @@ curl --json '{"text":"Deploy complete","blocks":[{"type":"section","text":{"type
 
 ### Discord payloads
 
-Send a JSON POST with `content`, `embeds`, or both. Eldstad supports text embeds with titles, descriptions, fields, author names, footers, colors, and HTTP(S) links. Supported inline formatting includes bold, italic, strikethrough, code, and links. The configured sender and channel take precedence over Discord identity and destination fields. Discord mention syntax is displayed as text.
+Send a JSON POST with `content`, `embeds`, or both. Eldstad supports embeds with titles, descriptions, fields, author names, footers, colors, HTTP(S) links, `image.url` for a full image, and `thumbnail.url` for a small preview. Supported inline formatting includes bold, italic, strikethrough, code, and links. The configured sender and channel take precedence over Discord identity and destination fields. Discord mention syntax is displayed as text.
 
 ```sh
 curl --json '{"content":"**Deploy complete**","embeds":[{"title":"Staging","description":"Build 184 is ready.","color":3066993}]}' "$ELDSTAD_WEBHOOK_URL"
 ```
 
-Eldstad returns `204 No Content` after saving the message. Append `?wait=true` to receive a `200` JSON response with the Eldstad message `id` and its plain-text `content`. For requests Eldstad recognizes as Discord, errors return JSON with a `message` code. The endpoint supports a subset of Discord's Execute Webhook API for incoming alerts. File uploads, rich media, interactive components, polls, and Discord thread routing are outside this subset. [Discord Execute Webhook API](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+Eldstad returns `204 No Content` after saving the message. Append `?wait=true` to receive a `200` JSON response with the Eldstad message `id` and its plain-text `content`. For requests Eldstad recognizes as Discord, errors return JSON with a `message` code. The endpoint supports a subset of Discord's Execute Webhook API for incoming alerts. File uploads, interactive components, polls, and Discord thread routing are outside this subset. [Discord Execute Webhook API](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+
+For both formats, viewers' browsers load webhook images from the supplied HTTP(S) URLs. Send HTTPS image URLs that viewers can access from their browsers. To show images on a notification delivered before image support, send it again as a new delivery.
 
 Senders that control retries can set `Idempotency-Key` to a stable delivery ID of up to 128 printable ASCII characters without spaces. The key is scoped to the webhook. Each request without a key is a separate delivery.
 

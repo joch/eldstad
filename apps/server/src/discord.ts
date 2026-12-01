@@ -1,5 +1,5 @@
 import type { SlackCard, SlackMessageContent, SlackPart, SlackSpan } from "@eldstad/protocol";
-import { record, safeUrl, validText, WebhookPayloadError } from "./webhook-payload.js";
+import { record, safeUrl, validText, webhookImage, webhookImageSummary, WebhookPayloadError } from "./webhook-payload.js";
 
 function textValue(value: unknown, limit: number): string {
   if (value == null) return "";
@@ -69,14 +69,22 @@ function embedCard(value: unknown, readText: typeof textValue): SlackCard {
   }).filter((field) => plain(field));
   if (fields.length) parts.push({ type: "fields", fields });
 
+  const imageField = record(embed.image);
+  const image = webhookImage(imageField?.url, imageField?.description);
+  if (image) parts.push({ type: "image", image });
+
   const footer = readText(record(embed.footer)?.text, 2048);
   if (footer.trim()) parts.push({ type: "context", text: [{ type: "text", text: footer }] });
 
+  const thumbnailField = record(embed.thumbnail);
+  const thumbnail = webhookImage(thumbnailField?.url, thumbnailField?.description);
+  const card: SlackCard = { parts };
+  if (thumbnail) card.thumbnail = thumbnail;
   const color = embed.color;
   if (typeof color === "number" && Number.isInteger(color) && color >= 0 && color <= 0xffffff) {
-    return { parts, color: "#" + color.toString(16).padStart(6, "0") };
+    card.color = "#" + color.toString(16).padStart(6, "0");
   }
-  return { parts };
+  return card;
 }
 
 export function normalizeDiscordPayload(payload: unknown): { body: string; content: SlackMessageContent } {
@@ -89,7 +97,7 @@ export function normalizeDiscordPayload(payload: unknown): { body: string; conte
     embedLength += field.length;
     if (embedLength > 6_000) throw new WebhookPayloadError("invalid_payload");
     return field;
-  })).filter((card) => card.parts.length > 0);
+  })).filter((card) => card.parts.length > 0 || card.thumbnail);
 
   const body = plain(text) || cards.flatMap((card) => card.parts.flatMap((part) => {
     switch (part.type) {
@@ -99,7 +107,7 @@ export function normalizeDiscordPayload(payload: unknown): { body: string; conte
       case "context": return [plain(part.text)];
       default: return [];
     }
-  })).filter(Boolean).join("\n");
+  })).filter(Boolean).join("\n") || webhookImageSummary(cards);
   if (!body) throw new WebhookPayloadError("no_text");
   return { body, content: { text, cards } };
 }

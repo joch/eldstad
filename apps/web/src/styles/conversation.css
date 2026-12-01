@@ -384,6 +384,12 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 .slack-card hr { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--hair); }
 .slack-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 5px 12px; margin: 0; padding: 0; list-style: none; }
 .slack-action { justify-self: start; font-weight: 650; }
+.slack-card-intro { display: grid; gap: 8px; min-inline-size: 0; }
+.slack-image-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px 12px; }
+.slack-image { display: block; justify-self: start; max-inline-size: 100%; block-size: auto; border-radius: 5px; }
+.slack-image-full { max-block-size: 28rem; object-fit: contain; object-position: left center; }
+.slack-image-thumbnail { max-inline-size: clamp(40px, 15vw, 80px); max-block-size: 120px; object-fit: contain; }
+.slack-image-compact { max-inline-size: 24px; max-block-size: 24px; object-fit: contain; }
 
 .text-button, .thread-trigger {
   border: 0;
