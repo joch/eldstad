@@ -6,6 +6,7 @@ import type { Database } from "./database-schema.js";
 import { RequestError } from "./request-error.js";
 import { admitsSignupEmail } from "./signup-domains.js";
 import { workspaceForRole } from "./store-access.js";
+import { announceWorkspaceJoin, joinAnnouncementChannels } from "./store-join-announcements.js";
 import { digestSecret, signInState } from "./store-sign-in.js";
 
 export type WorkspaceAccount = { name: string; email: string; passwordHash: string };
@@ -306,6 +307,7 @@ async function createWorkspaceMemberAccount(database: Database, workspaceId: str
   if (channels.length) {
     await database.insertInto("channel_members").values(channels.map(({ id }) => ({ channel_id: id, user_id: userId }))).execute();
   }
+  await announceWorkspaceJoin(database, workspaceId, userId, input.name);
   return userId;
 }
 
@@ -359,7 +361,9 @@ export async function getWorkspaceJoining(database: Database, userId: string) {
     const links = await transaction.selectFrom("workspace_invite_links")
       .select(["id", "created_at", "expires_at", "max_joins", "join_count", "revoked_at"])
       .where("workspace_id", "=", workspace.id).orderBy("created_at", "desc").orderBy("id").execute();
+    const channels = await joinAnnouncementChannels(transaction, workspace.id).orderBy("channel.name").orderBy("channel.id").execute();
     return { mode: workspace.signup_mode, canChangeMode: workspace.role === "owner", links: links.map(workspaceInviteLinkOf),
+      joinAnnouncements: { channelId: workspace.join_announcement_channel_id, channels },
       ...(workspace.signup_domains.length > 0 && { allowedDomains: workspace.signup_domains }) };
   });
 }

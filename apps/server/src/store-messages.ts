@@ -39,6 +39,19 @@ export function cursorOf(sequence: string): number {
   return cursor;
 }
 
+export async function nextChannelSequence(database: Database, channelId: string): Promise<string> {
+  // The channel lock is held until commit, so replay order also follows commit order.
+  const row = await database.updateTable("channels").set("event_sequence", sql`event_sequence + 1`)
+    .where("id", "=", channelId).returning("event_sequence").executeTakeFirstOrThrow();
+  return row.event_sequence;
+}
+
+export async function recordMessageCreated(database: Database, channelId: string, sequence: string, messageId: string): Promise<void> {
+  await database.insertInto("channel_events").values({
+    channel_id: channelId, sequence, kind: "message.created", subject_id: messageId, viewer_id: null,
+  }).execute();
+}
+
 export function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: ChatHandoff): ChatMessage {
   return {
     id: row.id,
@@ -123,7 +136,7 @@ export function selectReactionCounts(database: Database, channelId: string) {
 }
 
 export function selectReactions(database: Database, channelId: string, userId: string) {
-  return selectReactionCounts(database, channelId).select(sql<boolean>`bool_or(reaction.user_id = ${userId})`.as("reacted"));
+  return selectReactionCounts(database, channelId).select(sql<boolean>`coalesce(bool_or(reaction.user_id = ${userId}), false)`.as("reacted"));
 }
 
 type ReactionEmojiRow = { emoji: string; custom_id: string | null; custom_name: string | null; custom_retired_at: Date | null };
@@ -181,6 +194,7 @@ export function chatPerson(id: string, name: string, avatarId?: string | null): 
 }
 
 export function savedAuthor(row: AttributedMessage): ChatAuthor {
+  if (row.system_kind === "workspace_join") return { id: "workspace-join", name: "Eldstad", kind: "system" };
   if (row.webhook_id && row.webhook_name) return { id: row.webhook_id, name: row.webhook_name, kind: "integration" };
   if (row.author_id && row.author_name !== null) return chatPerson(row.author_id, row.author_name, row.author_avatar_id);
   if (row.agent_id && row.agent_name !== null && row.agent_owner_id && row.agent_owner_name !== null) {

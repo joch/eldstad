@@ -5,7 +5,7 @@ import { api, ApiError, messageForError } from "./api";
 import { WorkspaceGuestAccess } from "./guest-invites";
 import { OptionPicker } from "./search-channel-picker";
 import { useTimeFormatters } from "./time-format";
-import { WorkspaceInviteLinks } from "./workspace-joining";
+import { WorkspaceInviteSettings } from "./workspace-joining";
 import { RoleAssignmentList } from "./workspace-roles";
 import type { WorkspaceRoleCatalog } from "./workspace-roles";
 
@@ -280,7 +280,7 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
               </li>)}
             </ul> : <p className="members-notice">No pending invitations.</p>}
           </section>
-          <WorkspaceInviteLinks active={active} blocked={accessPending || guestPending || Boolean(confirmation || rolesFor)}
+          <WorkspaceInviteSettings active={active} blocked={accessPending || guestPending || Boolean(confirmation || rolesFor)}
             onPendingChange={changeJoiningPending} onSessionExpired={onSessionExpired} />
           <WorkspaceGuestAccess channels={channels} active={active} pending={guestPending} paused={workspace.communityMode}
             blocked={accessPending || joiningPending || Boolean(confirmation || rolesFor)}

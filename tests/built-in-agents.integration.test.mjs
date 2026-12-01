@@ -13,7 +13,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
-  contextFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
+  contextFixtures, listeningFixtures, memberJoinFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
   personalOAuthQuestion, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
   secondConnectorUrl, steeringFixtures, waitForSteeringSignal, workflowWritePrompt, writeAnswer, writeArguments, writeQuestion,
   draftConnectorUrl, editDraftQuestion, fixtureDraftSent, fixtureMessage,
@@ -168,11 +168,15 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.ok(cookie);
     return cookie;
   };
-  async function invite(name, cookie) {
+  async function acceptInvite(name, cookie) {
     const email = `${name.toLowerCase()}@example.test`;
     const { url } = await json("/api/workspace/invites", post({ email }, cookie), 201);
     const token = new URL(url).hash.slice(1);
     await write("/api/workspace/join", post({ email, password, name, token }), 201);
+    return email;
+  }
+  async function invite(name, cookie) {
+    const email = await acceptInvite(name, cookie);
     const member = await signIn(email);
     const { user } = await json("/api/session", { cookie: member });
     return { cookie: member, id: user.id };
@@ -724,7 +728,9 @@ test("channel agents can run independently with separate MCP credentials", {
   const configResult = await json(settingsPath, post(setup, owner), 201);
   const agentId = configResult.agent.id;
   const agentPath = `${settingsPath}/${agentId}`;
-  assert.deepEqual(configResult.agent, { ...setup, id: agentId, channelIds: [channel.id] });
+  assert.deepEqual(configResult.agent, {
+    ...setup, id: agentId, channelIds: [channel.id], listenSubscriptions: [],
+  });
   const savedSettings = await json(settingsPath, { cookie: owner });
   assert.deepEqual(savedSettings.providers.toSorted(byKind), providerList.providers.toSorted(byKind));
   assert.deepEqual(savedSettings.agents, [configResult.agent]);
@@ -764,9 +770,22 @@ test("channel agents can run independently with separate MCP credentials", {
     const { channel: secondary } = await json(channelsPath, post({ name: "agent-second", visibility: "private" }, owner), 201);
     await write(`${channelsPath}/${secondary.id}/members/${requester.id}`, { method: "PUT", cookie: owner }, 204);
     await write(agentPath, put({ ...setup, channelIds: [channel.id, channel.id] }, owner), 400);
-    const { agent } = await json(agentPath, put({ ...setup, channelIds: [channel.id, secondary.id] }, owner));
+    const assigned = { ...setup, channelIds: [channel.id, secondary.id] };
+    const subscription = { channelId: secondary.id, events: ["channel_message", "thread_reply", "member_join", "reaction", "message_edit"] };
+    for (const listenSubscriptions of [
+      [{ ...subscription, channelId: defaultChannelId }],
+      [subscription, subscription],
+      [{ ...subscription, events: [] }],
+      [{ ...subscription, events: ["unknown_event"] }],
+      [{ ...subscription, events: ["thread_reply", "thread_reply"] }],
+    ]) await write(agentPath, put({ ...assigned, listenSubscriptions }, owner), 400);
+    const withListening = { ...assigned, listenSubscriptions: [{ ...subscription, events: subscription.events.toReversed() }] };
+    const { agent } = await json(agentPath, put(withListening, owner));
     assert.deepEqual(agent.channelIds, [channel.id, secondary.id]);
+    assert.deepEqual(agent.listenSubscriptions, [subscription]);
     assert.equal(agent.id, agentId);
+    assert.deepEqual((await json(settingsPath, { cookie: owner })).agents, [agent]);
+    assert.deepEqual((await json(agentPath, put(assigned, owner))).agent, agent);
     assert.deepEqual((await choices(requester.cookie)).agents, [{ id: agentId, name: "sales" }]);
     assert.deepEqual((await choices(requester.cookie, secondary.id)).agents, [{ id: agentId, name: "sales" }]);
     const otherPath = `/api/chat/messages?channelId=${secondary.id}`;
@@ -782,9 +801,18 @@ test("channel agents can run independently with separate MCP credentials", {
     const otherRoom = await json(`/api/chat?channelId=${secondary.id}`, { cookie: requester.cookie });
     assert.equal(otherRoom.messages.find(({ id }) => id === otherRun.replyMessageId)?.author.kind, "agent");
     assert.equal((await getThread(root.id)).length, 1, "the second channel's run replies only in that channel");
-    await json(agentPath, put(setup, owner));
+    const { agent: stopped } = await json(agentPath, put({ ...assigned, listenSubscriptions: [] }, owner));
+    assert.deepEqual(stopped.listenSubscriptions, []);
+    await json(agentPath, put(withListening, owner));
+    const { agent: reassigned } = await json(agentPath, put(setup, owner));
+    assert.deepEqual(reassigned.listenSubscriptions, []);
     assert.equal((await choices(requester.cookie, secondary.id)).agents?.length ?? 0, 0);
     await write(otherPath, post(draft("@sales after removing the assignment"), requester.cookie), [400, 422]);
+    await json(agentPath, put(withListening, owner));
+    await write(`${channelsPath}/${secondary.id}`, { method: "DELETE", cookie: owner, body: { name: secondary.name } }, 204);
+    const [remaining] = (await json(settingsPath, { cookie: owner })).agents;
+    assert.deepEqual(remaining.channelIds, [channel.id]);
+    assert.deepEqual(remaining.listenSubscriptions, []);
   });
 
   const avatarSettingsPath = `${agentPath}/avatar`;
@@ -806,6 +834,100 @@ test("channel agents can run independently with separate MCP credentials", {
   assert.deepEqual(await json(avatarSettingsPath, { method: "DELETE", cookie: owner }), {});
   await write(avatarPath, { cookie: requester.cookie }, 404);
   assert.equal((await getThread(root.id))[0].author.avatarId, undefined);
+
+  await t.test("listens only in opted-in channels, joins threads quietly, and stops when disabled", async () => {
+    const storedRuns = async (messageId) => (await pool.query(
+      `select id, status, reply_message_id, listen_event
+        from built_in_agent_runs where trigger_message_id = $1 and listen_event is not null order by listen_event_sequence`, [messageId],
+    )).rows;
+    async function listeningRun(messageId, wanted, index = 0) {
+      let run;
+      for (let attempt = 0; attempt < 75; attempt += 1) {
+        run = (await storedRuns(messageId))[index];
+        if (run?.status === wanted) return run;
+        if (["failed", "cancelled", "skipped", "succeeded"].includes(run?.status)) break;
+        await wait(100);
+      }
+      assert.equal(run?.status, wanted, logs());
+    }
+    const plain = (body, threadId = null) => draft(body, threadId, false);
+    const previous = await send(plain(listeningFixtures.previous));
+    assert.deepEqual(await storedRuns(previous.id), []);
+    await json(agentPath, put({ ...setup, channelIds: [channel.id, defaultChannelId],
+      listenSubscriptions: [{ channelId: channel.id, events: ["channel_message", "thread_reply"] }], web: true,
+      connectors: [{ url: connectorUrl, tools: ["customer_lookup"], token: connectorToken }],
+    }, owner));
+    try {
+      const { message: elsewhere } = await json(`/api/chat/messages?channelId=${defaultChannelId}`,
+        post(plain(listeningFixtures.root), requester.cookie));
+      assert.deepEqual(await storedRuns(elsewhere.id), []);
+      const input = plain(listeningFixtures.root);
+      const postToChannel = await send(input);
+      assert.equal((await send(input)).id, postToChannel.id);
+      const firstListening = await listeningRun(postToChannel.id, "succeeded");
+      const [firstReply] = await getThread(postToChannel.id);
+      assert.equal(firstReply.id, firstListening.reply_message_id);
+      assert.equal(firstReply.body, listeningFixtures.rootReply);
+      assert.equal(firstReply.author.kind, "agent");
+      assert.deepEqual(await storedRuns(firstReply.id), [], "agent posts do not trigger listening");
+      assert.equal((await storedRuns(postToChannel.id)).length, 1, "idempotent sends enqueue once");
+
+      const older = await send(plain(listeningFixtures.older, postToChannel.id));
+      const followUp = await send(plain(listeningFixtures.followUp, postToChannel.id));
+      assert.equal((await storedRuns(older.id))[0].status, "cancelled");
+      const followUpRun = await listeningRun(followUp.id, "succeeded");
+      assert.equal((await getThread(postToChannel.id)).find(({ id }) => id === followUpRun.reply_message_id)?.body,
+        listeningFixtures.threadReply);
+      for (const [body, expected] of [[listeningFixtures.quiet, "skipped"], [listeningFixtures.malformed, "failed"]]) {
+        const message = await send(plain(body, postToChannel.id));
+        assert.equal((await listeningRun(message.id, expected)).reply_message_id, null);
+      }
+      const stale = await send(plain(listeningFixtures.quiet));
+      await pool.query("update built_in_agent_runs set created_at = clock_timestamp() - interval '6 minutes' where trigger_message_id = $1", [stale.id]);
+      assert.equal((await listeningRun(stale.id, "cancelled")).reply_message_id, null);
+      assert.deepEqual(await getRuns(postToChannel.id), [], "listening jobs add no run cards to the conversation");
+
+      const mention = await send(draft("@sales explicit mention while listening", postToChannel.id));
+      assert.deepEqual(await storedRuns(mention.id), []);
+      await status(postToChannel.id, "succeeded", mention.id);
+      const pending = await send(plain(listeningFixtures.revoke, postToChannel.id));
+      await app.waitForSteeringRequest("listening-revoke");
+      await json(agentPath, put({ ...setup, listenSubscriptions: [] }, owner));
+      await app.releaseSteeringRequest("listening-revoke");
+      assert.equal((await listeningRun(pending.id, "cancelled")).reply_message_id, null);
+      const afterDisable = await send(plain(listeningFixtures.root));
+      assert.deepEqual(await storedRuns(afterDisable.id), []);
+
+      await json(agentPath, put({ ...setup,
+        listenSubscriptions: [{ channelId: channel.id, events: ["message_edit", "reaction"] }],
+      }, owner));
+      const target = await send(plain(listeningFixtures.editOriginal));
+      assert.deepEqual(await storedRuns(target.id), [], "an edit subscription does not wake the agent on the initial post");
+      const targetPath = `${channelPath}/messages/${target.id}`;
+      const edit = { method: "PATCH", cookie: requester.cookie, body: { body: listeningFixtures.editUpdated, expectedVersion: 0 } };
+      await json(targetPath, edit);
+      await json(targetPath, edit);
+      const editRun = await listeningRun(target.id, "succeeded");
+      assert.equal(editRun.listen_event.type, "message_edit");
+      assert.equal((await getThread(target.id)).find(({ id }) => id === editRun.reply_message_id)?.body, listeningFixtures.editReply);
+      const react = (reacted) => json(`${targetPath}/reactions`, post({ emoji: "👀", reacted }, requester.cookie));
+      await react(true);
+      await react(true);
+      const added = await listeningRun(target.id, "succeeded", 1);
+      assert.deepEqual(added.listen_event, { type: "reaction", emoji: "👀", added: true });
+      assert.equal(added.reply_message_id, null);
+      await react(false);
+      await react(false);
+      const removed = await listeningRun(target.id, "succeeded", 2);
+      assert.deepEqual(removed.listen_event, { type: "reaction", emoji: "👀", added: false });
+      assert.equal((await getThread(target.id)).find(({ id }) => id === removed.reply_message_id)?.body, listeningFixtures.reactionRemovedReply);
+      const { reactions } = (await json(`/api/chat?channelId=${channel.id}`, { cookie: requester.cookie })).messages.find(({ id }) => id === target.id);
+      assert.deepEqual(reactions, [{ emoji: "🎈", count: 1, reacted: false }]);
+      assert.equal((await storedRuns(target.id)).length, 3, "retries and agent reactions do not trigger additional runs");
+    } finally {
+      await json(agentPath, put({ ...setup, listenSubscriptions: [] }, owner));
+    }
+  });
 
   const recovery = await send(draft("@sales fixture retry", root.id));
   const failed = await status(root.id, "failed", recovery.id);
@@ -1499,5 +1621,111 @@ test("channel agents can run independently with separate MCP credentials", {
     const outagePosts = outageChat.messages.filter(({ id, threadId }) =>
       id === outageCase.supportCase.threadId || threadId === outageCase.supportCase.threadId);
     assert.deepEqual(outagePosts.map(({ author }) => author.id), [outageBot.id, outageBot.id]);
+  });
+
+  await t.test("workspace joins use the assigned agents' configured instructions", async () => {
+    const cookie = restartedOwner;
+    const announcementsPath = "/api/workspace/join-announcements";
+    const { channel: welcome } = await json(channelsPath, post({ name: "welcome-joins", visibility: "workspace" }, cookie), 201);
+    const welcomePath = `${channelsPath}/${welcome.id}`;
+    await json(welcomePath, { method: "PATCH", cookie, body: { name: welcome.name, description: "", postingPolicy: "moderators" } });
+    await write(`/api/chat/messages?channelId=${welcome.id}`,
+      post({ body: "A regular member cannot post an announcement.", threadId: null, idempotencyKey: randomUUID() }, requester.cookie), 403);
+    const changeDestination = (channelId, who = cookie, expected = 204) =>
+      write(announcementsPath, { method: "PATCH", body: { channelId }, cookie: who }, expected);
+    const joining = async () => (await json("/api/workspace/joining", { cookie })).joinAnnouncements;
+    const welcomeMessages = async (viewer = cookie) => (await json(`/api/chat?channelId=${welcome.id}`, { cookie: viewer })).messages;
+    const original = await joining();
+    assert.equal(original.channelId, null);
+    assert.ok(original.channels.some(({ id }) => id === welcome.id));
+    assert.ok(!original.channels.some(({ id }) => id === channel.id));
+    await changeDestination(welcome.id, requester.cookie, 403);
+    await changeDestination(channel.id, cookie, 422);
+
+    const welcomeConfig = {
+      name: "greeter", instructions: "Greet new members.", channelIds: [welcome.id], enabled: true, provider, web: false, connectors: [],
+    };
+    const createAgent = (input) => json(settingsPath, post({ ...welcomeConfig, ...input }, cookie), 201);
+    const listenFor = (channelId, ...events) => [{ channelId, events }];
+    const listenToJoins = listenFor(welcome.id, "member_join");
+    const joinReaction = { instructions: memberJoinFixtures.react, listenSubscriptions: listenToJoins };
+    const { agent: greeter } = await createAgent({ ...joinReaction, web: true });
+    const { agent: replier } = await createAgent({
+      name: "join-replier", instructions: memberJoinFixtures.both, listenSubscriptions: listenToJoins,
+    });
+    const { agent: silent } = await createAgent({
+      name: "join-silent", instructions: memberJoinFixtures.silent, listenSubscriptions: listenToJoins,
+    });
+    await createAgent({ name: "thread-only", listenSubscriptions: listenFor(welcome.id, "thread_reply") });
+    await createAgent({ ...joinReaction, name: "disabled-greeter", enabled: false });
+    await createAgent({
+      ...joinReaction, name: "greeter-elsewhere", channelIds: [defaultChannelId], listenSubscriptions: listenFor(defaultChannelId, "member_join"),
+    });
+
+    async function waitForJoinRuns(triggerId, expected) {
+      let runs;
+      for (let attempt = 0; attempt < 80; attempt++) {
+        const { rows } = await pool.query(
+          "select agent_id, status from built_in_agent_runs where trigger_message_id = $1 order by agent_id", [triggerId],
+        );
+        runs = new Map(rows.map(({ agent_id, status }) => [agent_id, status]));
+        if (rows.every(({ status }) => !["queued", "running"].includes(status)) && rows.length === expected.size) break;
+        await wait(100);
+      }
+      assert.deepEqual(runs, expected, logs());
+    }
+
+    await changeDestination(welcome.id, administrator);
+    assert.equal((await joining()).channelId, welcome.id);
+    await acceptInvite("Welcomed", cookie);
+    const root = (await welcomeMessages(requester.cookie)).find(({ threadId }) => threadId === null);
+    assert.equal(root?.body, "Welcomed joined the workspace.");
+    assert.equal(root.author.kind, "system");
+    await waitForJoinRuns(root.id, new Map([[greeter.id, "succeeded"], [replier.id, "succeeded"], [silent.id, "skipped"]]));
+    const messages = await welcomeMessages(requester.cookie);
+    assert.deepEqual(messages.filter(({ threadId }) => threadId === root.id).map(({ body, author }) => [body, author.id]),
+      [[memberJoinFixtures.reply, replier.id]]);
+    const { reactions } = messages.find(({ id }) => id === root.id);
+    assert.deepEqual(new Map(reactions.map(({ emoji, ...state }) => [emoji, state])), new Map([
+      ["🎉", { count: 1, reacted: false }], ["🙌🏽", { count: 1, reacted: false }],
+    ]));
+    const reactionPath = `${welcomePath}/messages/${root.id}/reactions`;
+    const roster = (await json(reactionPath, { cookie })).reactions;
+    assert.deepEqual(roster.find(({ emoji }) => emoji === "🎉")?.people, [{ id: greeter.id, name: greeter.name, kind: "agent" }]);
+    assert.deepEqual(roster.find(({ emoji }) => emoji === "🙌🏽")?.people, [{ id: replier.id, name: replier.name, kind: "agent" }]);
+    const reactAsMember = async (reacted) => (await json(reactionPath, post({ emoji: "🎉", reacted }, requester.cookie)))
+      .reactions.find(({ emoji }) => emoji === "🎉");
+    assert.deepEqual(await reactAsMember(true), { emoji: "🎉", count: 2, reacted: true });
+    assert.deepEqual(await reactAsMember(false), { emoji: "🎉", count: 1, reacted: false });
+
+    for (const agent of [replier, silent]) {
+      await json(`${settingsPath}/${agent.id}`, put({
+        ...welcomeConfig, name: agent.name, instructions: agent.instructions, listenSubscriptions: [],
+      }, cookie));
+    }
+    await acceptInvite("Holdwelcome", cookie);
+    const held = (await welcomeMessages()).find(({ body }) => body === "Holdwelcome joined the workspace.");
+    assert.ok(held);
+    await app.waitForSteeringRequest("member-join-revoke");
+    try {
+      await changeDestination(null);
+      await changeDestination(welcome.id);
+    } finally {
+      await app.releaseSteeringRequest("member-join-revoke");
+    }
+    await waitForJoinRuns(held.id, new Map([[greeter.id, "cancelled"]]));
+    assert.ok((await welcomeMessages()).every(({ id, threadId, reactions }) => threadId !== held.id && (id !== held.id || !reactions?.length)));
+
+    await changeDestination(null);
+    assert.equal((await joining()).channelId, null);
+    await acceptInvite("Unannounced", cookie);
+    assert.equal((await welcomeMessages()).filter(({ threadId }) => threadId === null).length, 2);
+
+    await changeDestination(welcome.id);
+    await json(`${welcomePath}/archive`, { method: "PATCH", cookie, body: { archived: true } });
+    await changeDestination(welcome.id, cookie, 422);
+    await acceptInvite("Afterarchive", cookie);
+    assert.equal((await welcomeMessages()).filter(({ threadId }) => threadId === null).length, 2);
+    await changeDestination(null);
   });
 });

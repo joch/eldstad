@@ -1,6 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
-import { maxBuiltInAgentChannels, type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings } from "@eldstad/protocol";
+import {
+  builtInAgentListenEvents, maxBuiltInAgentChannels, maxBuiltInAgentInstructionsLength,
+  type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings,
+} from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -11,7 +14,7 @@ import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } fr
 import { approvalDecisionInput, approvalDraftRevisionInput, readAgentCheckpoint, sealAgentCheckpoint } from "./agent-approval-checkpoint.js";
 import { reviseMcpApprovalDraft } from "./agent-approval-draft.js";
 import {
-  BuiltInAgentRuntimeError, runBuiltInAgent, testBuiltInAgentProvider,
+  BuiltInAgentRuntimeError, channelAgentEventActions, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
 import { discoverBuiltInAgentConnector } from "./built-in-agent-tools.js";
 import {
@@ -19,7 +22,7 @@ import {
 } from "./built-in-agent-oauth.js";
 import { decryptMcpOAuth, encryptMcpOAuth, mcpOAuthCredentials } from "./built-in-agent-oauth-credentials.js";
 import { AgentToolApprovalRequired } from "./mcp-agent-approval.js";
-import { RequestError, type BuiltInAgentJob, type ChatStore } from "./store.js";
+import { RequestError, type BuiltInAgentJob, type BuiltInAgentOutput, type ChatStore } from "./store.js";
 
 const path = "/api/workspace/built-in-agent";
 const providersPath = "/api/workspace/ai-providers";
@@ -40,11 +43,17 @@ const providerTestInput = z.strictObject({ model: providerModel });
 const connectorOwner = { channelId: uuid, agentId: uuid.optional() };
 const connectorToolCatalogInput = connectorConnectionInput.extend(connectorOwner).refine(validConnectorAuth);
 const oauthStartInput = z.strictObject({ ...connectorOwner, url: connectorUrl });
+const listenSubscriptionInput = z.strictObject({
+  channelId: uuid,
+  events: z.array(z.enum(builtInAgentListenEvents)).min(1).max(builtInAgentListenEvents.length)
+    .refine((events) => new Set(events).size === events.length),
+});
 const configInput = z.strictObject({
   name: z.string().trim().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/),
-  instructions: z.string().trim().min(1).max(8_000),
+  instructions: z.string().trim().min(1).max(maxBuiltInAgentInstructionsLength),
   channelId: uuid.optional(),
   channelIds: z.array(uuid).min(1).max(maxBuiltInAgentChannels).optional(),
+  listenSubscriptions: z.array(listenSubscriptionInput).max(maxBuiltInAgentChannels).optional(),
   enabled: z.boolean(),
   provider: providerInput,
   web: z.boolean(),
@@ -52,7 +61,11 @@ const configInput = z.strictObject({
 }).refine(({ channelId, channelIds }) => channelIds
   ? new Set(channelIds).size === channelIds.length && (channelId === undefined || channelId === channelIds[0])
   : channelId !== undefined)
-  .transform((input) => ({ ...input, channelIds: input.channelIds ?? [input.channelId!] }));
+  .transform((input) => ({ ...input, channelIds: input.channelIds ?? [input.channelId!] }))
+  .refine(({ channelIds, listenSubscriptions = [] }) => {
+    const listeningChannels = listenSubscriptions.map(({ channelId }) => channelId);
+    return new Set(listeningChannels).size === listeningChannels.length && listeningChannels.every((id) => channelIds.includes(id));
+  });
 
 function parse<T>(schema: z.ZodType<T>, input: unknown, message: string): T {
   const result = schema.safeParse(input);
@@ -284,7 +297,7 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
   const revoke = new AbortController();
   const signal = AbortSignal.any([shutdown, timeout, revoke.signal]);
   const monitor = monitorAgentRun(() => store.mayRunBuiltInAgent(job), AbortSignal.any([signal, stopMonitor.signal]), revoke);
-  let output: { body: string } | { error: string; retryable: boolean };
+  let output: BuiltInAgentOutput;
   let steeringVersion: number | undefined;
   let contextDigest: string | undefined;
   try {
@@ -293,9 +306,10 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
       await store.finishBuiltInAgentRun(job, { error: "The agent or conversation is no longer available.", retryable: false });
       return;
     }
-    const { agent, thread, precedingReplies, request, connectors, workflow } = work;
-    contextDigest = builtInAgentContextDigest(work);
-    const pending = await store.builtInAgentApprovalForJob(job);
+    const { agent, thread, precedingReplies, request, connectors, workflow, event } = work;
+    const automatic = Boolean(event);
+    contextDigest = automatic ? undefined : builtInAgentContextDigest(work);
+    const pending = !automatic && await store.builtInAgentApprovalForJob(job);
     const previous = pending && await readAgentCheckpoint<string>(secret, job.id, pending.checkpoint);
     if (previous && previous.context !== contextDigest) {
       throw new BuiltInAgentRuntimeError("The conversation changed. Ask the agent to propose the action again.", false);
@@ -311,27 +325,28 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
       name: agent.name,
       instructions: agent.instructions,
       workflowInvocation: Boolean(workflow),
+      listenEvent: automatic,
       input: JSON.stringify({
         channel: { name: agent.channel_name, visibility: agent.visibility },
         threadUrl: new URL(`/threads/${encodeURIComponent(job.thread_id)}`, origin).href,
         thread,
-        precedingReplies,
-        request,
+        ...(event ? { event, ...(event.type !== "member_join" && { precedingMessages: precedingReplies }) }
+          : { precedingReplies, request }),
         ...(workflow && { workflow }),
         currentTime: { timestamp: startedAt.toISOString(), timezone: "UTC" },
       }),
       // Generated Eldstad links and author names do not qualify as user-supplied public URLs.
       webContext: JSON.stringify([thread?.body, ...precedingReplies.map(({ body }) => body), request.body,
         ...(workflow?.fields.map(({ value }) => value) ?? [])]),
-      web: agent.web,
+      web: !automatic && agent.web,
       signal,
-      steering: async () => {
+      steering: automatic ? undefined : async () => {
         const { version, requests } = await store.readBuiltInAgentSteering(job);
         steeringVersion = version;
         return requests;
       },
       authorize,
-      approval: {
+      approval: automatic ? undefined : {
         ...(pending && previous && { resume: { state: previous.state, action: pending.action, decision: pending.decision } }),
         consume: async (action) => {
           if (!pending) return null;
@@ -348,8 +363,7 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
         ...(oauth_state && { oauth: mcpOAuthCredentials(store, secret, origin, { agentId: agent.agent_id, url }, { signal, authorize }) }),
       }))),
     });
-    output = { body: body.trim().slice(0, 16_000) };
-    if (!output.body) output = { error: "The model returned an empty reply.", retryable: true };
+    output = event ? channelAgentEventActions(body) : { body: body.trim().slice(0, 16_000) };
   } catch (error) {
     if (error instanceof AgentToolApprovalRequired && contextDigest && steeringVersion !== undefined && !shutdown.aborted) {
       const checkpoint = await sealAgentCheckpoint(secret, job.id, error.state, contextDigest);

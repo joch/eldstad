@@ -102,7 +102,10 @@ test("verified accounts respect workspace policy and shareable invite limits", {
   }, 201);
   const owner = await signIn(ownerEmail);
   const original = await json(basePath + "/joining", { cookie: owner });
-  assert.deepEqual(original, { mode: "invite", canChangeMode: true, emailConfigured: true, links: [] });
+  const { joinAnnouncements, ...joiningPolicy } = original;
+  assert.deepEqual(joiningPolicy, { mode: "invite", canChangeMode: true, emailConfigured: true, links: [] });
+  assert.equal(joinAnnouncements.channelId, null);
+  assert.ok(joinAnnouncements.channels.length > 0);
   assert.equal((await json("/api/session")).openSignup, false);
   await signup(address("blocked"), undefined, 404);
 
@@ -166,6 +169,9 @@ test("verified accounts respect workspace policy and shareable invite limits", {
   await signup(address("expired-link"), expiringInvite, 404);
 
   await patchMode("open", owner);
+  await request(basePath + "/join-announcements", {
+    method: "PATCH", cookie: owner, body: { channelId: directory.defaultChannelId },
+  }, 204);
   assert.equal((await json("/api/session")).openSignup, true);
   const interrupted = address("interrupted");
   await signup(interrupted);
@@ -186,6 +192,9 @@ test("verified accounts respect workspace policy and shareable invite limits", {
     where person.email = $1 and membership.revoked_at is null
   `, [publicEmail]);
   assert.deepEqual(verified.rows, [{ emailVerified: true, role: "member" }]);
+  const { messages } = await json(`/api/chat?channelId=${directory.defaultChannelId}`, { cookie: owner });
+  assert.deepEqual(messages.filter(({ author }) => author.kind === "system").map(({ body }) => body),
+    ["New teammate joined the workspace."]);
 
   await patchMode("domains", member, 403, ["team.test"]);
   await patchMode("domains", owner, 400, []);

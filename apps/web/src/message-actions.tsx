@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ChatPerson, MessageReaction, MessageReactionEmoji, MessageReactionPeople, SetReactionInput, WorkspaceEmoji } from "@eldstad/protocol";
+import type { ChatAuthor, ChatPerson, MessageReaction, MessageReactionEmoji, MessageReactionPeople, SetReactionInput, WorkspaceEmoji } from "@eldstad/protocol";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { messageForError } from "./api";
 import { Avatar } from "./avatar";
@@ -191,7 +191,7 @@ export function MessageControls({ url, reactions, canUseCustomEmoji, disabled, u
 
 export function MessageReactionsDialog({ opener, loadPeople, onClose, onOpenProfile }: {
   opener: HTMLElement; loadPeople: LoadReactionPeople; onClose: () => void;
-  onOpenProfile: (person: ChatPerson, opener: HTMLElement) => void;
+  onOpenProfile: (person: ChatAuthor, opener: HTMLElement) => void;
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -247,10 +247,10 @@ export function MessageReactionsDialog({ opener, loadPeople, onClose, onOpenProf
         </div>}
         {lookup && "groups" in lookup && !selected && <p>No reactions yet.</p>}
         {selected && <ul className="message-reactions-roster" aria-label={reactionName(selected)}>
-          {selected.people.map((person) => <li key={person.id}>
+          {selected.people.map((person) => <li key={`${person.kind ?? "person"}:${person.id}`}>
             <button type="button" aria-haspopup="dialog"
               onClick={({ currentTarget }) => onOpenProfile(person, currentTarget)}>
-              <Avatar name={person.name} avatarId={person.avatarId} />
+              <Avatar name={person.name} avatarId={person.avatarId} kind={person.kind} />
               <span>{person.name}</span>
             </button>
           </li>)}

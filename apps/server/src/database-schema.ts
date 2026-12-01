@@ -1,5 +1,6 @@
 import type {
-  AgentApprovalDraftEdits, AgentOAuthScope, AgentScope, AiProviderKind, BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
+  AgentApprovalDraftEdits, AgentOAuthScope, AgentScope, AiProviderKind, BuiltInAgentListenEvent,
+  BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
   ChannelAgentWorkflowInput, ChannelPostingPolicy, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
   ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
 } from "@eldstad/protocol";
@@ -39,6 +40,8 @@ type MessageRow = {
   channel_id: string;
   author_id: string | null;
   agent_id: string | null;
+  system_kind: Generated<"workspace_join" | null>;
+  workspace_join_user_id: Generated<string | null>;
   is_handoff: Generated<boolean>;
   is_guest: Generated<boolean>;
   body: string;
@@ -92,7 +95,7 @@ export type MessageReferenceRow = {
 export type BuiltInAgentRecord = {
   workspace_id: string; channel_id: string; agent_id: string; revision: string; enabled: boolean; instructions: string;
   provider_kind: BuiltInAgentProviderInput["kind"]; provider_model: string;
-  web: boolean;
+  web: boolean; listen_subscriptions: Record<string, BuiltInAgentListenEvent[]>;
 };
 export type BuiltInAgentConnectorRecord = {
   agent_id: string; url: string; position: number; tools: string[]; token: string | null;
@@ -110,11 +113,19 @@ export type ChannelWorkflowAgentInput = {
   fields: { id: string; label: string; value: string | number | boolean }[];
 };
 
+export type ChannelAgentListenTrigger =
+  | { type: "channel_message" | "thread_reply" | "member_join" }
+  | { type: "message_edit"; editVersion: number }
+  | { type: "reaction"; emoji: string; added: boolean };
+
 export type BuiltInAgentRunRecord = {
   id: string; agent_id: string; channel_id: string; thread_id: string; trigger_message_id: string; requester_id: string;
   revision: string; status: BuiltInAgentRun["status"]; error: string | null; reply_message_id: string | null;
+  created_at: Date;
   claim_id: string | null; claim_until: Date | null; retryable: boolean; steering_version: number;
   workflow_input: ChannelWorkflowAgentInput | null;
+  listen_event: ChannelAgentListenTrigger | null;
+  listen_event_sequence: string | null;
 };
 
 export type CompanyOidcRecord = {
@@ -146,6 +157,7 @@ export interface Tables {
     name: string;
     demo: Generated<boolean>;
     default_channel_id: string | null;
+    join_announcement_channel_id: Generated<string | null>;
     channel_creation_policy: Generated<ChannelCreationPolicy>;
     community_mode: Generated<boolean>;
     community_rules_url: Generated<string | null>;
@@ -341,9 +353,10 @@ export interface Tables {
   built_in_agent_connectors: BuiltInAgentConnectorRecord;
   built_in_agent_oauth_flows: Omit<BuiltInAgentOAuthFlow, "id"> & { id: Generated<string> };
   built_in_agent_avatars: { agent_id: string; id: string; content_type: string; bytes: Buffer };
-  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "retryable" | "steering_version" | "workflow_input"> & {
+  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "created_at" | "retryable" | "steering_version" | "workflow_input" | "listen_event" | "listen_event_sequence"> & {
     id: Generated<string>; status: Generated<BuiltInAgentRun["status"]>; created_at: Generated<Date>; retryable: Generated<boolean>;
     steering_version: Generated<number>; workflow_input: Generated<ChannelWorkflowAgentInput | null>;
+    listen_event: Generated<ChannelAgentListenTrigger | null>; listen_event_sequence: Generated<string | null>;
   };
   built_in_agent_steering: { channel_id: string; message_id: string; run_id: string };
   agent_tool_approvals: Omit<ApprovalRecord, "id" | "decision" | "expires_at" | "draft_edits"> & {
@@ -403,7 +416,8 @@ export interface Tables {
     attempts: Generated<number>;
   };
   message_reactions: {
-    channel_id: string; message_id: string; user_id: string; emoji: MessageReactionEmoji; custom_emoji_id: string | null;
+    channel_id: string; message_id: string; user_id: string | null; agent_id: Generated<string | null>;
+    emoji: MessageReactionEmoji; custom_emoji_id: string | null;
   };
   saved_messages: { user_id: string; channel_id: string; message_id: string; saved_at: Generated<Date> };
   composer_drafts: {

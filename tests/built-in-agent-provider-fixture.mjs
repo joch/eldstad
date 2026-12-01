@@ -8,6 +8,27 @@ import { createConnectorOAuthFixture, oauthAnswer, oauthRefreshedAnswer, oauthSe
 export const openaiBaseUrl = "https://openai.eldstad.example.test/v1";
 export const opperBaseUrl = "https://opper.eldstad.example.test/compat";
 export const sampleAnswer = "Fixture sales answer.";
+export const listeningFixtures = {
+  previous: "Contoso renewed on Tuesday.",
+  root: "Does anyone know when Contoso renewed?",
+  older: "Can we double-check that?",
+  followUp: "Could anyone share the date again?",
+  quiet: "Thanks, that's sorted.",
+  malformed: "Check that an invalid provider reply stays private.",
+  revoke: "Check a listening reply while the option is being turned off.",
+  rootReply: "Contoso renewed on Tuesday, according to the note above.",
+  threadReply: "The renewal was on Tuesday.",
+  editOriginal: "The fixture owner is unknown.",
+  editUpdated: "Correction: the fixture owner is Riley.",
+  editReply: "Thanks for the correction. Riley owns the fixture.",
+  reactionRemovedReply: "The eye reaction was removed.",
+};
+export const memberJoinFixtures = {
+  react: "React with 🎉 for new members.",
+  both: "Welcome the member in a reply and react with 🙌🏽.",
+  silent: "Stay silent when someone joins.",
+  reply: "Welcome to the workspace, Welcomed!",
+};
 export const connectorUrl = "https://crm.eldstad.example.test/mcp";
 export const secondConnectorUrl = "https://billing.eldstad.example.test/mcp";
 export const alternateConnectorUrl = "https://crm.eldstad.example.test/other-mcp";
@@ -299,6 +320,64 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         type: "message", id: "msg_" + randomUUID().replaceAll("-", ""), role: "assistant", status: "completed",
         content: [{ type: "output_text", text: output, annotations: [] }],
       }]);
+    }
+    if (context?.event?.type !== "member_join" && Object.values(listeningFixtures).includes(context?.event?.message?.body)) {
+      assert.deepEqual(body.tools, [], "listening never receives web or MCP tools");
+      assert.match(body.instructions, /Nobody explicitly invoked you/);
+      assert.match(body.instructions, /Help with sales questions/);
+      const { event } = context;
+      assert.equal(event.message.author.kind, "person");
+      let action = { reply: null, reaction: null };
+      if (event.message.body === listeningFixtures.root) {
+        assert.equal(event.type, "channel_message");
+        assert.ok(context.precedingMessages.some(({ body }) => body === listeningFixtures.previous));
+        action.reply = listeningFixtures.rootReply;
+      }
+      if (event.message.body === listeningFixtures.followUp) {
+        assert.equal(event.type, "thread_reply");
+        assert.equal(context.thread.body, listeningFixtures.root);
+        assert.ok(context.precedingMessages.some(({ body }) => body === listeningFixtures.older));
+        action.reply = listeningFixtures.threadReply;
+      }
+      if (event.message.body === listeningFixtures.revoke) {
+        await holdSteeringRequest("listening-revoke", request);
+        action.reply = listeningFixtures.rootReply;
+      }
+      if (event.type === "message_edit") {
+        assert.equal(event.editVersion, 1);
+        assert.equal(event.message.body, listeningFixtures.editUpdated);
+        action.reply = listeningFixtures.editReply;
+      }
+      if (event.type === "reaction") {
+        assert.equal(event.actorName, "Requester");
+        assert.equal(event.emoji, "👀");
+        action = { reply: event.added ? null : listeningFixtures.reactionRemovedReply, reaction: "🎈" };
+      }
+      const text = event.message.body === listeningFixtures.malformed ? "This output is missing the required JSON structure."
+        : JSON.stringify(action);
+      return streamResponse(body, [{ type: "message", id: "msg_listening_fixture", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text, annotations: [] }] }]);
+    }
+    if (context?.event?.type === "member_join") {
+      assert.deepEqual(body.tools, [], "join runs never receive web or MCP tools");
+      assert.deepEqual(Object.keys(context).sort(), ["channel", "currentTime", "event", "threadUrl"]);
+      assert.equal(context.channel.name, "welcome-joins");
+      const { memberName, message } = context.event;
+      assert.equal(message.body, `${memberName} joined the workspace.`);
+      assert.equal(message.author.kind, "system");
+
+      let action;
+      if (body.instructions.includes(memberJoinFixtures.react)) {
+        if (memberName === "Holdwelcome") await holdSteeringRequest("member-join-revoke", request);
+        action = { reply: null, reaction: "🎉" };
+      } else if (body.instructions.includes(memberJoinFixtures.both)) {
+        action = { reply: memberJoinFixtures.reply, reaction: "🙌🏽" };
+      } else {
+        assert.ok(body.instructions.includes(memberJoinFixtures.silent), "the provider receives the agent's configured instructions");
+        action = { reply: null, reaction: null };
+      }
+      return streamResponse(body, [{ type: "message", id: "msg_join_fixture", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: JSON.stringify(action), annotations: [] }] }]);
     }
     if (context?.question === editDraftQuestion || context?.request?.body?.endsWith(editDraftQuestion)) {
       const result = body.input.find(({ type }) => type === "function_call_output");

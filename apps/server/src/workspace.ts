@@ -289,6 +289,13 @@ export function registerWorkspaceRoutes(
     await store.updateWorkspaceJoining(user.id, mode, domains && [...new Set(domains)]);
     return reply.code(204).send();
   });
+  app.patch<{ Body: { channelId: string | null } }>("/api/workspace/join-announcements", {
+    schema: { body: object({ channelId: { ...uuid, type: ["string", "null"] } }) },
+  }, async (request, reply) => {
+    const user = await requirePrivateUser(request);
+    await store.setJoinAnnouncementChannel(user.id, request.body.channelId?.toLowerCase() ?? null);
+    return reply.code(204).send();
+  });
   app.post<{ Body: InviteLinkInput }>("/api/workspace/invite-links", {
     schema: { body: object({
       expiresInDays: { type: "integer", minimum: 1, maximum: maxWorkspaceInviteDays },
