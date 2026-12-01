@@ -29,6 +29,7 @@ import { Timeline, splitConversationMessages } from "./chat-timeline";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
 import { draftScope, parseDraftScope } from "./composer-draft-storage";
 import { threadReplyPreview } from "./conversation-timeline";
+import { ConversationTyping } from "./conversation-typing";
 import { GroupParticipants } from "./direct-participants";
 import { useDraftDestinations } from "./draft-destinations";
 import { MemberProfileCard } from "./member-profile-card";
@@ -1374,9 +1375,15 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const channelId = channel?.id;
     if (!channelId) return null;
     if (archived) return <p className="channel-posting-notice">This channel is archived.</p>;
-    if (parent === null && !canPost) return <p className="channel-posting-notice">
-      Only the channel owner, workspace owners and admins can start new posts. You can still {sharedLink ? "reply in threads" : "react and reply in threads"}.
-    </p>;
+    const typing = selectedLocalId && !sharedWith ? {
+      channelId, threadId: parent, live: workspaceLive, ownId: user.id, canPublish: local.supportsTyping,
+    } : undefined;
+    if (parent === null && !canPost) return <Fragment key={channelId}>
+      <p className="channel-posting-notice">
+        Only the channel owner, workspace owners and admins can start new posts. You can still {sharedLink ? "reply in threads" : "react and reply in threads"}.
+      </p>
+      {typing && <div className="composer composer-with-typing"><ConversationTyping {...typing} /></div>}
+    </Fragment>;
     const origin: PersonalAgentOrigin = { kind: sharedLink ? "shared" : "local", channelId, threadId: parent ?? undefined };
     const scope = draftScope(origin.kind, channelId, parent);
     const draft = drafts[scope] ?? EMPTY_DRAFT;
@@ -1421,7 +1428,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         context={`Asking ${personalAgentName} privately in ${conversationName}`} focus onCancel={closePrompt}
         onAsk={async (question, key) => { await personalAgent.ask(question, key, origin); closePrompt(); }}
         onSessionExpired={onSignOut} />
-      : <Composer label={label} placeholder={placeholder} draft={draft}
+      : <Composer label={label} placeholder={placeholder} draft={draft} typing={typing}
         reply={parent !== null} allowAttachments={allowAttachments} onSend={() => {
           if (feedback) setPersonalDraftFeedback(undefined);
           void send(scope, parent);

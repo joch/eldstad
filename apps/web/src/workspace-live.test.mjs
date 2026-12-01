@@ -89,3 +89,36 @@ test("a detached retry cancels its timer and preserves reconciliation for the ne
   t.mock.timers.tick(1_250);
   assert.deepEqual(updates, [snapshot, snapshot, snapshot]);
 });
+
+test("typing goes only to live typing subscribers and clears when the stream disconnects", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });
+  const live = createWorkspaceLive();
+  const updates = [];
+  const typing = [];
+  live.subscribe((update) => updates.push(update));
+  live.subscribeTyping((event) => typing.push(event));
+  const stream = new Stream();
+  const detach = live.attach(stream);
+  const signal = { channelId: "room", threadId: "thread", actor: { id: "alice", name: "Alice", kind: "person" },
+    active: true, expiresAt: 7_000 };
+  const pushTyping = (data) => stream.dispatchEvent(new MessageEvent("typing", { data }));
+  pushTyping(JSON.stringify(signal));
+  stream.ready();
+  pushTyping(JSON.stringify({ ...signal, expiresAt: 1_000 }));
+  pushTyping("not json");
+  pushTyping(JSON.stringify({ ...signal, actor: null }));
+  pushTyping(JSON.stringify(signal));
+  assert.deepEqual(typing, [signal]);
+  stream.disconnect();
+  pushTyping(JSON.stringify(signal));
+  assert.deepEqual(typing, [signal, undefined]);
+  const replacement = new Stream();
+  live.attach(replacement);
+  replacement.ready();
+  detach();
+  stream.ready();
+  pushTyping(JSON.stringify(signal));
+  replacement.dispatchEvent(new MessageEvent("typing", { data: JSON.stringify({ ...signal, active: false }) }));
+  assert.deepEqual(typing, [signal, undefined, undefined, { ...signal, active: false }]);
+  assert.deepEqual(updates, [snapshot]);
+});

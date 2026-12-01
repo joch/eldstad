@@ -1166,6 +1166,28 @@ export class ChatStore {
     return channel;
   }
 
+  async authorizePersonTyping(userId: string, channelId: string, threadId: string | null) {
+    const channel = await this.visibleChannelMemberships(this.db)
+      .where("membership.user_id", "=", userId).where("channel.id", "=", channelId)
+      .select(["channel.archived_at", "channel.posting_policy", "channel.workspace_id", "channel.direct_user_low",
+        "channel.direct_user_high", "channel.direct_group_ids", "membership.role", "workspace.community_mode",
+        "workspace_membership.role as workspace_role"])
+      .executeTakeFirst();
+    if (!channel) throw unavailable();
+    requireWritableChannel(channel);
+    if (threadId === null) requireChannelPosting(canPostToChannel(channel));
+    const peer = channel.direct_user_low === userId ? channel.direct_user_high : channel.direct_user_low;
+    if ((peer || channel.direct_group_ids) && restrictsCommunityMember(channel.community_mode, channel.workspace_role)
+      && !await this.startedCommunityDirectMessage(this.db, channelId)) {
+      throw new RequestError(403, "Only staff can start a direct message in this community.");
+    }
+    if (peer && !await this.activeWorkspaceMembers(this.db, channel.workspace_id)
+      .select("person.id").where("person.id", "=", peer).executeTakeFirst()) {
+      throw new RequestError(409, "This teammate is no longer in the workspace.");
+    }
+    await this.checkThread(this.db, channelId, threadId);
+  }
+
   private visibleJoinedChannels(database: Database, userId: string) {
     return database.selectFrom("joined_channels as joined")
       .innerJoin("joined_channel_access as access", "access.joined_channel_id", "joined.id")
@@ -5014,6 +5036,18 @@ export class ChatStore {
     const author = await this.authorizeAgent(database, agent, root.channel_id, scope, writing);
     if (writing) await this.checkThread(database, root.channel_id, threadId);
     return { channelId: root.channel_id, author };
+  }
+
+  async authorizeAgentTyping(agent: AgentPrincipal, threadId: string): Promise<{ channelId: string; author: ChatAuthor }> {
+    const thread = await this.agentChannelAccess(this.db, agent, "threads:reply")
+      .innerJoin("messages", "messages.channel_id", "channel.id")
+      .innerJoin("user as owner", "owner.id", "agents.owner_id")
+      .where("channel.archived_at", "is", null)
+      .where("messages.id", "=", threadId).where("messages.thread_id", "is", null).where(visibleMessage("messages"))
+      .select(["messages.channel_id", "agents.id", "agents.name", "owner.id as owner_id", "owner.name as owner_name"])
+      .executeTakeFirst();
+    if (!thread) throw unavailable();
+    return { channelId: thread.channel_id, author: agentAuthor(thread.id, thread.name, thread.owner_id, thread.owner_name) };
   }
 
   async readAgentChannelHistory(agent: AgentPrincipal, channelId: string,

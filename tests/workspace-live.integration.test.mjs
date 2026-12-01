@@ -72,7 +72,7 @@ async function subscribe(t, cookie, channelId, after, lastEventId) {
   }
 
   assert.deepEqual(await next(), { event: "workspace-ready", id: undefined, data: {} });
-  if (channelId) assert.equal((await next())?.event, "ready");
+  if (channelId) assert.deepEqual(await next(), { event: "ready", id: undefined, data: { typing: true } });
   return { cancel, next, until };
 }
 
@@ -193,6 +193,59 @@ test("direct-message previews and cross-tab receipts invalidate the directory st
   await readRoom(member, channel.id, message.sequence);
   await stream.until(({ event, data }) => event === "workspace" && data.directory === "state");
   assert.equal((await direct()).unread, false);
+});
+
+test("typing is authorized, delivered separately from messages, and not replayed", async (t) => {
+  const [owner, member] = await signInDemo();
+  const { user } = await json("/api/session", { cookie: owner });
+  const room = await createRoom(owner);
+  const otherRoom = await createRoom(owner);
+  const privateRoom = await createRoom(owner, "private");
+  const thread = await send(owner, room.id, "A thread where someone will reply.");
+  const { cursor } = await json(inChannel(chat, room.id), { cookie: member });
+  const { cursor: otherCursor } = await json(inChannel(chat, otherRoom.id), { cookie: member });
+  const sourceId = randomUUID();
+  const typing = (cookie, channelId, threadId, active) => request(`${chat}/typing`, {
+    method: "POST", cookie, body: { channelId, threadId, active, sourceId },
+  });
+  assert.equal((await typing(undefined, room.id, thread.id, true)).status, 401);
+  assert.equal((await typing(member, privateRoom.id, null, true)).status, 404);
+  assert.equal((await typing(owner, otherRoom.id, thread.id, true)).status, 404);
+
+  const [selected, other, account] = await Promise.all([
+    subscribe(t, member, room.id, cursor), subscribe(t, member, otherRoom.id, otherCursor), subscribe(t, member),
+  ]);
+  assert.equal((await typing(owner, room.id, thread.id, true)).status, 204);
+  const started = await selected.until(({ event }) => event === "typing");
+  assert.equal(started.id, undefined);
+  assert.deepEqual(started.data, {
+    channelId: room.id, threadId: thread.id, actor: { id: user.id, name: user.name, kind: "person" },
+    active: true, expiresAt: started.data.expiresAt,
+  });
+  assert.ok(started.data.expiresAt > Date.now());
+  assert.equal((await typing(owner, room.id, thread.id, false)).status, 204);
+  assert.equal((await selected.until(({ event }) => event === "typing")).data.active, false);
+
+  const sentinel = await send(owner, otherRoom.id, "The other room still delivers messages.");
+  await other.until(({ event, data }) => {
+    assert.notEqual(event, "typing");
+    return event === "delta" && data.created.includes(sentinel.id);
+  });
+  await account.until(({ event, data }) => {
+    assert.notEqual(event, "typing");
+    return event === "workspace" && data.rooms?.some(({ id }) => id === otherRoom.id);
+  });
+
+  const reply = await send(owner, room.id, "A durable message after transient events.");
+  const delta = await selected.until(({ event, data }) => event === "delta" && data.created.includes(reply.id));
+  assert.equal(delta.id, String(delta.data.cursor));
+  await selected.cancel();
+  const reconnected = await subscribe(t, member, room.id, cursor, delta.id);
+  const after = await send(owner, room.id, "A message after reconnecting.");
+  await reconnected.until(({ event, data }) => {
+    assert.notEqual(event, "typing");
+    return event === "delta" && data.created.includes(after.id);
+  });
 });
 
 test("sign-out closes an account-only workspace stream", async (t) => {

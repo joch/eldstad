@@ -819,6 +819,21 @@ export interface ChatWorkspaceUpdate {
   activity?: true;
 }
 
+export interface ChatTypingInput {
+  channelId: string;
+  threadId: string | null;
+  sourceId: string;
+  active: boolean;
+}
+
+export interface ChatTypingEvent {
+  channelId: string;
+  threadId: string | null;
+  actor: { id: string; name: string; kind: "person" | "agent" };
+  active: boolean;
+  expiresAt: number;
+}
+
 export interface ChatActivitySummary {
   unreadCount: number;
   unreadScheduledRunIds: string[];

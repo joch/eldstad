@@ -992,11 +992,42 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.equal((await getRuns(active.id)).length, 3);
   });
 
-  const hold = await send(draft("@sales fixture hold"));
-  const running = await status(hold.id, "running");
-  await json(action(hold.id, running.id, "cancel"), post({}, requester.cookie));
-  assert.equal((await status(hold.id, "cancelled")).replyMessageId, null);
-  assert.deepEqual(await getThread(hold.id), []);
+  await t.test("built-in work appears for a live viewer and clears when cancelled", async () => {
+    const response = await request(`/api/chat/live?channelId=${channel.id}`, { cookie: requester.cookie });
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let remaining = "";
+    async function working(threadId, active) {
+      while (true) {
+        const boundary = remaining.indexOf("\n\n");
+        if (boundary < 0) {
+          const { value, done } = await reader.read();
+          assert.equal(done, false, "the live stream closed before the working signal");
+          remaining += value;
+          continue;
+        }
+        const frame = remaining.slice(0, boundary);
+        remaining = remaining.slice(boundary + 2);
+        if (!frame.startsWith("event: typing\ndata: ")) continue;
+        const event = JSON.parse(frame.slice("event: typing\ndata: ".length));
+        if (event.threadId === threadId && event.active === active) return event;
+      }
+    }
+
+    try {
+      const hold = await send(draft("@sales fixture hold"));
+      const running = await status(hold.id, "running");
+      const started = await working(hold.id, true);
+      assert.equal(started.channelId, channel.id);
+      assert.equal(started.actor.kind, "agent");
+      assert.equal(started.actor.name, "sales");
+      await json(action(hold.id, running.id, "cancel"), post({}, requester.cookie));
+      assert.deepEqual((await working(hold.id, false)).actor, started.actor);
+      assert.equal((await status(hold.id, "cancelled")).replyMessageId, null);
+      assert.deepEqual(await getThread(hold.id), []);
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  });
 
   const paused = await send(draft("@sales fixture hold before disabling"));
   await status(paused.id, "running");

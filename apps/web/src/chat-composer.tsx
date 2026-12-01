@@ -6,6 +6,7 @@ import { ChatIcon } from "./chat-icons";
 import type { ChatRoute } from "./chat-navigation";
 import { canSendDraft } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
+import { ConversationTyping, useTypingPublisher, type ComposerTyping } from "./conversation-typing";
 import { ReferenceTextarea } from "./reference-textarea";
 
 export function DraftMarker() {
@@ -13,7 +14,7 @@ export function DraftMarker() {
 }
 
 export function Composer({ label, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
-  onSessionExpired, personalAgent, focusAtEnd, draftNotice, conflict, onResolveDraft, reply = false }: {
+  onSessionExpired, personalAgent, focusAtEnd, draftNotice, conflict, onResolveDraft, typing, reply = false }: {
   label: string;
   placeholder: string;
   draft: Draft;
@@ -30,9 +31,11 @@ export function Composer({ label, placeholder, draft, allowAttachments, channelI
   draftNotice?: string;
   conflict?: SyncedComposerDraft;
   onResolveDraft: (useOtherDevice: boolean) => void;
+  typing?: ComposerTyping;
   reply?: boolean;
 }) {
   const form = useRef<HTMLFormElement>(null);
+  const publisher = useTypingPublisher(typing);
   const sendLabel = reply ? "Send reply" : "Send message";
   const locked = Boolean(draft.attempt || draft.sending);
   const ready = canSendDraft(draft, allowAttachments);
@@ -41,7 +44,10 @@ export function Composer({ label, placeholder, draft, allowAttachments, channelI
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (ready) onSend();
+    if (ready) {
+      publisher.current?.stop();
+      onSend();
+    }
   }
 
   function paste(event: ClipboardEvent<HTMLFormElement>) {
@@ -53,7 +59,7 @@ export function Composer({ label, placeholder, draft, allowAttachments, channelI
   }
 
   return (
-    <form className="composer" ref={form} onSubmit={submit} onPaste={paste}>
+    <form className={typing ? "composer composer-with-typing" : "composer"} ref={form} onSubmit={submit} onPaste={paste}>
       {error && <p className="composer-error" role="alert">{error}</p>}
       {draftNotice && <p className="personal-agent-draft-status" role="status">{draftNotice}</p>}
       {conflict && !locked && <div className="composer-sync-conflict">
@@ -73,6 +79,7 @@ export function Composer({ label, placeholder, draft, allowAttachments, channelI
           {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
           <ReferenceTextarea label={label} placeholder={placeholder} text={draft.text} references={draft.references}
             channelId={channelId} readOnly={locked} onChange={onChange} onSessionExpired={onSessionExpired} allowAgentMentions
+            onTextInput={(text) => publisher.current?.input(text)} onBlur={() => publisher.current?.stop()}
             personalAgent={personalAgent} focusAtEnd={focusAtEnd} enableFormatting onSubmit={() => form.current?.requestSubmit()} />
           <button type="submit" className="send" disabled={!ready}
             aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
@@ -80,6 +87,7 @@ export function Composer({ label, placeholder, draft, allowAttachments, channelI
           </button>
         </div>
       </div>
+      {typing && <ConversationTyping {...typing} />}
     </form>
   );
 }

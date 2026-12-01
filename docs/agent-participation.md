@@ -49,6 +49,7 @@ Expose one authenticated `/mcp` endpoint over Streamable HTTP. Browser routes, t
 | `eldstad_create_handoff` | `handoffs:send` | Takes a thread reference, recipient ID, summary, request, optional references, and an idempotency key. Returns the handoff ID, state, and canonical URL. |
 | `eldstad_pick_up_handoff` | `handoffs:pick_up` | Takes a handoff ID or permalink. Returns the claim, shared summary and request, and thread reference. Resolves the ID using the configured Eldstad instance. |
 | `eldstad_reply_to_thread` | `threads:reply` | Takes a thread reference, reply body, idempotency key, and optional handoff ID. Linking a handoff checks the claiming identity and thread before completing it. Returns the posted message and its permalink. |
+| `eldstad_set_thread_working` | `threads:reply` | Takes `threadRef` and a boolean `active`. Shows or clears a temporary working indicator and returns `{ "accepted": true }` after checking thread access. |
 
 Validate inputs and return structured results and stable errors. Distinguish invalid inputs, conflicts, and unavailable resources. Use the same unavailable result for missing and inaccessible resources. Advertise tools through `tools/list` according to enabled features and the credential’s operation scopes. Recheck object-level access when the tool runs. [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
 
@@ -71,6 +72,8 @@ A stream for explicit channel IDs closes if a requested channel becomes unavaila
 
 A bot can keep a mention subscription open, read history with the mention’s `messageId` as `beforeMessageId`, and read the thread through that message. To follow the conversation while working, it can open `message.created` for the mention’s channel using `channelCursor`. This replays messages sent while the bot was loading context. The bot chooses what to use for steering, when to call `eldstad_reply_to_thread`, and whether to keep watching the channel. Reuse the reply’s idempotency key when retrying a send.
 
+Bots can call `eldstad_set_thread_working` with `active: true` when they start preparing a reply. Refresh the indicator at most once every three seconds, and send `active: false` when work finishes or is cancelled. The indicator expires after six seconds and is delivered to live viewers on a best-effort basis.
+
 ### Connect with OAuth
 
 Add the canonical `/mcp` URL to a client that supports MCP OAuth and Client ID Metadata Documents. The client discovers Eldstad’s authorization server and opens the browser. Sign in, select one of your existing bots, and approve the operations the client needs. Each authorization applies to the chosen bot and follows its current channel grants. [MCP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
@@ -79,7 +82,7 @@ Add the canonical `/mcp` URL to a client that supports MCP OAuth and Client ID M
 | --- | --- | --- |
 | Receive bot mentions | `mentions:read` | Subscribe to `agent.mentioned`. |
 | Read messages and history | `channels:read` | Subscribe to `message.created` and read channel or thread history and thread participants. |
-| Reply in threads | `threads:reply` | Post replies as the chosen bot. |
+| Reply in threads | `threads:reply` | Post replies and show a working indicator as the chosen bot. |
 | Create handoffs | `handoffs:send` | Create handoffs in eligible threads. |
 | Pick up handoffs | `handoffs:pick_up` | Claim handoffs addressed to the bot’s owner. |
 | Keep access when you’re away | `offline_access` | Request a refresh token for this grant. |

@@ -75,7 +75,7 @@ function optionGroups(choices: MessageReferenceChoices | undefined, token: Token
 }
 
 export function ReferenceTextarea({ label, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
-  onChange, onSubmit, onSessionExpired, allowAgentMentions = false, personalAgent, focusAtEnd = false,
+  onChange, onTextInput, onBlur, onSubmit, onSessionExpired, allowAgentMentions = false, personalAgent, focusAtEnd = false,
   enableFormatting = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
   label: string;
   placeholder?: string;
@@ -84,6 +84,8 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   channelId?: string;
   readOnly: boolean;
   onChange: (text: string, references: MessageReference[]) => void;
+  onTextInput?: (text: string) => void;
+  onBlur?: () => void;
   onSubmit?: () => void;
   onSessionExpired: () => void;
   allowAgentMentions?: boolean;
@@ -292,6 +294,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       readOnly={readOnly} aria-autocomplete={channelId || personalAgent ? "list" : undefined} aria-controls={showList ? id : undefined}
       aria-activedescendant={showList ? id + "-" + active : undefined}
       onFocus={(event) => updateCaret(event.currentTarget)} onSelect={(event) => updateCaret(event.currentTarget)}
+      onBlur={onBlur}
       onChange={(event) => {
         const next = event.currentTarget.value;
         const formatted = pendingFormat.current;
@@ -307,6 +310,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
           after.text === text && before.text === next)?.before.references
           : inputType === "historyRedo" ? formatHistory.current.find(({ before, after }) =>
             before.text === text && after.text === next)?.after.references : undefined;
+        onTextInput?.(next);
         onChange(next, restored ?? carryMessageReferences(text, next, references));
       }}
       onCompositionStart={() => setComposing(true)} onCompositionEnd={(event) => {

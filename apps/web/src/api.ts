@@ -1,6 +1,6 @@
 import type {
   ChannelCreationPolicy, ChannelMemberChoice, ChannelPushPreferences, ChannelSettingsInput, ChannelWebhook, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, CreateChannelInput,
-  ChannelPeople, ChatActivitySummary, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatUser, EditMessageInput, FederationChannel, FederationPending,
+  ChannelPeople, ChatActivitySummary, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatTypingInput, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
   AgentChannelSelection, AgentOAuthConsentDecision, AgentOAuthConsentResponse, AgentOAuthGrant, CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteLink, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
@@ -220,6 +220,10 @@ function uploadAttachment(channelId: string, attachmentId: string, file: File, s
 }
 
 export const api = {
+  publishTyping: (input: ChatTypingInput) => requestResponse("/api/chat/typing", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), keepalive: !input.active,
+    signal: AbortSignal.timeout(3_000),
+  }),
   personalAgent: (signal: AbortSignal) => request<PersonalAgentResponse>(personalAgentPath, { signal }),
   personalAgentConnectors: (signal: AbortSignal) =>
     request<{ connectors: BuiltInAgentConfig["connectors"] }>(personalAgentConnectorsPath, { signal }),
