@@ -32,7 +32,7 @@ export async function workspaceForRole(database: Database, userId: string, minim
 export function guestMembership(database: Database, userId: string) {
   return database.selectFrom("guest_channel_access as guest")
     .innerJoin("channels as channel", "channel.id", "guest.channel_id")
-    .select(["channel.id", "channel.name", "channel.description", "channel.workspace_id", "channel.archived_at",
+    .select(["channel.id", "channel.name", "channel.description", "channel.workspace_id", "channel.archived_at", "channel.posting_policy",
       "guest.joined_sequence", "guest.read_through"])
     .where("guest.user_id", "=", userId).where("guest.revoked_at", "is", null)
     .where("channel.visibility", "=", "private").executeTakeFirst();

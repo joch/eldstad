@@ -12,7 +12,7 @@ import { useTimeFormatters } from "./time-format";
 import "./guest-chat.css";
 
 interface GuestSnapshot {
-  channel: { id: string; name: string; description: string; archived?: boolean };
+  channel: { id: string; name: string; description: string; canPost: boolean; archived?: boolean };
   messages: ChatMessage[];
   readThrough: number;
   activity?: ChatMessage[];
@@ -366,10 +366,12 @@ function GuestConversation({ snapshot, user, refresh, onSent }: {
       <MemberProfileCard key={profile.person.id} person={profile.person} opener={profile.opener} allowDetails={false}
         onSessionExpired={refresh} onClose={() => setProfile(undefined)} />}
     {!channel.archived && !searchOpen && !unavailable && route?.kind !== "activity" &&
-      <GuestComposer key={draftScope} name={channel.name} threadId={root?.id ?? null}
+      (channel.canPost === false && !root ? <p className="guest-composer channel-posting-notice">
+        New posts are limited to channel and workspace owners and admins. You can still reply in threads.
+      </p> : <GuestComposer key={draftScope} name={channel.name} threadId={root?.id ?? null}
         draft={drafts[draftScope] ?? { body: "" }}
         onDraftChange={(next) => setDrafts((current) => ({ ...current, [draftScope]: next }))}
-        onSent={messageSent} onAccessCheck={refresh} />}
+        onSent={messageSent} onAccessCheck={refresh} />)}
   </>;
 }
 

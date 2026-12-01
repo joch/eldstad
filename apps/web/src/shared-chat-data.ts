@@ -27,6 +27,7 @@ export function useSharedChatData(channelId: string | undefined, onSessionExpire
     let refreshing = false;
     let queued = false;
     let unavailable = false;
+    let postingRestricted = false;
     setState({ channelId: selected, status: "connecting" });
 
     function clearOffline() {
@@ -53,10 +54,14 @@ export function useSharedChatData(channelId: string | undefined, onSessionExpire
               return;
             }
             if (next.channel.id !== selected) throw new Error("The response loaded another channel.");
+            if (!next.offline) postingRestricted = next.channel.canPost === false;
             setState({
               channelId: selected,
               status: next.offline ? "offline" : "online",
-              snapshot: next.offline ? { ...next, messages: [] } : next,
+              snapshot: next.offline ? {
+                ...next, messages: [],
+                channel: postingRestricted ? { ...next.channel, canPost: false } : next.channel,
+              } : next,
             });
           } catch (error) {
             if (controller.signal.aborted) return;

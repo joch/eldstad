@@ -1,7 +1,7 @@
 import type {
   AgentApprovalDraftEdits, AgentOAuthScope, AgentScope, AiProviderKind, BuiltInAgentListenEvent,
   BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
-  ChannelAgentWorkflowInput, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
+  ChannelAgentWorkflowInput, ChannelPostingPolicy, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
   ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { ColumnType, Generated, Kysely } from "kysely";
@@ -250,6 +250,7 @@ export interface Tables {
     name: string;
     description: Generated<string>;
     visibility: Generated<ChannelVisibility>;
+    posting_policy: Generated<ChannelPostingPolicy>;
     event_sequence: Generated<string>;
     archived_at: Generated<Date | null>;
     direct_user_low: Generated<string | null>;

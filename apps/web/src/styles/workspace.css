@@ -266,7 +266,7 @@
 .federated-mark { display: inline-grid; flex: none; place-items: center; color: var(--quiet); }
 .archived-channel-list summary { padding: 5px 8px; cursor: pointer; color: var(--quiet); font-size: 13px; }
 .archived-channel-list .channel-entry { margin-inline-start: 4px; width: calc(100% - 4px); }
-.archived-channel-notice { padding: 8px 16px 15px; color: var(--quiet); font-size: 13px; text-align: center; }
+.channel-posting-notice { padding: 8px 16px 15px; color: var(--quiet); font-size: 13px; text-align: center; }
 
 .icon-button {
   display: grid;

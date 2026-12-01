@@ -131,6 +131,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     ...shared.snapshot.channel, visibility: "private" as const, canManageSettings: false,
     canManageWebhooks: false, canManageMembers: false, canShare: false,
   } : updatedChannel ?? localChannel;
+  const canPost = channel?.canPost !== false;
+  const postingRole = localChannel?.postingPolicy === "moderators" ? workspace?.role : undefined;
+  const snapshotRole = local.snapshot?.workspace.role;
+  useEffect(() => {
+    if (postingRole && postingRole !== snapshotRole) local.reload();
+  }, [postingRole, snapshotRole, local.reload]);
   const direct = sharedLink ? undefined : local.snapshot?.channel.direct;
   const groupParticipants = direct && "participants" in direct ? direct.participants : undefined;
   const directAvatarId = direct && "peerId" in direct ? direct.avatarId : undefined;
@@ -138,11 +144,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const localThread = local.targetStatus === "ready" ? retainedThread : undefined;
   const messages = sharedLink ? shared.snapshot?.messages : local.snapshot?.page.messages;
   const status = sharedLink ? shared.status : local.status;
-  const workflowChannel = !demo && !communityMode && !sharedLink && !direct && channel && !channel.archivedAt && !channel.sharedWith
-    ? local.snapshot?.channel : undefined;
+  const workflowChannel = !demo && !communityMode && !sharedLink && !direct && localChannel && !localChannel.archivedAt && !localChannel.sharedWith
+    ? localChannel : undefined;
   const support = useChannelSupportCases(workflowChannel, local.snapshot?.cursor, onSignOut);
   const workflows = useChannelAgentWorkflows(workflowChannel, onSignOut);
-  const workflowActions = workflows.data?.workflows.filter(({ canStart }) => canStart) ?? [];
+  const workflowActions = canPost ? workflows.data?.workflows.filter(({ canStart }) => canStart) ?? [] : [];
   const supportCases = new Map(support.data?.cases.map((supportCase) => [supportCase.threadId, supportCase]));
   const canOpenWorkflowBuilder = workflows.data?.canManage ?? Boolean(workflowChannel && channel?.canManageSettings
     && (workspace?.role === "admin" || workspace?.role === "owner"));
@@ -792,7 +798,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }
 
   async function send(scope: string, parent: string | null) {
-    if (!selectedChannelId) return;
+    if (!selectedChannelId || (parent === null && !canPost)) return;
     const draft = getDraft(scope);
     if (!canSendDraft(draft, Boolean(selectedLocalId && !local.snapshot?.channel.sharedWith)) || outgoing.current.has(scope)) return;
     const body = draft.text.trim();
@@ -1361,7 +1367,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   function composer(parent: string | null, label: string, placeholder: string) {
     const channelId = channel?.id;
     if (!channelId) return null;
-    if (archived) return <p className="archived-channel-notice">This channel is archived.</p>;
+    if (archived) return <p className="channel-posting-notice">This channel is archived.</p>;
+    if (parent === null && !canPost) return <p className="channel-posting-notice">
+      Only the channel owner, workspace owners and admins can start new posts. You can still {sharedLink ? "reply in threads" : "react and reply in threads"}.
+    </p>;
     const origin: PersonalAgentOrigin = { kind: sharedLink ? "shared" : "local", channelId, threadId: parent ?? undefined };
     const scope = draftScope(origin.kind, channelId, parent);
     const draft = drafts[scope] ?? EMPTY_DRAFT;
@@ -1558,10 +1567,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <header className={direct ? "section-header" : "section-header room-header"}>
           {renderDestinationBack(!parentMessage)}
           <div className="section-title">
-            <h1 className={direct || privateChannel || sharedLink || channel.sharedWith ? "conversation-title" : undefined} title={direct ? undefined : channel.name}
+            <h1 className={direct || privateChannel || sharedLink || sharedWith ? "conversation-title" : undefined} title={direct ? undefined : channel.name}
               tabIndex={-1} ref={conversationHeading}>
               {groupParticipants ? <GroupAvatar /> : direct ? <Avatar name={channel.name} avatarId={directAvatarId} />
-                : sharedLink || channel.sharedWith ? <span className="federated-mark" title="Shared channel"><ChatIcon name="link" />
+                : sharedLink || sharedWith ? <span className="federated-mark" title="Shared channel"><ChatIcon name="link" />
                   <span className="sr-only">Shared channel </span></span> : privateChannel ? <>
                 <span className="private-lock" aria-hidden="true" title="Private channel" />
                 <span className="sr-only">Private channel </span>
@@ -1624,9 +1633,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           autoRead={autoRead && !parentMessage && local.snapshot?.page.after === undefined} readPosition={channelReadThrough} readVisit={route} offline={status === "offline"}
           history={timelineHistory("channel")}
           emptyLabel={offlineSharedThreadId ? "Thread history will load when the other workspace reconnects."
-            : shared.snapshot?.offline ? "Messages will load when the other workspace reconnects." : "Start the conversation."}
+            : shared.snapshot?.offline ? "Messages will load when the other workspace reconnects."
+            : canPost ? "Start the conversation." : "No posts yet."}
           pending={pendingRoots} sharedOffline={shared.snapshot?.offline}
-          onRetryDelivery={sharedLink ? retrySharedDelivery : undefined}
+          onRetryDelivery={sharedLink && canPost ? retrySharedDelivery : undefined}
           markingRead={actionsInFlight.includes("read:" + channel.id)} onRead={(through, automatic) => markRead(channel.id, null, through, automatic)}
           renderControls={renderMessageControls} onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
           renderActions={(message) => {

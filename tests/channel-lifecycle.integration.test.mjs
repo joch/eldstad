@@ -65,6 +65,17 @@ test("channel owners can archive read-only history, restore it, and permanently 
   const { message: sharedMessage } = await json(`${remote}/messages`, remotePost);
   await expectStatus(remote, peer, 200);
 
+  const setPostingPolicy = (postingPolicy) => json(roomPath, { method: "PATCH", cookie: owner,
+    body: { name, description: channel.description, postingPolicy } });
+  await setPostingPolicy("moderators");
+  await expectStatus(`${remote}/messages`, { ...remotePost, body: { ...remotePost.body,
+    ...messageInput("A remote top-level post should be restricted.") } }, 403);
+  const { message: sharedReply } = await json(`${remote}/messages`, { ...remotePost, body: { ...remotePost.body,
+    ...messageInput("A remote member can still reply.", sharedMessage.id) } });
+  assert.equal(sharedReply.threadId, sharedMessage.id);
+  await expectStatus(hookUrl, hookRequest, 200);
+  await setPostingPolicy("everyone");
+
   const archive = { method: "PATCH", cookie: owner, body: { archived: true } };
   const { channel: archived } = await json(archivePath, archive);
   assert.ok(Date.parse(archived.archivedAt));
