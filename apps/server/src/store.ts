@@ -4432,6 +4432,7 @@ export class ChatStore {
           .where("message_id", "=", run.trigger_message_id).where("agent_id", "=", run.agent_id)));
     } else {
       eligible = query.where(sql<boolean>`settings.listen_subscriptions -> channel.id::text ? ${event.type}`)
+        .where(sql<boolean>`${run.created_at}::timestamptz > clock_timestamp() - interval '5 minutes'`)
         .where(sql<boolean>`coalesce(trigger.thread_id, trigger.id) = root.id`);
       if (event.type === "member_join") {
         eligible = eligible.whereRef("workspace.join_announcement_channel_id", "=", "channel.id").where("channel.visibility", "=", "workspace")

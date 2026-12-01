@@ -882,6 +882,9 @@ test("channel agents can run independently with separate MCP credentials", {
         const message = await send(plain(body, postToChannel.id));
         assert.equal((await listeningRun(message.id, expected)).reply_message_id, null);
       }
+      const stale = await send(plain(listeningFixtures.quiet));
+      await pool.query("update built_in_agent_runs set created_at = clock_timestamp() - interval '6 minutes' where trigger_message_id = $1", [stale.id]);
+      assert.equal((await listeningRun(stale.id, "cancelled")).reply_message_id, null);
       assert.deepEqual(await getRuns(postToChannel.id), [], "listening jobs add no run cards to the conversation");
 
       const mention = await send(draft("@sales explicit mention while listening", postToChannel.id));

@@ -121,6 +121,7 @@ export type ChannelAgentListenTrigger =
 export type BuiltInAgentRunRecord = {
   id: string; agent_id: string; channel_id: string; thread_id: string; trigger_message_id: string; requester_id: string;
   revision: string; status: BuiltInAgentRun["status"]; error: string | null; reply_message_id: string | null;
+  created_at: Date;
   claim_id: string | null; claim_until: Date | null; retryable: boolean; steering_version: number;
   workflow_input: ChannelWorkflowAgentInput | null;
   listen_event: ChannelAgentListenTrigger | null;
@@ -351,7 +352,7 @@ export interface Tables {
   built_in_agent_connectors: BuiltInAgentConnectorRecord;
   built_in_agent_oauth_flows: Omit<BuiltInAgentOAuthFlow, "id"> & { id: Generated<string> };
   built_in_agent_avatars: { agent_id: string; id: string; content_type: string; bytes: Buffer };
-  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "retryable" | "steering_version" | "workflow_input" | "listen_event" | "listen_event_sequence"> & {
+  built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "created_at" | "retryable" | "steering_version" | "workflow_input" | "listen_event" | "listen_event_sequence"> & {
     id: Generated<string>; status: Generated<BuiltInAgentRun["status"]>; created_at: Generated<Date>; retryable: Generated<boolean>;
     steering_version: Generated<number>; workflow_input: Generated<ChannelWorkflowAgentInput | null>;
     listen_event: Generated<ChannelAgentListenTrigger | null>; listen_event_sequence: Generated<string | null>;

@@ -16,7 +16,7 @@ A workspace admin can set up named agents and assign each to one or more local c
 
 In the agent editor, use **Listen for** to pick the events that can wake the agent in each assigned channel. Options include new channel messages, thread replies, message edits, reactions added or removed by members, and member joins. Listening starts off for each channel.
 
-Use the agent’s **Instructions** to say how to handle each event. It can add an emoji to the event’s message, post in its thread, do both, or stay silent. Listening sends the event and limited conversation context to the configured model. Mentions and workflow buttons can use the agent’s configured web and MCP tools.
+Use the agent’s **Instructions** to say how to handle each event. It can add an emoji to the event’s message, post in its thread, do both, or stay silent. Listening sends the event and limited conversation context to the configured model. Events expire after five minutes, and the worker takes mentions and workflows before queued listening events. Mentions and workflow buttons can use the agent’s configured web and MCP tools.
 
 ### Welcome new members
 
