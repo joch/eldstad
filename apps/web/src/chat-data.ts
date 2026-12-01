@@ -332,12 +332,14 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     refresh: (reload?: boolean) => void;
     loadPage: (scope: HistoryScope, direction: HistoryDestination) => Promise<boolean>;
     hasLiveDeltas: () => boolean;
+    supportsTyping: () => boolean;
   }>(undefined);
   const refresh = useCallback(() => controls.current?.refresh(), []);
   const reload = useCallback(() => controls.current?.refresh(true), []);
   const loadPage = useCallback((scope: HistoryScope, direction: HistoryDestination) =>
     controls.current?.loadPage(scope, direction) ?? Promise.resolve(false), []);
   const hasLiveDeltas = useCallback(() => controls.current?.hasLiveDeltas() ?? false, []);
+  const supportsTyping = useCallback(() => controls.current?.supportsTyping() ?? false, []);
   const targetKind = target?.kind;
   const targetId = target?.id;
   const targetKey = targetKind && targetId ? `${targetKind}:${targetId}` : undefined;
@@ -387,6 +389,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     let negotiationTimer: number | undefined;
     let upgradeTimer: number | undefined;
     let deltaReady = false;
+    let typingReady = false;
     let refreshQueued = false;
     let reloadQueued = false;
     let current: ChannelState = { channelId: selected, status: "connecting" };
@@ -545,6 +548,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
         connect(current.snapshot.cursor);
       }, 30_000 + Math.random() * 10_000);
       deltaReady = false;
+      typingReady = false;
       const isCurrent = () => !controller.signal.aborted && connection === source;
       function reconcile() {
         if (!isCurrent()) return;
@@ -553,10 +557,12 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       }
       source.addEventListener("change", reconcile);
       source.addEventListener("reset", reconcile);
-      source.addEventListener("ready", () => {
+      source.addEventListener("ready", (event) => {
         if (!isCurrent()) return;
         cancelNegotiation();
         deltaReady = true;
+        try { typingReady = !legacyStream && JSON.parse((event as MessageEvent<string>).data)?.typing === true; }
+        catch { typingReady = false; }
         if (needsReconciliation || current.targetStatus === "offline") requestRefresh();
       });
       source.addEventListener("delta", (event) => {
@@ -580,6 +586,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
         if (!isCurrent()) return;
         cancelNegotiation();
         deltaReady = false;
+        typingReady = false;
         update({ status: "online" });
         // An older server opens the stream without a ready frame.
         negotiationTimer = window.setTimeout(reconcile, 1_000);
@@ -588,6 +595,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
         if (!isCurrent()) return;
         cancelNegotiation();
         deltaReady = false;
+        typingReady = false;
         update({ status: "offline" });
         if (source.readyState === EventSource.CLOSED) {
           legacyStream = true;
@@ -663,9 +671,10 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     }
 
     const liveDeltas = () => deltaReady && !needsReconciliation && current.status === "online" && connection?.readyState === EventSource.OPEN;
+    const canPublishTyping = () => typingReady && liveDeltas();
     const retryOnFocus = () => retry();
     const offline = () => update({ status: "offline" });
-    controls.current = { select, refresh: retry, loadPage, hasLiveDeltas: liveDeltas };
+    controls.current = { select, refresh: retry, loadPage, hasLiveDeltas: liveDeltas, supportsTyping: canPublishTyping };
     window.addEventListener("online", retryOnFocus);
     window.addEventListener("focus", retryOnFocus);
     window.addEventListener("offline", offline);
@@ -687,6 +696,6 @@ export function useChatData(channelId: string | undefined, target: ConversationH
 
   const current = state?.channelId === channelId ? state : undefined;
   const selectedTarget = current?.targetKey === targetKey ? current : undefined;
-  return { snapshot: current?.snapshot, status: current?.status ?? "connecting", refresh, reload, loadPage, hasLiveDeltas, paging: current?.paging,
+  return { snapshot: current?.snapshot, status: current?.status ?? "connecting", refresh, reload, loadPage, hasLiveDeltas, supportsTyping, paging: current?.paging,
     targetStatus: targetKey ? selectedTarget?.targetStatus ?? "loading" : undefined, targetMessage: selectedTarget?.targetMessage };
 }

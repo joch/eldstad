@@ -1,4 +1,4 @@
-import type { AgentScope } from "@eldstad/protocol";
+import type { AgentScope, ChatTypingEvent } from "@eldstad/protocol";
 import * as z from "zod";
 import { RequestError, type AgentPrincipal, type ChatStore } from "./store.js";
 
@@ -12,6 +12,10 @@ interface AgentTool {
   readOnly: boolean;
   invoke: (agent: AgentPrincipal, input: unknown) => Promise<ToolResult>;
 }
+
+export type PublishAgentTyping = (
+  actor: ChatTypingEvent["actor"] & { kind: "agent" }, channelId: string, threadId: string, active: boolean,
+) => void;
 
 function defineTool<S extends z.ZodType>(
   tool: Omit<AgentTool, "schema" | "invoke"> & { schema: S },
@@ -55,7 +59,7 @@ function localId(origin: string, collection: "threads" | "handoffs", ref: string
   throw new RequestError(400, `Use an Eldstad ${collection === "threads" ? "thread" : "handoff"} ID or a permalink from this instance.`);
 }
 
-export function makeAgentTools(store: ChatStore, origin: string) {
+export function makeAgentTools(store: ChatStore, origin: string, publishTyping: PublishAgentTyping) {
   const threadId = (ref: string) => localId(origin, "threads", ref);
   const threadUrl = (id: string) => `${origin}/threads/${id}`;
   return [
@@ -118,6 +122,17 @@ export function makeAgentTools(store: ChatStore, origin: string) {
         threadId: threadId(threadRef), body, idempotencyKey: idempotencyKey.toLowerCase(), handoffId: handoffId?.toLowerCase(),
       });
       return { message, messageUrl: `${origin}/messages/${message.id}` };
+    }),
+    defineTool({
+      name: "eldstad_set_thread_working",
+      description: "Show a temporary working indicator in an Eldstad thread. Set active to true while preparing a reply and to false when done. Refresh at most once every three seconds while working. The indicator expires automatically.",
+      scopes: ["threads:reply"], readOnly: false,
+      schema: z.strictObject({ threadRef: reference, active: z.boolean() }),
+    }, async (agent, { threadRef, active }) => {
+      const id = threadId(threadRef);
+      const { channelId, author } = await store.authorizeAgentTyping(agent, id);
+      publishTyping({ id: author.id, name: author.name, kind: "agent" }, channelId, id, active);
+      return { accepted: true };
     }),
   ];
 }

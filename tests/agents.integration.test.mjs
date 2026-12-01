@@ -209,6 +209,23 @@ test("one agent credential follows its owner's channel grants without changing i
   const read = (token, thread, status) => callApi(token, "eldstad_read_thread", thread, status);
   const expectedAuthor = { id: agent.id, kind: "agent", name, owner: { id: owner.id, name: owner.name } };
   const replyIn = (thread) => ({ ...thread, body: "Release reviewed.", idempotencyKey: randomUUID() });
+  const workingTool = "eldstad_set_thread_working";
+  const { cursor } = await json(`/api/chat?channelId=${workspace.id}`, { cookie: johnny });
+  const live = await request(`/api/chat/live?channelId=${workspace.id}&after=${cursor}`, { cookie: johnny });
+  assert.equal(live.status, 200);
+  const working = readSse(live, ({ actor }) => actor?.id === agent.id);
+  const [, indicator] = await Promise.all([
+    mcp.call(workingTool, { threadRef: `${origin}/threads/${workspaceThread.threadRef}`, active: true }).then((result) => {
+      assert.deepEqual(toolResult(result), { accepted: true });
+    }),
+    working,
+  ]);
+  assert.deepEqual(indicator.actor, { id: agent.id, kind: "agent", name });
+  assert.equal(indicator.channelId, workspace.id);
+  assert.equal(indicator.threadId, workspaceThread.threadRef);
+  assert.equal(indicator.active, true);
+  assert.deepEqual(await callApi(token, workingTool, { ...workspaceThread, active: false }), { accepted: true });
+  await callApi(token, workingTool, { ...workspaceThread, active: true, actor: expectedAuthor }, 400);
   for (const thread of [workspaceThread, privateThread]) {
     assert.equal((await read(token, thread)).root.id, thread.threadRef);
     const result = toolResult(await mcp.call("eldstad_reply_to_thread", replyIn(thread)));
@@ -247,6 +264,7 @@ test("one agent credential follows its owner's channel grants without changing i
   assert.ok(deniedMcp.isError);
   assert.deepEqual(deniedMcp.structuredContent, denied);
   await callApi(token, "eldstad_reply_to_thread", replyIn(privateThread), 404);
+  assert.deepEqual(await callApi(token, workingTool, { ...privateThread, active: true }, 404), denied);
   assert.equal((await read(token, workspaceThread)).root.id, workspaceThread.threadRef);
   assert.ok(!(await json(legacyPrivateSettings, { cookie: nora })).agents.some(({ id }) => id === agent.id));
   assert.deepEqual(await edit([]), { agent: { ...agent, channelIds: [] } });

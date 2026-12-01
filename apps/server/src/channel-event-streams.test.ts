@@ -88,3 +88,40 @@ test("workspace updates share a stream without waking its selected-channel reade
   assert.deepEqual(streams.workspaceMemberIds(), ["stranger"]);
   streams.close();
 });
+
+test("typing reaches only other modern viewers of the selected channel and never advances message reads", async () => {
+  const streams = createChannelEventStreams();
+  const actor = streams.reserve("actor", "room", true, true);
+  const viewer = streams.reserve("viewer", "room", true, true);
+  const legacy = streams.reserve("legacy", "room", true);
+  const inactive = streams.reserve("inactive", undefined, true, true);
+  const otherRoom = streams.reserve("other", "other-room", true, true);
+  const event = {
+    actor: { id: "actor", name: "Anna", kind: "person" as const }, channelId: "room", threadId: "thread",
+    active: true, ttlMs: 6_000,
+  };
+  const expiresAt = performance.now() + 6_000;
+  streams.publishTyping(event, expiresAt);
+  streams.publishTyping({ ...event, active: false }, expiresAt);
+
+  assert.equal(await viewer.waitForChange(0), true);
+  assert.equal(viewer.takeChannelChange(), false);
+  assert.equal(viewer.takeWorkspaceUpdate(), undefined);
+  assert.equal(viewer.takeTypingFrames(), `event: typing\ndata: ${JSON.stringify({ ...event, active: false })}\n\n`);
+  assert.equal(viewer.takeTypingFrames(), "");
+  for (const stream of [actor, legacy, inactive, otherRoom]) {
+    assert.equal(await stream.waitForChange(0), false);
+    assert.equal(stream.takeTypingFrames(), "");
+  }
+
+  streams.publishTyping(event, performance.now() - 1);
+  assert.equal(viewer.takeTypingFrames(), "");
+  streams.publishTyping(event, expiresAt);
+  streams.wake({ channelId: "room", memberId: "viewer", access: true });
+  assert.equal(viewer.takeTypingFrames(), "");
+
+  viewer.release();
+  const reconnected = streams.reserve("viewer", "room", true, true);
+  assert.equal(reconnected.takeTypingFrames(), "");
+  streams.close();
+});

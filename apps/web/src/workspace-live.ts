@@ -1,4 +1,4 @@
-import type { ChatWorkspaceUpdate } from "@eldstad/protocol";
+import type { ChatTypingEvent, ChatWorkspaceUpdate } from "@eldstad/protocol";
 
 export function workspaceReconnectJitter(random = Math.random) {
   return Math.floor(random() * 2_500);
@@ -6,6 +6,7 @@ export function workspaceReconnectJitter(random = Math.random) {
 
 export function createWorkspaceLive(random = Math.random) {
   const subscribers = new Set<(update: ChatWorkspaceUpdate) => void>();
+  const typingSubscribers = new Set<(event?: ChatTypingEvent) => void>();
   let current: EventSource | undefined;
   let synchronized = false;
   let hasConnected = false;
@@ -37,6 +38,11 @@ export function createWorkspaceLive(random = Math.random) {
 
   function markInterrupted() {
     interrupted = hasConnected;
+    publishTyping();
+  }
+
+  function publishTyping(event?: ChatTypingEvent) {
+    for (const subscriber of typingSubscribers) subscriber(event);
   }
 
   return {
@@ -52,8 +58,15 @@ export function createWorkspaceLive(random = Math.random) {
       subscribers.add(subscriber);
       return () => { subscribers.delete(subscriber); };
     },
+    subscribeTyping(subscriber: (event?: ChatTypingEvent) => void) {
+      typingSubscribers.add(subscriber);
+      return () => { typingSubscribers.delete(subscriber); };
+    },
     attach(source: EventSource) {
-      current?.close();
+      if (current) {
+        current.close();
+        publishTyping();
+      }
       cancelReconciliation();
       current = source;
       synchronized = false;
@@ -79,17 +92,30 @@ export function createWorkspaceLive(random = Math.random) {
           reconcile();
         }
       };
+      const typing = (event: MessageEvent<string>) => {
+        if (current !== source || !synchronized) return;
+        let state: ChatTypingEvent;
+        try { state = JSON.parse(event.data); } catch { return; }
+        if (!state || typeof state.channelId !== "string" || (state.threadId !== null && typeof state.threadId !== "string")
+          || typeof state.active !== "boolean" || !Number.isFinite(state.ttlMs) || state.ttlMs <= 0
+          || typeof state.actor?.id !== "string" || typeof state.actor.name !== "string"
+          || (state.actor.kind !== "person" && state.actor.kind !== "agent")) return;
+        publishTyping(state);
+      };
       source.addEventListener("workspace-ready", ready);
       source.addEventListener("workspace", update);
+      source.addEventListener("typing", typing);
       source.addEventListener("error", disconnect);
       return () => {
         source.removeEventListener("workspace-ready", ready);
         source.removeEventListener("workspace", update);
+        source.removeEventListener("typing", typing);
         source.removeEventListener("error", disconnect);
         if (current === source) {
           cancelReconciliation();
           synchronized = false;
           current = undefined;
+          publishTyping();
         }
       };
     },

@@ -176,7 +176,7 @@ test("MCP OAuth discovery, signed-out authorization, scoped tools, refresh and s
   const catalog = await exchange(tokens.access_token, "events/list", {});
   assert.deepEqual(catalog.result?.events.map(({ name }) => name), ["agent.mentioned"]);
   const tools = await exchange(tokens.access_token, "tools/list", {});
-  assert.deepEqual(tools.result?.tools.map(({ name }) => name), ["eldstad_reply_to_thread"]);
+  assert.deepEqual(tools.result?.tools.map(({ name }) => name), ["eldstad_reply_to_thread", "eldstad_set_thread_working"]);
   const deniedMessage = await exchange(tokens.access_token, "events/stream", { name: "message.created", arguments: { channelId: channel.id } }, "message.created");
   assert.equal(deniedMessage.error?.code, -32024);
 
@@ -196,6 +196,9 @@ test("MCP OAuth discovery, signed-out authorization, scoped tools, refresh and s
   const delivered = (await stream.next()).value;
   assert.equal(delivered.method, "notifications/events/event");
   assert.equal(delivered.params.data.messageId, mention.id);
+  const working = await exchange(current.access_token, "tools/call", { name: "eldstad_set_thread_working",
+    arguments: { threadRef: mention.id, active: true } }, "eldstad_set_thread_working");
+  assert.deepEqual(working.result?.structuredContent, { accepted: true });
   const answer = await exchange(current.access_token, "tools/call", { name: "eldstad_reply_to_thread",
     arguments: { threadRef: mention.id, body: "OAuth reply", idempotencyKey: randomUUID() } }, "eldstad_reply_to_thread");
   assert.equal(answer.result?.structuredContent.message.author.id, chosen.agent.id);

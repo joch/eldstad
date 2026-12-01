@@ -29,6 +29,7 @@ import { registerChannelRoutes } from "./channels.js";
 import { registerChannelSupportWorkflowRoutes } from "./channel-support-workflows.js";
 import { registerChannelAgentWorkflowRoutes } from "./channel-agent-workflows.js";
 import { createChatReadLimiter } from "./chat-read-limiter.js";
+import { createChatTyping, registerChatTyping } from "./chat-typing.js";
 import { registerComposerDrafts } from "./composer-drafts.js";
 import { registerFederationHome } from "./federation-home.js";
 import { parseFederationPeers, registerFederationPeer } from "./federation-peer.js";
@@ -233,6 +234,7 @@ async function serve(config: Config): Promise<void> {
   const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send guest verification email."));
   const streams = createChannelEventStreams({ instanceLimit: config.maxLiveStreams });
+  const emitTyping = createChatTyping(streams.publishTyping);
   const agentEvents = createAgentEvents(store);
   const limitChatRead = createChatReadLimiter();
   const channelDelta = createChannelDeltaBatches((channelId, readers) => store.channelDeltas(channelId, readers, config.demo));
@@ -509,7 +511,7 @@ async function serve(config: Config): Promise<void> {
   registerIncomingWebhooks(app, store);
   registerActivityRoutes(app, store, requireUser, personalAgents, limitChatRead);
   registerAgentOAuthRoutes(app, pool, store, agentOAuth, config.origin, requireUser);
-  registerAgentRoutes(app, store, config.origin, requireUser, agentEvents, agentOAuth);
+  registerAgentRoutes(app, store, config.origin, requireUser, agentEvents, agentOAuth, emitTyping);
   if (config.aiProviders) {
     const fallback = fallbackPersonalProvider && { kind: fallbackPersonalProvider.kind, model: fallbackPersonalProvider.model };
     registerBuiltInAgentRoutes(app, store, config.secret, config.origin, config.aiProviders, requireUser, fallback);
@@ -519,6 +521,7 @@ async function serve(config: Config): Promise<void> {
   registerChannelSupportWorkflowRoutes(app, store, requireUser, limitChatRead);
   registerChannelAgentWorkflowRoutes(app, store, requireUser, limitChatRead);
   registerComposerDrafts(app, store, requireUser);
+  registerChatTyping(app, store, requireUser, emitTyping);
   registerMessageActions(app, store, requireUser);
   registerLinkPreviews(app, store, config.origin, requireUser);
   registerProfileRoutes(app, store, requireUser, currentUser);
@@ -633,7 +636,7 @@ async function serve(config: Config): Promise<void> {
       await write(": connected\n\n");
       if (workspaceLive) await write("event: workspace-ready\ndata: {}\n\n");
       if (initialDelta) {
-        await write("event: ready\ndata: {}\n\n");
+        await write(`event: ready\ndata: ${workspaceLive ? '{"typing":true}' : '{}'}\n\n`);
         await writeDelta(initialDelta);
       } else if (initial) await writeChange(initial);
       let heartbeat = Date.now() + 15_000;
@@ -667,6 +670,12 @@ async function serve(config: Config): Promise<void> {
             const data = JSON.stringify(update);
             // Only channel events advance Last-Event-ID.
             await write(`event: workspace\ndata: ${Buffer.byteLength(data) <= maxDeltaBytes ? data : '{"directory":"full","activity":true}'}\n\n`);
+          }
+          const typing = stream.takeTypingFrames();
+          // Typing can expire or be dropped while durable changes are delivered.
+          if (typing && eventListener.listening && workspaceAccess === stream.accessRevision
+            && !controller.signal.aborted && !reply.raw.writableLength) {
+            reply.raw.write(typing);
           }
         }
         if (Date.now() >= heartbeat) {
@@ -713,7 +722,7 @@ async function serve(config: Config): Promise<void> {
     startAttachmentCleanup();
     if (config.aiProviders) {
       agentWorker = runBuiltInAgentWorker(store, config.secret, config.origin, config.aiProviders, agentShutdown.signal,
-        () => app.log.warn("Could not process a built-in agent run."));
+        () => app.log.warn("Could not process a built-in agent run."), emitTyping);
     }
     if (hasPersonalAgentCredentials) {
       personalAgentWorker = runPersonalAgentWorker(personalAgents, store, config.secret, config.origin, readPersonalProvider, readPersonalContext,

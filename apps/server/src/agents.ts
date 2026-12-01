@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { checkEventStreamHeaders, createEventStreamFlow, registerAgentEventMcp } from "./agent-event-mcp.js";
 import type { AgentEvents } from "./agent-events.js";
 import { AgentOAuthAuthenticationError, agentOAuthResourceMetadataPath, type AgentOAuthProvider } from "./agent-oauth-provider.js";
-import { availableTools, makeAgentTools, toolAnnotations, toolDescriptor } from "./agent-tools.js";
+import { availableTools, makeAgentTools, toolAnnotations, toolDescriptor, type PublishAgentTyping } from "./agent-tools.js";
 import { RequestError, type AgentPrincipal, type ChatStore } from "./store.js";
 
 type ChannelParams = { channelId: string };
@@ -70,10 +70,11 @@ export function registerAgentRoutes(
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
   events: AgentEvents,
   oauth: AgentOAuthProvider,
+  publishTyping: PublishAgentTyping,
 ) {
   const mcpUrl = `${origin}/mcp`;
   const resourceMetadata = `${origin}${agentOAuthResourceMetadataPath}`;
-  const tools = makeAgentTools(store, origin);
+  const tools = makeAgentTools(store, origin, publishTyping);
   const expectedHost = new URL(origin);
   const expectedHosts = new Set([expectedHost.host]);
   if (["localhost", "127.0.0.1", "[::1]"].includes(expectedHost.hostname)) {

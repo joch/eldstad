@@ -22,6 +22,7 @@ import {
 } from "./built-in-agent-oauth.js";
 import { decryptMcpOAuth, encryptMcpOAuth, mcpOAuthCredentials } from "./built-in-agent-oauth-credentials.js";
 import { AgentToolApprovalRequired } from "./mcp-agent-approval.js";
+import type { createChatTyping } from "./chat-typing.js";
 import { RequestError, type BuiltInAgentJob, type BuiltInAgentOutput, type ChatStore } from "./store.js";
 
 const path = "/api/workspace/built-in-agent";
@@ -290,13 +291,19 @@ function builtInAgentContextDigest({ agent, thread, precedingReplies, request, w
   ])).digest("hex");
 }
 
-async function handleJob(store: ChatStore, secret: string, origin: string, providers: AiProviderRegistry, job: BuiltInAgentJob, shutdown: AbortSignal) {
+async function handleJob(store: ChatStore, secret: string, origin: string, providers: AiProviderRegistry, job: BuiltInAgentJob,
+  shutdown: AbortSignal, emitTyping: ReturnType<typeof createChatTyping>) {
   const startedAt = new Date();
   const timeout = AbortSignal.timeout(75_000);
   const stopMonitor = new AbortController();
   const revoke = new AbortController();
   const signal = AbortSignal.any([shutdown, timeout, revoke.signal]);
-  const monitor = monitorAgentRun(() => store.mayRunBuiltInAgent(job), AbortSignal.any([signal, stopMonitor.signal]), revoke);
+  let reportWorking: ((active: boolean) => void) | undefined;
+  const monitor = monitorAgentRun(async () => {
+    const current = await store.mayRunBuiltInAgent(job);
+    if (current && !stopMonitor.signal.aborted && !signal.aborted) reportWorking?.(true);
+    return current;
+  }, AbortSignal.any([signal, stopMonitor.signal]), revoke);
   let output: BuiltInAgentOutput;
   let steeringVersion: number | undefined;
   let contextDigest: string | undefined;
@@ -317,6 +324,9 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
     steeringVersion = work.steeringVersion;
     const provider = providers[agent.provider_kind];
     if (!provider.apiKey) throw new BuiltInAgentRuntimeError("The agent’s model provider needs an API key on the server.", false);
+    reportWorking = (active) => emitTyping({ id: agent.agent_id, name: agent.name, kind: "agent" },
+      job.channel_id, job.thread_id, active, job.id);
+    if (!signal.aborted) reportWorking(true);
     const authorize = async () => {
       signal.throwIfAborted();
       if (!await store.mayRunBuiltInAgent(job)) throw new Error("The agent run is no longer available.");
@@ -374,6 +384,7 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
         : { error: timeout.aborted ? "The agent took too long to respond." : "The agent could not complete this request.", retryable: true };
   } finally {
     stopMonitor.abort();
+    reportWorking?.(false);
     await monitor;
   }
   await store.finishBuiltInAgentRun(job, shutdown.aborted ? "requeue" : output, steeringVersion);
@@ -381,12 +392,13 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
 
 export async function runBuiltInAgentWorker(
   store: ChatStore, secret: string, origin: string, providers: AiProviderRegistry, shutdown: AbortSignal, onError: () => void,
+  emitTyping: ReturnType<typeof createChatTyping>,
 ) {
   while (!shutdown.aborted) {
     try {
       const job = await store.claimBuiltInAgentRun();
       if (job) {
-        await handleJob(store, secret, origin, providers, job, shutdown);
+        await handleJob(store, secret, origin, providers, job, shutdown, emitTyping);
         continue;
       }
     } catch {
