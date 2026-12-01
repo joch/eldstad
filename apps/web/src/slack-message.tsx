@@ -1,15 +1,15 @@
 import type { SlackMessageContent, SlackPart, SlackSpan } from "@eldstad/protocol";
-import { SafeLink } from "./safe-link";
+import { renderLinkedText, SafeLink } from "./safe-link";
 
 function SlackText({ spans }: { spans: SlackSpan[] }) {
   return spans.map((span, index) => {
     switch (span.type) {
       case "link": return <SafeLink key={index} href={span.href} text={span.text} />;
-      case "bold": return <strong key={index}>{span.text}</strong>;
-      case "italic": return <em key={index}>{span.text}</em>;
-      case "strike": return <s key={index}>{span.text}</s>;
+      case "bold": return <strong key={index}>{renderLinkedText(span.text)}</strong>;
+      case "italic": return <em key={index}>{renderLinkedText(span.text)}</em>;
+      case "strike": return <s key={index}>{renderLinkedText(span.text)}</s>;
       case "code": return <code key={index}>{span.text}</code>;
-      default: return <span key={index}>{span.text}</span>;
+      case "text": return <span key={index}>{renderLinkedText(span.text)}</span>;
     }
   });
 }
@@ -26,7 +26,7 @@ function CardPart({ item }: { item: SlackPart }) {
 }
 
 export function SlackMessage({ content, fallback }: { content: SlackMessageContent; fallback: string }) {
-  if (!content.text.length && !content.cards.length) return <p className="message-text">{fallback}</p>;
+  if (!content.text.length && !content.cards.length) return <p className="message-text">{renderLinkedText(fallback, "message-link")}</p>;
   return (
     <div className="slack-message">
       {content.text.length > 0 && <p><SlackText spans={content.text} /></p>}
