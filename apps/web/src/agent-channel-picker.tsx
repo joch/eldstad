@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
+import type { ReactNode } from "react";
 
 export type AgentChannelOption = { id: string; label: string; detail?: string };
 
-export function AgentChannelPicker({ options, value, onChange, pending, focusSearch = false, legend = "Channel access", limit }: {
+export function AgentChannelPicker({ options, value, onChange, pending, focusSearch = false, legend = "Channel access", limit, selectedDetails }: {
   options: AgentChannelOption[];
   value: string[];
   onChange: (channelIds: string[]) => void;
@@ -10,6 +11,7 @@ export function AgentChannelPicker({ options, value, onChange, pending, focusSea
   focusSearch?: boolean;
   legend?: string;
   limit?: number;
+  selectedDetails?: (option: AgentChannelOption) => ReactNode;
 }) {
   const id = useId();
   const searchField = useRef<HTMLInputElement>(null);
@@ -38,13 +40,21 @@ export function AgentChannelPicker({ options, value, onChange, pending, focusSea
         }} />
     </div>
     {matches.length ? <div className="agent-channel-options">
-      {matches.map(({ id, label, detail }) => <label key={id} className="agent-channel-option">
-        <input type="checkbox" checked={value.includes(id)} disabled={atLimit && !value.includes(id)} onChange={(event) => {
-          onChange(event.currentTarget.checked ? [...value, id] : value.filter((selected) => selected !== id));
-        }} />
-        <span>{label}</span>
-        {detail && <small>{detail}</small>}
-      </label>)}
+      {matches.map((option) => {
+        const { id, label, detail } = option;
+        const selected = value.includes(id);
+        const assignment = <label key={id} className="agent-channel-option">
+          <input type="checkbox" checked={selected} disabled={atLimit && !selected} onChange={(event) => {
+            onChange(event.currentTarget.checked ? [...value, id] : value.filter((channelId) => channelId !== id));
+          }} />
+          <span>{label}</span>
+          {detail && <small>{detail}</small>}
+        </label>;
+        return selectedDetails ? <div className="agent-channel-entry" key={id}>
+          {assignment}
+          {selected && selectedDetails(option)}
+        </div> : assignment;
+      })}
     </div> : <p className="input-hint" role="status">{search ? "No channels match your search." : "No channels available."}</p>}
     <p className="input-hint" role="status">{atLimit ? `${value.length} channels selected (maximum)`
       : `${value.length} ${value.length === 1 ? "channel" : "channels"} selected`}</p>

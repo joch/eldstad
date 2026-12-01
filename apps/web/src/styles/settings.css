@@ -181,23 +181,46 @@
 }
 .built-in-agent-form legend { padding: 0 0 8px; font-size: 14px; font-weight: 700; }
 .built-in-agent-form .settings-picker { width: 100%; }
+.built-in-agent-instructions { line-height: 1.55; }
 .built-in-agent-toggle { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .built-in-agent-toggle input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
-.built-in-agent-listen-channels {
+.built-in-agent-channels {
   display: grid;
-  gap: 12px;
-  max-block-size: min(320px, 45dvh);
-  overflow: auto;
-  padding: 9px;
+  gap: 7px;
+  min-width: 0;
+}
+.built-in-agent-channels .agent-channel-options { max-block-size: min(390px, 52dvh); padding: 0; }
+.built-in-agent-channels .agent-channel-entry + .agent-channel-entry { border-block-start: 1px solid var(--hair); }
+.built-in-agent-channels .agent-channel-option { min-height: 42px; padding-inline: 12px; border-radius: 0; }
+.built-in-agent-channels .agent-channel-entry:has(> .built-in-agent-channel-events) { background: var(--panel); }
+.built-in-agent-channels .agent-channel-option:has(:checked) { background: transparent; }
+.built-in-agent-channels .agent-channel-option:has(:checked):hover { background: var(--heat-wash); }
+.built-in-agent-form .built-in-agent-channel-events { padding: 0 12px 12px 36px; }
+.built-in-agent-channel-events legend { margin: 0; padding-block-end: 6px; color: var(--quiet); font-size: 12px; }
+.built-in-agent-event-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.built-in-agent-event-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 8px;
   border: 1px solid var(--hair);
   border-radius: 7px;
+  background: var(--paper);
+  font-size: 12px;
+  cursor: pointer;
 }
-.built-in-agent-listen-channels legend { padding-block-end: 2px; font-size: 13px; overflow-wrap: anywhere; }
-.built-in-agent-listen-events {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
-  column-gap: 8px;
+.built-in-agent-event-options input[type="checkbox"] {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  min-height: 14px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
 }
+.built-in-agent-event-options label:has(:checked) { background: var(--heat-wash); }
+.built-in-agent-event-options label:has(:disabled) { cursor: default; opacity: .6; }
 .built-in-agent-form .input-hint, .ai-providers-intro { margin: 0; }
 .built-in-agent-connector {
   display: grid;

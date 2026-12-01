@@ -17,7 +17,7 @@ import { aiProviderLabels } from "./workspace-ai-providers";
 type Provider = BuiltInAgentConfigInput["provider"];
 const agentName = /^[a-z0-9](?:[a-z0-9\x2d]{0,38}[a-z0-9])?$/;
 const listenEventLabels: Record<BuiltInAgentListenEvent, string> = {
-  channel_message: "New channel messages",
+  channel_message: "New posts",
   thread_reply: "Thread replies",
   member_join: "Member joins",
   reaction: "Reactions",
@@ -173,7 +173,6 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
     ...settings.channels.map(({ id, name }) => ({ id, label: `#${name}` })),
     ...currentChannels.filter((id) => !availableChannels.has(id)).map((id) => ({ id, label: "Unavailable channel" })),
   ];
-  const listeningOptions = channelOptions.filter(({ id }) => draft.channelIds.includes(id));
   const providerOptions = settings.providers.map(({ kind, configured }) => ({
     id: kind, label: configured ? aiProviderLabels[kind] : `${aiProviderLabels[kind]} (setup required)`,
   }));
@@ -209,31 +208,20 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       <input id={id + "-handle"} ref={handle} autoCapitalize="none" spellCheck={false} placeholder="sales" required maxLength={40}
         value={draft.name} pattern={agentName.source} title="Use lowercase letters, numbers, and hyphens."
         onChange={(event) => edit({ name: event.currentTarget.value })} />
-      <AgentChannelPicker legend="Channels" options={channelOptions} value={draft.channelIds} onChange={editChannels}
-        pending={Boolean(pending)} limit={maxBuiltInAgentChannels} />
-      {unavailableChannels.length > 0 && draft.enabled && <p className="input-hint">Deselect unavailable channels or disable the agent.</p>}
-      {!channelOptions.length && <p className="input-hint">You need a local channel you can manage to set up an agent.</p>}
       <label htmlFor={id + "-instructions"}>Instructions</label>
-      <textarea id={id + "-instructions"} rows={3} value={draft.instructions} maxLength={maxBuiltInAgentInstructionsLength} required
-        onChange={(event) => edit({ instructions: event.currentTarget.value })} />
-      <label className="built-in-agent-toggle">
-        <input type="checkbox" checked={draft.enabled} disabled={!providerConfigured && !draft.enabled}
-          onChange={(event) => edit({ enabled: event.currentTarget.checked })} />
-        Enable the agent in selected channels
-      </label>
+      <textarea className="built-in-agent-instructions" id={id + "-instructions"} rows={6} value={draft.instructions}
+        maxLength={maxBuiltInAgentInstructionsLength} required onChange={(event) => edit({ instructions: event.currentTarget.value })} />
     </fieldset>
-    {listeningOptions.length > 0 && <fieldset disabled={Boolean(pending)}>
-      <legend>Listen for</legend>
-      <p className="input-hint">Choose events in each channel. Use Instructions to describe how the agent should respond.</p>
-      <div className="built-in-agent-listen-channels">
-        {listeningOptions.map(({ id, label }) => {
+    <div className="built-in-agent-channels">
+      <AgentChannelPicker legend="Channels and events" options={channelOptions} value={draft.channelIds} onChange={editChannels}
+        pending={Boolean(pending)} limit={maxBuiltInAgentChannels} selectedDetails={({ id, label }) => {
           const events = draft.listenSubscriptions.find(({ channelId }) => channelId === id)?.events ?? [];
-          return <fieldset key={id}>
-            <legend>{label}</legend>
-            <div className="built-in-agent-listen-events">
+          return <fieldset className="built-in-agent-channel-events" aria-label={`Listen for events in ${label}`}>
+            <legend>Listen for</legend>
+            <div className="built-in-agent-event-options">
               {builtInAgentListenEvents.map((event) => {
                 const checked = events.includes(event);
-                return <label key={event} className="built-in-agent-toggle">
+                return <label key={event}>
                   <input type="checkbox" checked={checked} disabled={!checked && !availableChannels.has(id)}
                     onChange={(change) => editListenEvent(id, event, change.currentTarget.checked)} />
                   {listenEventLabels[event]}
@@ -241,9 +229,15 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
               })}
             </div>
           </fieldset>;
-        })}
-      </div>
-    </fieldset>}
+        }} />
+      {unavailableChannels.length > 0 && draft.enabled && <p className="input-hint">Deselect unavailable channels or disable the agent.</p>}
+      {!channelOptions.length && <p className="input-hint">You need a local channel you can manage to set up an agent.</p>}
+      <label className="built-in-agent-toggle">
+        <input type="checkbox" checked={draft.enabled} disabled={Boolean(pending) || (!providerConfigured && !draft.enabled)}
+          onChange={(event) => edit({ enabled: event.currentTarget.checked })} />
+        Enable the agent in selected channels
+      </label>
+    </div>
     <fieldset disabled={Boolean(pending)}>
       <legend>Model provider</legend>
       <OptionPicker label="Provider" stacked options={providerOptions} value={provider.kind}
