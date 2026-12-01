@@ -141,7 +141,9 @@ function GuestComposer({ name, threadId, draft, onDraftChange, onSent, onAccessC
           event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }} />
-      <button type="submit" className="primary" disabled={!draft.body.trim() || pending}>{pending ? "Sending…" : "Send"}</button>
+      <button type="submit" className="send" disabled={!draft.body.trim() || pending} aria-label={pending ? "Sending…" : "Send"}>
+        {pending ? <span aria-hidden="true">…</span> : <ChatIcon name="arrowUp" />}
+      </button>
     </div>
   </form>;
 }

@@ -8,6 +8,7 @@ const shapes = {
   conversation: <path d="M10 4 7 20M17 4l-3 16M4 9h16M3 15h16" />,
   calendar: <><rect x="4" y="6" width="16" height="14" rx="2" /><path d="M8 4v4m8-4v4M4 11h16" /></>,
   info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8h.01" /></>,
+  arrowUp: <path d="M12 20V4m-6 6 6-6 6 6" />,
   chevronDown: <path d="m6 9 6 6 6-6" />,
   chevronLeft: <path d="m15 6-6 6 6 6" />,
   chevronRight: <path d="m9 6 6 6-6 6" />,

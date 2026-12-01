@@ -1,13 +1,17 @@
-.composer { min-width: 0; margin: 2px clamp(12px, 2.1vw, 20px) 18px; }
-.composer-error { margin: 0 4px 6px; }
+.composer {
+  min-width: 0;
+  margin: 4px var(--conversation-gutter, 16px) var(--composer-bottom, 16px);
+}
+.composer-error { margin: 0 0 8px; }
 .composer-sync-conflict {
   display: grid;
-  gap: 6px;
-  margin-block-end: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--hair);
+  gap: 8px;
+  margin-block-end: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--divider);
+  border-inline-start: 2px solid var(--accent);
   border-radius: 8px;
-  background: var(--panel);
+  background: var(--surface);
   font-size: 13px;
 }
 .composer-sync-preview { max-height: 64px; overflow: auto; color: var(--quiet); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -18,29 +22,22 @@
 .composer-box {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
-  padding: 4px 6px;
-  border: 1px solid color-mix(in srgb, var(--hair) 84%, var(--paper));
-  border-radius: 16px;
-  background: light-dark(#fff, #202022);
-  box-shadow: 0 1px 2px light-dark(#16171a08, #0003), 0 6px 20px light-dark(#16171a0d, #0004);
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid var(--control-border);
+  border-radius: 10px;
+  background: var(--surface);
 }
 
-:is(.channel:not(.personal-agent-page), .thread) .composer {
-  margin: 2px var(--conversation-gutter) var(--composer-bottom);
+.composer-box:focus-within { border-color: var(--focus); }
+.composer-box:has(textarea:focus-visible) {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
 }
-:is(.channel:not(.personal-agent-page), .thread) .composer-box {
-  border-radius: 11px;
-  background: light-dark(#fff, #262829);
-  box-shadow: 0 2px 8px light-dark(#16171a0a, #0003);
-}
-
-.composer-box:focus-within { border-color: color-mix(in srgb, var(--accent) 50%, var(--hair)); }
-.composer-box:has(textarea:focus-visible) { border-color: var(--accent); }
 .composer :is(textarea, .reference-preview) {
   width: 100%;
   min-width: 0;
-  padding: 3px 5px;
+  padding: 7px 8px;
   border: 0;
   border-radius: 5px;
   white-space: pre-wrap;
@@ -48,7 +45,7 @@
 }
 .composer textarea {
   position: relative;
-  min-height: calc(1lh + 6px);
+  min-height: calc(1lh + 14px);
   max-height: clamp(34px, 28dvh, 126px);
   background: transparent;
   resize: none;
@@ -56,7 +53,7 @@
 }
 
 .composer textarea:focus-visible { outline: none; }
-.composer textarea::placeholder { color: light-dark(#6c7077, #9a9da4); opacity: 1; }
+.composer textarea::placeholder { color: var(--quiet); opacity: 1; }
 .reference-field { position: relative; display: grid; min-width: 0; }
 .reference-preview {
   position: absolute;
@@ -66,10 +63,11 @@
   pointer-events: none;
 }
 /* Keep the same character widths in both layers so the native caret stays aligned. */
-.reference-preview .message-reference { padding: 0; font-weight: inherit; box-shadow: 0 0 0 1px var(--heat-wash); }
+.reference-preview .message-reference { padding: 0; font-weight: inherit; box-shadow: 0 0 0 1px var(--selected); }
 textarea.has-reference-preview { color: transparent; caret-color: var(--ink); }
 textarea.has-reference-preview::selection { color: transparent; background: color-mix(in srgb, var(--accent) 20%, transparent); }
 @media (forced-colors: active) {
+  .composer-box:has(textarea:focus-visible) { outline: 2px solid Highlight; }
   .reference-preview { display: none; }
   textarea.has-reference-preview { color: CanvasText; caret-color: auto; }
   textarea.has-reference-preview::selection { color: HighlightText; background: Highlight; }
@@ -86,9 +84,9 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   overflow: auto;
   list-style: none;
   border: 1px solid var(--hair);
-  border-radius: 11px;
-  background: var(--paper);
-  box-shadow: 0 8px 26px color-mix(in srgb, var(--ink) 14%, transparent);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
 }
 .reference-options [role="option"] {
   display: flex;
@@ -102,14 +100,15 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   cursor: pointer;
 }
 .reference-group-label { padding: 4px 8px 2px; color: var(--quiet); font-size: 12px; }
-.reference-options [role="group"] + [role="group"] { margin-block-start: 4px; border-block-start: 1px solid var(--hair); }
+.reference-options [role="group"] + [role="group"] { margin-block-start: 4px; border-block-start: 1px solid var(--divider); }
 .reference-option-name { min-width: 0; color: var(--ink); }
 .reference-option-name small { display: block; color: var(--quiet); font-size: 12px; }
 .reference-options .chat-icon { flex: none; color: var(--quiet); }
 .reference-options .avatar { width: 23px; height: 23px; border-radius: 6px; font-size: 11px; }
-.reference-options [role="option"][aria-selected="true"], .reference-options [role="option"]:hover { background: var(--panel); }
+.reference-options [role="option"]:hover { background: var(--hover); }
+.reference-options [role="option"][aria-selected="true"] { background: var(--selected); }
 @media (max-width: 680px), (pointer: coarse) { .reference-options [role="option"] { min-height: 44px; } }
-.composer-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.composer-row { display: flex; align-items: flex-end; gap: 4px; min-width: 0; }
 .composer-row .reference-field { flex: 1; }
 .composer-row .attachment-picker { flex: none; }
 .composer-row .send { margin-inline-start: 0; }
@@ -128,9 +127,9 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   list-style: none;
 }
 .attachment-toggle::-webkit-details-marker { display: none; }
-.attachment-toggle { border-radius: 9px; }
 .attachment-toggle[aria-disabled="true"] { opacity: .6; cursor: default; }
-.attachment-toggle:not([aria-disabled="true"]):hover, .attachment-picker[open] .attachment-toggle { background: var(--panel); color: var(--ink); }
+.attachment-toggle:not([aria-disabled="true"]):hover { background: var(--hover); color: var(--ink); }
+.attachment-picker[open] .attachment-toggle { background: var(--selected); color: var(--accent); }
 .attachment-menu {
   position: absolute;
   z-index: 3;
@@ -139,9 +138,9 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   width: 148px;
   padding: 4px;
   border: 1px solid var(--hair);
-  border-radius: 8px;
-  background: var(--paper);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, .14);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
 }
 .attachment-menu button {
   display: flex;
@@ -155,7 +154,8 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   background: transparent;
   text-align: start;
 }
-.attachment-menu button:hover { background: var(--panel); }
+.attachment-menu button:hover { background: var(--hover); }
+.attachment-menu button:focus-visible { outline-offset: -2px; }
 .composer-attachments {
   display: flex;
   align-items: stretch;
@@ -176,7 +176,7 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   gap: 6px;
   min-height: 54px;
   padding: 5px;
-  border: 1px solid var(--hair);
+  border: 1px solid var(--divider);
   border-radius: 7px;
   background: var(--panel);
 }
@@ -200,15 +200,16 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   place-items: center;
   flex: none;
   margin-inline-start: auto;
-  min-width: 34px;
-  height: 34px;
+  min-width: 36px;
+  min-height: 36px;
   padding: 0 8px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 6px;
   background: var(--heat);
   color: var(--button-text);
   font-size: 15px;
   font-weight: 650;
 }
-.send span { font-size: 20px; font-weight: 450; line-height: 1; }
+.send .chat-icon { width: 18px; height: 18px; stroke-width: 2; }
+.send:hover:not(:disabled) { background: color-mix(in srgb, var(--heat) 88%, var(--ink)); }
 .send:disabled { opacity: 1; background: var(--panel); color: var(--quiet); }

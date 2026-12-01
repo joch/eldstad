@@ -10,17 +10,17 @@
   overscroll-behavior: contain;
   border: 1px solid var(--hair);
   border-radius: 12px;
-  background: var(--paper);
+  background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 12px 38px rgb(16 13 13 / .22);
+  box-shadow: var(--shadow-popover);
 }
 
 .member-profile-card::backdrop { background: transparent; }
 
 .member-profile-card-content {
   display: grid;
-  gap: 12px;
-  padding: 12px;
+  gap: 14px;
+  padding: 14px;
   overflow-wrap: anywhere;
 }
 
@@ -28,7 +28,7 @@
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: start;
-  gap: 9px;
+  gap: 10px;
 }
 
 .member-profile-card-header .avatar {
@@ -38,13 +38,16 @@
   font-size: 17px;
 }
 
-.member-profile-card-header h2 { font-size: 17px; line-height: 1.25; }
+.member-profile-card-header h2 { font-size: 17px; line-height: 1.25; letter-spacing: -.015em; }
 
 .member-profile-card-header .icon-button {
   width: 30px;
   height: 30px;
   border-color: transparent;
+  background: transparent;
 }
+
+.member-profile-card-header .icon-button:hover { background: var(--hover); }
 
 .member-profile-subtitle, .member-profile-status {
   color: var(--quiet);
@@ -53,24 +56,21 @@
 
 .member-profile-label {
   display: inline-block;
-  margin-top: 3px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--panel);
+  margin-block-start: 3px;
   color: var(--quiet);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .member-profile-facts, .member-profile-about {
   margin: 0;
-  padding-top: 9px;
-  border-top: 1px solid var(--hair);
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--divider);
 }
 
-.member-profile-facts { display: grid; gap: 7px; }
+.member-profile-facts { display: grid; gap: 8px; }
 .member-profile-facts dt, .member-profile-about h3 { margin: 0; color: var(--quiet); font-size: 12px; font-weight: 600; }
 .member-profile-facts dd { margin: 1px 0 0; font-size: 13px; }
-.member-profile-facts .text-button { margin-left: -4px; padding: 0 4px; text-align: start; }
+.member-profile-facts .text-button { margin-inline-start: -4px; padding: 0 4px; text-align: start; }
 .member-profile-about p { margin-top: 2px; font-size: 13px; white-space: pre-wrap; }
 .member-profile-action { display: flex; justify-content: center; align-items: center; gap: 6px; }
 .member-profile-status.form-error { color: var(--danger); }
@@ -83,11 +83,14 @@
     padding: 0 var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left);
     border-inline: 0;
     border-bottom: 0;
-    border-radius: 18px 18px 0 0;
+    border-radius: 14px 14px 0 0;
   }
 
-  .member-profile-card::backdrop { background: rgb(29 24 22 / .48); }
+  .member-profile-card::backdrop { background: var(--scrim, rgb(29 24 22 / .48)); }
   .member-profile-card-content { padding: 16px; }
+}
+
+@media (max-width: 680px), (pointer: coarse) {
   .member-profile-card-header .icon-button { width: 44px; height: 44px; }
   .member-profile-action, .member-profile-card .text-button { min-height: 44px; }
 }

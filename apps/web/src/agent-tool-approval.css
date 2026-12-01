@@ -1,7 +1,7 @@
 .agent-approval-target {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 6px 14px;
+  gap: 8px 16px;
   font-size: 13px;
 }
 .agent-approval-target dt { color: var(--quiet); }
@@ -12,9 +12,9 @@
   max-block-size: min(35dvh, 320px);
   overflow: auto;
   margin: 0;
-  padding: 10px 12px;
+  padding: 11px 12px;
   background: var(--panel);
-  border: 1px solid var(--hair);
+  border: 1px solid var(--divider);
   border-radius: 7px;
   direction: ltr;
   white-space: pre-wrap;
@@ -38,8 +38,8 @@
 .agent-draft-field textarea { display: block; }
 .agent-draft-revision {
   padding: 12px;
-  border: 1px solid var(--hair);
-  border-radius: 9px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
   background: var(--panel);
 }
 .agent-draft-revision-row {

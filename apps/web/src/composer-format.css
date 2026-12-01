@@ -1,4 +1,4 @@
-.formatted-reference { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.formatted-reference { display: flex; align-items: flex-end; gap: 4px; flex: 1; min-width: 0; }
 .formatted-reference .reference-field { flex: 1; }
 .message-editor .formatted-reference { align-items: flex-start; }
 .composer-format-trigger {
@@ -9,14 +9,15 @@
   min-height: 34px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--quiet);
   font-size: 14px;
   font-weight: 650;
   letter-spacing: -.06em;
 }
-.composer-format-trigger:hover:not(:disabled) { background: var(--panel); color: var(--ink); }
+.composer-format-trigger:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.composer-format-trigger:has(+ .composer-format-menu:popover-open) { background: var(--selected); color: var(--accent); }
 .composer-format-menu {
   position: fixed;
   inset: auto;
@@ -26,10 +27,10 @@
   padding: 4px;
   overflow: auto;
   border: 1px solid var(--hair);
-  border-radius: 10px;
-  background: var(--paper);
+  border-radius: 9px;
+  background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 8px 26px color-mix(in srgb, var(--ink) 14%, transparent);
+  box-shadow: var(--shadow-popover);
 }
 .composer-format-menu button {
   display: grid;
@@ -45,26 +46,28 @@
   font-size: 13px;
   text-align: start;
 }
-.composer-format-menu button:is(:hover, :focus-visible) { background: var(--panel); }
+.composer-format-menu button:is(:hover, :focus-visible) { background: var(--hover); }
+.composer-format-menu button:focus-visible { outline-offset: -2px; }
 .composer-format-menu button :is(b, i, code, .chat-icon, kbd) { color: var(--quiet); }
 .composer-format-menu button kbd { font-size: 11px; white-space: nowrap; }
 .composer-link-dialog {
   width: min(400px, calc(100% - 32px));
   max-height: calc(100dvh - 32px);
-  padding: 16px;
+  padding: 18px;
   border: 1px solid var(--hair);
-  border-radius: 14px;
-  background: var(--paper);
+  border-radius: 12px;
+  background: var(--surface);
   color: var(--ink);
+  box-shadow: var(--shadow-dialog);
 }
-.composer-link-dialog::backdrop { background: rgb(29 24 22 / .48); }
+.composer-link-dialog::backdrop { background: var(--scrim); }
 .composer-link-dialog form { display: grid; gap: 12px; }
 .composer-link-dialog h2 { margin: 0; font-size: 17px; }
 .composer-link-dialog label { display: grid; gap: 4px; font-size: 13px; }
 .composer-link-dialog input {
   width: 100%;
   padding: 7px 8px;
-  border: 1px solid var(--hair);
+  border: 1px solid var(--control-border);
   border-radius: 7px;
   background: var(--paper);
   color: var(--ink);
