@@ -4,9 +4,10 @@ Report bugs and feature requests through [GitHub Issues](https://github.com/joch
 
 ## Build and test
 
-Use Node.js 24 and the pnpm version declared in `package.json`.
+Use Node.js 26 and the pnpm version declared in `package.json`.
 
 ```sh
+npm install --global "$(node -p 'require("./package.json").packageManager')"
 pnpm install --frozen-lockfile
 pnpm test
 ```
