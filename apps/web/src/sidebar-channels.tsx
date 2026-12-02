@@ -91,9 +91,9 @@ export function SidebarChannels({
             aria-haspopup="dialog" onClick={(event) => openSettings({ section: "channels", channelView: { kind: "create" } }, event.currentTarget)}>+</button>}
         </div>
       </div>
+      {channels.filter(({ id }) => !grouped.has(channelGroupKey("channel", id))).map((channel) => localRow(channel))}
       <ChannelGroupRows groups={groups} rows={groupRows} collapsedGroups={collapsedGroups} selectedKey={selectedGroupKey}
         currentRef={activeChannel} onToggle={toggleGroup} />
-      {channels.filter(({ id }) => !grouped.has(channelGroupKey("channel", id))).map((channel) => localRow(channel))}
     </nav>
     {(canJoinShared || ungroupedShared.length > 0) && <nav aria-label="Shared channels" className="channel-nav">
       <div className="channel-nav-heading">
