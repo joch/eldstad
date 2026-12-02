@@ -24,7 +24,7 @@
 .rail-channel-group-toggle[aria-expanded="false"] .chat-icon { transform: rotate(-90deg); }
 .rail-channel-group-toggle:hover { background: var(--hover); color: var(--ink); }
 .rail-channel-group-toggle[data-current] { color: var(--accent); }
-.rail-channel-group-rows:not([hidden]) { display: grid; gap: 2px; padding-inline-start: 12px; }
+.rail-channel-group-rows:not([hidden]) { display: grid; gap: 2px; }
 .rail-channel-group-rows p { padding: 5px 8px; color: var(--quiet); font-size: 12px; }
 
 .direct-message-row {
