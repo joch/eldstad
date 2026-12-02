@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { publicMediaPreviewLink, type MediaPreviewLink } from "@eldstad/protocol";
+import { publicMediaPreviewLink } from "@eldstad/protocol";
 import { Agent, Dispatcher1Wrapper } from "undici";
 import { isPublicAddress, publicAddressLookup } from "./public-address.js";
 
@@ -101,12 +101,12 @@ const mediaProviders = {
 } as const;
 
 async function fetchMediaMetadata(
-  media: MediaPreviewLink, signal: AbortSignal, transport: typeof fetch,
+  provider: keyof typeof mediaProviders, url: URL, signal: AbortSignal, transport: typeof fetch,
 ): Promise<LinkMetadata | null> {
-  const { endpoint, siteName } = mediaProviders[media.provider];
+  const { endpoint, siteName } = mediaProviders[provider];
   // Only the canonical resource URL is sent to a fixed endpoint. Never follow its redirects.
   const target = new URL(endpoint);
-  target.searchParams.set("url", media.url.href);
+  target.searchParams.set("url", url.href);
   const response = await requestPublic(target, "application/json", signal, transport);
   if (response.status !== 200 || !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
     await discard(response);
@@ -121,12 +121,12 @@ async function fetchMediaMetadata(
   if (!title) return null;
   const description = typeof data.author_name === "string" ? normalizePreviewText(data.author_name, 330) || undefined : undefined;
   const image = typeof data.thumbnail_url === "string" ? URL.parse(data.thumbnail_url) : null;
-  if (media.provider === "vimeo" && image?.hostname === "i.vimeocdn.com") image.searchParams.delete("region");
+  if (provider === "vimeo" && image?.hostname === "i.vimeocdn.com") image.searchParams.delete("region");
 
   return {
-    url: media.url.href, title, description, siteName,
+    url: url.href, title, description, siteName,
     imageUrl: image && image.protocol === "https:" ? parsePreviewUrl(image.href)?.href : undefined,
-    kind: media.provider === "spotify" ? undefined : "video",
+    kind: provider === "spotify" ? undefined : "video",
   };
 }
 
@@ -138,12 +138,11 @@ export async function fetchLinkMetadata(
   try {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     const media = publicMediaPreviewLink(url);
-    if (media) {
-      const metadata = await fetchMediaMetadata(media, deadline, transport).catch(() => null);
+    if (media && media.provider !== "apple-music") {
+      const metadata = await fetchMediaMetadata(media.provider, media.url, deadline, transport).catch(() => null);
       if (metadata || media.provider === "youtube") return metadata;
-      url = media.url;
     }
-    const result = await fetchPublic(url, "text/html, application/xhtml+xml", deadline, transport);
+    const result = await fetchPublic(media?.url ?? url, "text/html, application/xhtml+xml", deadline, transport);
     if (!result) return null;
     const contentType = result.response.headers.get("content-type");
     if (result.response.status !== 200 || !/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(contentType ?? "")) {
@@ -278,7 +277,13 @@ function extractMetadata(url: URL, html: string): LinkMetadata | null {
     const value = metadata.get(key);
     if (!value) continue;
     const image = URL.parse(decodeEntities(value).trim(), url);
-    if (image) imageUrl = parsePreviewUrl(image.href)?.href;
+    if (image) {
+      // Some Apple Music artwork includes a display locale. The artwork also works without it.
+      if (url.origin === "https://music.apple.com" && /^is\d+-ssl\.mzstatic\.com$/.test(image.hostname)) {
+        image.searchParams.delete("l");
+      }
+      imageUrl = parsePreviewUrl(image.href)?.href;
+    }
     if (imageUrl) break;
   }
   return { url: url.href, title, description, siteName, imageUrl };

@@ -1,11 +1,14 @@
 export type MediaPreviewLink = {
-  provider: "youtube" | "spotify" | "vimeo";
+  provider: "youtube" | "spotify" | "vimeo" | "apple-music";
   url: URL;
 };
 
 const youtubeHosts = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"]);
 const youtubeId = /^[\w-]{11}$/;
 const spotifyPath = /^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?((?:track|album|artist|playlist|show|episode)\/[A-Za-z\d]{22})\/?$/;
+const appleMusicPath = /^\/([a-z]{2})\/(album|song|artist|playlist)\/(?:[^/]+\/)?([^/]+)\/?$/;
+const appleMusicCatalogId = /^\d{1,15}$/;
+const appleMusicPlaylistId = /^pl\.[\w-]{8,80}$/;
 const vimeoPath = /^\/(\d{1,15})\/?$/;
 const vimeoPaths = new Map([
   ["vimeo.com", vimeoPath], ["www.vimeo.com", vimeoPath], ["player.vimeo.com", /^\/video\/(\d{1,15})\/?$/],
@@ -21,6 +24,22 @@ function youtubeVideoId(url: URL) {
   return /^\/(?:shorts|live|embed)\/([\w-]{11})\/?$/.exec(url.pathname)?.[1];
 }
 
+function appleMusicPreviewUrl(url: URL): URL | undefined {
+  const [, storefront, type, id] = appleMusicPath.exec(url.pathname) ?? [];
+  if (!storefront || !type || !id) return;
+  const validId = type === "playlist" ? appleMusicPlaylistId : appleMusicCatalogId;
+  if (!validId.test(id)) return;
+
+  // Apple Music sometimes shares a song as an album URL with a selected track.
+  const trackIds = url.searchParams.getAll("i");
+  if (type === "album" && trackIds.length) {
+    const [trackId] = trackIds;
+    if (trackIds.length !== 1 || !trackId || !appleMusicCatalogId.test(trackId)) return;
+    return new URL(`https://music.apple.com/${storefront}/song/${trackId}`);
+  }
+  return new URL(`https://music.apple.com/${storefront}/${type}/${id}`);
+}
+
 export function publicMediaPreviewLink(url: URL): MediaPreviewLink | undefined {
   if ((url.protocol !== "https:" && url.protocol !== "http:") || url.port || url.username || url.password) return;
 
@@ -32,6 +51,11 @@ export function publicMediaPreviewLink(url: URL): MediaPreviewLink | undefined {
   if (url.hostname === "open.spotify.com") {
     const path = spotifyPath.exec(url.pathname)?.[1];
     if (path) return { provider: "spotify", url: new URL(`https://open.spotify.com/${path}`) };
+  }
+
+  if (url.hostname === "music.apple.com") {
+    const target = appleMusicPreviewUrl(url);
+    if (target) return { provider: "apple-music", url: target };
   }
 
   const vimeoId = vimeoPaths.get(url.hostname)?.exec(url.pathname)?.[1];

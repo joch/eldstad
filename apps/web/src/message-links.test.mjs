@@ -33,6 +33,8 @@ test("previews recognize shared public media links and keep their original desti
     "https://www.youtube.com/live/jNQXAC9IVRw?si=share-id",
     "https://open.spotify.com/intl-se/track/11dFghVXANMlKmJXsNCbNl?si=share-id",
     "https://player.vimeo.com/video/76979871?autoplay=1",
+    "https://music.apple.com/se/album/dancing-queen/1765736374?i=1765736774&at=share-id",
+    "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb?ls=1",
   ]) {
     assert.equal(firstPreviewLink(`[Watch](${url})`), url);
     assert.equal(firstPreviewLink(`Shared (${url}).`), url);
@@ -49,5 +51,9 @@ test("preview exceptions for media URLs require known hosts and valid public res
     "https://open.spotify.com/track/not-a-track?si=secret",
     "https://vimeo.com/76979871/private-id?share=copy",
     "https://player.vimeo.com/video/76979871?h=private-id",
+    "https://music.apple.com.example.org/us/song/1765736774?ls=1",
+    "https://music.apple.com/us/album/1765736374?i=1765736774&i=1765736775",
+    "https://music.apple.com/us/album/1765736374?i=invalid",
+    "https://music.apple.com/us/library/playlist/p.secret?ls=1",
   ]) assert.equal(firstPreviewLink(`${url} https://example.org/article`), "https://example.org/article", url);
 });

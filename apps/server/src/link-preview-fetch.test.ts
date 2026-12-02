@@ -136,6 +136,29 @@ test("oEmbed ignores redirects, oversized responses, and invalid metadata", asyn
   assert.equal(metadata?.imageUrl, undefined);
 });
 
+test("Apple Music song shares fetch the track page without forwarding share parameters", async () => {
+  const url = new URL("https://music.apple.com/se/album/album-name/1765736374?i=1765736774&at=private#fragment");
+  const requests: string[] = [];
+  const metadata = await fetchLinkMetadata(url, signal, async (target) => {
+    requests.push(String(target));
+    if (requests.length === 1) {
+      return new Response(null, { status: 301, headers: { Location: "/se/song/song-name/1765736774" } });
+    }
+    return new Response(
+      "<head><meta property=og:title content='Song by Artist'>" +
+      "<meta property=og:image:secure_url content='https://is1-ssl.mzstatic.com/image/art.jpg?l=sv-SE&amp;token=private'>" +
+      "<meta property=og:image content='https://is1-ssl.mzstatic.com/image/art.jpg?l=sv-SE'></head>",
+      { headers: htmlHeaders },
+    );
+  });
+  assert.deepEqual(requests, [
+    "https://music.apple.com/se/song/1765736774",
+    "https://music.apple.com/se/song/song-name/1765736774",
+  ]);
+  assert.equal(metadata?.title, "Song by Artist");
+  assert.equal(metadata?.imageUrl, "https://is1-ssl.mzstatic.com/image/art.jpg");
+});
+
 test("preserves quoted metadata and stops at the end of the head", async () => {
   const metadata = await fetchLinkMetadata(article, signal, async () => new Response(
     "<head><template><meta property=og:title content=Ignored></template>" +
