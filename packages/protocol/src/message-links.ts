@@ -1,5 +1,5 @@
 import { codeBlockSpans, inlineCodeSpans } from "./message-code.js";
-import { publicMediaPreviewLink } from "./media-preview.js";
+import { publicMediaPreviewLink, soundCloudLinkHasSecret } from "./media-preview.js";
 import { inlineFormatSpans, webUrl } from "./message-format.js";
 import type { MessageReference } from "./index.js";
 
@@ -70,7 +70,7 @@ export function firstMessageLink(body: string, references: readonly MessageRefer
 export function firstPreviewLink(body: string, eligible: (url: string) => boolean = () => true): string | undefined {
   return firstMessageLink(body, [], (href) => {
     const url = new URL(href);
-    return href.length <= 2048 && !url.port &&
+    return href.length <= 2048 && !url.port && !soundCloudLinkHasSecret(url) &&
       (!href.split("#", 1)[0]?.includes("?") || !!publicMediaPreviewLink(url)) && eligible(href);
   });
 }

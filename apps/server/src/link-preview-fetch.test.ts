@@ -91,6 +91,14 @@ test("fetches media metadata from fixed oEmbed endpoints using only the public r
       site: "Vimeo",
       kind: "video",
     },
+    {
+      input: "https://m.soundcloud.com/forss/flickermood?utm_source=private#t=15",
+      resource: "https://soundcloud.com/forss/flickermood",
+      endpoint: "https://soundcloud.com/oembed",
+      image: "https://i1.sndcdn.com/artworks-flickermood-t500x500.jpg",
+      site: "SoundCloud",
+      kind: undefined,
+    },
   ];
 
   for (const { input, resource, endpoint, image, site, kind } of examples) {
@@ -157,6 +165,53 @@ test("Apple Music song shares fetch the track page without forwarding share para
   ]);
   assert.equal(metadata?.title, "Song by Artist");
   assert.equal(metadata?.imageUrl, "https://is1-ssl.mzstatic.com/image/art.jpg");
+});
+
+test("SoundCloud short links resolve to clean public resources before metadata is requested", async () => {
+  const requests: string[] = [];
+  const metadata = await fetchLinkMetadata(new URL("https://on.soundcloud.com/aS6HG?ref=clipboard"), signal, async (target) => {
+    requests.push(String(target));
+    if (requests.length === 1) {
+      return new Response(null, { status: 302, headers: {
+        Location: "https://soundcloud.com/forss/sets/favorites?si=share-id&utm_source=clipboard",
+      } });
+    }
+    return Response.json({ title: "Favorites by Forss", author_name: "Forss" });
+  });
+  assert.deepEqual(requests.map((request) => new URL(request).origin + new URL(request).pathname), [
+    "https://on.soundcloud.com/aS6HG", "https://soundcloud.com/oembed",
+  ]);
+  assert.equal(requests[0], "https://on.soundcloud.com/aS6HG");
+  assert.equal(new URL(requests[1]!).searchParams.get("url"), "https://soundcloud.com/forss/sets/favorites");
+  assert.equal(metadata?.title, "Favorites by Forss");
+});
+
+test("SoundCloud secret links and short links to private or unrelated destinations are skipped", async () => {
+  const privateLink = "https://soundcloud.com/forss/flickermood/s-secret";
+  assert.equal(parsePreviewUrl(privateLink), undefined);
+  for (const location of [
+    privateLink,
+    "https://soundcloud.com/forss/flickermood?secret_token=secret",
+    "https://example.org/forss/flickermood",
+  ]) {
+    const requests: string[] = [];
+    const metadata = await fetchLinkMetadata(new URL("https://on.soundcloud.com/aS6HG"), signal, async (target) => {
+      requests.push(String(target));
+      return new Response(null, { status: 302, headers: { Location: location } });
+    });
+    assert.deepEqual(requests, ["https://on.soundcloud.com/aS6HG"]);
+    assert.equal(metadata, null);
+  }
+});
+
+test("unavailable SoundCloud tracks do not fall back to a generic site card", async () => {
+  const requests: string[] = [];
+  const metadata = await fetchLinkMetadata(new URL("https://soundcloud.com/forss/unavailable"), signal, async (target) => {
+    requests.push(new URL(String(target)).pathname);
+    return new Response(null, { status: 404 });
+  });
+  assert.deepEqual(requests, ["/oembed"]);
+  assert.equal(metadata, null);
 });
 
 test("preserves quoted metadata and stops at the end of the head", async () => {

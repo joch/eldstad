@@ -35,6 +35,9 @@ test("previews recognize shared public media links and keep their original desti
     "https://player.vimeo.com/video/76979871?autoplay=1",
     "https://music.apple.com/se/album/dancing-queen/1765736374?i=1765736774&at=share-id",
     "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb?ls=1",
+    "https://soundcloud.com/forss/flickermood?utm_source=clipboard#t=15",
+    "https://m.soundcloud.com/dan-fallon-2/sets/bloom-where-the-wind-falls?si=share-id",
+    "https://on.soundcloud.com/aS6HG?ref=clipboard",
   ]) {
     assert.equal(firstPreviewLink(`[Watch](${url})`), url);
     assert.equal(firstPreviewLink(`Shared (${url}).`), url);
@@ -55,5 +58,9 @@ test("preview exceptions for media URLs require known hosts and valid public res
     "https://music.apple.com/us/album/1765736374?i=1765736774&i=1765736775",
     "https://music.apple.com/us/album/1765736374?i=invalid",
     "https://music.apple.com/us/library/playlist/p.secret?ls=1",
+    "https://soundcloud.com/forss/flickermood/s-secret",
+    "https://soundcloud.com/forss/sets/favorites/s-secret",
+    "https://soundcloud.com/forss/flickermood?secret_token=secret",
+    "https://on.soundcloud.com/aS6HG?secret_token=secret",
   ]) assert.equal(firstPreviewLink(`${url} https://example.org/article`), "https://example.org/article", url);
 });

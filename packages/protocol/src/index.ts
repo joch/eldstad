@@ -1049,7 +1049,7 @@ export interface MarkUnreadInput {
 export { codeBlockSpans, inlineCodeSpans, isCodeAtEnd, parseCodeBlocks, parseInlineCode } from "./message-code.js";
 export { formatText, inlineFormatSpans, unescapeLinkLabel, webUrl, type MessageFormat, type TextSelection } from "./message-format.js";
 export { firstMessageLink, firstPreviewLink, httpLinkSpans } from "./message-links.js";
-export { publicMediaPreviewLink, type MediaPreviewLink } from "./media-preview.js";
+export { publicMediaPreviewLink, soundCloudLinkHasSecret, type MediaPreviewLink } from "./media-preview.js";
 
 export interface MessageLinkPreviewData {
   url: string;

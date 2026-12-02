@@ -1,5 +1,5 @@
 export type MediaPreviewLink = {
-  provider: "youtube" | "spotify" | "vimeo" | "apple-music";
+  provider: "youtube" | "spotify" | "vimeo" | "apple-music" | "soundcloud";
   url: URL;
 };
 
@@ -9,6 +9,10 @@ const spotifyPath = /^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?((?:track|album|artist
 const appleMusicPath = /^\/([a-z]{2})\/(album|song|artist|playlist)\/(?:[^/]+\/)?([^/]+)\/?$/;
 const appleMusicCatalogId = /^\d{1,15}$/;
 const appleMusicPlaylistId = /^pl\.[\w-]{8,80}$/;
+const soundCloudHosts = new Set(["soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"]);
+const soundCloudShortHost = "on.soundcloud.com";
+const soundCloudPath = /^\/([\w-]+(?:\/(?:sets\/)?[\w-]+)?)\/?$/;
+const soundCloudShortPath = /^\/([a-z\d]{4,32})\/?$/i;
 const vimeoPath = /^\/(\d{1,15})\/?$/;
 const vimeoPaths = new Map([
   ["vimeo.com", vimeoPath], ["www.vimeo.com", vimeoPath], ["player.vimeo.com", /^\/video\/(\d{1,15})\/?$/],
@@ -40,6 +44,21 @@ function appleMusicPreviewUrl(url: URL): URL | undefined {
   return new URL(`https://music.apple.com/${storefront}/${type}/${id}`);
 }
 
+export function soundCloudLinkHasSecret(url: URL): boolean {
+  const host = url.hostname.replace(/\.$/, "");
+  if (!soundCloudHosts.has(host) && host !== soundCloudShortHost) return false;
+  if (url.searchParams.has("secret_token")) return true;
+  if (host === soundCloudShortHost) return false;
+
+  // SoundCloud also puts secret tokens after the track or playlist slug.
+  try {
+    const segments = decodeURIComponent(url.pathname).split("/").filter(Boolean);
+    return /^s-/i.test(segments[segments[1] === "sets" ? 3 : 2] ?? "");
+  } catch {
+    return true;
+  }
+}
+
 export function publicMediaPreviewLink(url: URL): MediaPreviewLink | undefined {
   if ((url.protocol !== "https:" && url.protocol !== "http:") || url.port || url.username || url.password) return;
 
@@ -56,6 +75,16 @@ export function publicMediaPreviewLink(url: URL): MediaPreviewLink | undefined {
   if (url.hostname === "music.apple.com") {
     const target = appleMusicPreviewUrl(url);
     if (target) return { provider: "apple-music", url: target };
+  }
+
+  if (soundCloudHosts.has(url.hostname) && !soundCloudLinkHasSecret(url)) {
+    const path = soundCloudPath.exec(url.pathname)?.[1];
+    if (path) return { provider: "soundcloud", url: new URL(`https://soundcloud.com/${path}`) };
+  }
+
+  if (url.hostname === soundCloudShortHost && !soundCloudLinkHasSecret(url)) {
+    const id = soundCloudShortPath.exec(url.pathname)?.[1];
+    if (id) return { provider: "soundcloud", url: new URL(`https://${soundCloudShortHost}/${id}`) };
   }
 
   const vimeoId = vimeoPaths.get(url.hostname)?.exec(url.pathname)?.[1];

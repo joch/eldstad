@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { publicMediaPreviewLink } from "@eldstad/protocol";
+import { publicMediaPreviewLink, soundCloudLinkHasSecret } from "@eldstad/protocol";
 import { Agent, Dispatcher1Wrapper } from "undici";
 import { isPublicAddress, publicAddressLookup } from "./public-address.js";
 
@@ -23,7 +23,7 @@ export function parsePreviewUrl(value: string): URL | undefined {
   if (!url || url.port || url.username || url.password) return;
   url.hash = "";
   // A query string can carry an invitation, signed URL, or other credential.
-  if (url.href.includes("?") || url.href.length > maxUrlLength) return;
+  if (url.href.includes("?") || url.href.length > maxUrlLength || soundCloudLinkHasSecret(url)) return;
 
   const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (isIP(hostname) ? !isPublicAddress(hostname) : !hostname.includes(".") || localHostname.test(hostname)) return;
@@ -98,7 +98,20 @@ const mediaProviders = {
   youtube: { endpoint: "https://www.youtube.com/oembed?format=json", siteName: "YouTube" },
   spotify: { endpoint: "https://open.spotify.com/oembed", siteName: "Spotify" },
   vimeo: { endpoint: "https://vimeo.com/api/oembed.json", siteName: "Vimeo" },
+  soundcloud: { endpoint: "https://soundcloud.com/oembed?format=json", siteName: "SoundCloud" },
 } as const;
+
+async function resolveSoundCloudShare(url: URL, signal: AbortSignal, transport: typeof fetch) {
+  const response = await requestPublic(url, "text/html", signal, transport);
+  const location = response.headers.get("location");
+  await discard(response);
+  if (!redirectStatuses.has(response.status) || !location) return;
+  const destination = URL.parse(location, url);
+  if (!destination) return;
+  const media = publicMediaPreviewLink(destination);
+  // Short URLs are opaque. Resolve just one hop and only use a public SoundCloud destination.
+  if (media?.provider === "soundcloud" && media.url.hostname === "soundcloud.com") return media.url;
+}
 
 async function fetchMediaMetadata(
   provider: keyof typeof mediaProviders, url: URL, signal: AbortSignal, transport: typeof fetch,
@@ -126,7 +139,7 @@ async function fetchMediaMetadata(
   return {
     url: url.href, title, description, siteName,
     imageUrl: image && image.protocol === "https:" ? parsePreviewUrl(image.href)?.href : undefined,
-    kind: provider === "spotify" ? undefined : "video",
+    kind: provider === "youtube" || provider === "vimeo" ? "video" : undefined,
   };
 }
 
@@ -138,11 +151,17 @@ export async function fetchLinkMetadata(
   try {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     const media = publicMediaPreviewLink(url);
-    if (media && media.provider !== "apple-music") {
-      const metadata = await fetchMediaMetadata(media.provider, media.url, deadline, transport).catch(() => null);
-      if (metadata || media.provider === "youtube") return metadata;
+    let resource = media?.url ?? url;
+    if (media?.provider === "soundcloud" && resource.hostname === "on.soundcloud.com") {
+      const resolved = await resolveSoundCloudShare(resource, deadline, transport);
+      if (!resolved) return null;
+      resource = resolved;
     }
-    const result = await fetchPublic(media?.url ?? url, "text/html, application/xhtml+xml", deadline, transport);
+    if (media && media.provider !== "apple-music") {
+      const metadata = await fetchMediaMetadata(media.provider, resource, deadline, transport).catch(() => null);
+      if (metadata || media.provider === "youtube" || media.provider === "soundcloud") return metadata;
+    }
+    const result = await fetchPublic(resource, "text/html, application/xhtml+xml", deadline, transport);
     if (!result) return null;
     const contentType = result.response.headers.get("content-type");
     if (result.response.status !== 200 || !/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(contentType ?? "")) {
