@@ -65,6 +65,77 @@ test("falls back to the HTML title without retaining excess text", async () => {
   assert.equal(metadata?.description?.length, 330);
 });
 
+test("fetches media metadata from fixed oEmbed endpoints using only the public resource ID", async () => {
+  const examples = [
+    {
+      input: "https://youtu.be/jNQXAC9IVRw?si=private&t=10#chapter",
+      resource: "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+      endpoint: "https://www.youtube.com/oembed",
+      image: "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg",
+      site: "YouTube",
+      kind: "video",
+    },
+    {
+      input: "https://open.spotify.com/intl-se/episode/11dFghVXANMlKmJXsNCbNl?si=private",
+      resource: "https://open.spotify.com/episode/11dFghVXANMlKmJXsNCbNl",
+      endpoint: "https://open.spotify.com/oembed",
+      image: "https://i.scdn.co/image/artwork.jpg",
+      site: "Spotify",
+      kind: undefined,
+    },
+    {
+      input: "https://player.vimeo.com/video/76979871?autoplay=1&token=private",
+      resource: "https://vimeo.com/76979871",
+      endpoint: "https://vimeo.com/api/oembed.json",
+      image: "https://i.vimeocdn.com/video/123_640.jpg",
+      site: "Vimeo",
+      kind: "video",
+    },
+  ];
+
+  for (const { input, resource, endpoint, image, site, kind } of examples) {
+    const requests: string[] = [];
+    const metadata = await fetchLinkMetadata(new URL(input), signal, async (target, options) => {
+      const url = new URL(String(target));
+      requests.push(url.origin + url.pathname);
+      assert.equal(url.searchParams.get("url"), resource);
+      assert.doesNotMatch(url.href, /private|autoplay|chapter/);
+      assert.equal(options?.redirect, "manual");
+      assert.equal(options?.credentials, "omit");
+      return Response.json({
+        title: "  An example video ",
+        author_name: "Example author",
+        provider_name: "Untrusted provider name",
+        html: "<iframe src='https://example.org/embed'></iframe>",
+        thumbnail_url: site === "Vimeo" ? image + "?region=us" : image,
+      });
+    });
+    assert.deepEqual(requests, [endpoint]);
+    assert.deepEqual(metadata, {
+      url: resource, title: "An example video", description: "Example author", siteName: site, imageUrl: image, kind,
+    });
+  }
+});
+
+test("oEmbed ignores redirects, oversized responses, and invalid metadata", async () => {
+  const watch = new URL("https://www.youtube.com/watch?v=jNQXAC9IVRw");
+  let requests = 0;
+  assert.equal(await fetchLinkMetadata(watch, signal, async () => {
+    requests++;
+    return new Response(null, { status: 302, headers: { Location: "https://example.org/redirect" } });
+  }), null);
+  assert.equal(requests, 1);
+  assert.equal(await fetchLinkMetadata(watch, signal, async () => Response.json({
+    title: "large response", html: "x".repeat(200 * 1024),
+  })), null);
+  assert.equal(await fetchLinkMetadata(watch, signal, async () => Response.json({ title: 9 })), null);
+  const metadata = await fetchLinkMetadata(watch, signal, async () => Response.json({
+    title: "Video", thumbnail_url: "https://i.ytimg.com/image.jpg?token=private",
+  }));
+  assert.equal(metadata?.title, "Video");
+  assert.equal(metadata?.imageUrl, undefined);
+});
+
 test("preserves quoted metadata and stops at the end of the head", async () => {
   const metadata = await fetchLinkMetadata(article, signal, async () => new Response(
     "<head><template><meta property=og:title content=Ignored></template>" +

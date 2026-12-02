@@ -1,4 +1,4 @@
-import { firstPreviewLink, type ChatUser, type MessageLinkPreviewData } from "@eldstad/protocol";
+import { firstPreviewLink, publicMediaPreviewLink, type ChatUser, type MessageLinkPreviewData } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { fetchLinkImage, fetchLinkMetadata, parsePreviewUrl } from "./link-preview-fetch.js";
 import { RequestError, type ChatStore } from "./store.js";
@@ -72,12 +72,15 @@ export function registerLinkPreviews(
     const version = Number(editVersion);
     if (version > 2_147_483_647) throw new RequestError(400, "Invalid message revision.");
     const body = await store.messagePreviewBody(userId, channelId.toLowerCase(), messageId.toLowerCase(), version);
-    const href = firstPreviewLink(body, (link) => {
-      const url = parsePreviewUrl(link);
-      return !!url && url.hostname.replace(/\.$/, "") !== instanceHost;
-    });
+    const targetUrl = (link: string) => {
+      const original = new URL(link);
+      if (original.hostname.replace(/\.$/, "") === instanceHost) return;
+      const target = publicMediaPreviewLink(original)?.url ?? parsePreviewUrl(link);
+      if (target?.hostname !== instanceHost) return target;
+    };
+    const href = firstPreviewLink(body, (link) => !!targetUrl(link));
     if (!href) return null;
-    const url = parsePreviewUrl(href);
+    const url = targetUrl(href);
     if (!url) return null;
     const page = await load(metadata, url, fetchLinkMetadata);
     return page ? { page, href } : null;
@@ -87,8 +90,8 @@ export function registerLinkPreviews(
     reply.header("Cache-Control", "private, no-store");
     const preview = await messagePreview(request);
     if (!preview) return { preview: null };
-    const { title, description, siteName, imageUrl } = preview.page;
-    return { preview: { url: preview.href, title, description, siteName, hasImage: !!imageUrl } };
+    const { title, description, siteName, imageUrl, kind } = preview.page;
+    return { preview: { url: preview.href, title, description, siteName, hasImage: !!imageUrl, kind } };
   });
 
   app.get<{ Params: Params }>(path + "/image", { schema }, async (request, reply) => {
