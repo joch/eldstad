@@ -1,10 +1,12 @@
 import { isIP } from "node:net";
+import { publicMediaPreviewLink, soundCloudLinkHasSecret } from "@eldstad/protocol";
 import { Agent, Dispatcher1Wrapper } from "undici";
 import { isPublicAddress, publicAddressLookup } from "./public-address.js";
 
 const maxUrlLength = 2_048;
 const maxRedirects = 3;
 const maxHtmlBytes = 192 * 1024;
+const maxOEmbedBytes = 32 * 1024;
 const maxImageBytes = 512 * 1024;
 const timeoutMs = 4_500;
 const localHostname = /(?:^|\.)(?:localhost|local|internal|home\.arpa|lan|onion)$/;
@@ -21,7 +23,7 @@ export function parsePreviewUrl(value: string): URL | undefined {
   if (!url || url.port || url.username || url.password) return;
   url.hash = "";
   // A query string can carry an invitation, signed URL, or other credential.
-  if (url.href.includes("?") || url.href.length > maxUrlLength) return;
+  if (url.href.includes("?") || url.href.length > maxUrlLength || soundCloudLinkHasSecret(url)) return;
 
   const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (isIP(hostname) ? !isPublicAddress(hostname) : !hostname.includes(".") || localHostname.test(hostname)) return;
@@ -34,21 +36,26 @@ type LinkMetadata = {
   description?: string;
   siteName?: string;
   imageUrl?: string;
+  kind?: "video";
 };
+
+function requestPublic(url: URL, accept: string, signal: AbortSignal, transport: typeof fetch) {
+  signal.throwIfAborted();
+  const options = {
+    headers: { accept },
+    credentials: "omit",
+    redirect: "manual",
+    referrerPolicy: "no-referrer",
+    dispatcher,
+    signal,
+  } as const;
+  return transport(url, options);
+}
 
 async function fetchPublic(url: URL, accept: string, signal: AbortSignal, transport: typeof fetch) {
   let target = parsePreviewUrl(url.href);
   for (let redirects = 0; target && redirects <= maxRedirects; redirects++) {
-    signal.throwIfAborted();
-    const options = {
-      headers: { accept },
-      credentials: "omit",
-      redirect: "manual",
-      referrerPolicy: "no-referrer",
-      dispatcher,
-      signal,
-    } as const;
-    const response = await transport(target, options);
+    const response = await requestPublic(target, accept, signal, transport);
     if (!redirectStatuses.has(response.status)) return { response, url: target };
     await discard(response);
     const location = response.headers.get("location");
@@ -87,6 +94,55 @@ async function readBody(response: Response, limit: number, signal: AbortSignal, 
   }
 }
 
+const mediaProviders = {
+  youtube: { endpoint: "https://www.youtube.com/oembed?format=json", siteName: "YouTube" },
+  spotify: { endpoint: "https://open.spotify.com/oembed", siteName: "Spotify" },
+  vimeo: { endpoint: "https://vimeo.com/api/oembed.json", siteName: "Vimeo" },
+  soundcloud: { endpoint: "https://soundcloud.com/oembed?format=json", siteName: "SoundCloud" },
+} as const;
+
+async function resolveSoundCloudShare(url: URL, signal: AbortSignal, transport: typeof fetch) {
+  const response = await requestPublic(url, "text/html", signal, transport);
+  const location = response.headers.get("location");
+  await discard(response);
+  if (!redirectStatuses.has(response.status) || !location) return;
+  const destination = URL.parse(location, url);
+  if (!destination) return;
+  const media = publicMediaPreviewLink(destination);
+  // Short URLs are opaque. Resolve just one hop and only use a public SoundCloud destination.
+  if (media?.provider === "soundcloud" && media.url.hostname === "soundcloud.com") return media.url;
+}
+
+async function fetchMediaMetadata(
+  provider: keyof typeof mediaProviders, url: URL, signal: AbortSignal, transport: typeof fetch,
+): Promise<LinkMetadata | null> {
+  const { endpoint, siteName } = mediaProviders[provider];
+  // Only the canonical resource URL is sent to a fixed endpoint. Never follow its redirects.
+  const target = new URL(endpoint);
+  target.searchParams.set("url", url.href);
+  const response = await requestPublic(target, "application/json", signal, transport);
+  if (response.status !== 200 || !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
+    await discard(response);
+    return null;
+  }
+  const bytes = await readBody(response, maxOEmbedBytes, signal);
+  if (!bytes) return null;
+
+  const data = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown> | null;
+  if (typeof data?.title !== "string") return null;
+  const title = normalizePreviewText(data.title, 180);
+  if (!title) return null;
+  const description = typeof data.author_name === "string" ? normalizePreviewText(data.author_name, 330) || undefined : undefined;
+  const image = typeof data.thumbnail_url === "string" ? URL.parse(data.thumbnail_url) : null;
+  if (provider === "vimeo" && image?.hostname === "i.vimeocdn.com") image.searchParams.delete("region");
+
+  return {
+    url: url.href, title, description, siteName,
+    imageUrl: image && image.protocol === "https:" ? parsePreviewUrl(image.href)?.href : undefined,
+    kind: provider === "youtube" || provider === "vimeo" ? "video" : undefined,
+  };
+}
+
 export async function fetchLinkMetadata(
   url: URL,
   signal: AbortSignal,
@@ -94,7 +150,18 @@ export async function fetchLinkMetadata(
 ): Promise<LinkMetadata | null> {
   try {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-    const result = await fetchPublic(url, "text/html, application/xhtml+xml", deadline, transport);
+    const media = publicMediaPreviewLink(url);
+    let resource = media?.url ?? url;
+    if (media?.provider === "soundcloud" && resource.hostname === "on.soundcloud.com") {
+      const resolved = await resolveSoundCloudShare(resource, deadline, transport);
+      if (!resolved) return null;
+      resource = resolved;
+    }
+    if (media && media.provider !== "apple-music") {
+      const metadata = await fetchMediaMetadata(media.provider, resource, deadline, transport).catch(() => null);
+      if (metadata || media.provider === "youtube" || media.provider === "soundcloud") return metadata;
+    }
+    const result = await fetchPublic(resource, "text/html, application/xhtml+xml", deadline, transport);
     if (!result) return null;
     const contentType = result.response.headers.get("content-type");
     if (result.response.status !== 200 || !/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(contentType ?? "")) {
@@ -135,7 +202,11 @@ function decodeEntities(value: string): string {
 }
 
 function previewText(value: string, maxCharacters: number): string {
-  const normalized = decodeEntities(value).replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim();
+  return normalizePreviewText(decodeEntities(value), maxCharacters);
+}
+
+function normalizePreviewText(value: string, maxCharacters: number): string {
+  const normalized = value.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim();
   return Array.from(normalized).slice(0, maxCharacters).join("");
 }
 
@@ -225,7 +296,13 @@ function extractMetadata(url: URL, html: string): LinkMetadata | null {
     const value = metadata.get(key);
     if (!value) continue;
     const image = URL.parse(decodeEntities(value).trim(), url);
-    if (image) imageUrl = parsePreviewUrl(image.href)?.href;
+    if (image) {
+      // Some Apple Music artwork includes a display locale. The artwork also works without it.
+      if (url.origin === "https://music.apple.com" && /^is\d+-ssl\.mzstatic\.com$/.test(image.hostname)) {
+        image.searchParams.delete("l");
+      }
+      imageUrl = parsePreviewUrl(image.href)?.href;
+    }
     if (imageUrl) break;
   }
   return { url: url.href, title, description, siteName, imageUrl };

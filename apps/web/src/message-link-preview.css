@@ -80,3 +80,47 @@
   background: var(--panel);
   object-fit: cover;
 }
+
+.message-link-preview-video {
+  flex-direction: column;
+  align-items: stretch;
+  inline-size: min(100%, 336px);
+}
+
+.message-link-preview-video-image {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  border-radius: 5px;
+  background: var(--paper);
+}
+
+.message-link-preview-video-image .message-link-preview-thumbnail {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.message-link-preview-video-image::before,
+.message-link-preview-video-image::after {
+  content: "";
+  grid-area: 1 / 1;
+  z-index: 1;
+}
+
+.message-link-preview-video-image::before {
+  inline-size: 44px;
+  block-size: 44px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 72%);
+}
+
+.message-link-preview-video-image::after {
+  margin-left: 3px;
+  border: 7px solid transparent;
+  border-right-width: 0;
+  border-left: 11px solid white;
+}

@@ -50,15 +50,20 @@ function VisibleMessageLinkPreview({ channelId, messageId, editVersion, onSessio
   if (!url) return null;
   const host = new URL(url).hostname;
   const site = preview.siteName?.toLowerCase() === host ? undefined : preview.siteName;
+  const showImage = preview.hasImage && !imageFailed;
+  const showVideoThumbnail = showImage && preview.kind === "video";
+  const thumbnail = showImage && <img
+    src={messageLinkPreviewImageUrl(channelId, messageId, editVersion)} alt="" decoding="async" loading="lazy"
+    className="message-link-preview-thumbnail" onError={() => setImageFailed(true)} />;
 
-  return <SafeLink href={url} className="message-link-preview" text={<>
+  return <SafeLink href={url}
+    className={showVideoThumbnail ? "message-link-preview message-link-preview-video" : "message-link-preview"} text={<>
+    {showVideoThumbnail && <span className="message-link-preview-video-image" aria-hidden="true">{thumbnail}</span>}
     <span className="message-link-preview-copy">
       <span className="message-link-preview-site"><bdi>{host}</bdi>{site && <> · <bdi>{site}</bdi></>}</span>
       <span className="message-link-preview-title">{preview.title}</span>
       {preview.description && <span className="message-link-preview-description">{preview.description}</span>}
     </span>
-    {preview.hasImage && !imageFailed && <img
-      src={messageLinkPreviewImageUrl(channelId, messageId, editVersion)} alt="" decoding="async" loading="lazy"
-      className="message-link-preview-thumbnail" onError={() => setImageFailed(true)} />}
+    {!showVideoThumbnail && thumbnail}
   </>} />;
 }
