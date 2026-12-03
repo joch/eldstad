@@ -232,3 +232,7 @@ async function openLaunchDestination() {
 void openLaunchDestination().catch(() => {
   // The workspace picker remains available when the launch check fails.
 });
+
+if (import.meta.env.MODE === "testflight" && Capacitor.isPluginAvailable("PushNotifications")) {
+  void import("./testflight-push.js").then(({ showPushTest }) => showPushTest(PushNotifications));
+}
