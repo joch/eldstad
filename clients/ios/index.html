@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <title>Eldstad Workspaces</title>
+  </head>
+  <body>
+    <header class="top-bar">
+      <div class="top-bar-content"><span class="brand-mark" aria-hidden="true"></span>Eldstad</div>
+    </header>
+    <main>
+      <div class="page-heading">
+        <h1>Workspaces</h1>
+        <a class="jump-link" href="#workspace-address">Add workspace <span aria-hidden="true">↓</span></a>
+      </div>
+      <div class="workspace-layout">
+        <section class="saved-panel" aria-label="Saved workspaces">
+          <div class="empty-state" id="empty-state">
+            <div class="empty-mark" aria-hidden="true"></div>
+            <div>
+              <h2>No workspaces yet</h2>
+              <p>Add the address of an Eldstad server to get started.</p>
+            </div>
+          </div>
+          <ul class="workspace-list" aria-label="Workspace list" id="workspace-list" hidden></ul>
+          <p class="error-message" role="alert" id="list-error"></p>
+        </section>
+        <section class="add-panel" aria-labelledby="add-heading">
+          <h2 id="add-heading">Add a workspace</h2>
+          <p class="add-intro">Use the same address you use in your browser.</p>
+          <form id="add-workspace" novalidate>
+            <div class="field">
+              <label for="workspace-address">Workspace address</label>
+              <input id="workspace-address" name="address" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="chat.example.com" required aria-describedby="form-error">
+            </div>
+            <p class="error-message" role="alert" id="form-error"></p>
+            <button type="submit" class="primary-button" id="add-button">Add workspace</button>
+          </form>
+        </section>
+      </div>
+      <p class="visually-hidden" role="status" id="status"></p>
+    </main>
+    <template id="workspace-item">
+      <li class="workspace-card">
+        <div class="workspace-avatar" aria-hidden="true"></div>
+        <div class="workspace-info">
+          <strong class="workspace-name"></strong>
+          <span class="workspace-origin"></span>
+        </div>
+        <div class="workspace-actions">
+          <button class="open-button" type="button">Open</button>
+          <button class="rename-button" type="button">Rename</button>
+          <button class="remove-button" type="button">Remove</button>
+        </div>
+      </li>
+    </template>
+    <dialog id="rename-dialog" aria-labelledby="rename-title">
+      <form class="dialog-body" id="rename-workspace" novalidate>
+        <h2 id="rename-title">Rename workspace</h2>
+        <div class="field">
+          <label for="rename-name">Workspace name</label>
+          <input id="rename-name" name="name" type="text" required autofocus aria-describedby="rename-error">
+        </div>
+        <p class="error-message" role="alert" id="rename-error"></p>
+        <div class="dialog-actions">
+          <button class="open-button" type="button" id="rename-cancel">Cancel</button>
+          <button class="primary-button" type="submit" id="rename-save">Save name</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="remove-dialog" aria-labelledby="remove-title" aria-describedby="remove-description">
+      <form method="dialog" class="dialog-body">
+        <h2 id="remove-title">Remove workspace?</h2>
+        <p id="remove-description"></p>
+        <div class="dialog-actions">
+          <button class="open-button" type="submit" value="cancel" autofocus>Cancel</button>
+          <button class="danger-button" type="submit" value="remove">Remove workspace</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
