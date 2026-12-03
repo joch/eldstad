@@ -1,17 +1,18 @@
 :is(.workspace, .guest-workspace) {
-  padding: var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left);
+  --workspace-bottom-inset: var(--safe-area-bottom);
+  padding: var(--safe-area-top) var(--safe-area-right) var(--workspace-bottom-inset) var(--safe-area-left);
 }
 
 :root[data-chat-keyboard] :is(.workspace, .guest-workspace) {
   position: fixed;
   inset: var(--chat-viewport-top) 0 auto;
   height: var(--chat-viewport-height);
-  padding-bottom: 0;
+  --workspace-bottom-inset: 0px;
 }
 
 .workspace {
   --conversation-gutter: clamp(16px, 2.4vw, 36px);
-  --composer-bottom: 20px;
+  --composer-bottom: max(8px, calc(20px - var(--workspace-bottom-inset)));
   --default-sidebar-width: clamp(184px, 20vw, 236px);
   display: grid;
   grid-template-columns: var(--sidebar-width, var(--default-sidebar-width)) minmax(0, 1fr);
@@ -60,6 +61,12 @@
   border-inline-end: 1px solid var(--divider);
   background: var(--rail);
   color: var(--ink);
+}
+
+.rail-column > .rail {
+  /* Paint through the bottom safe area while keeping the profile controls above it. */
+  margin-block-end: calc(-1 * var(--workspace-bottom-inset));
+  padding-block-end: var(--workspace-bottom-inset);
 }
 
 .rail-header {
