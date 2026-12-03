@@ -25,7 +25,9 @@ type SettingsCallbacks = {
 };
 export type WorkspaceSection = "general" | "people" | "moderation" | "roles" | "signin" | "community-join"
   | "ai-providers" | "built-in-agent" | "federation" | "custom-emoji";
-type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & { name: string; communityMode: boolean };
+type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & {
+  name: string; communityMode: boolean; communityChannelAgentsEnabled: boolean;
+};
 type GeneralChange = "settings" | "upload-logo" | "remove-logo";
 const channelCreationOptions = [
   { id: "everyone", label: "Everyone" },
@@ -53,9 +55,12 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
   const channelCreationPolicy = draft.channelCreationPolicy ?? savedChannelCreationPolicy;
   const savedCommunityMode = Boolean(settings?.workspace.communityMode);
   const communityMode = draft.communityMode ?? savedCommunityMode;
+  const savedCommunityChannelAgents = Boolean(settings?.workspace.communityChannelAgentsEnabled);
+  const communityChannelAgentsEnabled = communityMode && (draft.communityChannelAgentsEnabled ?? savedCommunityChannelAgents);
   const canSave = Boolean(name.trim() && defaultChannelId && settings
     && (name.trim() !== settings.workspace.name || defaultChannelId !== settings.defaultChannelId
-      || channelCreationPolicy !== savedChannelCreationPolicy || communityMode !== savedCommunityMode));
+      || channelCreationPolicy !== savedChannelCreationPolicy || communityMode !== savedCommunityMode
+      || communityChannelAgentsEnabled !== savedCommunityChannelAgents));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -117,6 +122,7 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
       const updated = await api.updateWorkspaceSettings({ name: name.trim(), defaultChannelId,
         channelCreationPolicy: channelCreationPolicy === savedChannelCreationPolicy ? undefined : channelCreationPolicy,
         communityMode: communityMode === savedCommunityMode ? undefined : communityMode,
+        communityChannelAgentsEnabled: communityChannelAgentsEnabled === savedCommunityChannelAgents ? undefined : communityChannelAgentsEnabled,
       }, signal);
       if (signal.aborted) return;
       setSettings(updated);
@@ -193,8 +199,18 @@ function WorkspaceGeneral({ onChanged, onPendingChange, onSessionExpired }: Sett
           descriptionId={`${id}-community-hint`} onChange={(value) => edit({ communityMode: value === "enabled" })} />
         <p id={`${id}-community-hint`} className="input-hint">
           Restricts channels, new direct messages, links, uploads, and mentions for members. Pauses guests, federation,
-          incoming webhooks, and built-in AI. Choose who can join under People &amp; access → Sign-in.
+          incoming webhooks, and personal agents. Choose who can join under People &amp; access → Sign-in.
         </p>
+        {communityMode && <>
+          <OptionPicker label="Community channel agents" disabled={changing} stacked
+            value={communityChannelAgentsEnabled ? "enabled" : "disabled"}
+            options={[{ id: "disabled", label: "Off" }, { id: "enabled", label: "On" }]}
+            descriptionId={`${id}-community-agents-hint`}
+            onChange={(value) => edit({ communityChannelAgentsEnabled: value === "enabled" })} />
+          <p id={`${id}-community-agents-hint`} className="input-hint">
+            Staff can set up channel agents for announcements and support. Members can mention enabled agents in their assigned channels.
+          </p>
+        </>}
       </fieldset>}
       {error && <p className="form-error" role="alert">{error}</p>}
       {saved && <p className="members-notice" role="status">Workspace settings saved.</p>}
@@ -279,18 +295,19 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }
   if (workspace?.canManageMembers) {
+    const channelAgentsAvailable = !workspace.communityMode || workspace.communityChannelAgentsEnabled;
     sections.push({ id: "moderation", label: "Moderation", icon: "inbox", hideHeading: true,
       panel: active === "moderation" && <WorkspaceModeration onChanged={onChanged}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
     sections.push({ id: "custom-emoji", label: "Custom emoji", icon: "smile",
       panel: active === "custom-emoji" && <WorkspaceEmojiSettings onChanged={onChanged}
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
-    if (!workspace.communityMode) sections.push({ id: "built-in-agent", label: "Channel agents", icon: "agent",
+    if (channelAgentsAvailable) sections.push({ id: "built-in-agent", label: "Channel agents", icon: "agent",
       panel: (visited.has("built-in-agent") || active === "built-in-agent") && <WorkspaceBuiltInAgent
         onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
-    if (!workspace.communityMode) sections.push({ id: "ai-providers", label: "AI providers", icon: "link",
+    if (channelAgentsAvailable) sections.push({ id: "ai-providers", label: "AI providers", icon: "link",
       panel: (visited.has("ai-providers") || active === "ai-providers") && <WorkspaceAiProviders
-        canSetPersonalAgentModel={workspace.role === "owner"} onChanged={onChanged} onPendingChange={setPending}
+        canSetPersonalAgentModel={workspace.role === "owner" && !workspace.communityMode} onChanged={onChanged} onPendingChange={setPending}
         onSessionExpired={onSessionExpired} /> });
     if (!workspace.communityMode) sections.push({ id: "federation", label: "Channel federation", icon: "link",
       panel: active === "federation" && <WorkspaceFederation active onChanged={onFederationChanged}

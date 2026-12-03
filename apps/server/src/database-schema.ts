@@ -160,6 +160,7 @@ export interface Tables {
     join_announcement_channel_id: Generated<string | null>;
     channel_creation_policy: Generated<ChannelCreationPolicy>;
     community_mode: Generated<boolean>;
+    community_channel_agents_enabled: Generated<boolean>;
     community_rules_url: Generated<string | null>;
     community_privacy_url: Generated<string | null>;
     community_abuse_contact_url: Generated<string | null>;

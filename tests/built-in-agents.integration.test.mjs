@@ -1322,6 +1322,10 @@ test("channel agents can run independently with separate MCP credentials", {
   await write(`/api/workspace/members/${outsider.id}/role`,
     { method: "PATCH", body: { role: "admin" }, cookie: restartedOwner });
   const administrator = await signIn("outsider@example.test");
+  const workspaceSettingsPath = "/api/workspace/settings";
+  const updateCommunitySettings = (settings, cookie = restartedOwner, expected = 200) => json(workspaceSettingsPath, {
+    method: "PATCH", cookie, body: { name: "Agent workflow", defaultChannelId, ...settings },
+  }, expected);
   await write(personalModelPath, { cookie: administrator }, 403);
   await write(personalModelPath, put({ provider: personalModel }, administrator), 403);
   const restoredPersonalModel = { kind: "openai", model: personalAgentModel };
@@ -1522,17 +1526,76 @@ test("channel agents can run independently with separate MCP credentials", {
     const { rows: [deleted] } = await pool.query("select workflow_input from built_in_agent_runs where id = $1", [runId]);
     assert.equal(deleted.workflow_input, null);
 
-    const setCommunityMode = (enabled) => pool.query(
-      "update workspaces set community_mode = $2 where id = (select workspace_id from channels where id = $1)",
-      [channel.id, enabled],
-    );
-    await setCommunityMode(true);
+    await updateCommunitySettings({ communityMode: true });
     try {
       assert.deepEqual(await json(workflowPath, { cookie: restartedOwner }), { workflows: [], availableAgents: [], canManage: false });
       await write(startPath, post({ ...submission, idempotencyKey: randomUUID() }, requester.cookie), 403);
+      await updateCommunitySettings({ communityChannelAgentsEnabled: true });
+      assert.deepEqual(await json(workflowPath, { cookie: restartedOwner }), { workflows: [], availableAgents: [], canManage: false });
+      await write(startPath, post({ ...submission, idempotencyKey: randomUUID() }, requester.cookie), 403);
     } finally {
-      await setCommunityMode(false);
+      await updateCommunitySettings({ communityMode: false, communityChannelAgentsEnabled: false });
     }
+  });
+
+  await t.test("community owners can opt in to channel agents while personal agents stay off", async () => {
+    const config = { ...setup, name: "community-support", instructions: "Help members with support questions.",
+      connectors: [{ url: connectorUrl, token: connectorToken }] };
+    const { agent: external } = await json("/api/agents", post({ name: "External support", channelIds: [channel.id] }, restartedOwner), 201);
+    const optIn = { communityChannelAgentsEnabled: true };
+    const optOut = { communityChannelAgentsEnabled: false };
+    const community = await updateCommunitySettings({ communityMode: true });
+    assert.equal(community.workspace.communityMode, true);
+    assert.equal(Boolean(community.workspace.communityChannelAgentsEnabled), false);
+
+    try {
+      assert.deepEqual((await choices(requester.cookie)).agents ?? [], []);
+      await write(settingsPath, post(config, restartedOwner), 403);
+      await updateCommunitySettings(optIn, administrator, 403);
+
+      assert.equal((await updateCommunitySettings(optIn)).workspace.communityChannelAgentsEnabled, true);
+      const { workspace } = await json(channelsPath, { cookie: requester.cookie });
+      assert.equal(workspace.communityMode, true);
+      assert.equal(workspace.communityChannelAgentsEnabled, true);
+      assert.deepEqual(await json(providersPath, { cookie: administrator }), restartedProviders);
+      await write(settingsPath, post(config, requester.cookie), 403);
+      const { agent } = await json(settingsPath, post(config, restartedOwner), 201);
+      assert.ok((await choices(requester.cookie)).agents.some(({ id }) => id === agent.id));
+      assert.ok(!(await choices(requester.cookie)).agents.some(({ id }) => id === external.id));
+      assert.ok(!(await choices(requester.cookie, defaultChannelId)).agents?.some(({ id }) => id === agent.id));
+
+      const mention = ({ id, name }) => ({
+        ...draft(`@${name} Where can I get help?`, null, false),
+        references: [{ kind: "agent", id, start: 0, end: name.length + 1 }],
+      });
+      await write(messagePath, post(mention(external), requester.cookie), 403);
+      const root = await send(mention(agent));
+      const run = await status(root.id, "succeeded", root.id, requester.cookie, agent.name);
+      const reply = (await getThread(root.id)).find(({ id }) => id === run.replyMessageId);
+      assert.equal(reply?.author.id, agent.id);
+      assert.equal(reply?.body, sampleAnswer);
+
+      for (const cookie of [restartedOwner, requester.cookie]) {
+        assert.equal((await json(personalPath, { cookie })).available, false);
+        await write(`${personalPath}/runs`, post({ question: "Can you help me?", idempotencyKey: randomUUID() }, cookie), 503);
+      }
+      await write(personalModelPath, { cookie: restartedOwner }, 403);
+      await write(personalModelPath, put({ provider: restoredPersonalModel }, restartedOwner), 403);
+
+      const held = await send({ ...mention(agent), body: `@${agent.name} fixture hold` });
+      await status(held.id, "running");
+      const disabled = await updateCommunitySettings(optOut);
+      assert.equal(disabled.workspace.communityMode, true);
+      assert.equal(Boolean(disabled.workspace.communityChannelAgentsEnabled), false);
+      await status(held.id, "cancelled");
+      assert.deepEqual(await getThread(held.id), []);
+      assert.deepEqual((await choices(requester.cookie)).agents ?? [], []);
+      await write(messagePath, post(mention(agent), requester.cookie), 403);
+      assert.equal((await json(personalPath, { cookie: restartedOwner })).available, false);
+    } finally {
+      await updateCommunitySettings({ communityMode: false, ...optOut });
+    }
+    assert.equal((await json(personalPath, { cookie: restartedOwner })).available, true);
   });
 
   await t.test("channel support intake keeps one case thread and checks caller permissions", async () => {
@@ -1753,10 +1816,31 @@ test("channel agents can run independently with separate MCP credentials", {
     assert.equal((await welcomeMessages()).filter(({ threadId }) => threadId === null).length, 2);
 
     await changeDestination(welcome.id);
+    await updateCommunitySettings({ communityMode: true });
+    try {
+      await acceptInvite("Silentwelcome", cookie);
+      const silentJoin = (await welcomeMessages()).find(({ body }) => body === "Silentwelcome joined the workspace.");
+      assert.ok(silentJoin);
+      await waitForJoinRuns(silentJoin.id, new Map());
+
+      await updateCommunitySettings({ communityChannelAgentsEnabled: true });
+      await json(`${settingsPath}/${replier.id}`, put({
+        ...welcomeConfig, name: replier.name, instructions: replier.instructions, listenSubscriptions: listenToJoins,
+      }, cookie));
+      await acceptInvite("Communitywelcome", cookie);
+      const communityJoin = (await welcomeMessages()).find(({ body }) => body === "Communitywelcome joined the workspace.");
+      assert.ok(communityJoin);
+      await waitForJoinRuns(communityJoin.id, new Map([[greeter.id, "succeeded"], [replier.id, "succeeded"]]));
+      const communityMessages = await welcomeMessages();
+      assert.deepEqual(communityMessages.filter(({ threadId }) => threadId === communityJoin.id).map(({ body, author }) => [body, author.id]),
+        [[memberJoinFixtures.reply, replier.id]]);
+    } finally {
+      await updateCommunitySettings({ communityMode: false, communityChannelAgentsEnabled: false });
+    }
     await json(`${welcomePath}/archive`, { method: "PATCH", cookie, body: { archived: true } });
     await changeDestination(welcome.id, cookie, 422);
     await acceptInvite("Afterarchive", cookie);
-    assert.equal((await welcomeMessages()).filter(({ threadId }) => threadId === null).length, 2);
+    assert.equal((await welcomeMessages()).filter(({ threadId }) => threadId === null).length, 4);
     await changeDestination(null);
   });
 });

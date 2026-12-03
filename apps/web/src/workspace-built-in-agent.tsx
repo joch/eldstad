@@ -324,7 +324,7 @@ export function WorkspaceBuiltInAgent({ onChanged, onPendingChange, onSessionExp
   const channels = new Map(settings.channels.map(({ id, name }) => [id, name]));
   return <div className="settings-panel-stack">
     <div className="built-in-agent-directory-heading">
-      <p className="input-hint">Set up agents for channel mentions, workflows, and conversations.</p>
+      <p className="input-hint">Assign agents to the channels where they should answer mentions or listen for events.</p>
       <button id={id + "-add"} type="button" className="primary" disabled={!channels.size} onClick={() => openEditor(null)}>
         <ChatIcon name="plus" />Add agent
       </button>

@@ -38,6 +38,7 @@ export interface WorkspaceSummary {
   logoId?: string;
   role: WorkspaceRole;
   communityMode?: true;
+  communityChannelAgentsEnabled?: true;
   canManageMembers: boolean;
   canManageSettings: boolean;
 }
@@ -47,6 +48,14 @@ export interface WorkspaceSettings {
   defaultChannelId: string;
   channelCreationPolicy: ChannelCreationPolicy;
   channels: { id: string; name: string }[];
+}
+
+export interface UpdateWorkspaceSettingsInput {
+  name: string;
+  defaultChannelId: string;
+  channelCreationPolicy?: ChannelCreationPolicy;
+  communityMode?: boolean;
+  communityChannelAgentsEnabled?: boolean;
 }
 
 export interface WorkspaceCommunityLinks {
