@@ -7,6 +7,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Take photos and videos to add to your Eldstad workspace.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record sound when you capture a video to attach to a message.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
