@@ -70,10 +70,14 @@ jobs:
           address=$(docker compose -f compose.yaml -f "$override" port db 5432)
           printf 'oauth_database_url=postgres://eldstad:eldstad@%s/eldstad\n' "$address" >> "$GITHUB_OUTPUT"
       - name: Run integration tests
-        run: pnpm test:integration
+        run: |
+          docker exec "$TEST_POSTGRES_CONTAINER" createdb -U eldstad native_push_http
+          pnpm test:integration
         env:
+          TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           ELDSTAD_AGENT_OAUTH_TEST_DATABASE_URL: ${{ steps.demo.outputs.oauth_database_url }}
           ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/built_in_agents
+          ELDSTAD_NATIVE_PUSH_TEST_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/native_push_http
       - name: Show demo logs on failure
         if: failure()
         run: docker compose logs --no-color

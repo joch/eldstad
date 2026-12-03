@@ -115,6 +115,20 @@ Check `/healthz` and `/version` over public HTTPS and verify that a signed-in us
 
 Versioned images show their installed version in **Settings → About Eldstad**. Opening that panel checks the version of the public `stable` image on GHCR. Eldstad caches the result and sends no workspace data. When a newer version is available, use the release and deploy steps above to install it.
 
+## Native mention notifications for the Apple app
+
+Enable native push on a workspace you operate and trust with the APNs key for `cloud.eldstad.app`. Use a production key scoped to that app. Mount the `.p8` file read-only and set these variables in the server container's environment. With Docker Compose, use a workspace-specific override for the mount and variables.
+
+| Variable | Value |
+| --- | --- |
+| `ELDSTAD_APNS_TEAM_ID` | Apple Developer Team ID |
+| `ELDSTAD_APNS_KEY_ID` | APNs key ID |
+| `ELDSTAD_APNS_KEY_FILE` | Absolute path to the mounted `.p8` file inside the container |
+
+Allow outbound HTTP/2 over TLS to `api.push.apple.com` on port 443. The official TestFlight and App Store apps use the production APNs environment. Leave all three settings empty to disable native push.
+
+On the iPhone, sign in to the workspace and choose **Alerts** in the workspace rail. Turn on notifications and allow the system prompt. Have another account mention the tester, check for the generic alert on the locked iPhone, and tap it to open the message. Verify sign-out stops delivery. To test switching, enable alerts in both workspaces, switch to the second workspace, and send a mention from the first.
+
 ## Live chat capacity
 
 Count each tab or app session with live chat active, including multiple sessions for the same person. An app instance accepts 384 streams by default, with up to eight per account and at most 64 using the older cursor-only protocol. When the instance is full, new streams receive HTTP 503 until a slot is available. Use a direct PostgreSQL connection or a session-mode pooler so Eldstad can keep its `LISTEN` connection. When the listener reconnects, open streams catch up from their stored cursors.

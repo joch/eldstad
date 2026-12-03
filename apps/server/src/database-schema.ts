@@ -402,6 +402,7 @@ export interface Tables {
     unread_edit: Generated<boolean>;
     activity_read: Generated<boolean>;
     push_queued: Generated<boolean>;
+    native_push_queued: Generated<boolean>;
   };
   push_subscriptions: {
     id: Generated<string>;
@@ -411,9 +412,18 @@ export interface Tables {
     p256dh: string;
     auth: string;
   };
+  native_push_subscriptions: {
+    id: Generated<string>;
+    binding_id: Generated<string>;
+    user_id: string;
+    session_id: string;
+    installation_id: string;
+    token: string;
+  };
   mention_push_jobs: {
     id: Generated<string>;
-    subscription_id: string;
+    subscription_id: Generated<string | null>;
+    native_subscription_id: Generated<string | null>;
     binding_id: string;
     channel_id: string | null;
     message_id: string | null;

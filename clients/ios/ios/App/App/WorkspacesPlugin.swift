@@ -65,13 +65,17 @@ private func readWorkspaceSession(_ request: URLRequest, timeout: TimeInterval) 
 }
 
 @MainActor private final class WorkspaceSignInProbe: NSObject, WKNavigationDelegate {
+    private enum Result { case signedIn, signedOut, unavailable }
+
+    private let origin: WorkspaceOrigin
     private let endpoint: URL
     private let webView: WKWebView
-    private var continuation: CheckedContinuation<Bool, Never>?
+    private var continuation: CheckedContinuation<Result, Never>?
     private var timer: Task<Void, Never>?
 
-    init(workspace: WorkspaceEntry, store: WKWebsiteDataStore) {
-        endpoint = workspace.origin.url.appending(path: "api/session")
+    init(origin: WorkspaceOrigin, store: WKWebsiteDataStore) {
+        self.origin = origin
+        endpoint = origin.url.appending(path: "api/session")
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -81,12 +85,27 @@ private func readWorkspaceSession(_ request: URLRequest, timeout: TimeInterval) 
     }
 
     func check(timeout: TimeInterval) async -> Bool {
+        await checkSession(timeout: timeout) == .signedIn
+    }
+
+    func disablePush(timeout: TimeInterval) async throws {
+        switch await checkSession(timeout: timeout) {
+        case .signedIn:
+            try await WorkspacePushSubscription.unsubscribe(in: webView, origin: origin)
+        case .signedOut:
+            break
+        case .unavailable:
+            throw WorkspacePushError.connection
+        }
+    }
+
+    private func checkSession(timeout: TimeInterval) async -> Result {
         // A navigation wakes an inactive store on cold launch and lets WebKit attach its own cookies.
         await withCheckedContinuation { continuation in
             self.continuation = continuation
             timer = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
-                self?.finish(false)
+                self?.finish(.unavailable)
             }
             webView.load(URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData))
         }
@@ -96,7 +115,7 @@ private func readWorkspaceSession(_ request: URLRequest, timeout: TimeInterval) 
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let matches = action.targetFrame?.isMainFrame == true && action.request.url == endpoint
         decisionHandler(matches ? .allow : .cancel)
-        if !matches { finish(false) }
+        if !matches { finish(.unavailable) }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigation: WKNavigationResponse,
@@ -105,26 +124,27 @@ private func readWorkspaceSession(_ request: URLRequest, timeout: TimeInterval) 
         let matches = navigation.isForMainFrame && response?.url == endpoint
             && response?.statusCode == 200 && response?.mimeType == "application/json"
         decisionHandler(matches ? .allow : .cancel)
-        if !matches { finish(false) }
+        if !matches { finish(.unavailable) }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webView.evaluateJavaScript("document.body.textContent", in: nil, in: .defaultClient) { [weak self] result in
             let text = (try? result.get()) as? String
             let session = text.flatMap { try? JSONDecoder().decode(WorkspaceSession.self, from: Data($0.utf8)) }
-            self?.finish(session?.signedIn == true && session?.setupRequired == false)
+            guard let session else { self?.finish(.unavailable); return }
+            self?.finish(session.signedIn && !session.setupRequired ? .signedIn : .signedOut)
         }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        finish(false)
+        finish(.unavailable)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        finish(false)
+        finish(.unavailable)
     }
 
-    private func finish(_ result: Bool) {
+    private func finish(_ result: Result) {
         guard let continuation else { return }
         self.continuation = nil
         timer?.cancel()
@@ -192,7 +212,7 @@ final class WorkspacesPlugin: CAPPlugin, CAPBridgedPlugin {
             for workspace in candidates {
                 let remaining = deadline - ProcessInfo.processInfo.systemUptime
                 guard remaining > 0 else { break }
-                let probe = WorkspaceSignInProbe(workspace: workspace, store: self.dataStore(for: workspace.id))
+                let probe = WorkspaceSignInProbe(origin: workspace.origin, store: self.dataStore(for: workspace.id))
                 if await probe.check(timeout: min(3, remaining)) {
                     call.resolve(["id": workspace.id.uuidString.lowercased()])
                     return
@@ -262,21 +282,41 @@ final class WorkspacesPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("This workspace’s details are invalid.")
             return
         }
-        DispatchQueue.main.async { [weak self] in
-            self?.websiteDataStores.removeValue(forKey: id)
-            WKWebsiteDataStore.remove(forIdentifier: id) { error in
-                if error != nil {
-                    call.reject("Couldn’t clear this workspace’s local data. Try again.")
-                } else {
-                    WorkspaceRailLogos.remove(for: id)
-                    let defaults = UserDefaults.standard
-                    if defaults.string(forKey: Self.preferredWorkspaceKey).flatMap(UUID.init(uuidString:)) == id {
-                        defaults.removeObject(forKey: Self.preferredWorkspaceKey)
-                    }
-                    call.resolve()
+        let origin = call.getString("origin").flatMap(WorkspaceOrigin.init)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if WorkspacePushSubscription.hasPreference(for: id) {
+                guard let origin else {
+                    call.reject("This workspace’s details are invalid.")
+                    return
+                }
+                do {
+                    try await self.disablePush(for: id, origin: origin)
+                } catch {
+                    call.reject("Couldn’t turn off this workspace’s notifications. Check your connection and try again.")
+                    return
                 }
             }
+            WorkspacePushSubscription.forget(id)
+            self.websiteDataStores.removeValue(forKey: id)
+            do {
+                try await WKWebsiteDataStore.remove(forIdentifier: id)
+            } catch {
+                call.reject("Couldn’t clear this workspace’s local data. Try again.")
+                return
+            }
+            WorkspaceRailLogos.remove(for: id)
+            let defaults = UserDefaults.standard
+            if defaults.string(forKey: Self.preferredWorkspaceKey).flatMap(UUID.init(uuidString:)) == id {
+                defaults.removeObject(forKey: Self.preferredWorkspaceKey)
+            }
+            call.resolve()
         }
+    }
+
+    @MainActor private func disablePush(for id: UUID, origin: WorkspaceOrigin) async throws {
+        let probe = WorkspaceSignInProbe(origin: origin, store: dataStore(for: id))
+        try await probe.disablePush(timeout: 5)
     }
 
     @MainActor private func dataStore(for id: UUID) -> WKWebsiteDataStore {

@@ -23,4 +23,14 @@ For a two-server test, start two disposable demos on different host ports using 
 
 The official bundle ID is `cloud.eldstad.app`. To sign an official build, select the Eldstad Apple Developer team in Xcode. The iPad app also runs on compatible Apple silicon Macs.
 
-The client supports same-origin sign-in, such as a workspace password. Google and company SSO need a browser sign-in handoff back to the app. The official App ID has the Push Notifications capability enabled. Native push still needs device token registration with Eldstad, server delivery through APNs, and a test on a physical device.
+The client supports same-origin sign-in, such as a workspace password. Google and company SSO need a browser sign-in handoff back to the app.
+
+## Native mention notifications
+
+The workspace server must have APNs configured for the official app. In a signed-in workspace, choose **Alerts** in the workspace rail, choose **Turn on**, and allow notifications in the system prompt. On iPhone, open the rail from Home first. Use the same control to turn notifications off for that workspace. Test delivery on a physical device with a signed build by mentioning the opted-in account from another account.
+
+## Internal TestFlight push diagnostic
+
+Run `npm run sync:ios:testflight` before archiving an internal TestFlight build to include **Test push on this device** on the workspace picker. On the iPhone, choose **Enable push for testing** and copy the APNs device token into Apple’s Push Notifications Console. Send a production alert for `cloud.eldstad.app`. To test tapping through to a message, include the exact saved workspace `origin` and a `path` such as `/messages/<message-id>` as top-level payload fields alongside `aps`.
+
+The diagnostic tests Apple delivery and notification taps independently of workspace APNs configuration. Use the normal `npm run sync:ios` command for builds without the diagnostic.

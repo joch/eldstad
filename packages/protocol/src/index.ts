@@ -935,6 +935,11 @@ export interface ChatPushSubscription {
   keys: { p256dh: string; auth: string };
 }
 
+export interface ChatNativePushSubscription {
+  installationId: string;
+  token: string;
+}
+
 export interface ChatSearchFilters {
   channelId?: string;
   authorId?: string;

@@ -22,6 +22,7 @@
 		9575E847302683C1004C1ED7 /* CapacitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9575E846302683BC004C1ED7 /* CapacitorView.swift */; };
 		9575E849302683D7004C1ED7 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9575E848302683D5004C1ED7 /* SceneDelegate.swift */; };
 		D5CDE6393FCB4373D6534F00 /* WorkspaceBrowserController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B8426896BBF5EF528A72D40 /* WorkspaceBrowserController.swift */; };
+		DC373781AE9CC24A3D12D247 /* WorkspaceNativePush.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC373781AE9CC24A3D12D248 /* WorkspaceNativePush.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -41,6 +42,7 @@
 		9575E846302683BC004C1ED7 /* CapacitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CapacitorView.swift; sourceTree = "<group>"; };
 		9575E848302683D5004C1ED7 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		FF113E20FE357185531700C4 /* WorkspaceViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceViewController.swift; sourceTree = "<group>"; };
+		DC373781AE9CC24A3D12D248 /* WorkspaceNativePush.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceNativePush.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -89,6 +91,7 @@
 				FF113E20FE357185531700C4 /* WorkspaceViewController.swift */,
 				7B8426896BBF5EF528A72D40 /* WorkspaceBrowserController.swift */,
 				50C92177889C93DD7C7BF30F /* WorkspaceRailView.swift */,
+				DC373781AE9CC24A3D12D248 /* WorkspaceNativePush.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -186,6 +189,7 @@
 				55F0FC1371A77C69C8F83B3A /* WorkspacesPlugin.swift in Sources */,
 				3A809BADACF1666B36100D2E /* WorkspaceViewController.swift in Sources */,
 				D5CDE6393FCB4373D6534F00 /* WorkspaceBrowserController.swift in Sources */,
+				DC373781AE9CC24A3D12D247 /* WorkspaceNativePush.swift in Sources */,
 				090F3F8A58F812BC42F204DC /* WorkspaceRailView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

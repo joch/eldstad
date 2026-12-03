@@ -45,7 +45,7 @@ test("Web Push gives the browser an exact destination and keeps the legacy paylo
   const origin = "https://eldstad.example";
   const job = {
     id: "41cf32c4-834b-42b4-9391-ca5981168c9f", message_id: "fd9e5554-7b1e-4e17-bd88-9ede8277a702",
-    subscription_id: "subscription", binding_id: "binding", attempts: 1,
+    subscription_id: "subscription", native_subscription_id: null, binding_id: "binding", attempts: 1,
   };
   const path = "/messages/" + job.message_id;
   const subscription = { endpoint: "https://web.push.apple.com/test", keys: { p256dh: "key", auth: "auth" } };
@@ -78,7 +78,7 @@ test("moderation Web Push links to the queue without carrying report details", a
   const origin = "https://eldstad.example";
   const path = "/?settings=moderation";
   const job = { id: "41cf32c4-834b-42b4-9391-ca5981168c9f", message_id: null,
-    subscription_id: "subscription", binding_id: "binding", attempts: 1 };
+    subscription_id: "subscription", native_subscription_id: null, binding_id: "binding", attempts: 1 };
   const subscription = { endpoint: "https://web.push.apple.com/test", keys: { p256dh: "key", auth: "auth" } };
   const delivered = await deliverNextPush({
     claimPush: async () => job,
@@ -99,4 +99,36 @@ test("moderation Web Push links to the queue without carrying report details", a
     return "done";
   }, origin, new AbortController().signal);
   assert.equal(delivered, true);
+});
+
+test("native push sends only authorized mentions with the verified iOS routing fields", async () => {
+  const origin = "https://eldstad.example";
+  const job = {
+    id: "41cf32c4-834b-42b4-9391-ca5981168c9f", message_id: "fd9e5554-7b1e-4e17-bd88-9ede8277a702",
+    subscription_id: null, native_subscription_id: "native", binding_id: "binding", attempts: 1,
+  };
+  const token = "ab".repeat(32);
+  const signal = new AbortController().signal;
+  for (const kind of ["mention", "channel"] as const) {
+    let deliveries = 0;
+    const processed = await deliverNextPush({
+      claimPush: async () => job,
+      authorizedPush: async () => ({ subscription: { token }, kind }),
+      finishPush: async (_job, outcome) => assert.equal(outcome, kind === "mention" ? "gone" : "done"),
+    }, async () => assert.fail("Native devices cannot receive Web Push"), origin, signal,
+    async (deviceToken, payload, id, abort) => {
+      deliveries++;
+      assert.equal(deviceToken, token);
+      assert.equal(id, job.id);
+      assert.equal(abort, signal);
+      assert.deepEqual(JSON.parse(payload), {
+        aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default" },
+        origin,
+        path: `/messages/${job.message_id}`,
+      });
+      return "gone";
+    });
+    assert.equal(processed, true);
+    assert.equal(deliveries, kind === "mention" ? 1 : 0);
+  }
 });

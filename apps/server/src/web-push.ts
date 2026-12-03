@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ChatPushConfig, ChatPushSubscription, ChatUser, UpdateChatPushPreferences } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { generateRequestDetails } from "web-push";
+import { createApplePushTransport, type ApplePushConfig, type NativePushTransport } from "./apns.js";
 import { RequestError, type ChatStore, type PushOutcome } from "./store.js";
 
 type VapidDetails = { publicKey: string; privateKey: string; subject: string };
@@ -153,12 +154,26 @@ function webPushTransport(config: VapidDetails): PushTransport {
 }
 
 export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "authorizedPush" | "finishPush">,
-  transport: PushTransport, origin: string, signal: AbortSignal): Promise<boolean> {
+  transport: PushTransport | undefined, origin: string, signal: AbortSignal, nativeTransport?: NativePushTransport): Promise<boolean> {
   const job = await store.claimPush();
   if (!job) return false;
   const delivery = await store.authorizedPush(job);
+  const subscription = delivery?.subscription;
   let outcome: PushOutcome = "done";
-  if (delivery) {
+  if (delivery && subscription && "token" in subscription) {
+    if (nativeTransport && delivery.kind === "mention" && job.message_id) {
+      const payload = JSON.stringify({
+        aps: { alert: { title: "Eldstad", body: pushBodies.mention }, sound: "default" },
+        origin,
+        path: `/messages/${job.message_id}`,
+      });
+      try {
+        outcome = await nativeTransport(subscription.token, payload, job.id, signal);
+      } catch {
+        outcome = "retry";
+      }
+    }
+  } else if (delivery && subscription && "endpoint" in subscription && transport) {
     const moderation = delivery.kind === "moderation";
     const url = moderation ? "/?settings=moderation" : "/messages/" + job.message_id;
     const payload = JSON.stringify({
@@ -176,7 +191,7 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
     });
     const topic = moderation ? "moderation-queue" : job.id.replaceAll("-", "");
     try {
-      outcome = await transport(delivery.subscription, payload, topic, signal);
+      outcome = await transport(subscription, payload, topic, signal);
     } catch {
       outcome = "retry";
     }
@@ -185,15 +200,21 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
   return true;
 }
 
-export async function runPushWorker(store: ChatStore, config: VapidDetails, origin: string, signal: AbortSignal, onFailure: () => void) {
-  const transport = webPushTransport(config);
-  while (!signal.aborted) {
-    let didWork = false;
-    try {
-      didWork = await deliverNextPush(store, transport, origin, signal);
-    } catch {
-      if (!signal.aborted) onFailure();
+export async function runPushWorker(store: ChatStore, config: VapidDetails | undefined, nativeConfig: ApplePushConfig | undefined,
+  origin: string, signal: AbortSignal, onFailure: () => void) {
+  const transport = config && webPushTransport(config);
+  const nativeTransport = nativeConfig && createApplePushTransport(nativeConfig, onFailure);
+  try {
+    while (!signal.aborted) {
+      let didWork = false;
+      try {
+        didWork = await deliverNextPush(store, transport, origin, signal, nativeTransport?.send);
+      } catch {
+        if (!signal.aborted) onFailure();
+      }
+      if (!didWork) await delay(1_000, undefined, { signal }).catch(() => {});
     }
-    if (!didWork) await delay(1_000, undefined, { signal }).catch(() => {});
+  } finally {
+    nativeTransport?.close();
   }
 }
