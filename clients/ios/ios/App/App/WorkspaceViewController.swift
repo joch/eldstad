@@ -5,7 +5,7 @@ enum WorkspaceSurface: String {
     case loading, unavailable, desktop, workspace, list, detail
 }
 
-final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     var onWorkspaceState: ((WorkspaceSurface, String?, CGFloat?) -> Void)?
     var onToggleCompactRail: (() -> Void)?
     var onWorkspaceLogo: ((Data?) -> Void)?
@@ -27,12 +27,16 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         }
         """
 
+    private static let attachmentPath =
+        #"^/api/(?:chat/channels/[0-9a-f-]{36}/attachments|guest/files)/[0-9a-f-]{36}$"#
+
     private let origin: WorkspaceOrigin
     private let destination: URL
     private let webView: WKWebView
     private var compactRailExpanded: Bool
     private var surface = WorkspaceSurface.loading
     private var signedIn = false
+    private var activeDownload: (task: WKDownload, file: WorkspaceDownloadFile?)?
     private lazy var backGesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(swipeBack))
 
     init(dataStore: WKWebsiteDataStore, origin: WorkspaceOrigin, destination: URL, compactRailExpanded: Bool) {
@@ -122,6 +126,11 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                     if (pending) return;
                     pending = true;
                     requestAnimationFrame(reportWorkspace);
+                }
+
+                function reportUnchangedWorkspace() {
+                    lastReport = undefined;
+                    scheduleReport();
                 }
 
                 function reportLogo() {
@@ -249,6 +258,18 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         webView.load(URLRequest(url: destination))
     }
 
+    override func willMove(toParent parent: UIViewController?) {
+        super.willMove(toParent: parent)
+        if parent == nil { cancelDownload() }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isBeingDismissed || parent?.isBeingDismissed == true || navigationController?.isBeingDismissed == true {
+            cancelDownload()
+        }
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         signedIn = false
         updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
@@ -314,12 +335,17 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        guard navigationAction.targetFrame?.isMainFrame == true else {
-            decisionHandler(.allow)
-            return
-        }
         guard let url = navigationAction.request.url else {
             decisionHandler(.cancel)
+            return
+        }
+        if wantsDownload(navigationAction, url: url) {
+            let isMainFrameDownload = navigationAction.sourceFrame.isMainFrame && (navigationAction.targetFrame?.isMainFrame ?? true)
+            decisionHandler(isMainFrameDownload && origin.contains(url) ? .download : .cancel)
+            return
+        }
+        guard navigationAction.targetFrame?.isMainFrame == true else {
+            decisionHandler(.allow)
             return
         }
         if origin.contains(url) {
@@ -332,18 +358,148 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
 
     func webView(
         _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        guard navigationResponse.isForMainFrame, let response = navigationResponse.response as? HTTPURLResponse else {
+            decisionHandler(.allow)
+            return
+        }
+        guard let url = response.url, origin.contains(url) else {
+            decisionHandler(.cancel)
+            return
+        }
+        let disposition = response.value(forHTTPHeaderField: "Content-Disposition")?.split(separator: ";", maxSplits: 1).first
+        let attachment = disposition?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "attachment"
+        decisionHandler(attachment ? .download : .allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        acceptDownload(download)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        acceptDownload(download)
+        // A provisional navigation became a download, so the existing document stays on screen.
+        webView.evaluateJavaScript("reportUnchangedWorkspace()", in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    func webView(
+        _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         if let url = navigationAction.request.url {
-            if origin.contains(url) {
+            if wantsDownload(navigationAction, url: url) {
+                if navigationAction.sourceFrame.isMainFrame, origin.contains(url) {
+                    webView.startDownload(using: navigationAction.request) { [weak self] download in
+                        guard let self else { download.cancel(nil); return }
+                        self.acceptDownload(download)
+                    }
+                }
+            } else if origin.contains(url) {
                 webView.load(navigationAction.request)
             } else {
                 openOutsideWorkspace(url, userFollowedLink: navigationAction.navigationType == .linkActivated)
             }
         }
         return nil
+    }
+
+    private func wantsDownload(_ action: WKNavigationAction, url: URL) -> Bool {
+        if action.shouldPerformDownload { return true }
+        // Start raw attachment URLs as downloads before the request can redirect. Previews keep inline navigation.
+        return action.request.httpMethod == "GET" && url.path.range(of: Self.attachmentPath, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private func acceptDownload(_ download: WKDownload) {
+        guard activeDownload == nil, view.window != nil, presentedViewController == nil,
+              download.originalRequest?.url.map(origin.contains) != false else {
+            download.cancel(nil)
+            return
+        }
+        activeDownload = (download, nil)
+        download.delegate = self
+    }
+
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        guard activeDownload?.task === download else { completionHandler(nil); return }
+        guard let response = response as? HTTPURLResponse, let url = response.url, origin.contains(url),
+              (200..<300).contains(response.statusCode),
+              let file = try? WorkspaceDownloadFile(filename: suggestedFilename) else {
+            activeDownload = nil
+            completionHandler(nil)
+            showDownloadFailure()
+            return
+        }
+        activeDownload?.file = file
+        completionHandler(file.url)
+    }
+
+    func download(
+        _ download: WKDownload,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        decisionHandler: @escaping (WKDownload.RedirectPolicy) -> Void
+    ) {
+        guard activeDownload?.task === download else { decisionHandler(.cancel); return }
+        if response.url.map(origin.contains) == true, request.url.map(origin.contains) == true {
+            decisionHandler(.allow)
+        } else {
+            activeDownload = nil
+            decisionHandler(.cancel)
+            showDownloadFailure()
+        }
+    }
+
+    func download(
+        _ download: WKDownload,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let current = activeDownload, current.task === download else { return }
+        activeDownload = nil
+        guard let file = current.file, view.window != nil, presentedViewController == nil else { return }
+        let activity = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+        activity.completionWithItemsHandler = { [file] _, _, _, _ in file.remove() }
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = webView
+            popover.sourceRect = CGRect(x: webView.bounds.midX, y: webView.bounds.midY, width: 1, height: 1)
+            popover.permittedArrowDirections = []
+        }
+        present(activity, animated: true)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
+        guard activeDownload?.task === download else { return }
+        activeDownload = nil
+        if (error as NSError).code != NSURLErrorCancelled { showDownloadFailure() }
+    }
+
+    private func cancelDownload() {
+        guard let current = activeDownload else { return }
+        activeDownload = nil
+        current.task.delegate = nil
+        current.task.cancel { [file = current.file] _ in file?.remove() }
+    }
+
+    private func showDownloadFailure() {
+        guard view.window != nil, presentedViewController == nil else { return }
+        let alert = UIAlertController(
+            title: "Couldn’t download the attachment", message: "Check your connection and try the download again.", preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Dismiss", style: .cancel))
+        present(alert, animated: true)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -376,6 +532,41 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             })
             present(alert, animated: true)
         }
+    }
+}
+
+private final class WorkspaceDownloadFile {
+    let url: URL
+    private let directory: URL
+
+    init(filename: String) throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("eldstad-download-\(UUID().uuidString)", isDirectory: true)
+        url = directory.appendingPathComponent(Self.safeFilename(filename), isDirectory: false)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    }
+
+    deinit { remove() }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private static func safeFilename(_ suggested: String) -> String {
+        let component = suggested.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last ?? ""
+        let invalid = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: ":"))
+        let name = component.unicodeScalars.map { invalid.contains($0) ? "_" : String($0) }.joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        guard !name.isEmpty else { return "attachment" }
+
+        let suffix = (name as NSString).pathExtension
+        let keepSuffix = !suffix.isEmpty && suffix.utf8.count <= 20
+        let stem = keepSuffix ? (name as NSString).deletingPathExtension : name
+        var remaining = 200 - (keepSuffix ? suffix.utf8.count + 1 : 0)
+        let prefix = stem.prefix { character in
+            remaining -= String(character).utf8.count
+            return remaining >= 0
+        }
+        return (prefix.isEmpty ? "attachment" : String(prefix)) + (keepSuffix ? "." + suffix : "")
     }
 }
 
