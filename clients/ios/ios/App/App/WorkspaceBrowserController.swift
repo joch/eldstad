@@ -32,6 +32,7 @@ final class WorkspaceBrowserController: UIViewController {
     )
 
     private var workspaceView: WorkspaceViewController?
+    private var workspaceViews: [UUID: WorkspaceViewController] = [:]
     private var selectedID: UUID?
     private var surface = WorkspaceSurface.loading
     private var tabBarHeight: CGFloat?
@@ -128,25 +129,47 @@ final class WorkspaceBrowserController: UIViewController {
     func show(_ id: UUID, destination: URL? = nil) -> Bool {
         guard let workspace = workspaces.first(where: { $0.id == id }),
               destination.map(workspace.origin.contains) ?? true else { return false }
-        if selectedID == id, destination == nil { return true }
+        if selectedID == id {
+            if let destination { workspaceView?.openMessage(destination) }
+            return true
+        }
 
-        let next = WorkspaceViewController(
-            dataStore: dataStore(workspace.id),
-            origin: workspace.origin,
-            destination: destination ?? workspace.origin.url,
-            compactRailExpanded: compactRailExpanded
-        )
+        let cached = workspaceViews[id]
+        let next = cached ?? makeWorkspaceView(workspace, destination: destination ?? workspace.origin.url)
+        // Detach inactive views, keeping their WebViews and in-memory drafts until the browser closes.
         if let workspaceView {
             workspaceView.willMove(toParent: nil)
             workspaceView.view.removeFromSuperview()
             workspaceView.removeFromParent()
         }
+        workspaceViews[id] = next
         workspaceView = next
         selectedID = workspace.id
-        surface = .loading
-        tabBarHeight = nil
         title = workspace.name
         rail.select(workspace.id)
+
+        addChild(next)
+        next.view.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(next.view)
+        NSLayoutConstraint.activate([
+            next.view.topAnchor.constraint(equalTo: content.topAnchor),
+            next.view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            next.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            next.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        ])
+        next.didMove(toParent: self)
+        next.resume(compactRailExpanded: compactRailExpanded)
+        if cached != nil, let destination { next.openMessage(destination) }
+        return true
+    }
+
+    private func makeWorkspaceView(_ workspace: WorkspaceEntry, destination: URL) -> WorkspaceViewController {
+        let next = WorkspaceViewController(
+            dataStore: dataStore(workspace.id),
+            origin: workspace.origin,
+            destination: destination,
+            compactRailExpanded: compactRailExpanded
+        )
         next.onToggleCompactRail = { [weak self, weak next] in
             guard let self, let next, self.workspaceView === next else { return }
             self.compactRailExpanded.toggle()
@@ -168,25 +191,12 @@ final class WorkspaceBrowserController: UIViewController {
         }
         next.onWorkspaceEntered = { [weak self, weak next] in
             guard let self, let next, self.workspaceView === next else { return }
-            self.onWorkspaceVisit?(id)
+            self.onWorkspaceVisit?(workspace.id)
         }
-        next.onWorkspaceLogo = { [weak self, weak next] data in
-            guard let self, let next, self.workspaceView === next else { return }
-            self.rail.setLogo(data, for: id)
+        next.onWorkspaceLogo = { [weak self] data in
+            self?.rail.setLogo(data, for: workspace.id)
         }
-
-        addChild(next)
-        next.view.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(next.view)
-        NSLayoutConstraint.activate([
-            next.view.topAnchor.constraint(equalTo: content.topAnchor),
-            next.view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            next.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            next.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-        ])
-        next.didMove(toParent: self)
-        updateLayout()
-        return true
+        return next
     }
 
     @objc private func closeBrowser() {

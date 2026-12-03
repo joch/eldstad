@@ -35,7 +35,10 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     private let webView: WKWebView
     private var compactRailExpanded: Bool
     private var surface = WorkspaceSurface.loading
+    private var workspaceName: String?
+    private var tabBarHeight: CGFloat?
     private var signedIn = false
+    private var contentProcessTerminated = false
     private var activeDownload: (task: WKDownload, file: WorkspaceDownloadFile?)?
     private lazy var backGesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(swipeBack))
 
@@ -271,12 +274,43 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        contentProcessTerminated = false
         signedIn = false
         updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         setCompactRailExpanded(compactRailExpanded)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        contentProcessTerminated = true
+        signedIn = false
+        updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
+        if parent != nil { webView.reload() }
+    }
+
+    func resume(compactRailExpanded: Bool) {
+        onWorkspaceState?(surface, workspaceName, tabBarHeight)
+        if signedIn { onWorkspaceEntered?() }
+        setCompactRailExpanded(compactRailExpanded)
+        if contentProcessTerminated { webView.reload() }
+    }
+
+    func openMessage(_ destination: URL) {
+        guard signedIn, let currentURL = webView.url, origin.contains(currentURL) else {
+            webView.load(URLRequest(url: destination))
+            return
+        }
+        // The signed-in web app handles message links through popstate, including its own push notifications.
+        webView.callAsyncJavaScript(
+            "history.pushState(null, '', path); window.dispatchEvent(new PopStateEvent('popstate'));",
+            arguments: ["path": destination.path], in: nil, in: .defaultClient,
+            completionHandler: { [weak self] result in
+                guard case .failure = result, let self, self.webView.url == currentURL else { return }
+                self.webView.load(URLRequest(url: destination))
+            }
+        )
     }
 
     func setCompactRailExpanded(_ expanded: Bool) {
@@ -318,6 +352,8 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             surface = next
             backGesture.isEnabled = next == .detail
         }
+        workspaceName = name
+        self.tabBarHeight = tabBarHeight
         onWorkspaceState?(next, name, tabBarHeight)
     }
 
