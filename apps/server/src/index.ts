@@ -18,7 +18,7 @@ import { readAiProviders } from "./ai-providers.js";
 import { registerAttachmentRoutes } from "./attachments.js";
 import { createAttachmentStorage } from "./attachment-storage.js";
 import { registerBrowserSecurity } from "./browser-security.js";
-import { registerBuiltInAgentRoutes, runBuiltInAgentWorker } from "./built-in-agents.js";
+import { registerBuiltInAgentRoutes, runBuiltInAgentWorker, runScheduledChannelAgentWorker } from "./built-in-agents.js";
 import { mcpOAuthCallbackPath, personalMcpOAuthCallbackPath } from "./built-in-agent-oauth.js";
 import { createChannelDeltaBatches, type ChannelDeltaResult } from "./channel-delta-batches.js";
 import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from "./company-oidc.js";
@@ -257,6 +257,7 @@ async function serve(config: Config): Promise<void> {
   };
   let pushWorker: Promise<void> | undefined;
   let agentWorker: Promise<void> | undefined;
+  let scheduledChannelAgentWorker: Promise<void> | undefined;
   let personalAgentWorker: Promise<void> | undefined;
   pool.on("error", (error) => app.log.error(error, "Idle PostgreSQL connection failed"));
 
@@ -266,7 +267,7 @@ async function serve(config: Config): Promise<void> {
     workspaceEvents.close();
     pushShutdown.abort();
     agentShutdown.abort();
-    await Promise.all([eventListener.close(), pushWorker, agentWorker, personalAgentWorker,
+    await Promise.all([eventListener.close(), pushWorker, agentWorker, scheduledChannelAgentWorker, personalAgentWorker,
       passwordResetMailer?.close(), signupMailer?.close(), guestMailer?.close()]);
   });
   app.addHook("onClose", () => store.close());
@@ -723,6 +724,8 @@ async function serve(config: Config): Promise<void> {
     if (config.aiProviders) {
       agentWorker = runBuiltInAgentWorker(store, config.secret, config.origin, config.aiProviders, agentShutdown.signal,
         () => app.log.warn("Could not process a built-in agent run."), emitTyping);
+      scheduledChannelAgentWorker = runScheduledChannelAgentWorker(store, config.secret, config.origin, config.aiProviders, agentShutdown.signal,
+        () => app.log.warn("Could not process a scheduled channel agent run."));
     }
     if (hasPersonalAgentCredentials) {
       personalAgentWorker = runPersonalAgentWorker(personalAgents, store, config.secret, config.origin, readPersonalProvider, readPersonalContext,

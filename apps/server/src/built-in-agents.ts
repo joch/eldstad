@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
+import { toUSVString } from "node:util";
 import {
   builtInAgentListenEvents, maxBuiltInAgentChannels, maxBuiltInAgentInstructionsLength,
   type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings,
@@ -22,7 +23,9 @@ import {
 } from "./built-in-agent-oauth.js";
 import { decryptMcpOAuth, encryptMcpOAuth, mcpOAuthCredentials } from "./built-in-agent-oauth-credentials.js";
 import { AgentToolApprovalRequired } from "./mcp-agent-approval.js";
+import { channelAgentScheduleInput } from "./personal-agent-task-clock.js";
 import type { createChatTyping } from "./chat-typing.js";
+import type { ChannelAgentScheduleJob } from "./store-channel-agent-schedules.js";
 import { RequestError, type BuiltInAgentJob, type BuiltInAgentOutput, type ChatStore } from "./store.js";
 
 const path = "/api/workspace/built-in-agent";
@@ -55,6 +58,7 @@ const configInput = z.strictObject({
   channelId: uuid.optional(),
   channelIds: z.array(uuid).min(1).max(maxBuiltInAgentChannels).optional(),
   listenSubscriptions: z.array(listenSubscriptionInput).max(maxBuiltInAgentChannels).optional(),
+  schedule: channelAgentScheduleInput.nullable().optional(),
   enabled: z.boolean(),
   provider: providerInput,
   web: z.boolean(),
@@ -63,9 +67,10 @@ const configInput = z.strictObject({
   ? new Set(channelIds).size === channelIds.length && (channelId === undefined || channelId === channelIds[0])
   : channelId !== undefined)
   .transform((input) => ({ ...input, channelIds: input.channelIds ?? [input.channelId!] }))
-  .refine(({ channelIds, listenSubscriptions = [] }) => {
+  .refine(({ channelIds, listenSubscriptions = [], schedule }) => {
     const listeningChannels = listenSubscriptions.map(({ channelId }) => channelId);
-    return new Set(listeningChannels).size === listeningChannels.length && listeningChannels.every((id) => channelIds.includes(id));
+    return new Set(listeningChannels).size === listeningChannels.length && listeningChannels.every((id) => channelIds.includes(id))
+      && (!schedule || channelIds.includes(schedule.channelId));
   });
 
 function parse<T>(schema: z.ZodType<T>, input: unknown, message: string): T {
@@ -405,5 +410,74 @@ export async function runBuiltInAgentWorker(
       onError();
     }
     await wait(750, undefined, { signal: shutdown }).catch(() => {});
+  }
+}
+
+async function handleScheduledJob(store: ChatStore, secret: string, origin: string, providers: AiProviderRegistry,
+  job: ChannelAgentScheduleJob, shutdown: AbortSignal) {
+  const stopMonitor = new AbortController();
+  const revoked = new AbortController();
+  const signal = AbortSignal.any([shutdown, revoked.signal, AbortSignal.timeout(75_000)]);
+  const monitor = monitorAgentRun(() => store.mayRunChannelAgentSchedule(job),
+    AbortSignal.any([signal, stopMonitor.signal]), revoked);
+  let output: { body: string } | { error: string } | "requeue" = "requeue";
+  try {
+    const work = await store.readChannelAgentScheduleJob(job);
+    if (work) {
+      const { agent, connectors, schedule, lastSucceededFor, recentMessages } = work;
+      const provider = providers[agent.provider_kind];
+      if (!provider.apiKey) throw new BuiltInAgentRuntimeError("The agent’s model provider needs an API key on the server.", false);
+      const authorize = async () => {
+        signal.throwIfAborted();
+        if (!await store.mayRunChannelAgentSchedule(job)) throw new Error("This channel schedule is no longer available.");
+      };
+      const body = await runBuiltInAgent({
+        name: agent.name,
+        instructions: agent.instructions,
+        scheduled: true,
+        input: JSON.stringify({
+          channel: { name: agent.channel_name, visibility: agent.visibility },
+          task: schedule.prompt,
+          recentMessages,
+          scheduledFor: job.scheduledFor.toISOString(),
+          lastSucceededFor: lastSucceededFor?.toISOString() ?? null,
+          currentTime: { timestamp: new Date().toISOString(), timezone: schedule.timeZone },
+        }),
+        web: agent.web,
+        webContext: JSON.stringify([agent.instructions, schedule.prompt]),
+        signal,
+        authorize,
+        provider: { kind: provider.kind, model: agent.provider_model, baseUrl: provider.baseUrl, apiKey: provider.apiKey },
+        connectors: await Promise.all(connectors.map(async ({ url, tools, token, oauth_state }) => ({
+          url, tools, token: token ? await symmetricDecrypt({ key: secret, data: token }) : undefined,
+          ...(oauth_state && { oauth: mcpOAuthCredentials(store, secret, origin, { agentId: agent.agent_id, url }, { signal, authorize }) }),
+        }))),
+      });
+      const post = toUSVString(body.replaceAll("\u0000", "")).trim();
+      if (!post) throw new BuiltInAgentRuntimeError("The scheduled agent returned no post.", true);
+      output = { body: post };
+    }
+  } catch (error) {
+    output = { error: error instanceof BuiltInAgentRuntimeError ? error.message : "The scheduled channel agent could not complete its run." };
+  } finally {
+    stopMonitor.abort();
+    await monitor;
+  }
+  await store.finishChannelAgentSchedule(job, shutdown.aborted ? "requeue" : output);
+}
+
+export async function runScheduledChannelAgentWorker(store: ChatStore, secret: string, origin: string,
+  providers: AiProviderRegistry, shutdown: AbortSignal, onError: () => void) {
+  while (!shutdown.aborted) {
+    try {
+      const job = await store.claimChannelAgentSchedule();
+      if (job) {
+        await handleScheduledJob(store, secret, origin, providers, job, shutdown);
+        continue;
+      }
+    } catch {
+      onError();
+    }
+    await wait(2_000, undefined, { signal: shutdown }).catch(() => {});
   }
 }

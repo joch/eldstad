@@ -16,7 +16,13 @@ A workspace admin can set up named agents and assign each to one or more local c
 
 With Community safeguards on, a workspace owner can turn on **Community channel agents** under **Settings → Workspace → Workspace details**. Owners and admins can then use **AI & agents** to check providers and configure channel agents. Members can mention enabled agents in their assigned channels. Channel agents can listen for events in channels staff configure, including member joins in the announcement channel.
 
-Member requests use the configured model and any enabled public web access. MCP tools are available to staff on explicit mentions. Community safeguards keep personal agents and agent workflow buttons disabled.
+Member requests use the configured model and any enabled public web access. On explicit mentions, staff can use configured MCP tools. Community safeguards keep personal agents and agent workflow buttons disabled.
+
+### Schedule a channel post
+
+Edit a channel agent under **Settings → Workspace → AI & agents → Channel agents** and turn on **Post on a schedule**. Choose an assigned channel, a daily, weekday, or weekly cadence, and a local time with its time zone. Enter a scheduled task or use the agent’s existing instructions. The enabled agent receives recent messages from the destination and publishes a new post there. The editor shows the next run and the last result. Pause the schedule to keep its settings, or turn it off to remove it.
+
+Scheduled agents use configured public web access and connector tools marked read-only. Give the agent the source and reporting period for recurring summaries, or ask it to find open questions in its channel. Grant connectors access only to sources appropriate for the channel’s audience.
 
 ### Listen for channel events
 

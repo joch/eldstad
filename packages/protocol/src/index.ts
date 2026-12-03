@@ -651,6 +651,7 @@ export interface BuiltInAgentConnectorInput {
 export const maxBuiltInAgentConnectors = 8;
 export const maxBuiltInAgentChannels = 50;
 export const maxBuiltInAgentInstructionsLength = 12_016;
+export const maxChannelAgentSchedulePromptLength = 4_000;
 export const builtInAgentListenEvents = ["channel_message", "thread_reply", "member_join", "reaction", "message_edit"] as const;
 export type BuiltInAgentListenEvent = (typeof builtInAgentListenEvents)[number];
 
@@ -666,23 +667,40 @@ export interface BuiltInAgentConnectorTool {
   readOnly: boolean;
 }
 
+export interface ChannelAgentScheduleInput {
+  channelId: string;
+  recurrence: "daily" | "weekdays" | "weekly";
+  time: string;
+  timeZone: string;
+  weekday?: number;
+  prompt?: string;
+  paused: boolean;
+}
+
+export interface ChannelAgentSchedule extends ChannelAgentScheduleInput {
+  nextRunAt: string | null;
+  lastRun?: { at: string; error?: string };
+}
+
 export interface BuiltInAgentConfigInput {
   name: string;
   instructions: string;
   channelId?: string;
   channelIds?: string[];
   listenSubscriptions?: BuiltInAgentListenSubscription[];
+  schedule?: ChannelAgentScheduleInput | null;
   enabled: boolean;
   provider: BuiltInAgentProviderInput;
   web: boolean;
   connectors: BuiltInAgentConnectorInput[];
 }
 
-export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "connectors"> {
+export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "connectors" | "schedule"> {
   id: string;
   channelId: string;
   channelIds: string[];
   listenSubscriptions: BuiltInAgentListenSubscription[];
+  schedule?: ChannelAgentSchedule;
   avatarId?: string;
   connectors: (Pick<BuiltInAgentConnectorInput, "url" | "tools"> & {
     hasToken: boolean;

@@ -4,6 +4,7 @@ import { agentOAuthScopes, agentScopes, builtInAgentListenEvents, carryMessageRe
 import type {
   AgentApprovalDraftEdits, AgentChannelSelection, AgentConnection, AgentOAuthGrant, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription, ChatWorkspaceUpdate,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
+  ChannelAgentSchedule,
   ChannelAgentWorkflowField, ChannelAgentWorkflowInput, ChannelAgentWorkflowRun, ChannelAgentWorkflowSnapshot, StartChannelAgentWorkflowInput,
   ChannelPostingPolicy, ChannelSettingsInput,
   ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflow, ChannelSupportWorkflowInput, ChannelSupportWorkflowSnapshot,
@@ -38,6 +39,7 @@ import type { SignInCapabilities, SignInMethod, SignInMethods } from "./sign-in-
 import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store-access.js";
 import { agentOAuthGrantOf, effectiveAgentOAuthScopes, liveAgentCredential, type AgentOAuthGrantInput, type VerifiedAgentOAuthAccess } from "./store-agent-oauth.js";
 import { conversationName, isDirectChannel, isRoomChannel, unreadConversation, unreadRoom } from "./store-channel-queries.js";
+import * as channelAgentSchedules from "./store-channel-agent-schedules.js";
 import { selectHistoryPage, type HistoryBounds } from "./store-chat-history.js";
 import { checkCommunityMessage, consumeCommunityPost, restrictsCommunityMember } from "./store-community.js";
 import * as communityJoinStore from "./store-community-join.js";
@@ -83,7 +85,7 @@ export type BuiltInAgentOAuthBinding = BuiltInAgentOAuthDraft | { agentId: strin
 type OAuthChange<T> = { value: T; secret?: string; reconnect?: true };
 type BuiltInAgentDetails = BuiltInAgentRecord & { name: string; avatar_id: string | null; channel_ids: string[] };
 
-function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAgentConnectorRecord[]): BuiltInAgentConfig {
+function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAgentConnectorRecord[], schedule?: ChannelAgentSchedule): BuiltInAgentConfig {
   const { agent_id, name, channel_id, channel_ids, listen_subscriptions,
     enabled, instructions, web, provider_kind, provider_model, avatar_id } = settings;
   return {
@@ -93,6 +95,7 @@ function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAg
       return events?.length ? [{ channelId, events }] : [];
     }),
     provider: { kind: provider_kind, model: provider_model },
+    ...(schedule && { schedule }),
     ...(avatar_id && { avatarId: avatar_id }),
     connectors: connectors.map(({ url, tools, token, oauth_state, oauth_needs_reconnect }) => ({
       url, tools, hasToken: Boolean(token),
@@ -4051,15 +4054,16 @@ export class ChatStore {
       const channels = await ownedRooms.select(["channel.id", "channel.name"]).where("channel.archived_at", "is", null)
         .where(this.unsharedChannel(sql<string>`channel.id`)).orderBy("channel.name").execute();
       const settings = await this.manageableBuiltInAgents(transaction, workspace.id, userId).orderBy("agent.name").execute();
-      const connectors = settings.length ? await this.builtInAgentConnectors(transaction)
-        .where("agent_id", "in", settings.map(({ agent_id }) => agent_id)).execute() : [];
+      const agentIds = settings.map(({ agent_id }) => agent_id);
+      const connectors = agentIds.length ? await this.builtInAgentConnectors(transaction).where("agent_id", "in", agentIds).execute() : [];
+      const schedules = await channelAgentSchedules.readChannelAgentSchedules(transaction, agentIds);
       const byAgent = new Map<string, BuiltInAgentConnectorRecord[]>();
       for (const connector of connectors) {
         const group = byAgent.get(connector.agent_id);
         if (group) group.push(connector);
         else byAgent.set(connector.agent_id, [connector]);
       }
-      return { channels, agents: settings.map((row) => builtInAgentConfig(row, byAgent.get(row.agent_id) ?? [])) };
+      return { channels, agents: settings.map((row) => builtInAgentConfig(row, byAgent.get(row.agent_id) ?? [], schedules.get(row.agent_id))) };
     });
   }
 
@@ -4272,7 +4276,8 @@ export class ChatStore {
         && previous.instructions === input.instructions && previous.web === input.web
         && previous.provider_kind === input.provider.kind && previous.provider_model === input.provider.model
         && isDeepStrictEqual(savedConnectors, connectors)) {
-        return builtInAgentConfig(previous, savedConnectors);
+        const schedule = await channelAgentSchedules.configureChannelAgentSchedule(transaction, agentId, userId, channelIds, input.schedule);
+        return builtInAgentConfig(previous, savedConnectors, schedule);
       }
       if (previous && previous.name !== input.name) {
         await transaction.updateTable("agents").set({ name: input.name }).where("id", "=", agentId).execute();
@@ -4299,8 +4304,26 @@ export class ChatStore {
         status: "cancelled", error: "The agent settings changed.", claim_id: null, claim_until: null,
       }).where("agent_id", "=", agentId).where("status", "in", ["queued", "running", "waiting_approval"]).returning("id").execute();
       await this.closeBuiltInAgentApprovals(transaction, cancelled.map(({ id }) => id));
-      return builtInAgentConfig({ ...settings, channel_ids: channelIds, name: input.name, avatar_id: previous?.avatar_id ?? null }, connectors);
+      const schedule = await channelAgentSchedules.configureChannelAgentSchedule(transaction, agentId, userId, channelIds, input.schedule);
+      return builtInAgentConfig({ ...settings, channel_ids: channelIds, name: input.name, avatar_id: previous?.avatar_id ?? null }, connectors, schedule);
     });
+  }
+
+  claimChannelAgentSchedule() {
+    return channelAgentSchedules.claimChannelAgentSchedule(this.db);
+  }
+
+  readChannelAgentScheduleJob(job: channelAgentSchedules.ChannelAgentScheduleJob) {
+    return channelAgentSchedules.readChannelAgentScheduleJob(this.db, job);
+  }
+
+  mayRunChannelAgentSchedule(job: channelAgentSchedules.ChannelAgentScheduleJob) {
+    return channelAgentSchedules.mayRunChannelAgentSchedule(this.db, job);
+  }
+
+  finishChannelAgentSchedule(job: channelAgentSchedules.ChannelAgentScheduleJob, output: { body: string } | { error: string } | "requeue") {
+    return channelAgentSchedules.finishChannelAgentSchedule(this.db, job, output,
+      (database, channelId, sequence, messageId) => this.recordPost(database, channelId, sequence, messageId));
   }
 
   private activeBuiltInAgentConversation(database: Database, userId: string, channelId: string, threadId: string) {

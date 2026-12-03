@@ -15,7 +15,7 @@ import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
   contextFixtures, listeningFixtures, memberJoinFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
   personalOAuthQuestion, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
-  secondConnectorUrl, steeringFixtures, waitForSteeringSignal, workflowWritePrompt, writeAnswer, writeArguments, writeQuestion,
+  scheduledChannelFixture, secondConnectorUrl, steeringFixtures, waitForSteeringSignal, workflowWritePrompt, writeAnswer, writeArguments, writeQuestion,
   draftConnectorUrl, editDraftQuestion, fixtureDraftSent, fixtureMessage,
   writingDraftQuestion, writingDraftRevise, writingDraftConflict, writingDraftIndependent,
   personalHistoryQuestion, personalHistoryRevoked, personalStopQuestion, personalRetryQuestion,
@@ -1596,6 +1596,105 @@ test("channel agents can run independently with separate MCP credentials", {
       await updateCommunitySettings({ communityMode: false, ...optOut });
     }
     assert.equal((await json(personalPath, { cookie: restartedOwner })).available, true);
+  });
+
+  await t.test("scheduled channel agents publish one top-level digest and honor community opt-out", async () => {
+    const { channel: digestRoom } = await json(channelsPath,
+      post({ name: "daily-digests", visibility: "workspace" }, restartedOwner), 201);
+    const timeZone = "Europe/Stockholm";
+    const time = new Intl.DateTimeFormat("en-GB", { timeZone, hourCycle: "h23", hour: "2-digit", minute: "2-digit" })
+      .format(Date.now() + 12 * 60 * 60_000);
+    const schedule = { channelId: digestRoom.id, recurrence: "daily", time, timeZone, paused: false, prompt: scheduledChannelFixture.prompt };
+    const config = { ...setup, name: "eldstad-digest", channelId: digestRoom.id, instructions: scheduledChannelFixture.instructions,
+      connectors: [{ url: scheduledChannelFixture.connector, token: connectorToken }], schedule };
+    const messages = async (cookie) => (await json(`/api/chat?channelId=${digestRoom.id}`, { cookie })).messages;
+    const agentMessages = async (cookie) => (await messages(cookie)).filter(({ author }) => author.kind === "agent");
+    const optOut = { communityChannelAgentsEnabled: false };
+    let digestSettingsPath;
+
+    await updateCommunitySettings({ communityMode: true });
+    try {
+      await write(`/api/chat/messages?channelId=${digestRoom.id}`,
+        post({ body: scheduledChannelFixture.topic, threadId: null, idempotencyKey: randomUUID() }, restartedOwner));
+      await write(settingsPath, post(config, restartedOwner), 403);
+      await updateCommunitySettings({ communityChannelAgentsEnabled: true });
+      await write(settingsPath, post(config, requester.cookie), 403);
+      await write(settingsPath, post({ ...config, schedule: { ...schedule, channelId: defaultChannelId } }, restartedOwner), 400);
+      const { agent } = await json(settingsPath, post(config, restartedOwner), 201);
+      digestSettingsPath = `${settingsPath}/${agent.id}`;
+      const readSchedule = async () => (await json(settingsPath, { cookie: restartedOwner })).agents
+        .find(({ id }) => id === agent.id).schedule;
+      const { nextRunAt, lastRun, ...savedSchedule } = agent.schedule;
+      assert.deepEqual(savedSchedule, schedule);
+      assert.equal(lastRun ?? null, null);
+      assert.ok(Date.parse(nextRunAt) > Date.now());
+      const { agent: paused } = await json(digestSettingsPath, put({ ...config, schedule: { ...schedule, paused: true } }, restartedOwner));
+      assert.equal(paused.schedule.nextRunAt, null);
+      await json(digestSettingsPath, put(config, restartedOwner));
+
+      const forceDue = async (when) => {
+        const { rowCount } = await pool.query("update channel_agent_schedules set next_run_at = $1 where agent_id = $2", [when, agent.id]);
+        assert.equal(rowCount, 1);
+      };
+      await forceDue(new Date(Date.now() - 90_000));
+      let occurrenceId;
+      try {
+        await app.waitForSteeringRequest("channel-digest-first");
+        assert.deepEqual((await messages(restartedOwner)).map(({ body }) => body), [scheduledChannelFixture.topic],
+          "an in-flight schedule does not create a placeholder message");
+        const { rows } = await pool.query("select occurrence_id from channel_agent_schedules where agent_id = $1", [agent.id]);
+        occurrenceId = rows[0].occurrence_id;
+        const { Kysely, PostgresDialect } = requireServer("kysely");
+        const { claimChannelAgentSchedule } = await import("../apps/server/dist/store-channel-agent-schedules.js");
+        const competitor = new Kysely({ dialect: new PostgresDialect({ pool }) });
+        assert.equal(await claimChannelAgentSchedule(competitor), undefined, "another worker cannot claim the active occurrence");
+      } finally {
+        await app.releaseSteeringRequest("channel-digest-first");
+      }
+
+      let first;
+      for (let attempt = 0; attempt < 80; attempt++) {
+        first = await agentMessages(restartedOwner);
+        if (first.length) break;
+        await wait(100);
+      }
+      assert.equal(first.length, 1, logs());
+      assert.equal(first[0].threadId, null);
+      const { id: authorId, name: authorName, kind } = first[0].author;
+      assert.deepEqual({ authorId, authorName, kind }, { authorId: agent.id, authorName: agent.name, kind: "agent" });
+      assert.equal(first[0].body, scheduledChannelFixture.digest);
+      assert.deepEqual(await agentMessages(requester.cookie), first);
+      assert.equal((await pool.query("select id from messages where agent_id = $1 and idempotency_key = $2", [agent.id, occurrenceId])).rows[0]?.id,
+        first[0].id, "the published message uses the scheduled occurrence as its idempotency key");
+      const afterFirst = await readSchedule();
+      assert.ok(Date.parse(afterFirst.nextRunAt) > Date.now());
+      assert.ok(Date.parse(afterFirst.lastRun.at) > 0);
+      assert.equal(afterFirst.lastRun.error, undefined);
+
+      await forceDue(new Date(Date.now() - 30_000));
+      try {
+        await app.waitForSteeringRequest("channel-digest-repeat");
+        await updateCommunitySettings(optOut);
+      } finally {
+        await app.releaseSteeringRequest("channel-digest-repeat");
+      }
+      let claim;
+      for (let attempt = 0; attempt < 80; attempt++) {
+        const { rows } = await pool.query("select claim_id from channel_agent_schedules where agent_id = $1", [agent.id]);
+        claim = rows[0]?.claim_id;
+        if (!claim) break;
+        await wait(100);
+      }
+      assert.ok(!claim, `The opted-out run still holds its claim.\n${logs()}`);
+      assert.deepEqual(await agentMessages(requester.cookie), first, "opting out during the next run prevents another post");
+      const deleted = await json(digestSettingsPath, put({ ...config, enabled: false, schedule: null }, restartedOwner));
+      assert.equal(deleted.agent.schedule ?? null, null);
+      assert.equal((await pool.query("select 1 from channel_agent_schedules where agent_id = $1", [agent.id])).rowCount, 0);
+      digestSettingsPath = undefined;
+    } finally {
+      if (digestSettingsPath) await json(digestSettingsPath, put({ ...config, enabled: false, schedule: null }, restartedOwner));
+      await updateCommunitySettings({ communityMode: false, ...optOut });
+    }
   });
 
   await t.test("channel support intake keeps one case thread and checks caller permissions", async () => {

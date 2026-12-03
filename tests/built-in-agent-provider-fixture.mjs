@@ -29,6 +29,14 @@ export const memberJoinFixtures = {
   silent: "Stay silent when someone joins.",
   reply: "Welcome to the workspace, Welcomed!",
 };
+export const scheduledChannelFixture = {
+  instructions: "Write concise reports for the channel.",
+  prompt: "Summarize the latest Eldstad repository changes for the channel.",
+  topic: "Prioritize the changes that affect people using the workspace.",
+  connector: "https://git.eldstad.example.test/mcp",
+  commit: "Add the daily channel agent schedule",
+  digest: "Daily Eldstad digest: Add the daily channel agent schedule.",
+};
 export const connectorUrl = "https://crm.eldstad.example.test/mcp";
 export const secondConnectorUrl = "https://billing.eldstad.example.test/mcp";
 export const alternateConnectorUrl = "https://crm.eldstad.example.test/other-mcp";
@@ -204,6 +212,7 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     [secondConnectorUrl, { token: process.env.ELDSTAD_AGENT_FIXTURE_SECOND_CONNECTOR_TOKEN, answer: secondConnectorAnswer }],
     [alternateConnectorUrl, {}],
     [draftConnectorUrl, { token: process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN, mail: true }],
+    [scheduledChannelFixture.connector, { token: process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN, repository: true }],
   ]);
   const pendingConnectorCalls = new Set();
   const oauth = createConnectorOAuthFixture(process.env.BETTER_AUTH_URL);
@@ -257,6 +266,18 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         capabilities: { tools: {} },
       });
       if (message.method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (endpoint.repository) {
+        if (message.method === "tools/list") return respond({ tools: [
+          { name: "list_commits", description: "Read recent changes in the synthetic repository.", annotations: { readOnlyHint: true },
+            inputSchema: { type: "object", properties: { repository: { type: "string" } }, required: ["repository"] } },
+          { name: "create_issue", description: "Write to the synthetic repository.", annotations: { readOnlyHint: false },
+            inputSchema: { type: "object" } },
+        ] });
+        assert.equal(message.method, "tools/call");
+        assert.ok(pendingConnectorCalls.delete(url.href));
+        assert.deepEqual(message.params, { name: "list_commits", arguments: { repository: "joch/eldstad" } });
+        return respond({ content: [{ type: "text", text: scheduledChannelFixture.commit }] });
+      }
       if (endpoint.mail) {
         if (message.method === "tools/list") return respond({ tools: [{
           name: "send_email", description: "Send a synthetic email to the test fixture.",
@@ -312,6 +333,31 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     assert.equal(body.previous_response_id, undefined);
     const [initialInput] = userTexts(body.input);
     const context = initialInput?.startsWith("{") ? JSON.parse(initialInput) : undefined;
+    if (context?.scheduledFor && body.instructions.includes(scheduledChannelFixture.instructions)) {
+      assert.equal(context.channel.name, "daily-digests");
+      assert.equal(context.task, scheduledChannelFixture.prompt);
+      assert.ok(context.recentMessages.some(({ body }) => body === scheduledChannelFixture.topic));
+      assert.ok(!context.recentMessages.some(({ body }) => body === privateBeacon));
+      assert.equal(context.thread, undefined);
+      assert.equal(context.threadUrl, undefined);
+      assert.match(context.scheduledFor, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
+      assert.ok(Date.parse(context.currentTime.timestamp) >= Date.parse(context.scheduledFor));
+      assert.equal(context.currentTime.timezone, "Europe/Stockholm");
+      assert.equal(body.tools.length, 1, "scheduled runs only receive the read-only connector tool");
+      assert.match(body.tools[0].description, /Read-only tool list_commits/);
+      const result = body.input.find(({ type }) => type === "function_call_output");
+      if (!result) {
+        pendingConnectorCalls.add(scheduledChannelFixture.connector);
+        return streamResponse(body, [{ type: "function_call", id: "fc_scheduled_digest", call_id: "call_scheduled_digest",
+          status: "completed", name: body.tools[0].name, arguments: JSON.stringify({ repository: "joch/eldstad" }) }]);
+      }
+      assert.ok(JSON.stringify(result.output).includes(scheduledChannelFixture.commit));
+      const repeat = context.lastSucceededFor != null;
+      if (repeat) assert.ok(Date.parse(context.lastSucceededFor) < Date.parse(context.scheduledFor));
+      await holdSteeringRequest(repeat ? "channel-digest-repeat" : "channel-digest-first", request);
+      return streamResponse(body, [{ type: "message", id: "msg_scheduled_digest", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: scheduledChannelFixture.digest, annotations: [] }] }]);
+    }
     if (context?.instructions && typeof context.body === "string" && body.instructions.includes("Revise the draft")) {
       assert.deepEqual(body.tools ?? [], [], "a draft revision must have no tools");
       assert.deepEqual(Object.keys(context).sort(), ["body", "instructions", "subject"]);

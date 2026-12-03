@@ -1,7 +1,7 @@
 import type {
   AgentApprovalDraftEdits, AgentOAuthScope, AgentScope, AiProviderKind, BuiltInAgentListenEvent,
   BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
-  ChannelAgentWorkflowInput, ChannelPostingPolicy, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
+  ChannelAgentScheduleInput, ChannelAgentWorkflowInput, ChannelPostingPolicy, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
   ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { ColumnType, Generated, Kysely } from "kysely";
@@ -100,6 +100,13 @@ export type BuiltInAgentRecord = {
 export type BuiltInAgentConnectorRecord = {
   agent_id: string; url: string; position: number; tools: string[]; token: string | null;
   oauth_state: string | null; oauth_needs_reconnect: boolean;
+};
+export type ChannelAgentScheduleRecord = {
+  agent_id: string; channel_id: string; configured_by: string;
+  recurrence: ChannelAgentScheduleInput["recurrence"]; local_time: string; time_zone: string; weekday: number | null;
+  prompt: string | null; paused: boolean; next_run_at: Date | null; occurrence_id: string;
+  claim_id: string | null; claim_until: Date | null;
+  last_run_at: Date | null; last_error: string | null; last_succeeded_for: Date | null;
 };
 export type BuiltInAgentOAuthFlow = {
   id: string; state_digest: string; user_id: string; channel_id: string; agent_id: string | null; url: string;
@@ -354,6 +361,7 @@ export interface Tables {
   built_in_agent_connectors: BuiltInAgentConnectorRecord;
   built_in_agent_oauth_flows: Omit<BuiltInAgentOAuthFlow, "id"> & { id: Generated<string> };
   built_in_agent_avatars: { agent_id: string; id: string; content_type: string; bytes: Buffer };
+  channel_agent_schedules: ChannelAgentScheduleRecord;
   built_in_agent_runs: Omit<BuiltInAgentRunRecord, "id" | "status" | "created_at" | "retryable" | "steering_version" | "workflow_input" | "listen_event" | "listen_event_sequence"> & {
     id: Generated<string>; status: Generated<BuiltInAgentRun["status"]>; created_at: Generated<Date>; retryable: Generated<boolean>;
     steering_version: Generated<number>; workflow_input: Generated<ChannelWorkflowAgentInput | null>;

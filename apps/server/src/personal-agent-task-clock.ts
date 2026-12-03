@@ -1,4 +1,4 @@
-import { personalAgentQuestionLimit, type PersonalAgentTaskInput } from "@eldstad/protocol";
+import { maxChannelAgentSchedulePromptLength, personalAgentQuestionLimit, type PersonalAgentTaskInput } from "@eldstad/protocol";
 import { z } from "zod";
 
 type Schedule = Pick<PersonalAgentTaskInput, "recurrence" | "time" | "timeZone" | "date" | "weekday">;
@@ -35,6 +35,16 @@ function requireOccurrenceFields(schedule: Schedule, context: z.RefinementCtx) {
 }
 
 export const taskScheduleFields = z.strictObject(scheduleShape).superRefine(requireOccurrenceFields);
+
+export const channelAgentScheduleInput = z.strictObject({
+  recurrence: z.enum(["daily", "weekdays", "weekly"]),
+  time: scheduleShape.time,
+  timeZone: scheduleShape.timeZone,
+  weekday: scheduleShape.weekday,
+  prompt: z.string().trim().min(1).max(maxChannelAgentSchedulePromptLength).refine((text) => !text.includes("\u0000")).optional(),
+  channelId: z.uuid().transform((value) => value.toLowerCase()),
+  paused: z.boolean(),
+}).superRefine(requireOccurrenceFields);
 
 export const taskScheduleInput = z.strictObject({
   ...scheduleShape,
