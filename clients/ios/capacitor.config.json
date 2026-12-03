@@ -1,0 +1,17 @@
+{
+  "appId": "cloud.eldstad.app",
+  "appName": "Eldstad",
+  "webDir": "dist",
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": [
+        "badge",
+        "sound",
+        "banner"
+      ]
+    }
+  },
+  "ios": {
+    "handleApplicationNotifications": false
+  }
+}
