@@ -46,6 +46,37 @@
   outline: 1px solid var(--focus);
   outline-offset: -1px;
 }
+.composer-reply-context {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 7px;
+  min-height: 36px;
+  padding: 5px 8px;
+  border: 0;
+  border-inline-start: 2px solid var(--accent);
+  border-radius: 5px;
+  background: var(--paper);
+  text-align: start;
+}
+.composer-reply-context:is(:hover, :focus-visible) { background: var(--hover); }
+.composer-reply-context > .chat-icon { color: var(--accent); }
+.composer-reply-context-content { min-width: 0; font-size: 13px; line-height: 17px; }
+.composer-reply-context-content > strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-reply-context-content > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--quiet);
+}
+@media (pointer: coarse) { .composer-reply-context { min-height: 44px; } }
 .composer :is(textarea, .reference-preview) {
   width: 100%;
   min-width: 0;

@@ -4,7 +4,7 @@
   .rail { --rail-gutter: 9px; }
 }
 
-@media (max-width: 680px) {
+@media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
   .workspace { --conversation-gutter: 14px; --composer-bottom: 12px; }
   .workspace, .workspace.has-thread {
     grid-template-columns: minmax(0, 1fr);
@@ -69,4 +69,16 @@
 
 @media (max-width: 380px) {
   .section-header { gap: 2px; }
+}
+
+@media (orientation: landscape) and (min-width: 500px) and (max-height: 360px),
+  (orientation: landscape) and (pointer: coarse) and (max-height: 480px) {
+  .thread-header { display: flex; min-height: 52px; gap: 8px; padding-block: 4px; }
+  .thread-header > :is(.mobile-only, .search-back) { flex: none; }
+  .thread-header .section-title { flex: 1; }
+  .thread-header .section-title p { display: none; }
+  .composer-reply-context-content > span { -webkit-line-clamp: 1; }
+  :is(.composer, .guest-composer):has(.composer-reply-context) textarea {
+    max-height: max(44px, calc(var(--chat-viewport-height, 100dvh) * .2));
+  }
 }

@@ -2,6 +2,13 @@
   padding: var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left);
 }
 
+:root[data-chat-keyboard] :is(.workspace, .guest-workspace) {
+  position: fixed;
+  inset: var(--chat-viewport-top) 0 auto;
+  height: var(--chat-viewport-height);
+  padding-bottom: 0;
+}
+
 .workspace {
   --conversation-gutter: clamp(16px, 2.4vw, 36px);
   --composer-bottom: 20px;

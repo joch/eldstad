@@ -59,8 +59,11 @@
 
 .mobile-navigation { display: none; }
 
-@media (max-width: 680px) {
-  .workspace.mobile-overview { grid-template-rows: minmax(0, 1fr) auto; }
+@media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+  .workspace.mobile-overview {
+    grid-template-rows: minmax(0, 1fr) auto;
+    padding-bottom: 0;
+  }
 
   .mobile-overview {
     --mobile-navigation-surface: color-mix(in srgb, var(--rail) 55%, var(--paper));
@@ -101,9 +104,12 @@
 
   .mobile-navigation {
     display: grid;
+    grid-row: 2;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 2px;
-    padding: 5px 8px 6px;
+    margin-left: calc(-1 * var(--safe-area-left));
+    margin-right: calc(-1 * var(--safe-area-right));
+    padding: 5px calc(8px + var(--safe-area-right)) calc(6px + var(--safe-area-bottom)) calc(8px + var(--safe-area-left));
     border-top: 1px solid var(--divider);
     background: var(--mobile-navigation-surface);
   }

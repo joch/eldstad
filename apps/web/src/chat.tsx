@@ -23,6 +23,7 @@ import { useActivity, useChannelDirectory, useChatData, useSavedMessages } from 
 import { createWorkspaceLive } from "./workspace-live";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { Message, canChangeMessage, messageAnchor } from "./chat-message";
+import { useChatViewport } from "./chat-viewport";
 import { chatPath, currentRoute, linkedConversation, openModerationEvent, useChannelLinkResolution } from "./chat-navigation";
 import type { ChatHistoryState, ChatLink, ChatRoute } from "./chat-navigation";
 import { Timeline, splitConversationMessages } from "./chat-timeline";
@@ -71,6 +72,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   onSignInOptionsChanged: (session: BrowserSession) => void;
 }) {
   const { time, dateTime, date } = useTimeFormatters();
+  useChatViewport();
   const [workspaceLive] = useState(createWorkspaceLive);
   const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut, workspaceLive);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
@@ -203,8 +205,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const activeProfile = profileTarget?.visit === route ? profileTarget : undefined;
   const mobileBack = useRef<() => void>(undefined);
   const swipeBack = useCallback(() => mobileBack.current?.(), []);
-  const sidebarSwipeRef = useSidebarSwipe(phoneLayout && !activityOpen && !searchOpen && !accountPanel && !joinOpen && !deleteTarget
-    && !detailsOpen && !workflowDialogKind && !activeReactionTarget && !activeProfile && !activeReport, swipeBack);
+  const canSwipeBack = phoneLayout && !(mobileList || activityOpen || searchOpen || accountPanel || joinOpen || deleteTarget
+    || detailsOpen || workflowDialogKind || activeReactionTarget || activeProfile || activeReport);
+  const sidebarSwipeRef = useSidebarSwipe(canSwipeBack, swipeBack);
+  const workspaceSurface = !phoneLayout ? "desktop" : mobileHome ? "list" : canSwipeBack ? "detail" : "workspace";
+  const workspaceName = workspace?.name;
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment,
     resolveDraft, syncState, acceptAgentThreadDraft } = useComposerDrafts(onSignOut, user.id);
   const { destinations: draftDestinations, unlistedDirectMessages } = useDraftDestinations(
@@ -554,6 +559,24 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   useLayoutEffect(() => {
     mobileBack.current = openThreadId && !fromSearch && !route.fromActivity && !route.fromSaved ? closeThread : backFromDetail;
   });
+
+  useLayoutEffect(() => {
+    if (!workspaceName) return;
+    // Let the iOS workspace shell place its own rail alongside the channel list.
+    const root = document.documentElement;
+    root.dataset.eldstadWorkspaceSurface = workspaceSurface;
+    root.dataset.eldstadWorkspaceName = workspaceName;
+    function onEdgeBack() {
+      if (document.querySelector("dialog[open]") || window.getSelection()?.isCollapsed === false) return;
+      swipeBack();
+    }
+    if (workspaceSurface === "detail") window.addEventListener("eldstad:edge-back", onEdgeBack);
+    return () => {
+      delete root.dataset.eldstadWorkspaceSurface;
+      delete root.dataset.eldstadWorkspaceName;
+      window.removeEventListener("eldstad:edge-back", onEdgeBack);
+    };
+  }, [workspaceName, workspaceSurface, swipeBack]);
 
   function openLink(next: ChatLink | null, channelId?: string,
     { fromActivity, fromSaved, resumeDraft, fromSearch, agentContext, fromConversation }:
@@ -1371,7 +1394,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
   }
 
-  function composer(parent: string | null, label: string, placeholder: string) {
+  function composer(parent: string | null, label: string, placeholder: string, replyTo?: ChatMessage) {
     const channelId = channel?.id;
     if (!channelId) return null;
     if (archived) return <p className="channel-posting-notice">This channel is archived.</p>;
@@ -1428,7 +1451,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         context={`Asking ${personalAgentName} privately in ${conversationName}`} focus onCancel={closePrompt}
         onAsk={async (question, key) => { await personalAgent.ask(question, key, origin); closePrompt(); }}
         onSessionExpired={onSignOut} />
-      : <Composer label={label} placeholder={placeholder} draft={draft} typing={typing}
+      : <Composer label={label} placeholder={placeholder} draft={draft} typing={typing} replyTo={replyTo}
         reply={parent !== null} allowAttachments={allowAttachments} onSend={() => {
           if (feedback) setPersonalDraftFeedback(undefined);
           void send(scope, parent);
@@ -1744,7 +1767,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               channelId={selectedLocalId} threadId={parentMessage.id}
               latestReply={localThread ? `${localThread.summary.replyCount}:${localThread.summary.latest ?? ""}` : parentMessage.id}
               onSessionExpired={onSignOut} />}
-            {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
+            {composer(parentMessage.id, "Reply to thread", "Reply to thread", parentMessage)}
           </section>
         </ResizableColumn>
       )}
