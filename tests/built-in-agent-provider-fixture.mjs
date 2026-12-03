@@ -503,6 +503,9 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     if (context) {
       // Recognize the old wire format as well so the regression reports the missing context directly.
       const requestBody = typeof context.request === "string" ? context.request : context.request?.body;
+      if (requestBody === "@community-support Where can I get help?") {
+        assert.deepEqual(body.tools ?? [], [], "community member runs cannot use the agent’s configured MCP tools");
+      }
       const contextCase = Object.entries(contextFixtures).find(([, value]) => value === requestBody)?.[0];
       if (contextCase) await writeFile(join(steeringDirectory, `context-${contextCase}.json`),
         JSON.stringify({ instructions: body.instructions, tools: body.tools, context }));

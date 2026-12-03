@@ -7,10 +7,11 @@ export function restrictsCommunityMember(communityMode: boolean, role: Workspace
   return communityMode && role === "member";
 }
 
-export function checkCommunityMessage(body: string, references: MessageReference[]) {
+export function checkCommunityMessage(body: string, references: MessageReference[], channelAgents?: ReadonlySet<string>) {
   if (firstMessageLink(body, references)) throw new RequestError(403, "Only staff can post links in this community.");
-  if (references.some(({ kind }) => kind === "role" || kind === "agent")) {
-    throw new RequestError(403, "Only staff can mention roles or agents in this community.");
+  if (references.some(({ kind }) => kind === "role")) throw new RequestError(403, "Only staff can mention roles in this community.");
+  if (references.some(({ kind, id }) => kind === "agent" && !channelAgents?.has(id))) {
+    throw new RequestError(403, "Members can mention enabled channel agents assigned to this channel.");
   }
   const people = new Set(references.filter(({ kind }) => kind === "user").map(({ id }) => id));
   if (people.size > 3) throw new RequestError(403, "Mention up to three people per community message.");

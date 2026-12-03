@@ -121,6 +121,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const canModerate = workspace?.canManageMembers;
   const openReportCount = activitySummary?.openModerationReports ?? 0;
   const communityMode = Boolean(workspace?.communityMode);
+  const channelAgentsAvailable = !communityMode || workspace?.communityChannelAgentsEnabled;
   const communityMember = communityMode && workspace?.role === "member";
   const { collapsedGroups, toggleGroup } = useCollapsedChannelGroups(user.id, workspace?.id);
   const [ownershipChange, setOwnershipChange] = useState<{
@@ -1763,7 +1764,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               renderControls={(message, onEdit) => renderMessageControls(message, onEdit, true)} renderActions={renderReactions}
               onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
               onRead={(through, automatic) => markRead(parentMessage.id, parentMessage.id, through, automatic)} />
-            {!communityMode && selectedLocalId && !direct && <ThreadAgentRuns key={`${selectedLocalId}:${parentMessage.id}`}
+            {channelAgentsAvailable && selectedLocalId && !direct && <ThreadAgentRuns key={`${selectedLocalId}:${parentMessage.id}`}
               channelId={selectedLocalId} threadId={parentMessage.id}
               latestReply={localThread ? `${localThread.summary.replyCount}:${localThread.summary.latest ?? ""}` : parentMessage.id}
               onSessionExpired={onSignOut} />}

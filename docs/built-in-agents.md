@@ -12,6 +12,12 @@ A workspace admin can set up named agents and assign each to one or more local c
 2. In **Settings → Workspace → AI & agents → Channel agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channels where it is available. Public web search and page reading are optional. The admin can connect up to eight remote MCP servers. Choose credentials appropriate for every assigned channel's audience.
 3. The admin saves and enables the agent. After saving, they can upload or replace its photo, which appears on its replies. The agent appears in the mention picker for eligible members in each selected channel. Disabling it removes it from the pickers and stops pending runs while preserving attribution on earlier replies.
 
+### Use channel agents in a community
+
+With Community safeguards on, a workspace owner can turn on **Community channel agents** under **Settings → Workspace → Workspace details**. Owners and admins can then use **AI & agents** to check providers and configure channel agents. Members can mention enabled agents in their assigned channels. Channel agents can listen for events in channels staff configure, including member joins in the announcement channel.
+
+Member requests use the configured model and any enabled public web access. MCP tools are available to staff on explicit mentions. Community safeguards keep personal agents and agent workflow buttons disabled.
+
 ### Listen for channel events
 
 In the agent editor, use **Listen for** to pick the events that can wake the agent in each assigned channel. Options include new channel messages, thread replies, message edits, reactions added or removed by members, and member joins. Listening starts off for each channel.
@@ -42,7 +48,7 @@ The server determines the run identity and destination from the triggering messa
 
 ### Workflow buttons
 
-In an active, unshared channel you can manage, open **Channel actions → Workflows**. Choose an enabled channel agent, a button label, a prompt, and who can run it. Add short-text, long-text, or choice fields if the agent needs input. Publish the button to the action ribbon or the Channel actions menu. The ribbon moves buttons that don’t fit into **More**. Community safeguards disable built-in agents and workflow buttons.
+In an active, unshared channel you can manage, open **Channel actions → Workflows**. Choose an enabled channel agent, a button label, a prompt, and who can run it. Add short-text, long-text, or choice fields if the agent needs input. Publish the button to the action ribbon or the Channel actions menu. The ribbon moves buttons that don’t fit into **More**. Community safeguards disable workflow buttons.
 
 Starting a workflow opens a thread under the requester’s name with the submitted form values. Eldstad queues an agent run with the button prompt, submitted values, and thread context. The agent follows its configured instructions, can use its authorized connectors, and replies in the same thread. MCP writes use the usual **Review action** controls. Existing cases remain available under **Support cases**.
 

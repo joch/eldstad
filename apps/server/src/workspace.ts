@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { communityLinkLimit, communityPolicyTextLimit, maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDomains } from "@eldstad/protocol";
-import type { ChannelCreationPolicy, ChatUser, CommunityPolicyKind, WorkspaceCommunityJoinSettings, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
+import type { ChatUser, CommunityPolicyKind, UpdateWorkspaceSettingsInput, WorkspaceCommunityJoinSettings, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { maxRasterImageBytes, rasterImageContentType, rawImageContentType, sendRasterImage } from "./raster-image.js";
@@ -15,7 +15,6 @@ type JoinInput = { token: string; name: string; email: string; password: string 
 type SetupInput = JoinInput & { workspaceName: string };
 type PasswordResetInput = Pick<JoinInput, "token" | "password">;
 type WorkspaceConfig = { demo: boolean; origin: string; setupToken?: string; signupChallenge?: SignupChallenge };
-type SettingsInput = { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy; communityMode?: boolean };
 type MemberParams = { memberId: string };
 type MemberRoleInput = { role: WorkspaceRole };
 type SignupRequest = { email: string; inviteToken?: string; challengeToken?: string };
@@ -212,13 +211,14 @@ export function registerWorkspaceRoutes(
   });
 
   app.get("/api/workspace/settings", async (request) => store.getWorkspaceSettings((await requirePrivateUser(request)).id));
-  app.patch<{ Body: SettingsInput }>("/api/workspace/settings", {
+  app.patch<{ Body: UpdateWorkspaceSettingsInput }>("/api/workspace/settings", {
     schema: { body: {
       type: "object", additionalProperties: false, required: ["name", "defaultChannelId"],
       properties: {
         name, defaultChannelId: uuid,
         channelCreationPolicy: { type: "string", enum: ["everyone", "admins", "owners"] },
         communityMode: { type: "boolean" },
+        communityChannelAgentsEnabled: { type: "boolean" },
       },
     } },
   }, async (request) => {
@@ -228,6 +228,7 @@ export function registerWorkspaceRoutes(
       defaultChannelId: request.body.defaultChannelId.toLowerCase(),
       channelCreationPolicy: request.body.channelCreationPolicy,
       communityMode: request.body.communityMode,
+      communityChannelAgentsEnabled: request.body.communityChannelAgentsEnabled,
     });
   });
 

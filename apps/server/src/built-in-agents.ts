@@ -87,13 +87,13 @@ export function registerBuiltInAgentRoutes(
 
   const personalAgentModelPath = `${providersPath}/personal-agent`;
   app.get(personalAgentModelPath, async (request): Promise<PersonalAgentModelSettings> => {
-    await store.requireAiProviderOwner((await requireUser(request)).id);
+    await store.requirePersonalAgentModelOwner((await requireUser(request)).id);
     const provider = await store.personalAgentModel() ?? personalAgentDefault;
     return { provider: provider ? { kind: provider.kind, model: provider.model } : null };
   });
   app.put(personalAgentModelPath, async (request): Promise<PersonalAgentModelSettings> => {
     const { id } = await requireUser(request);
-    await store.requireAiProviderOwner(id);
+    await store.requirePersonalAgentModelOwner(id);
     const { provider } = parse(personalAgentModelInput, request.body, "Choose an AI provider and enter a valid model.");
     if (!providers[provider.kind].apiKey) throw new RequestError(422, "Configure the provider’s API key on the server first.");
     await store.setPersonalAgentModel(id, provider);
@@ -329,7 +329,7 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
     if (!signal.aborted) reportWorking(true);
     const authorize = async () => {
       signal.throwIfAborted();
-      if (!await store.mayRunBuiltInAgent(job)) throw new Error("The agent run is no longer available.");
+      if (!await store.mayRunBuiltInAgent(job, connectors.length > 0)) throw new Error("The agent run is no longer available.");
     };
     const body = await runBuiltInAgent({
       name: agent.name,

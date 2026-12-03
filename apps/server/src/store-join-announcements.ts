@@ -39,7 +39,7 @@ export async function setJoinAnnouncementChannel(database: Database, userId: str
 
 export async function announceWorkspaceJoin(database: Database, workspaceId: string, userId: string, name: string): Promise<void> {
   // Signup has already locked this workspace and its workspace-visible channels.
-  const workspace = await database.selectFrom("workspaces").select(["join_announcement_channel_id", "community_mode"])
+  const workspace = await database.selectFrom("workspaces").select(["join_announcement_channel_id", "community_mode", "community_channel_agents_enabled"])
     .where("id", "=", workspaceId).executeTakeFirstOrThrow();
   const channelId = workspace.join_announcement_channel_id;
   if (!channelId || !await joinAnnouncementChannels(database, workspaceId).where("channel.id", "=", channelId).executeTakeFirst()) return;
@@ -50,7 +50,7 @@ export async function announceWorkspaceJoin(database: Database, workspaceId: str
     body: `${name} joined the workspace.`, sequence, idempotency_key: randomUUID(),
   }).returning("id").executeTakeFirstOrThrow();
 
-  if (!workspace.community_mode) {
+  if (!workspace.community_mode || workspace.community_channel_agents_enabled) {
     const agents = await database.selectFrom("built_in_agent_settings as settings")
       .innerJoin("agent_channel_grants as grant", "grant.agent_id", "settings.agent_id")
       .select(["settings.agent_id", "settings.revision"]).where("settings.workspace_id", "=", workspaceId).where("grant.channel_id", "=", channelId)

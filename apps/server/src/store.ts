@@ -15,7 +15,7 @@ import type {
   WorkspaceEmoji, WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
   CommunityPolicyKind, WorkspaceCommunityJoinSettings,
   ModerationReportInput, ModerationReportStatus, ModerationResolutionInput,
-  ChatActivitySummary, UpdateChatPushPreferences,
+  ChatActivitySummary, UpdateChatPushPreferences, UpdateWorkspaceSettingsInput,
 } from "@eldstad/protocol";
 import { type Expression, type ExpressionBuilder, Kysely, type NotNull, PostgresDialect, type Selectable, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
@@ -295,9 +295,12 @@ function channelOf(channel: ChannelRecord): ChatChannel {
   };
 }
 
-function workspaceSummary({ id, name, demo, role, community_mode }: Pick<WorkspaceRecord, "id" | "name" | "demo" | "role" | "community_mode">,
+type WorkspaceSummaryRecord = Pick<WorkspaceRecord, "id" | "name" | "demo" | "role" | "community_mode" | "community_channel_agents_enabled">;
+
+function workspaceSummary({ id, name, demo, role, community_mode, community_channel_agents_enabled }: WorkspaceSummaryRecord,
   logoId?: string | null): WorkspaceSummary {
   return { id, name, role, ...(logoId && { logoId }), ...(community_mode && { communityMode: true as const }),
+    ...(community_mode && community_channel_agents_enabled && { communityChannelAgentsEnabled: true as const }),
     canManageMembers: !demo && (role === "owner" || role === "admin"), canManageSettings: !demo && role === "owner" };
 }
 
@@ -313,10 +316,14 @@ function canCreateChannel(role: WorkspaceRole, policy: ChannelCreationPolicy, co
   return role === "owner" || policy === "everyone" || (role === "admin" && policy === "admins");
 }
 
+function canUseChannelAgentConnectors(agent: { community_mode: boolean; requester_role: WorkspaceRole }): boolean {
+  return !restrictsCommunityMember(agent.community_mode, agent.requester_role);
+}
+
 function workspaceOfChannel(channel: { workspace_id: string; workspace_name: string; workspace_logo_id: string | null;
-  demo: boolean; workspace_role: WorkspaceRole; community_mode: boolean }): WorkspaceSummary {
+  demo: boolean; workspace_role: WorkspaceRole; community_mode: boolean; community_channel_agents_enabled: boolean }): WorkspaceSummary {
   return workspaceSummary({ id: channel.workspace_id, name: channel.workspace_name, demo: channel.demo, role: channel.workspace_role,
-    community_mode: channel.community_mode },
+    community_mode: channel.community_mode, community_channel_agents_enabled: channel.community_channel_agents_enabled },
     channel.workspace_logo_id);
 }
 
@@ -741,9 +748,7 @@ export class ChatStore {
     return communityJoinStore.communityPolicyPage(this.db, kind);
   }
 
-  async updateWorkspaceSettings(userId: string,
-    input: { name: string; defaultChannelId: string; channelCreationPolicy?: ChannelCreationPolicy; communityMode?: boolean },
-  ): Promise<WorkspaceSettings> {
+  async updateWorkspaceSettings(userId: string, input: UpdateWorkspaceSettingsInput): Promise<WorkspaceSettings> {
     return this.db.transaction().execute(async (transaction) => {
       const workspace = await workspaceForRole(transaction, userId, "owner", { lock: true });
       const settings = await this.settingsForWorkspace(transaction, workspace);
@@ -752,7 +757,9 @@ export class ChatStore {
       }
       const channelCreationPolicy = input.channelCreationPolicy ?? workspace.channel_creation_policy;
       const communityMode = input.communityMode ?? workspace.community_mode;
-      if (communityMode && !workspace.community_mode) {
+      const communityChannelAgentsEnabled = communityMode && (input.communityChannelAgentsEnabled ?? workspace.community_channel_agents_enabled);
+      const enteringCommunity = communityMode && !workspace.community_mode;
+      if (enteringCommunity) {
         const existing = await sql`select 1 where
           exists (select 1 from channel_shares s join channels c on c.id = s.channel_id
             where c.workspace_id = ${workspace.id} and s.revoked_at is null
@@ -763,14 +770,29 @@ export class ChatStore {
         `.execute(transaction);
         if (existing.rows.length) throw new RequestError(409, "Disconnect shared channels and cancel federation invitations before turning on Community safeguards.");
       }
+      if (enteringCommunity || (communityMode && workspace.community_channel_agents_enabled && !communityChannelAgentsEnabled)) {
+        // A run queued against the old settings must stay invalid if channel agents are enabled again.
+        const agents = await transaction.updateTable("built_in_agent_settings").set({ revision: randomUUID() })
+          .where("workspace_id", "=", workspace.id).returning("agent_id").execute();
+        const agentIds = agents.map(({ agent_id }) => agent_id);
+        if (agentIds.length) {
+          const cancelled = await transaction.updateTable("built_in_agent_runs").set({
+            status: "cancelled", error: "The workspace’s channel agent settings changed.", claim_id: null, claim_until: null,
+          }).where("agent_id", "in", agentIds).where("status", "in", ["queued", "running", "waiting_approval"]).returning("id").execute();
+          await this.closeBuiltInAgentApprovals(transaction, cancelled.map(({ id }) => id));
+        }
+      }
       if (workspace.name !== input.name || workspace.default_channel_id !== input.defaultChannelId
-        || workspace.channel_creation_policy !== channelCreationPolicy || workspace.community_mode !== communityMode) {
+        || workspace.channel_creation_policy !== channelCreationPolicy || workspace.community_mode !== communityMode
+        || workspace.community_channel_agents_enabled !== communityChannelAgentsEnabled) {
         await transaction.updateTable("workspaces")
           .set({ name: input.name, default_channel_id: input.defaultChannelId, channel_creation_policy: channelCreationPolicy,
-            community_mode: communityMode })
+            community_mode: communityMode, community_channel_agents_enabled: communityChannelAgentsEnabled,
+            profile_version: sql<string>`profile_version + 1` })
           .where("id", "=", workspace.id).execute();
       }
-      return { ...settings, workspace: workspaceSummary({ ...workspace, name: input.name, community_mode: communityMode }, settings.workspace.logoId),
+      return { ...settings, workspace: workspaceSummary({ ...workspace, name: input.name, community_mode: communityMode,
+        community_channel_agents_enabled: communityChannelAgentsEnabled }, settings.workspace.logoId),
         defaultChannelId: input.defaultChannelId, channelCreationPolicy };
     });
   }
@@ -1147,7 +1169,8 @@ export class ChatStore {
         "channel.direct_group_ids", "direct_peer_avatar.id as direct_peer_avatar_id", "direct_group.participants as direct_group_participants",
         "workspace.id as workspace_id", "workspace.name as workspace_name", "workspace.demo", "workspace.default_channel_id",
         "workspace_logo.id as workspace_logo_id",
-        "workspace.profile_version", "workspace.channel_creation_policy", "workspace.community_mode", "workspace_membership.role as workspace_role", "membership.role", "share.peer_name as shared_with"])
+        "workspace.profile_version", "workspace.channel_creation_policy", "workspace.community_mode", "workspace.community_channel_agents_enabled",
+        "workspace_membership.role as workspace_role", "membership.role", "share.peer_name as shared_with"])
       .select([conversationName.as("name"), isDirectChannel.as("is_direct"), sql<boolean>`exists (
         select 1 from federation_relationships r where r.channel_id = channel.id and
           (r.state = 'active' or (r.state = 'pending' and r.expires_at > clock_timestamp()))
@@ -1559,7 +1582,7 @@ export class ChatStore {
   }
 
   private async referenceChoices(
-    database: Database, userId: string, channel: { id: string; workspace_id: string },
+    database: Database, userId: string, channel: { id: string; workspace_id: string; community_mode: boolean; workspace_role: WorkspaceRole },
   ) {
     const users = await this.channelPeople(database, userId, channel);
     const channels = await this.visibleChannels(database, userId)
@@ -1586,7 +1609,8 @@ export class ChatStore {
       else roleAudiences.set(id, { id, name, handle, recipients: [user_id] });
     }
     const agents = await this.builtInAgentChannel(database, channel.id).select(["agent.id", "agent.name"])
-      .unionAll(this.externalAgentChannel(database, channel.id).select(["agents.id", "agents.name"]))
+      .$if(!restrictsCommunityMember(channel.community_mode, channel.workspace_role), (query) => query
+        .unionAll(this.externalAgentChannel(database, channel.id).select(["agents.id", "agents.name"])))
       .orderBy("name").orderBy("id").execute();
     return { users, channels, roleAudiences, agents };
   }
@@ -1598,7 +1622,7 @@ export class ChatStore {
       const restrictMentions = restrictsCommunityMember(channel.community_mode, channel.workspace_role);
       const roles = restrictMentions ? []
         : [...roleAudiences.values()].map(({ id, name, handle, recipients }) => ({ id, name, handle, memberCount: recipients.length }));
-      return { users, channels, ...(roles.length && { roles }), ...(!restrictMentions && agents.length && { agents }) };
+      return { users, channels, ...(roles.length && { roles }), ...(agents.length && { agents }) };
     });
   }
 
@@ -3084,13 +3108,21 @@ export class ChatStore {
       .innerJoin("workspaces as workspace", (join) => join.on("workspace.id", "=", channel.workspace_id))
       .innerJoin("workspace_members as member", (join) => join.onRef("member.workspace_id", "=", "workspace.id")
         .onRef("member.user_id", "=", "membership.user_id").on("member.revoked_at", "is", null))
-      .select(["membership.channel_id", "membership.role", "workspace.community_mode", "member.role as workspaceRole"])
+      .select(["membership.channel_id", "membership.role", "workspace.community_mode", "workspace.community_channel_agents_enabled", "member.role as workspaceRole"])
       .where("membership.channel_id", "=", channel.id).where("membership.user_id", "=", userId).forShare("membership").executeTakeFirst();
     if (!membership) throw channelId === undefined ? new RequestError(403, "You do not have access to this channel.") : unavailable();
     if (!allowArchived) requireWritableChannel(locked);
     return { ...membership, role: channel.is_direct ? "member" as const : membership.role, isDirect: channel.is_direct,
       directPeerId: channel.direct_peer_id, directGroupIds: channel.direct_group_ids, workspaceId: channel.workspace_id,
       canPost: canPostToChannel({ ...locked, role: membership.role, workspace_role: membership.workspaceRole }) };
+  }
+
+  private async checkCommunityMemberPost(database: Database, workspaceId: string, channelId: string, userId: string,
+    body: string, references: MessageReference[]) {
+    const agents = references.some(({ kind }) => kind === "agent")
+      ? await this.builtInAgentChannel(database, channelId).select("agent.id").execute() : [];
+    checkCommunityMessage(body, references, new Set(agents.map(({ id }) => id)));
+    await consumeCommunityPost(database, workspaceId, userId);
   }
 
   private requireOwner(role: "owner" | "member"): void {
@@ -3334,7 +3366,8 @@ export class ChatStore {
     const references = checkedReferenceRanges(input.body, input.references ?? []);
     const referenceDigest = references.length ? createHash("sha256").update(JSON.stringify(references)).digest("hex") : null;
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId, directPeerId, directGroupIds, isDirect, workspaceId, community_mode, workspaceRole, canPost } =
+      const { channel_id: channelId, directPeerId, directGroupIds, isDirect, workspaceId, community_mode,
+        community_channel_agents_enabled, workspaceRole, canPost } =
         await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       const existing = await transaction.selectFrom("messages").selectAll().select(steeredAgent)
         .where("channel_id", "=", channelId).where("author_id", "=", user.id)
@@ -3361,8 +3394,7 @@ export class ChatStore {
         if (isDirect && !await this.startedCommunityDirectMessage(transaction, channelId)) {
           throw new RequestError(403, "Only staff can start a direct message in this community.");
         }
-        checkCommunityMessage(input.body, references);
-        await consumeCommunityPost(transaction, workspaceId, user.id);
+        await this.checkCommunityMemberPost(transaction, workspaceId, channelId, user.id, input.body, references);
       }
       if (directPeerId && !await this.activeWorkspaceMembers(transaction, workspaceId)
         .select("person.id").where("person.id", "=", directPeerId).executeTakeFirst()) {
@@ -3401,7 +3433,7 @@ export class ChatStore {
       await this.saveReferences(transaction, channelId, message.id, resolvedReferences);
       const agentIds = [...new Set(resolvedReferences.filter(({ kind }) => kind === "agent").map(({ id }) => id))];
       const steered = agentIds.length > 0 && await this.enqueueOrSteerBuiltInAgents(transaction, user.id, channelId, message, agentIds);
-      if (!isDirect && !community_mode) {
+      if (!isDirect && (!community_mode || community_channel_agents_enabled)) {
         await this.enqueueListeningAgents(transaction, user.id, channelId, message, sequence,
           { type: message.thread_id ? "thread_reply" : "channel_message" }, agentIds.length > 0);
       }
@@ -3429,7 +3461,7 @@ export class ChatStore {
 
   async editMessage(user: ChatUser, selectedChannelId: string, messageId: string, input: EditMessageInput): Promise<ChatMessage> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId, isDirect, workspaceId, community_mode, workspaceRole } =
+      const { channel_id: channelId, isDirect, workspaceId, community_mode, community_channel_agents_enabled, workspaceRole } =
         await this.lockMemberChannel(transaction, user.id, selectedChannelId);
       let message = await transaction.selectFrom("messages").selectAll().select(steeredAgent)
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("author_id", "=", user.id)
@@ -3454,8 +3486,7 @@ export class ChatStore {
 
       if (changed) {
         if (restrictsCommunityMember(community_mode, workspaceRole)) {
-          checkCommunityMessage(input.body, references);
-          await consumeCommunityPost(transaction, workspaceId, user.id);
+          await this.checkCommunityMemberPost(transaction, workspaceId, channelId, user.id, input.body, references);
         }
         const resolved = referencesChanged ? await this.resolveReferences(transaction, user.id, channelId, input.body, references,
           { body: message.body, rows: previousRows }) : undefined;
@@ -3480,7 +3511,7 @@ export class ChatStore {
         await transaction.insertInto("channel_events").values({
           channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
         }).execute();
-        if (!isDirect && !community_mode) {
+        if (!isDirect && (!community_mode || community_channel_agents_enabled)) {
           await this.enqueueListeningAgents(transaction, user.id, channelId, message, sequence,
             { type: "message_edit", editVersion: edited.edit_version });
         }
@@ -3574,7 +3605,7 @@ export class ChatStore {
       .innerJoin("workspaces as workspace", "workspace.id", "channel.workspace_id")
       .where("channel.id", "=", channelId).where("settings.enabled", "=", true)
       .where("channel.archived_at", "is", null).where("grant.revoked_at", "is", null)
-      .where("workspace.community_mode", "=", false)
+      .where((eb) => eb.or([eb("workspace.community_mode", "=", false), eb("workspace.community_channel_agents_enabled", "=", true)]))
       .where(this.unsharedChannel(sql<string>`channel.id`));
   }
 
@@ -4036,8 +4067,9 @@ export class ChatStore {
     await workspaceForRole(this.db, userId, "admin");
   }
 
-  async requireAiProviderOwner(userId: string): Promise<void> {
-    await workspaceForRole(this.db, userId, "owner");
+  async requirePersonalAgentModelOwner(userId: string): Promise<void> {
+    const workspace = await workspaceForRole(this.db, userId, "owner");
+    if (workspace.community_mode) throw new RequestError(403, "Personal agents are unavailable in this community.");
   }
 
   async personalAgentModel(): Promise<BuiltInAgentProviderInput | null> {
@@ -4054,6 +4086,7 @@ export class ChatStore {
   async setPersonalAgentModel(userId: string, provider: BuiltInAgentProviderInput): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
       const workspace = await workspaceForRole(transaction, userId, "owner", { lock: true });
+      if (workspace.community_mode) throw new RequestError(403, "Personal agents are unavailable in this community.");
       await transaction.updateTable("workspaces").set({
         personal_agent_provider_kind: provider.kind,
         personal_agent_model: provider.model,
@@ -4180,8 +4213,10 @@ export class ChatStore {
 
   async setBuiltInAgent(userId: string, input: BuiltInAgentConfigInput & { channelIds: string[] }, updateId?: string): Promise<BuiltInAgentConfig> {
     return this.db.transaction().execute(async (transaction) => {
-      const { id: workspaceId, community_mode } = await workspaceForRole(transaction, userId, "admin", { lock: true });
-      if (community_mode && input.enabled) throw new RequestError(403, "Built-in agents are unavailable in this community.");
+      const { id: workspaceId, community_mode, community_channel_agents_enabled } = await workspaceForRole(transaction, userId, "admin", { lock: true });
+      if (community_mode && !community_channel_agents_enabled && input.enabled) {
+        throw new RequestError(403, "Channel agents are disabled in this community.");
+      }
       const previous = updateId ? await this.managedBuiltInAgent(transaction, workspaceId, userId, updateId) : undefined;
       const [primary, ...additional] = input.channelIds;
       const channelIds = [primary, ...additional.sort()];
@@ -4403,8 +4438,9 @@ export class ChatStore {
         .where("run.thread_id", "=", threadId).where("run.listen_event", "is", null)
         .orderBy("run.created_at", "desc").limit(50).execute();
       return await Promise.all(runs.map(async (run) => {
-        const action = run.status === "waiting_approval" && run.requester_id === userId
-          && await this.authorizedBuiltInAgentRun(transaction, run)
+        const agent = run.status === "waiting_approval" && run.requester_id === userId
+          && await this.authorizedBuiltInAgentRun(transaction, run);
+        const action = agent && canUseChannelAgentConnectors(agent)
           && await this.builtInAgentApprovals(transaction, run.id).where("decision", "=", "pending")
             .where("expires_at", ">", sql<Date>`clock_timestamp()`).executeTakeFirst();
         return builtInAgentRunOf(run, userId, action ? approvalSummary(action) : undefined);
@@ -4481,7 +4517,7 @@ export class ChatStore {
     let eligible = query;
     if (!event) {
       eligible = query.where((eb) => run.workflow_input
-        ? eb.and([eb("trigger.author_id", "=", run.requester_id), eb("trigger.thread_id", "is", null)])
+        ? eb.and([eb("workspace.community_mode", "=", false), eb("trigger.author_id", "=", run.requester_id), eb("trigger.thread_id", "is", null)])
         : eb.exists(eb.selectFrom("message_references").select("agent_id")
           .where("message_id", "=", run.trigger_message_id).where("agent_id", "=", run.agent_id)));
     } else {
@@ -4497,7 +4533,8 @@ export class ChatStore {
       }
     }
     return eligible
-      .selectAll("settings").select(["agent.name", "trigger.sequence as trigger_sequence", "channel.name as channel_name", "channel.visibility"])
+      .selectAll("settings").select(["agent.name", "trigger.sequence as trigger_sequence", "channel.name as channel_name", "channel.visibility",
+        "workspace.community_mode", "requester.role as requester_role"])
       .executeTakeFirst();
   }
 
@@ -4513,7 +4550,8 @@ export class ChatStore {
     return this.db.transaction().execute(async (transaction) => {
       await this.lockChannel(transaction, job.channel_id);
       const run = await this.currentBuiltInAgentJob(transaction, job, true);
-      if (!run || run.steering_version !== steeringVersion || !await this.authorizedBuiltInAgentRun(transaction, run)) return false;
+      const agent = run && await this.authorizedBuiltInAgentRun(transaction, run);
+      if (!run || run.steering_version !== steeringVersion || !agent || !canUseChannelAgentConnectors(agent)) return false;
       await this.closeBuiltInAgentApprovals(transaction, [run.id]);
       await transaction.insertInto("agent_tool_approvals").values({
         built_in_run_id: run.id, personal_run_id: null, action, checkpoint,
@@ -4547,7 +4585,7 @@ export class ChatStore {
     if (!run) throw unavailable();
     if (run.status !== "waiting_approval") throw new RequestError(409, changedApproval);
     const agent = await this.authorizedBuiltInAgentRun(database, run);
-    if (!agent) throw new RequestError(409, changedApproval);
+    if (!agent || !canUseChannelAgentConnectors(agent)) throw new RequestError(409, changedApproval);
     const latest = await this.builtInAgentApprovals(database, run.id)
       .select(sql<boolean>`expires_at > clock_timestamp()`.as("unexpired")).executeTakeFirst();
     if (latest?.id !== approvalId || !latest.action || latest.decision !== "pending"
@@ -4583,7 +4621,8 @@ export class ChatStore {
     return this.db.transaction().execute(async (transaction) => {
       await this.lockChannel(transaction, job.channel_id);
       const run = await this.currentBuiltInAgentJob(transaction, job, true);
-      if (!run || !await this.authorizedBuiltInAgentRun(transaction, run)) return null;
+      const agent = run && await this.authorizedBuiltInAgentRun(transaction, run);
+      if (!agent || !canUseChannelAgentConnectors(agent)) return null;
       const latest = await this.builtInAgentApprovals(transaction, job.id).executeTakeFirst();
       if (latest?.id !== approvalId || latest.steering_version !== run.steering_version
         || !isDeepStrictEqual(latest.action, action)) return null;
@@ -4594,10 +4633,11 @@ export class ChatStore {
     });
   }
 
-  async mayRunBuiltInAgent(job: BuiltInAgentJob): Promise<boolean> {
+  async mayRunBuiltInAgent(job: BuiltInAgentJob, needsConnectors = false): Promise<boolean> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       const run = await this.currentBuiltInAgentJob(transaction, job);
-      return Boolean(run && await this.authorizedBuiltInAgentRun(transaction, run));
+      const agent = run && await this.authorizedBuiltInAgentRun(transaction, run);
+      return Boolean(agent && (!needsConnectors || canUseChannelAgentConnectors(agent)));
     });
   }
 
@@ -4632,7 +4672,8 @@ export class ChatStore {
         ...(listenEvent.type === "member_join" && { memberName: eventActor?.name }),
         ...(listenEvent.type === "reaction" && { actorName: eventActor?.name }),
       } : undefined;
-      const connectors = listenEvent ? [] : await this.builtInAgentConnectors(transaction).where("agent_id", "=", run.agent_id).execute();
+      const connectors = listenEvent || !canUseChannelAgentConnectors(agent) ? []
+        : await this.builtInAgentConnectors(transaction).where("agent_id", "=", run.agent_id).execute();
       return { agent, thread, precedingReplies, request, connectors, workflow: run.workflow_input, event,
         steeringVersion: run.steering_version };
     });
@@ -5319,7 +5360,8 @@ export class ChatStore {
 
   async setReaction(userId: string, selectedChannelId: string, messageId: string, input: SetReactionInput): Promise<MessageReaction[]> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId, workspaceId, community_mode, isDirect } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
+      const { channel_id: channelId, workspaceId, community_mode, community_channel_agents_enabled, isDirect } =
+        await this.lockMemberChannel(transaction, userId, selectedChannelId);
       const message = await transaction.selectFrom("messages").select(["id", "thread_id"])
         .where("channel_id", "=", channelId).where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
       if (!message) throw unavailable();
@@ -5348,7 +5390,7 @@ export class ChatStore {
           .returning("message_id").executeTakeFirst();
       if (changed) {
         const sequence = await this.recordReactionUpdate(transaction, channelId, messageId);
-        if (!isDirect && !community_mode) {
+        if (!isDirect && (!community_mode || community_channel_agents_enabled)) {
           await this.enqueueListeningAgents(transaction, userId, channelId, message, sequence, {
             type: "reaction", emoji: customEmojiName ? `:${customEmojiName}:` : emoji, added: input.reacted,
           });
