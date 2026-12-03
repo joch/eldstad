@@ -207,6 +207,10 @@
 .built-in-agent-channels .agent-channel-option:has(:checked):hover { background: var(--heat-wash); }
 .built-in-agent-form .built-in-agent-channel-events { padding: 0 12px 12px 36px; }
 .built-in-agent-channel-events legend { margin: 0; padding-block-end: 6px; color: var(--quiet); font-size: 12px; }
+.built-in-agent-channel-schedule { padding: 0 12px 12px 36px; }
+.built-in-agent-channel-schedule summary { cursor: pointer; font-size: 12px; font-weight: 700; }
+.built-in-agent-channel-schedule summary small { margin-inline-start: 6px; color: var(--quiet); font-size: inherit; font-weight: 400; }
+.built-in-agent-channel-schedule[open] summary { margin-block-end: 8px; }
 .built-in-agent-event-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .built-in-agent-event-options label {
   display: inline-flex;

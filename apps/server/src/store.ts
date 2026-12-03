@@ -85,7 +85,7 @@ export type BuiltInAgentOAuthBinding = BuiltInAgentOAuthDraft | { agentId: strin
 type OAuthChange<T> = { value: T; secret?: string; reconnect?: true };
 type BuiltInAgentDetails = BuiltInAgentRecord & { name: string; avatar_id: string | null; channel_ids: string[] };
 
-function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAgentConnectorRecord[], schedule?: ChannelAgentSchedule): BuiltInAgentConfig {
+function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAgentConnectorRecord[], schedules: ChannelAgentSchedule[] = []): BuiltInAgentConfig {
   const { agent_id, name, channel_id, channel_ids, listen_subscriptions,
     enabled, instructions, web, provider_kind, provider_model, avatar_id } = settings;
   return {
@@ -95,7 +95,7 @@ function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAg
       return events?.length ? [{ channelId, events }] : [];
     }),
     provider: { kind: provider_kind, model: provider_model },
-    ...(schedule && { schedule }),
+    ...(schedules.length && { schedules }),
     ...(avatar_id && { avatarId: avatar_id }),
     connectors: connectors.map(({ url, tools, token, oauth_state, oauth_needs_reconnect }) => ({
       url, tools, hasToken: Boolean(token),
@@ -4276,8 +4276,8 @@ export class ChatStore {
         && previous.instructions === input.instructions && previous.web === input.web
         && previous.provider_kind === input.provider.kind && previous.provider_model === input.provider.model
         && isDeepStrictEqual(savedConnectors, connectors)) {
-        const schedule = await channelAgentSchedules.configureChannelAgentSchedule(transaction, agentId, userId, channelIds, input.schedule);
-        return builtInAgentConfig(previous, savedConnectors, schedule);
+        const schedules = await channelAgentSchedules.configureChannelAgentSchedules(transaction, agentId, userId, channelIds, input.schedules);
+        return builtInAgentConfig(previous, savedConnectors, schedules);
       }
       if (previous && previous.name !== input.name) {
         await transaction.updateTable("agents").set({ name: input.name }).where("id", "=", agentId).execute();
@@ -4304,8 +4304,8 @@ export class ChatStore {
         status: "cancelled", error: "The agent settings changed.", claim_id: null, claim_until: null,
       }).where("agent_id", "=", agentId).where("status", "in", ["queued", "running", "waiting_approval"]).returning("id").execute();
       await this.closeBuiltInAgentApprovals(transaction, cancelled.map(({ id }) => id));
-      const schedule = await channelAgentSchedules.configureChannelAgentSchedule(transaction, agentId, userId, channelIds, input.schedule);
-      return builtInAgentConfig({ ...settings, channel_ids: channelIds, name: input.name, avatar_id: previous?.avatar_id ?? null }, connectors, schedule);
+      const schedules = await channelAgentSchedules.configureChannelAgentSchedules(transaction, agentId, userId, channelIds, input.schedules);
+      return builtInAgentConfig({ ...settings, channel_ids: channelIds, name: input.name, avatar_id: previous?.avatar_id ?? null }, connectors, schedules);
     });
   }
 

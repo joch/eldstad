@@ -20,7 +20,7 @@ Member requests use the configured model and any enabled public web access. On e
 
 ### Schedule a channel post
 
-Edit a channel agent under **Settings → Workspace → AI & agents → Channel agents** and turn on **Post on a schedule**. Choose an assigned channel, a daily, weekday, or weekly cadence, and a local time with its time zone. Enter a scheduled task or use the agent’s existing instructions. The enabled agent receives recent messages from the destination and publishes a new post there. The editor shows the next run and the last result. Pause the schedule to keep its settings, or turn it off to remove it.
+Edit a channel agent under **Settings → Workspace → AI & agents → Channel agents**. Each assigned channel has its own **Post on a schedule** control alongside **Listen for**. Choose a daily, weekday, or weekly cadence and a local time with its time zone. Set a task for that channel or use the agent’s existing instructions. The enabled agent receives recent messages from the channel and publishes a new post there. Each schedule shows its next run and last result. Pause a schedule to keep its settings. Turn it off or unassign the channel to remove it.
 
 Scheduled agents use configured public web access and connector tools marked read-only. Give the agent the source and reporting period for recurring summaries, or ask it to find open questions in its channel. Grant connectors access only to sources appropriate for the channel’s audience.
 

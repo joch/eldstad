@@ -43,43 +43,66 @@ function nextScheduleRun(input: ChannelAgentScheduleInput, after: Date): Date {
   return next;
 }
 
-export async function readChannelAgentSchedules(database: Database, agentIds: readonly string[]): Promise<Map<string, ChannelAgentSchedule>> {
-  if (!agentIds.length) return new Map();
-  const schedules = await database.selectFrom("channel_agent_schedules").selectAll().where("agent_id", "in", agentIds).execute();
-  return new Map(schedules.map((row) => [row.agent_id, scheduleOf(row)]));
+export async function readChannelAgentSchedules(database: Database, agentIds: readonly string[]): Promise<Map<string, ChannelAgentSchedule[]>> {
+  const grouped = new Map<string, ChannelAgentSchedule[]>();
+  if (!agentIds.length) return grouped;
+  const schedules = await database.selectFrom("channel_agent_schedules").selectAll().where("agent_id", "in", agentIds)
+    .orderBy("agent_id").orderBy("channel_id").execute();
+  for (const row of schedules) {
+    const agentSchedules = grouped.get(row.agent_id) ?? [];
+    agentSchedules.push(scheduleOf(row));
+    grouped.set(row.agent_id, agentSchedules);
+  }
+  return grouped;
 }
 
 // The caller holds the workspace and old/new channel locks used to save an agent.
-export async function configureChannelAgentSchedule(database: Database, agentId: string, userId: string,
-  channelIds: readonly string[], input: ChannelAgentScheduleInput | null | undefined): Promise<ChannelAgentSchedule | undefined> {
-  const previous = await database.selectFrom("channel_agent_schedules").selectAll().where("agent_id", "=", agentId).executeTakeFirst();
-  if (input === undefined && previous && channelIds.includes(previous.channel_id)) return scheduleOf(previous);
-  if (!input) {
-    if (previous) await database.deleteFrom("channel_agent_schedules").where("agent_id", "=", agentId).execute();
-    return undefined;
+export async function configureChannelAgentSchedules(database: Database, agentId: string, userId: string,
+  channelIds: readonly string[], input: readonly ChannelAgentScheduleInput[] | undefined): Promise<ChannelAgentSchedule[]> {
+  const previous = await database.selectFrom("channel_agent_schedules").selectAll().where("agent_id", "=", agentId)
+    .orderBy("channel_id").execute();
+  const assigned = new Set(channelIds);
+  const destinations = input ? new Set(input.map(({ channelId }) => channelId)) : assigned;
+  if (input && (destinations.size !== input.length || [...destinations].some((channelId) => !assigned.has(channelId)))) {
+    throw new RequestError(422, "Choose one schedule per assigned channel.");
   }
+  const removed = previous.filter(({ channel_id }) => !destinations.has(channel_id)).map(({ channel_id }) => channel_id);
+  if (removed.length) {
+    await database.deleteFrom("channel_agent_schedules").where("agent_id", "=", agentId).where("channel_id", "in", removed).execute();
+  }
+  if (!input) return previous.filter(({ channel_id }) => assigned.has(channel_id)).map(scheduleOf);
+
+  const byChannel = new Map(previous.map((schedule) => [schedule.channel_id, schedule]));
+  const saved = [];
+  for (const settings of input.toSorted((left, right) => left.channelId.localeCompare(right.channelId))) {
+    saved.push(await saveChannelAgentSchedule(database, agentId, userId, settings, byChannel.get(settings.channelId)));
+  }
+  return saved;
+}
+
+async function saveChannelAgentSchedule(database: Database, agentId: string, userId: string,
+  input: ChannelAgentScheduleInput, previous?: ChannelAgentScheduleRecord): Promise<ChannelAgentSchedule> {
   const weekday = input.recurrence === "weekly" ? input.weekday ?? null : null;
   const prompt = input.prompt ?? null;
   if (input.recurrence === "weekly" && weekday === null) throw new RequestError(422, "Choose a day of the week.");
-  if (previous?.channel_id === input.channelId && previous.configured_by === userId && previous.recurrence === input.recurrence
+  if (previous && previous.recurrence === input.recurrence
     && previous.local_time === input.time && previous.time_zone === input.timeZone && previous.weekday === weekday
     && previous.prompt === prompt && previous.paused === input.paused) {
     return scheduleOf(previous);
   }
-  const channel = channelIds.includes(input.channelId) && await database.selectFrom("channels as channel").select("channel.id")
+  const channel = await database.selectFrom("channels as channel").select("channel.id")
     .where("channel.id", "=", input.channelId).where(activeUnsharedChannel).executeTakeFirst();
   if (!channel) throw new RequestError(422, "Choose an active, unshared channel assigned to this agent.");
 
-  const sameChannel = previous?.channel_id === input.channelId;
   const schedule = {
     agent_id: agentId, channel_id: input.channelId, configured_by: userId,
     recurrence: input.recurrence, local_time: input.time, time_zone: input.timeZone, weekday, prompt, paused: input.paused,
     next_run_at: input.paused ? null : nextScheduleRun(input, await clockNow(database)), occurrence_id: randomUUID(), ...releaseClaim,
-    last_run_at: sameChannel ? previous.last_run_at : null, last_error: sameChannel ? previous.last_error : null,
-    last_succeeded_for: sameChannel ? previous.last_succeeded_for : null,
+    last_run_at: previous?.last_run_at ?? null, last_error: previous?.last_error ?? null,
+    last_succeeded_for: previous?.last_succeeded_for ?? null,
   };
   const saved = await database.insertInto("channel_agent_schedules").values(schedule)
-    .onConflict((conflict) => conflict.column("agent_id").doUpdateSet(schedule)).returningAll().executeTakeFirstOrThrow();
+    .onConflict((conflict) => conflict.columns(["agent_id", "channel_id"]).doUpdateSet(schedule)).returningAll().executeTakeFirstOrThrow();
   return scheduleOf(saved);
 }
 
@@ -109,10 +132,11 @@ export async function claimChannelAgentSchedule(database: Database): Promise<Cha
       .select(["schedule.agent_id", "schedule.channel_id", "schedule.next_run_at", "settings.workspace_id", "settings.revision"])
       .where("schedule.next_run_at", "<=", sql<Date>`clock_timestamp()`)
       .where((eb) => eb.or([eb("schedule.claim_until", "is", null), eb("schedule.claim_until", "<=", sql<Date>`clock_timestamp()`)]))
-      .orderBy("schedule.next_run_at").orderBy("schedule.agent_id").limit(1).forUpdate("schedule").skipLocked().executeTakeFirst();
+      .orderBy("schedule.next_run_at").orderBy("schedule.agent_id").orderBy("schedule.channel_id")
+      .limit(1).forUpdate("schedule").skipLocked().executeTakeFirst();
     if (!due?.next_run_at) return;
     const claimId = randomUUID();
-    await transaction.updateTable("channel_agent_schedules").where("agent_id", "=", due.agent_id)
+    await transaction.updateTable("channel_agent_schedules").where("agent_id", "=", due.agent_id).where("channel_id", "=", due.channel_id)
       .set({ claim_id: claimId, claim_until: sql<Date>`clock_timestamp() + interval '150 seconds'` }).execute();
     return { agentId: due.agent_id, channelId: due.channel_id, workspaceId: due.workspace_id,
       revision: due.revision, scheduledFor: due.next_run_at, claimId };
@@ -160,7 +184,7 @@ export async function finishChannelAgentSchedule(database: Database, job: Channe
       .where("agent_id", "=", job.agentId).where("channel_id", "=", job.channelId).where("claim_id", "=", job.claimId)
       .where("claim_until", ">", sql<Date>`clock_timestamp()`).forUpdate().executeTakeFirst();
     if (!schedule) return;
-    const update = transaction.updateTable("channel_agent_schedules").where("agent_id", "=", job.agentId);
+    const update = transaction.updateTable("channel_agent_schedules").where("agent_id", "=", job.agentId).where("channel_id", "=", job.channelId);
     if (output === "requeue" || !await mayRunChannelAgentSchedule(transaction, job)) {
       await update.set(releaseClaim).execute();
       return;

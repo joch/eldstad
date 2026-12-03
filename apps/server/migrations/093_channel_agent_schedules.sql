@@ -1,5 +1,5 @@
 create table channel_agent_schedules (
-    agent_id uuid primary key references built_in_agent_settings (agent_id) on delete cascade,
+    agent_id uuid not null references built_in_agent_settings (agent_id) on delete cascade,
     channel_id uuid not null,
     configured_by text not null references "user" (id) on delete cascade,
     recurrence text not null check (recurrence in ('daily', 'weekdays', 'weekly')),
@@ -15,6 +15,7 @@ create table channel_agent_schedules (
     last_run_at timestamptz,
     last_error text,
     last_succeeded_for timestamptz,
+    primary key (agent_id, channel_id),
     foreign key (channel_id, agent_id) references agent_channel_grants (channel_id, agent_id) on delete cascade,
     check ((recurrence = 'weekly') = (weekday is not null)),
     check (paused = (next_run_at is null)),
@@ -22,4 +23,4 @@ create table channel_agent_schedules (
     check (not paused or claim_id is null)
 );
 
-create index channel_agent_schedules_due on channel_agent_schedules (next_run_at, agent_id) where not paused;
+create index channel_agent_schedules_due on channel_agent_schedules (next_run_at, agent_id, channel_id) where not paused;

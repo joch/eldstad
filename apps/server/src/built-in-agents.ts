@@ -35,7 +35,8 @@ const uuid = z.uuid().transform((id) => id.toLowerCase());
 const threadParams = z.object({ channelId: uuid, threadId: uuid });
 const runParams = threadParams.extend({ runId: uuid });
 const agentParams = z.object({ agentId: uuid });
-const configBodyLimit = 128 * 1024;
+// Every assigned channel can carry a schedule prompt, including escaped JSON characters.
+const configBodyLimit = 2 * 1024 * 1024;
 const providerKind = z.enum(["openai", "opper"]);
 const providerParams = z.object({ kind: providerKind });
 const providerModel = z.string().trim().min(1).max(200);
@@ -58,7 +59,7 @@ const configInput = z.strictObject({
   channelId: uuid.optional(),
   channelIds: z.array(uuid).min(1).max(maxBuiltInAgentChannels).optional(),
   listenSubscriptions: z.array(listenSubscriptionInput).max(maxBuiltInAgentChannels).optional(),
-  schedule: channelAgentScheduleInput.nullable().optional(),
+  schedules: z.array(channelAgentScheduleInput).max(maxBuiltInAgentChannels).optional(),
   enabled: z.boolean(),
   provider: providerInput,
   web: z.boolean(),
@@ -67,10 +68,11 @@ const configInput = z.strictObject({
   ? new Set(channelIds).size === channelIds.length && (channelId === undefined || channelId === channelIds[0])
   : channelId !== undefined)
   .transform((input) => ({ ...input, channelIds: input.channelIds ?? [input.channelId!] }))
-  .refine(({ channelIds, listenSubscriptions = [], schedule }) => {
+  .refine(({ channelIds, listenSubscriptions = [], schedules = [] }) => {
     const listeningChannels = listenSubscriptions.map(({ channelId }) => channelId);
+    const scheduledChannels = schedules.map(({ channelId }) => channelId);
     return new Set(listeningChannels).size === listeningChannels.length && listeningChannels.every((id) => channelIds.includes(id))
-      && (!schedule || channelIds.includes(schedule.channelId));
+      && new Set(scheduledChannels).size === scheduledChannels.length && scheduledChannels.every((id) => channelIds.includes(id));
   });
 
 function parse<T>(schema: z.ZodType<T>, input: unknown, message: string): T {

@@ -688,19 +688,19 @@ export interface BuiltInAgentConfigInput {
   channelId?: string;
   channelIds?: string[];
   listenSubscriptions?: BuiltInAgentListenSubscription[];
-  schedule?: ChannelAgentScheduleInput | null;
+  schedules?: ChannelAgentScheduleInput[];
   enabled: boolean;
   provider: BuiltInAgentProviderInput;
   web: boolean;
   connectors: BuiltInAgentConnectorInput[];
 }
 
-export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "connectors" | "schedule"> {
+export interface BuiltInAgentConfig extends Omit<BuiltInAgentConfigInput, "connectors" | "schedules"> {
   id: string;
   channelId: string;
   channelIds: string[];
   listenSubscriptions: BuiltInAgentListenSubscription[];
-  schedule?: ChannelAgentSchedule;
+  schedules?: ChannelAgentSchedule[];
   avatarId?: string;
   connectors: (Pick<BuiltInAgentConnectorInput, "url" | "tools"> & {
     hasToken: boolean;

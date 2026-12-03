@@ -36,6 +36,11 @@ export const scheduledChannelFixture = {
   connector: "https://git.eldstad.example.test/mcp",
   commit: "Add the daily channel agent schedule",
   digest: "Daily Eldstad digest: Add the daily channel agent schedule.",
+  release: {
+    prompt: "Summarize repository changes that affect the release process.",
+    topic: "Prioritize the changes that affect release operators.",
+    digest: "Eldstad release notes: Add the daily channel agent schedule.",
+  },
 };
 export const connectorUrl = "https://crm.eldstad.example.test/mcp";
 export const secondConnectorUrl = "https://billing.eldstad.example.test/mcp";
@@ -334,10 +339,13 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     const [initialInput] = userTexts(body.input);
     const context = initialInput?.startsWith("{") ? JSON.parse(initialInput) : undefined;
     if (context?.scheduledFor && body.instructions.includes(scheduledChannelFixture.instructions)) {
-      assert.equal(context.channel.name, "daily-digests");
-      assert.equal(context.task, scheduledChannelFixture.prompt);
-      assert.ok(context.recentMessages.some(({ body }) => body === scheduledChannelFixture.topic));
-      assert.ok(!context.recentMessages.some(({ body }) => body === privateBeacon));
+      assert.ok(["daily-digests", "release-digests"].includes(context.channel.name));
+      const release = context.channel.name === "release-digests";
+      const report = release ? scheduledChannelFixture.release : scheduledChannelFixture;
+      const otherReport = release ? scheduledChannelFixture : scheduledChannelFixture.release;
+      assert.equal(context.task, report.prompt);
+      assert.ok(context.recentMessages.some(({ body }) => body === report.topic));
+      assert.ok(!context.recentMessages.some(({ body }) => [privateBeacon, otherReport.topic].includes(body)));
       assert.equal(context.thread, undefined);
       assert.equal(context.threadUrl, undefined);
       assert.match(context.scheduledFor, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
@@ -354,9 +362,9 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       assert.ok(JSON.stringify(result.output).includes(scheduledChannelFixture.commit));
       const repeat = context.lastSucceededFor != null;
       if (repeat) assert.ok(Date.parse(context.lastSucceededFor) < Date.parse(context.scheduledFor));
-      await holdSteeringRequest(repeat ? "channel-digest-repeat" : "channel-digest-first", request);
+      if (!release) await holdSteeringRequest(repeat ? "channel-digest-repeat" : "channel-digest-first", request);
       return streamResponse(body, [{ type: "message", id: "msg_scheduled_digest", role: "assistant", status: "completed",
-        content: [{ type: "output_text", text: scheduledChannelFixture.digest, annotations: [] }] }]);
+        content: [{ type: "output_text", text: report.digest, annotations: [] }] }]);
     }
     if (context?.instructions && typeof context.body === "string" && body.instructions.includes("Revise the draft")) {
       assert.deepEqual(body.tools ?? [], [], "a draft revision must have no tools");

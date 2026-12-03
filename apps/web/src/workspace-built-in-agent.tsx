@@ -35,20 +35,24 @@ const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frida
   .map((label, index) => ({ id: String(index), label }));
 const timeZones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
 
-type AgentDraft = Omit<BuiltInAgentConfigInput, "channelId" | "connectors" | "schedule">
+type AgentDraft = Omit<BuiltInAgentConfigInput, "channelId" | "connectors" | "schedules">
   & { channelIds: string[]; listenSubscriptions: BuiltInAgentListenSubscription[]; connectors: ConnectorDraft[];
-    schedule: ChannelAgentScheduleInput | null };
+    schedules: ChannelAgentScheduleInput[] };
 
 function assignedChannels(config: BuiltInAgentConfig | undefined): string[] {
   return config?.channelIds ?? (config?.channelId ? [config.channelId] : []);
 }
 
-function scheduleInput(schedule?: ChannelAgentScheduleInput | null): ChannelAgentScheduleInput | null {
-  if (!schedule) return null;
+function scheduleInput(schedule: ChannelAgentScheduleInput): ChannelAgentScheduleInput {
   const { channelId, recurrence, time, timeZone, weekday, paused } = schedule;
   const prompt = schedule.prompt?.trim();
   return { channelId, recurrence, time, timeZone: timeZone.trim(), paused,
     ...(recurrence === "weekly" && { weekday: weekday ?? 1 }), ...(prompt && { prompt }) };
+}
+
+function sameSchedule(left?: ChannelAgentScheduleInput, right?: ChannelAgentScheduleInput): boolean {
+  if (!left || !right) return left === right;
+  return JSON.stringify(scheduleInput(left)) === JSON.stringify(scheduleInput(right));
 }
 
 function validScheduleZone(timeZone: string): boolean {
@@ -61,72 +65,78 @@ function validScheduleZone(timeZone: string): boolean {
   }
 }
 
-function ChannelAgentScheduleFields({ schedule, saved, channels, enabled, pending, validZone, onChange }: {
-  schedule: ChannelAgentScheduleInput | null;
+function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, available, enabled, onChange }: {
+  channelId: string;
+  channelLabel: string;
+  schedule?: ChannelAgentScheduleInput;
   saved?: ChannelAgentSchedule;
-  channels: { id: string; label: string }[];
+  available: boolean;
   enabled: boolean;
-  pending: boolean;
-  validZone: boolean;
-  onChange: (schedule: ChannelAgentScheduleInput | null) => void;
+  onChange: (schedule?: ChannelAgentScheduleInput) => void;
 }) {
   const id = useId();
   const timeFormat = useTimeFormat();
-  const destinationUnavailable = schedule && !channels.some(({ id }) => id === schedule.channelId);
-  const nextRunAt = enabled && !schedule?.paused ? saved?.nextRunAt : null;
+  const validZone = !schedule || validScheduleZone(schedule.timeZone.trim());
+  const nextRunAt = available && enabled && !schedule?.paused ? saved?.nextRunAt : null;
   const lastRun = saved?.lastRun;
+  const cadence = schedule?.recurrence === "weekly" ? `Every ${weekdays[schedule.weekday ?? 1].label}`
+    : scheduleRecurrences.find(({ id }) => id === schedule?.recurrence)?.label ?? "Scheduled";
+  const wallTime = schedule?.time && new Intl.DateTimeFormat(undefined, {
+    timeZone: "UTC", hour: "numeric", minute: "2-digit", ...hourCycleOptions(timeFormat),
+  }).format(new Date(`1970-01-01T${schedule.time}:00Z`));
+  const summary = !schedule ? "Off" : schedule.paused ? "Paused" : `${cadence}${wallTime ? ` at ${wallTime}` : ""}`;
   const formatInstant = (instant: string) => new Intl.DateTimeFormat(undefined, { timeZone: saved?.timeZone, weekday: "short",
     month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
     ...hourCycleOptions(timeFormat) }).format(new Date(instant));
 
-  return <fieldset disabled={pending}>
-    <legend>Schedule</legend>
-    <label className="built-in-agent-toggle">
-      <input type="checkbox" checked={Boolean(schedule)} disabled={!schedule && !channels.length}
-        onChange={(event) => onChange(event.currentTarget.checked ? {
-          channelId: channels[0]?.id ?? "", recurrence: "daily", time: "09:00",
-          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", paused: false,
-        } : null)} />
-      Post on a schedule
-    </label>
-    {!schedule && !channels.length && <p className="input-hint">Assign a channel to schedule posts.</p>}
-    {schedule && <>
-      <p className="input-hint">Scheduled runs can use enabled public web access and read-only connector tools to write a new channel post.</p>
-      <OptionPicker label="Post in" stacked options={channels} value={schedule.channelId}
-        fallbackLabel={schedule.channelId ? "Unavailable channel" : "Choose a channel"}
-        onChange={(channelId) => onChange({ ...schedule, channelId })} />
-      {destinationUnavailable && <p className="input-hint">Choose an assigned channel or turn off scheduled posts.</p>}
-      <OptionPicker label="Frequency" stacked options={scheduleRecurrences} value={schedule.recurrence}
-        onChange={(recurrence) => onChange({ ...schedule, recurrence })} />
-      {schedule.recurrence === "weekly" && <OptionPicker label="Day" stacked options={weekdays} value={String(schedule.weekday ?? 1)}
-        onChange={(weekday) => onChange({ ...schedule, weekday: Number(weekday) })} />}
-      <label htmlFor={`${id}-time`}>Time</label>
-      <input id={`${id}-time`} type="time" required value={schedule.time}
-        onChange={(event) => onChange({ ...schedule, time: event.currentTarget.value })} />
-      <label htmlFor={`${id}-zone`}>Time zone</label>
-      <input id={`${id}-zone`} list={`${id}-zones`} required maxLength={80} value={schedule.timeZone} spellCheck={false} autoComplete="off"
-        aria-invalid={Boolean(schedule.timeZone) && !validZone} onChange={(event) => onChange({ ...schedule, timeZone: event.currentTarget.value })} />
-      <datalist id={`${id}-zones`}>
-        <option value="UTC" />
-        {timeZones.map((zone) => <option value={zone} key={zone} />)}
-      </datalist>
-      {schedule.timeZone && !validZone && <p className="input-hint">Enter a time zone such as Europe/Stockholm.</p>}
-      <label htmlFor={`${id}-task`}>Scheduled task (optional)</label>
-      <textarea id={`${id}-task`} rows={3} maxLength={maxChannelAgentSchedulePromptLength} aria-describedby={`${id}-task-hint`}
-        value={schedule.prompt ?? ""} onChange={(event) => onChange({ ...schedule, prompt: event.currentTarget.value })} />
-      <p id={`${id}-task-hint`} className="input-hint">Give scheduled runs a specific task. The agent follows its main instructions when carrying it out.</p>
+  return <details className="built-in-agent-channel-schedule">
+    <summary aria-label={`Schedule for ${channelLabel}, ${summary}`}>
+      Schedule <small>{summary}</small>
+    </summary>
+    <fieldset aria-label={`Schedule for ${channelLabel}`}>
       <label className="built-in-agent-toggle">
-        <input type="checkbox" checked={schedule.paused} onChange={(event) => onChange({ ...schedule, paused: event.currentTarget.checked })} />
-        Pause schedule
+        <input type="checkbox" checked={Boolean(schedule)} disabled={!schedule && !available}
+          onChange={(event) => onChange(event.currentTarget.checked ? {
+            channelId, recurrence: "daily", time: "09:00",
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", paused: false,
+          } : undefined)} />
+        Post on a schedule
       </label>
-      {!enabled && <p className="input-hint">This schedule runs when the agent is enabled.</p>}
-      {nextRunAt && <p className="input-hint">Next run · <time dateTime={nextRunAt}>{formatInstant(nextRunAt)}</time></p>}
+      {!available && <p className="input-hint">Scheduling requires an active, unshared channel.</p>}
+      {available && schedule && <>
+        <p className="input-hint">Scheduled runs can use enabled public web access and read-only connector tools to write a new channel post.</p>
+        <OptionPicker label="Frequency" stacked floating options={scheduleRecurrences} value={schedule.recurrence}
+          onChange={(recurrence) => onChange({ ...schedule, recurrence })} />
+        {schedule.recurrence === "weekly" && <OptionPicker label="Day" stacked floating options={weekdays} value={String(schedule.weekday ?? 1)}
+          onChange={(weekday) => onChange({ ...schedule, weekday: Number(weekday) })} />}
+        <label htmlFor={`${id}-time`}>Time</label>
+        <input id={`${id}-time`} type="time" required value={schedule.time}
+          onChange={(event) => onChange({ ...schedule, time: event.currentTarget.value })} />
+        <label htmlFor={`${id}-zone`}>Time zone</label>
+        <input id={`${id}-zone`} list={`${id}-zones`} required maxLength={80} value={schedule.timeZone} spellCheck={false} autoComplete="off"
+          aria-invalid={Boolean(schedule.timeZone) && !validZone} onChange={(event) => onChange({ ...schedule, timeZone: event.currentTarget.value })} />
+        <datalist id={`${id}-zones`}>
+          <option value="UTC" />
+          {timeZones.map((zone) => <option value={zone} key={zone} />)}
+        </datalist>
+        {schedule.timeZone && !validZone && <p className="input-hint">Enter a time zone such as Europe/Stockholm.</p>}
+        <label htmlFor={`${id}-task`}>Scheduled task (optional)</label>
+        <textarea id={`${id}-task`} rows={3} maxLength={maxChannelAgentSchedulePromptLength} aria-describedby={`${id}-task-hint`}
+          value={schedule.prompt ?? ""} onChange={(event) => onChange({ ...schedule, prompt: event.currentTarget.value })} />
+        <p id={`${id}-task-hint`} className="input-hint">Give scheduled runs a specific task. The agent follows its main instructions when carrying it out.</p>
+        <label className="built-in-agent-toggle">
+          <input type="checkbox" checked={schedule.paused} onChange={(event) => onChange({ ...schedule, paused: event.currentTarget.checked })} />
+          Pause schedule
+        </label>
+        {!enabled && <p className="input-hint">This schedule runs when the agent is enabled.</p>}
+        {nextRunAt && <p className="input-hint">Next run · <time dateTime={nextRunAt}>{formatInstant(nextRunAt)}</time></p>}
+      </>}
       {lastRun && <p className={lastRun.error ? "form-error" : "input-hint"}>
         Last run {lastRun.error ? "failed" : "completed"} · <time dateTime={lastRun.at}>{formatInstant(lastRun.at)}</time>
         {lastRun.error && <>. {lastRun.error}</>}
       </p>}
-    </>}
-  </fieldset>;
+    </fieldset>
+  </details>;
 }
 
 function draftFor(config: BuiltInAgentConfig | undefined, defaultProvider: AiProviderKind = "openai"): AgentDraft {
@@ -135,7 +145,7 @@ function draftFor(config: BuiltInAgentConfig | undefined, defaultProvider: AiPro
     instructions: config?.instructions ?? "",
     channelIds: assignedChannels(config),
     listenSubscriptions: config?.listenSubscriptions ?? [],
-    schedule: scheduleInput(config?.schedule),
+    schedules: config?.schedules?.map(scheduleInput) ?? [],
     enabled: config?.enabled ?? false,
     web: config?.web ?? false,
     provider: { kind: config?.provider.kind ?? defaultProvider, model: config?.provider.model ?? "" },
@@ -185,17 +195,19 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
   const unavailableChannels = draft.channelIds.filter((id) => !availableChannels.has(id));
   const canKeepUnavailableChannels = !draft.enabled && unavailableChannels.every((id) => currentChannels.includes(id));
   const connectors = connectorDraftState(draft.connectors, saved?.connectors ?? []);
-  const schedule = scheduleInput(draft.schedule);
-  const scheduleChanged = JSON.stringify(schedule) !== JSON.stringify(scheduleInput(saved?.schedule));
-  const validScheduleTimeZone = !schedule || validScheduleZone(schedule.timeZone);
-  const validSchedule = !schedule || (draft.channelIds.includes(schedule.channelId) && Boolean(schedule.time) && validScheduleTimeZone
-    && (availableChannels.has(schedule.channelId) || (!draft.enabled && !scheduleChanged)));
+  const schedules = draft.schedules.map(scheduleInput);
+  const savedSchedules = new Map((saved?.schedules ?? []).map((schedule) => [schedule.channelId, schedule]));
+  const schedulesChanged = schedules.length !== savedSchedules.size
+    || schedules.some((schedule) => !sameSchedule(schedule, savedSchedules.get(schedule.channelId)));
+  const validSchedules = schedules.every((schedule) => draft.channelIds.includes(schedule.channelId) && Boolean(schedule.time)
+    && validScheduleZone(schedule.timeZone) && (availableChannels.has(schedule.channelId)
+      || (!draft.enabled && sameSchedule(schedule, savedSchedules.get(schedule.channelId)))));
   const input: BuiltInAgentConfigInput = {
     name: draft.name, instructions: draft.instructions.trim(), channelIds: draft.channelIds, listenSubscriptions: draft.listenSubscriptions,
     enabled: draft.enabled, provider, web: draft.web, connectors: connectors.input,
-    ...(scheduleChanged && { schedule }),
+    ...(schedulesChanged && { schedules }),
   };
-  const unchanged = saved && !scheduleChanged && connectors.unchanged && input.name === saved.name && input.instructions === saved.instructions
+  const unchanged = saved && !schedulesChanged && connectors.unchanged && input.name === saved.name && input.instructions === saved.instructions
     && draft.channelIds.length === currentChannels.length && draft.channelIds[0] === currentChannels[0]
     && draft.channelIds.every((id) => currentChannels.includes(id)) && input.enabled === saved.enabled && input.provider.kind === saved.provider.kind
     && input.provider.model === saved.provider.model && input.web === saved.web
@@ -207,17 +219,24 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
   const canSave = !unchanged && Boolean(provider.model) && (!draft.enabled || providerConfigured)
     && draft.channelIds.length > 0 && draft.channelIds.length <= maxBuiltInAgentChannels
     && (unavailableChannels.length === 0 || canKeepUnavailableChannels)
-    && agentName.test(draft.name) && Boolean(input.instructions) && connectors.valid && validSchedule;
+    && agentName.test(draft.name) && Boolean(input.instructions) && connectors.valid && validSchedules;
 
   function editChannels(channelIds: string[]) {
     const settingsChannelChanged = connectorChannel(channelIds) !== connectorChannelId;
     edit({
       channelIds,
       listenSubscriptions: draft.listenSubscriptions.filter(({ channelId }) => channelIds.includes(channelId)),
+      schedules: draft.schedules.filter(({ channelId }) => channelIds.includes(channelId)),
       ...(settingsChannelChanged && { connectors: draft.connectors.map((connector) => ({ ...connector,
         catalog: undefined, discovering: false, oauthFlowId: undefined, oauthPending: false, oauthReconnect: false, error: undefined,
       })) }),
     });
+  }
+
+  function editSchedule(channelId: string, schedule?: ChannelAgentScheduleInput) {
+    const schedules = draft.schedules.filter((row) => row.channelId !== channelId);
+    if (schedule) schedules.push(schedule);
+    edit({ schedules });
   }
 
   function editListenEvent(channelId: string, event: BuiltInAgentListenEvent, checked: boolean) {
@@ -319,22 +338,30 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
         maxLength={maxBuiltInAgentInstructionsLength} required onChange={(event) => edit({ instructions: event.currentTarget.value })} />
     </fieldset>
     <div className="built-in-agent-channels">
-      <AgentChannelPicker legend="Channels and events" options={channelOptions} value={draft.channelIds} onChange={editChannels}
+      <AgentChannelPicker legend="Channels and triggers" options={channelOptions} value={draft.channelIds} onChange={editChannels}
         pending={Boolean(pending)} limit={maxBuiltInAgentChannels} selectedDetails={({ id, label }) => {
           const events = draft.listenSubscriptions.find(({ channelId }) => channelId === id)?.events ?? [];
-          return <fieldset className="built-in-agent-channel-events" aria-label={`Listen for events in ${label}`}>
-            <legend>Listen for</legend>
-            <div className="built-in-agent-event-options">
-              {builtInAgentListenEvents.map((event) => {
-                const checked = events.includes(event);
-                return <label key={event}>
-                  <input type="checkbox" checked={checked} disabled={!checked && !availableChannels.has(id)}
-                    onChange={(change) => editListenEvent(id, event, change.currentTarget.checked)} />
-                  {listenEventLabels[event]}
-                </label>;
-              })}
-            </div>
-          </fieldset>;
+          const schedule = draft.schedules.find(({ channelId }) => channelId === id);
+          const savedSchedule = savedSchedules.get(id);
+          const available = availableChannels.has(id);
+          return <>
+            <fieldset className="built-in-agent-channel-events" aria-label={`Listen for events in ${label}`}>
+              <legend>Listen for</legend>
+              <div className="built-in-agent-event-options">
+                {builtInAgentListenEvents.map((event) => {
+                  const checked = events.includes(event);
+                  return <label key={event}>
+                    <input type="checkbox" checked={checked} disabled={!checked && !available}
+                      onChange={(change) => editListenEvent(id, event, change.currentTarget.checked)} />
+                    {listenEventLabels[event]}
+                  </label>;
+                })}
+              </div>
+            </fieldset>
+            <ChannelAgentScheduleFields channelId={id} channelLabel={label} schedule={schedule}
+              saved={sameSchedule(schedule, savedSchedule) ? savedSchedule : undefined}
+              available={available} enabled={draft.enabled} onChange={(updated) => editSchedule(id, updated)} />
+          </>;
         }} />
       {unavailableChannels.length > 0 && draft.enabled && <p className="input-hint">Deselect unavailable channels or disable the agent.</p>}
       {!channelOptions.length && <p className="input-hint">You need a local channel you can manage to set up an agent.</p>}
@@ -344,9 +371,6 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
         Enable the agent in selected channels
       </label>
     </div>
-    <ChannelAgentScheduleFields schedule={draft.schedule} saved={scheduleChanged ? undefined : saved?.schedule}
-      channels={channelOptions.filter(({ id }) => availableChannels.has(id) && draft.channelIds.includes(id))}
-      enabled={draft.enabled} pending={Boolean(pending)} validZone={validScheduleTimeZone} onChange={(schedule) => edit({ schedule })} />
     <fieldset disabled={Boolean(pending)}>
       <legend>Model provider</legend>
       <OptionPicker label="Provider" stacked options={providerOptions} value={provider.kind}
