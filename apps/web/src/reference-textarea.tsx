@@ -74,10 +74,11 @@ function optionGroups(choices: MessageReferenceChoices | undefined, token: Token
   return groups;
 }
 
-export function ReferenceTextarea({ label, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
+export function ReferenceTextarea({ label, descriptionId, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
   onChange, onTextInput, onBlur, onSubmit, onSessionExpired, allowAgentMentions = false, personalAgent, focusAtEnd = false,
   enableFormatting = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
   label: string;
+  descriptionId?: string;
   placeholder?: string;
   text: string;
   references?: MessageReference[];
@@ -290,7 +291,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   }}>
     {showPreview && <div className="reference-preview" ref={preview} aria-hidden="true">{previewText(text, references)}</div>}
     <textarea ref={field} className={showPreview ? "has-reference-preview" : undefined}
-      aria-label={label} rows={rows} value={text} placeholder={placeholder} maxLength={maxLength}
+      aria-label={label} aria-describedby={descriptionId} rows={rows} value={text} placeholder={placeholder} maxLength={maxLength}
       readOnly={readOnly} aria-autocomplete={channelId || personalAgent ? "list" : undefined} aria-controls={showList ? id : undefined}
       aria-activedescendant={showList ? id + "-" + active : undefined}
       onFocus={(event) => updateCaret(event.currentTarget)} onSelect={(event) => updateCaret(event.currentTarget)}

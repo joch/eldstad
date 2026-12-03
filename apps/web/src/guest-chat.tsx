@@ -1,12 +1,14 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
 import type { ChatAuthor, ChatMessage, ChatUser } from "@eldstad/protocol";
 import { api, ApiError, messageForError, post, request, requestResponse } from "./api";
 import { MessageAttachments } from "./attachments";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
+import { useChatViewport } from "./chat-viewport";
 import { MemberProfileCard } from "./member-profile-card";
 import { MessageText } from "./message-text";
+import { ReplyContext } from "./reply-context";
 import { SlackMessage } from "./slack-message";
 import { useTimeFormatters } from "./time-format";
 import "./guest-chat.css";
@@ -90,9 +92,9 @@ function GuestMessage({ message, replyCount, onOpenLink, onOpenProfile, time }: 
   </article>;
 }
 
-function GuestComposer({ name, threadId, draft, onDraftChange, onSent, onAccessCheck }: {
+function GuestComposer({ name, replyTo, draft, onDraftChange, onSent, onAccessCheck }: {
   name: string;
-  threadId: string | null;
+  replyTo?: ChatMessage;
   draft: GuestDraft;
   onDraftChange: (next: GuestDraft) => void;
   onSent: (message: ChatMessage) => void;
@@ -101,6 +103,8 @@ function GuestComposer({ name, threadId, draft, onDraftChange, onSent, onAccessC
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const pendingSend = useRef<AbortController>(null);
+  const replyContextId = useId();
+  const threadId = replyTo?.id ?? null;
   useEffect(() => () => pendingSend.current?.abort(), []);
 
   async function send(event: FormEvent<HTMLFormElement>) {
@@ -134,7 +138,9 @@ function GuestComposer({ name, threadId, draft, onDraftChange, onSent, onAccessC
   return <form className="guest-composer" aria-label={label} onSubmit={send}>
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="guest-composer-row">
-      <textarea aria-label={label} placeholder={label} value={draft.body} readOnly={pending} maxLength={8000} rows={2}
+      {replyTo && <ReplyContext id={replyContextId} message={replyTo} anchor={anchorOf(replyTo.id)} />}
+      <textarea aria-label={label} aria-describedby={replyTo ? replyContextId : undefined}
+        placeholder={label} value={draft.body} readOnly={pending} maxLength={8000} rows={2}
         onChange={(event) => { onDraftChange({ body: event.currentTarget.value }); setError(""); }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -368,7 +374,7 @@ function GuestConversation({ snapshot, user, refresh, onSent }: {
     {!channel.archived && !searchOpen && !unavailable && route?.kind !== "activity" &&
       (channel.canPost === false && !root ? <p className="guest-composer channel-posting-notice">
         New posts are limited to channel and workspace owners and admins. You can still reply in threads.
-      </p> : <GuestComposer key={draftScope} name={channel.name} threadId={root?.id ?? null}
+      </p> : <GuestComposer key={draftScope} name={channel.name} replyTo={root}
         draft={drafts[draftScope] ?? { body: "" }}
         onDraftChange={(next) => setDrafts((current) => ({ ...current, [draftScope]: next }))}
         onSent={messageSent} onAccessCheck={refresh} />)}
@@ -376,6 +382,7 @@ function GuestConversation({ snapshot, user, refresh, onSent }: {
 }
 
 export function GuestChat({ user, onSignOut }: { user: ChatUser; onSignOut: () => void }) {
+  useChatViewport();
   const [snapshot, setSnapshot] = useState<GuestSnapshot>();
   const [revoked, setRevoked] = useState(false);
   const [error, setError] = useState("");

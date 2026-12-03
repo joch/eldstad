@@ -1,20 +1,22 @@
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import type { ClipboardEvent, FormEvent } from "react";
-import type { MessageReference, SyncedComposerDraft } from "@eldstad/protocol";
+import type { ChatMessage, MessageReference, SyncedComposerDraft } from "@eldstad/protocol";
 import { AttachmentPicker, DraftAttachments } from "./attachments";
 import { ChatIcon } from "./chat-icons";
 import type { ChatRoute } from "./chat-navigation";
+import { messageAnchor } from "./chat-message";
 import { canSendDraft } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
 import { ConversationTyping, useTypingPublisher, type ComposerTyping } from "./conversation-typing";
 import { ReferenceTextarea } from "./reference-textarea";
+import { ReplyContext } from "./reply-context";
 
 export function DraftMarker() {
   return <span className="conversation-draft-marker"><ChatIcon name="edit" /> Draft</span>;
 }
 
 export function Composer({ label, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
-  onSessionExpired, personalAgent, focusAtEnd, draftNotice, conflict, onResolveDraft, typing, reply = false }: {
+  onSessionExpired, personalAgent, focusAtEnd, draftNotice, conflict, onResolveDraft, typing, reply = false, replyTo }: {
   label: string;
   placeholder: string;
   draft: Draft;
@@ -33,8 +35,10 @@ export function Composer({ label, placeholder, draft, allowAttachments, channelI
   onResolveDraft: (useOtherDevice: boolean) => void;
   typing?: ComposerTyping;
   reply?: boolean;
+  replyTo?: ChatMessage;
 }) {
   const form = useRef<HTMLFormElement>(null);
+  const replyContextId = useId();
   const publisher = useTypingPublisher(typing);
   const sendLabel = reply ? "Send reply" : "Send message";
   const locked = Boolean(draft.attempt || draft.sending);
@@ -73,11 +77,13 @@ export function Composer({ label, placeholder, draft, allowAttachments, channelI
         </div>
       </div>}
       <div className="composer-box">
+        {replyTo && <ReplyContext id={replyContextId} message={replyTo} anchor={messageAnchor("thread", replyTo.id)} />}
         <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
           onRemove={onRemove} onRetry={onRetry} />
         <div className="composer-row">
           {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
-          <ReferenceTextarea label={label} placeholder={placeholder} text={draft.text} references={draft.references}
+          <ReferenceTextarea label={label} descriptionId={replyTo ? replyContextId : undefined}
+            placeholder={placeholder} text={draft.text} references={draft.references}
             channelId={channelId} readOnly={locked} onChange={onChange} onSessionExpired={onSessionExpired} allowAgentMentions
             onTextInput={(text) => publisher.current?.input(text)} onBlur={() => publisher.current?.stop()}
             personalAgent={personalAgent} focusAtEnd={focusAtEnd} enableFormatting onSubmit={() => form.current?.requestSubmit()} />
