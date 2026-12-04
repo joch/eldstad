@@ -868,6 +868,7 @@ export interface ChatThreadHistory {
 }
 
 type ChatHistoryState = Pick<ChatSnapshot, "user" | "workspace" | "channel" | "cursor" | "publicOrigin"> & {
+  profileVersion?: string;
   readThrough: number;
   threads: Record<string, ChatThreadSummary>;
 };

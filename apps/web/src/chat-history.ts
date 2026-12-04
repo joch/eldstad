@@ -1,7 +1,9 @@
-import type { ChatChannelDelta, ChatHistory, ChatMessage, ChatMessagePage, ChatThreadSummary } from "@eldstad/protocol";
+import type { ChatChannelDelta, ChatHistory, ChatHistoryChanges, ChatMessage, ChatMessagePage, ChatThreadSummary } from "@eldstad/protocol";
 import type { ConversationHistoryTarget } from "./api";
+import type { CachedHistory } from "./conversation-cache";
 
 export type HistoryDirection = "before" | "after";
+const latestPageSize = 50;
 
 export function findHistoryTarget(history: ChatHistory, { kind, id }: ConversationHistoryTarget): ChatMessage | undefined {
   const matches = (message: ChatMessage) => kind === "handoffs" ? message.handoff?.id === id : message.id === id;
@@ -48,7 +50,23 @@ export function localHistoryChanges(history: ChatHistory, changes: HistoryChange
     page: applyToPage(currentThread.page, currentThread.root.id),
     summary: threads[currentThread.root.id] ?? currentThread.summary,
   } : undefined;
-  return { user, workspace, channel, publicOrigin, readThrough, cursor, page, threads: summaries, thread };
+  return { user, workspace, channel, publicOrigin, profileVersion: history.profileVersion, readThrough, cursor, page, threads: summaries, thread };
+}
+
+export function latestHistoryWindow({ page, threads }: Pick<ChatHistory, "page" | "threads">) {
+  if (page.messages.length <= latestPageSize) return { page, threads };
+  const messages = page.messages.slice(-latestPageSize);
+  const summaries = Object.fromEntries(messages.filter(({ id }) => threads[id]).map(({ id }) => [id, threads[id]]));
+  return { page: { messages, before: messages[0].sequence }, threads: summaries };
+}
+
+export function reconcileCachedHistory(cached: CachedHistory, changes: ChatHistoryChanges, channelId: string, userId: string) {
+  if (changes.reset || changes.profileVersion === undefined || changes.profileVersion !== cached.profileVersion ||
+    changes.workspace.id !== cached.workspaceId || changes.channel.id !== channelId ||
+    changes.user.id !== userId || changes.cursor < cached.cursor) return;
+  const history = localHistoryChanges({ ...changes, cursor: cached.cursor, page: cached.page, threads: cached.threads }, changes);
+  if (history.page.before !== undefined && history.page.messages.length < latestPageSize) return;
+  return { ...history, ...latestHistoryWindow(history) };
 }
 
 function validCursor(value: unknown): value is number {

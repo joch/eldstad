@@ -2725,7 +2725,7 @@ export class ChatStore {
     const position = await database.selectFrom("read_positions").select("through_sequence").where("channel_id", "=", channel.id)
       .where("topic_id", "=", channel.id).where("user_id", "=", user.id).executeTakeFirst();
     return { user, workspace: workspaceOfChannel(channel), channel: channelOf(channel), cursor: cursorOf(channel.event_sequence),
-      readThrough: position ? cursorOf(position.through_sequence) : 0 };
+      profileVersion: channel.profile_version, readThrough: position ? cursorOf(position.through_sequence) : 0 };
   }
 
   private async historyTarget(database: Database, channelId: string, { kind, id }: { kind: ChannelLinkKind; id: string }) {

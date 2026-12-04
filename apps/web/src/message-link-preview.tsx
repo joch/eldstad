@@ -1,11 +1,14 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { firstPreviewLink, type MessageLinkPreviewData } from "@eldstad/protocol";
 import { ApiError, api, messageLinkPreviewImageUrl } from "./api";
+import type { ConversationCache } from "./conversation-cache";
 import { webUrl } from "./message-format";
 import { SafeLink } from "./safe-link";
 import "./message-link-preview.css";
 
 type PreviewTarget = { channelId: string; messageId: string; editVersion: number; onSessionExpired: () => void };
+
+export const MessagePreviewCacheContext = createContext<ConversationCache | undefined>(undefined);
 
 export function MessageLinkPreview({ body, ...target }: PreviewTarget & { body: string }) {
   const url = useMemo(() => firstPreviewLink(body), [body]);
@@ -16,6 +19,7 @@ export function MessageLinkPreview({ body, ...target }: PreviewTarget & { body: 
 
 function VisibleMessageLinkPreview({ channelId, messageId, editVersion, onSessionExpired }: PreviewTarget) {
   const anchor = useRef<HTMLSpanElement>(null);
+  const cache = useContext(MessagePreviewCacheContext);
   const [preview, setPreview] = useState<MessageLinkPreviewData | null>();
   const [imageFailed, setImageFailed] = useState(false);
   const expireSession = useEffectEvent(() => onSessionExpired());
@@ -25,23 +29,38 @@ function VisibleMessageLinkPreview({ channelId, messageId, editVersion, onSessio
     if (!marker) return;
 
     const controller = new AbortController();
-    const observer = new IntersectionObserver((entries) => {
-      if (controller.signal.aborted || !entries.some((entry) => entry.isIntersecting)) return;
-      observer.disconnect();
-      void api.messageLinkPreview(channelId, messageId, editVersion, controller.signal).then(({ preview }) => {
-        if (!controller.signal.aborted) setPreview(preview);
-      }).catch((error: unknown) => {
-        if (controller.signal.aborted) return;
+    const { signal } = controller;
+    async function loadPreview() {
+      const cached = await cache?.getPreview(channelId, messageId, editVersion).catch(() => undefined);
+      if (signal.aborted) return;
+      if (cached !== undefined) {
+        setPreview(cached);
+        return;
+      }
+
+      try {
+        const { preview } = await api.messageLinkPreview(channelId, messageId, editVersion, signal);
+        if (signal.aborted) return;
+        cache?.savePreview(channelId, messageId, editVersion, preview);
+        setPreview(preview);
+      } catch (error: unknown) {
+        if (signal.aborted) return;
         if (error instanceof ApiError && error.status === 401) expireSession();
         setPreview(null);
-      });
+      }
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      if (signal.aborted || !entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      void loadPreview();
     });
     observer.observe(marker);
     return () => {
       observer.disconnect();
       controller.abort();
     };
-  }, [channelId, messageId, editVersion]);
+  }, [cache, channelId, messageId, editVersion]);
 
   if (preview === undefined) return <span ref={anchor} className="message-link-preview-anchor" aria-hidden="true" />;
   if (!preview) return null;

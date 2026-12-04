@@ -20,6 +20,8 @@ import { SupportCaseCard, SupportCasesDialog, SupportCaseStatus, useChannelSuppo
 import { ChannelWorkflowDialog } from "./channel-workflow-dialog";
 import { Composer, DraftMarker } from "./chat-composer";
 import { useActivity, useChannelDirectory, useChatData, useSavedMessages } from "./chat-data";
+import { createConversationCache } from "./conversation-cache";
+import type { TimelinePosition } from "./conversation-cache";
 import { createWorkspaceLive } from "./workspace-live";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
 import { Message, canChangeMessage, messageAnchor } from "./chat-message";
@@ -54,6 +56,7 @@ import { phoneLayoutQuery, useSidebarSwipe } from "./sidebar-swipe";
 import { ThreadAgentRuns } from "./thread-agent-runs";
 import { useTimeFormatters } from "./time-format";
 import { WorkspaceLogo } from "./workspace-logo";
+import { MessagePreviewCacheContext } from "./message-link-preview";
 import type { ModerationReportInput } from "@eldstad/protocol";
 
 type ConversationTarget = { kind: "channels" | "shared"; id: string };
@@ -74,7 +77,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const { time, dateTime, date } = useTimeFormatters();
   useChatViewport();
   const [workspaceLive] = useState(createWorkspaceLive);
-  const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut, workspaceLive);
+  const [cache] = useState(() => createConversationCache(user.id));
+  const { directory, failed: directoryFailed, refresh: refreshDirectory } = useChannelDirectory(onSignOut, workspaceLive, cache);
   const { directory: sharedDirectory, refresh: refreshSharedDirectory } = useSharedDirectory(onSignOut);
   const [route, setRoute] = useState(currentRoute);
   const { resolution, retry: retryLinkResolution } = useChannelLinkResolution(route, onSignOut);
@@ -99,7 +103,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const localTarget = link?.kind === "messages" || link?.kind === "threads" || link?.kind === "handoffs"
     ? { kind: link.kind, id: link.id } : undefined;
   const local = useChatData(selectedLocalId, localTarget,
-    localTarget ? route : undefined, onSignOut, refreshDirectory, workspaceLive);
+    localTarget ? route : undefined, onSignOut, refreshDirectory, workspaceLive, cache);
+  const saveChannelPosition = useCallback((position: TimelinePosition | undefined) => {
+    if (selectedLocalId) cache.savePosition(selectedLocalId, position);
+  }, [cache, selectedLocalId]);
   const shared = useSharedChatData(sharedLink?.id, onSignOut, refreshSharedDirectory);
   const { data: activityData, summary: activitySummary, failed: activityFailed, refresh: refreshActivity,
     refreshFeed: refreshActivityFeed } = useActivity(activityOpen, onSignOut, workspaceLive);
@@ -1597,7 +1604,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       onReaction={(input) => reactTo(message, input)} />;
   }
 
-  return (
+  const view = (
     <div className={`workspace${parentMessage ? " has-thread" : ""}`}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !openThreadId || event.defaultPrevented) return;
@@ -1670,6 +1677,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
         <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
           activeThreadId={parentMessage?.id}
+          position={local.position} onPositionChange={selectedLocalId && !localTarget && local.snapshot?.page.after === undefined ? saveChannelPosition : undefined}
           onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
           autoRead={autoRead && !parentMessage && local.snapshot?.page.after === undefined} readPosition={channelReadThrough} readVisit={route} offline={status === "offline"}
           history={timelineHistory("channel")}
@@ -1831,4 +1839,5 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       <div className="sr-only" role="status">{actionNotice}</div>
     </div>
   );
+  return <MessagePreviewCacheContext value={sharedLink ? undefined : cache}>{view}</MessagePreviewCacheContext>;
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta } from "./chat-history.ts";
+import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta, reconcileCachedHistory } from "./chat-history.ts";
 
 const message = (id, sequence, threadId = null, fields = {}) => ({ id, sequence, threadId, body: id, ...fields });
 const root = message("root", 7);
@@ -106,4 +106,31 @@ test("validates the streamed payload before advancing the browser cursor", () =>
   assert.equal(parseChannelDelta(JSON.stringify({ ...valid, messages: [null] }), "15"), undefined);
   assert.equal(parseChannelDelta(JSON.stringify({ ...valid, from: 15 }), "15"), undefined);
   assert.equal(parseChannelDelta("not JSON", "15"), undefined);
+});
+
+test("reconciles an authorized cached channel before rendering edit and delete changes", () => {
+  const cached = { cursor: 10, workspaceId: "workspace", profileVersion: "1", page: { messages: [root, message("deleted", 9)] }, threads: {} };
+  const edited = { ...root, body: "edited offline" };
+  const posted = message("posted", 14);
+  const fresh = changes({ profileVersion: "1", messages: [edited, posted], created: [posted.id], removed: ["deleted"], readThrough: 14 });
+  const restored = reconcileCachedHistory(cached, fresh, "channel", "user");
+  assert.deepEqual(restored.page.messages, [edited, posted]);
+  assert.equal(restored.cursor, fresh.cursor);
+  assert.equal(restored.readThrough, 14);
+  assert.equal(reconcileCachedHistory(cached, { ...fresh, profileVersion: "2" }, "channel", "user"), undefined);
+  assert.equal(reconcileCachedHistory(cached, { ...fresh, profileVersion: undefined }, "channel", "user"), undefined);
+  assert.equal(reconcileCachedHistory(cached, { ...fresh, workspace: { id: "other-workspace" } }, "channel", "user"), undefined);
+  assert.equal(reconcileCachedHistory(cached, fresh, "channel", "other-user"), undefined);
+  assert.equal(reconcileCachedHistory(cached, { reset: true, cursor: 15 }, "channel", "user"), undefined);
+});
+
+test("keeps a warm start on the latest page and fills gaps from history when needed", () => {
+  const messages = Array.from({ length: 50 }, (_, index) => message(`post-${index}`, index + 10));
+  const cached = { cursor: 60, workspaceId: "workspace", profileVersion: "1", page: { messages, before: 10 }, threads: {} };
+  const newest = message("newest", 61);
+  const fresh = changes({ cursor: 61, profileVersion: "1", messages: [newest], created: [newest.id] });
+  const restored = reconcileCachedHistory(cached, fresh, "channel", "user");
+  assert.deepEqual(restored.page.messages, [...messages.slice(1), newest]);
+  assert.equal(restored.page.before, messages[1].sequence);
+  assert.equal(reconcileCachedHistory(cached, { ...fresh, messages: [], created: [], removed: [messages[0].id] }, "channel", "user"), undefined);
 });
