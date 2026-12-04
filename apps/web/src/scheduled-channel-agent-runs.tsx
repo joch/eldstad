@@ -36,7 +36,7 @@ const eventOutcome = { succeeded: "Succeeded", failed: "Failed", blocked: "Block
 
 const pageReadReason = {
   invalid_url: "The address must be a public HTTPS URL.",
-  link_not_allowed: "This URL wasn’t among the links the agent could follow in this run.",
+  link_not_allowed: "This URL is outside the web sources available for this run.",
   fetch_failed: "The page fetch returned an error.",
 } satisfies Record<ScheduledChannelAgentPageReadReason, string>;
 

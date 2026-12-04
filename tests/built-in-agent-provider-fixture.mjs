@@ -31,8 +31,8 @@ export const memberJoinFixtures = {
 };
 export const scheduledPreviewPages = {
   source: "https://public.eldstad.example.test/releases/index?key=fixture-page-query",
-  linked: "https://public.eldstad.example.test/releases/pull/42?key=fixture-page-query",
-  blocked: "https://public.eldstad.example.test/releases/unlisted-fixture-path?key=fixture-page-query",
+  pull: "https://public.eldstad.example.test/releases/pull/42?key=fixture-page-query",
+  blocked: "https://other-public.eldstad.example.test/releases/unlisted-fixture-path?key=fixture-page-query",
   failed: "https://public.eldstad.example.test/releases/pull/99?key=fixture-page-query",
   detail: "Synthetic PR detail: clarify the scheduled digest footer.",
 };
@@ -59,7 +59,7 @@ export const scheduledChannelFixture = {
   },
   preview: {
     prompt: "Publish the normal digest for this workspace.",
-    testPrompt: `Preview the new digest format for the channel owner. Read ${scheduledPreviewPages.source}.`,
+    testPrompt: "Preview the new digest format for the channel owner.",
     topic: "Include the channel's synthetic release notes.",
     digest: "Original scheduled digest: Add the daily channel agent schedule.",
     testDigest: "Private test digest: Daily schedules are available.",
@@ -273,10 +273,10 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       const { url: target, max_chars } = await request.json();
       assert.ok(Number.isInteger(max_chars) && max_chars > 0, "fetched page size must be bounded");
       if (target === scheduledPreviewPages.source) return Response.json({ url: target, content: [
-        "[PR 42](./pull/42?key=fixture-page-query)",
+        "Improve the digest footer (#42)",
         "[PR 99](./pull/99?key=fixture-page-query)",
       ].join("\n\n") });
-      if (target === scheduledPreviewPages.linked) return Response.json({ url: target, content: scheduledPreviewPages.detail });
+      if (target === scheduledPreviewPages.pull) return Response.json({ url: target, content: scheduledPreviewPages.detail });
       if (target === scheduledPreviewPages.failed) return new Response(null, { status: 502 });
       assert.equal(target, publicPage);
       return Response.json({ url: publicPage, title: "About Contoso", content: "Contoso builds wind turbines." });
@@ -401,12 +401,17 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       }
       if (preview) {
         assert.equal(baseUrl, opperBaseUrl, "page reads use Opper's model configuration");
-        const { source, linked, blocked, failed, detail } = scheduledPreviewPages;
+        const { source, pull, blocked, failed, detail } = scheduledPreviewPages;
+        assert.ok(body.instructions.includes(`Read ${source}.`), "the source is named in the saved instructions");
+        assert.ok(!context.task.includes(source), "the scheduled task does not also name the source");
         if (results.length >= 2) {
-          assert.ok(JSON.stringify(results[1].output).includes(linked), "the first page exposes its absolute followable link");
+          const firstPage = JSON.stringify(results[1].output);
+          assert.ok(firstPage.includes("(#42)"), "the first page names the PR by number");
+          assert.ok(!firstPage.includes(pull), "the first page does not expose a URL for that PR");
+          assert.ok(firstPage.includes(failed), "the first page still exposes its absolute followable link");
         }
         if (results.length >= 3) assert.ok(JSON.stringify(results[2].output).includes(detail));
-        const nextPage = [source, linked, blocked, failed][results.length - 1];
+        const nextPage = [source, pull, blocked, failed][results.length - 1];
         if (nextPage) return streamResponse(body, [{ type: "function_call", id: `fc_preview_${results.length}`,
           call_id: `call_preview_${results.length}`, status: "completed", name: "read_public_page",
           arguments: JSON.stringify({ url: nextPage }) }]);

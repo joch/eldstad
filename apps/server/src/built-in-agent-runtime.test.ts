@@ -151,7 +151,7 @@ function mcpFixture(
 
 function connectorRun(...connectors: BuiltInAgentConnector[]) {
   return {
-    provider: profiles[0], name: "Sales", instructions: "Compare the two sources.", input: "Which record matches?", webContext: "",
+    provider: profiles[0], name: "Sales", instructions: "Compare the two sources.", input: "Which record matches?", webContext: { requestText: [] },
     authorize: async () => {}, signal: new AbortController().signal, web: false, connectors,
   };
 }
@@ -441,7 +441,7 @@ test("runtime cannot fetch a permitted page after the requester's access is revo
     name: "Sales",
     instructions: "Answer from the supplied source.",
     input: `Read ${page}.`,
-    webContext: `Read ${page}.`,
+    webContext: { requestText: [`Read ${page}.`] },
     authorize: async () => { if (revoked) throw new Error("This error is private."); },
     signal: new AbortController().signal,
     web: true,
@@ -469,18 +469,19 @@ test("Opper page reading keeps the generated Eldstad thread link out of the publ
     return streamResponse(modelText("The public report is available."));
   };
   const input = `Read ${publicUrl}.`;
-  assert.equal(await runBuiltInAgent({ ...connectorRun(), provider, web: true, webContext: input,
+  assert.equal(await runBuiltInAgent({ ...connectorRun(), provider, web: true, webContext: { requestText: [input] },
     input: JSON.stringify({ threadUrl, request: { body: input } }),
   }, transport), "The public report is available.");
   assert.deepEqual(fetched, [publicUrl]);
 });
 
-test("Opper page reading accepts a named domain and keeps unrelated addresses outside its allowlist", async () => {
+test("Opper page reading accepts a bare domain, keeps context links exact, and updates access with requester follow-ups", async () => {
   const provider = profiles[1];
-  const input = JSON.stringify({ request: "Can you check what the opper.ai website says? Email hello@unrelated.example." });
+  const request = "Can you check what the opper.ai website says? Email hello@unrelated.example.";
+  const related = "The earlier reply included https://public.example.com/reference.";
   const requests: string[] = [];
   let steering: string[] = [];
-  const tools = opperWebTools(input, provider, {
+  const tools = opperWebTools({ requestText: [request], relatedText: [related] }, provider, {
     signal: new AbortController().signal,
     authorize: async () => {},
     transport: async (target, options) => {
@@ -494,21 +495,50 @@ test("Opper page reading accepts a named domain and keeps unrelated addresses ou
   const read = tools.find((tool) => tool.type === "function" && tool.name === "read_public_page");
   assert.ok(read?.type === "function");
   const context = new RunContext();
-  for (const url of ["https://unrelated.example/", "https://opper.ai/private-path", "http://opper.ai/"]) {
+  for (const url of ["https://unrelated.example/", "https://public.example.com/other", "http://opper.ai/"]) {
     await read.invoke(context, JSON.stringify({ url }));
   }
   assert.deepEqual(requests, []);
   const result = await read.invoke(context, JSON.stringify({ url: "https://opper.ai/" }));
   assert.deepEqual(result, { url: "https://opper.ai/", text: "Public website content." });
   assert.deepEqual(await read.invoke(context, JSON.stringify({ url: "opper.ai" })), result);
-  assert.deepEqual(requests, ["https://opper.ai/", "https://opper.ai/"]);
+  await read.invoke(context, JSON.stringify({ url: "https://opper.ai/help" }));
+  await read.invoke(context, JSON.stringify({ url: "https://public.example.com/reference" }));
+  assert.deepEqual(requests, ["https://opper.ai/", "https://opper.ai/", "https://opper.ai/help", "https://public.example.com/reference"]);
 
   steering = ["Also read example.org/about, please."];
-  const steeredUrl = JSON.stringify({ url: "example.org/about" });
+  const steeredUrl = JSON.stringify({ url: "example.org/team" });
   await read.invoke(context, steeredUrl);
   steering = [];
   await read.invoke(context, steeredUrl);
-  assert.deepEqual(requests, ["https://opper.ai/", "https://opper.ai/", "https://example.org/about"]);
+  assert.deepEqual(requests, ["https://opper.ai/", "https://opper.ai/", "https://opper.ai/help", "https://public.example.com/reference",
+    "https://example.org/team"]);
+});
+
+test("Opper page reading can open a different path on an origin named in the current request", async () => {
+  const listing = "https://github.com/joch/eldstad/commits/main/";
+  const pull = "https://github.com/joch/eldstad/pull/66";
+  const fetched: string[] = [];
+  const read = opperWebTools({ requestText: [`Read ${listing}#latest for more information.`,
+    "The log contains prefixhttps://embedded.example/page and http://ignored.example/path/https://nested.example/page."] }, profiles[1], {
+    signal: new AbortController().signal,
+    authorize: async () => {},
+    transport: async (target, options) => {
+      const request = new Request(target, options);
+      assert.equal(request.url, "https://api.opper.ai/v3/tools/web/fetch");
+      const { url } = await request.json();
+      fetched.push(url);
+      return Response.json({ url, content: "Public pull request details." });
+    },
+  }).find((tool) => tool.type === "function" && tool.name === "read_public_page");
+  assert.ok(read?.type === "function");
+  const context = new RunContext();
+  for (const url of ["https://api.github.com/repos/joch/eldstad/pulls/66", "https://github.com.example.com/pull/66",
+    "https://github.com:8443/joch/eldstad/pull/66", "http://github.com/joch/eldstad/pull/66",
+    "https://embedded.example/other", "https://nested.example/other", pull]) {
+    await read.invoke(context, JSON.stringify({ url }));
+  }
+  assert.deepEqual(fetched, [pull]);
 });
 
 test("Opper page reading follows exact same-origin Markdown links and records safe fetch details", async () => {
@@ -518,7 +548,7 @@ test("Opper page reading follows exact same-origin Markdown links and records sa
   const redirected = "https://github.com/redirected";
   const requests: string[] = [];
   const events: Omit<ScheduledChannelAgentRunEvent, "id" | "at">[] = [];
-  const read = opperWebTools(`Read ${listing} and ${redirected}.`, profiles[1], {
+  const read = opperWebTools({ requestText: [], relatedText: [`Read ${listing} and ${redirected}.`] }, profiles[1], {
     signal: new AbortController().signal,
     authorize: async () => {},
     trace: new AgentRunTrace(async (event) => { events.push(event); }),
@@ -595,7 +625,7 @@ test("a scheduled OpenAI run traces hosted search and includes clickable links f
   };
   const answer = await runBuiltInAgent({
     provider, name: "Sales", instructions: "Find the public report.", input: "Find the public report.",
-    authorize: async () => {}, signal: new AbortController().signal, web: true, webContext: "", scheduled: true, trace,
+    authorize: async () => {}, signal: new AbortController().signal, web: true, webContext: { requestText: [] }, scheduled: true, trace,
   }, transport);
   assert.equal(answer, `The report is public.\n\nSources\n${page}`);
   assert.deepEqual(events.map(({ type, turn, tool, outcome }) => [type, turn, tool, outcome]), [

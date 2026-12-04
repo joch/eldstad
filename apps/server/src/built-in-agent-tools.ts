@@ -19,6 +19,10 @@ type ConnectorTool = Awaited<ReturnType<Client["listTools"]>>["tools"][number];
 export type BuiltInAgentConnector = ConnectorConnection & { tools: string[]; approvalBinding?: string };
 export const connectorToolName = /^[a-zA-Z0-9_.-]{1,64}$/;
 type ToolAccess = { authorize: () => Promise<void>; signal: AbortSignal; transport?: typeof fetch; trace?: AgentRunTrace };
+export type OpperWebContext = {
+  requestText: readonly (string | null | undefined)[];
+  relatedText?: readonly (string | undefined)[];
+};
 
 const toolTimeout = 10_000;
 const searchTimeout = 20_000;
@@ -40,19 +44,21 @@ function namedPageUrl(value: string): string | undefined {
   return candidateUrl(bareDomain.test(value) ? "https://" + value : value);
 }
 
-function publicAddresses(input: string) {
+function publicAddresses(input: string, ignoreFragments = false) {
   const addresses = new Set<string>();
-  for (const match of input.matchAll(/https:\/\/[^\s<>"()[\]\\]+/gi)) {
-    const url = candidateUrl(match[0].replace(/[.,!?]+$/, ""));
-    if (url) addresses.add(url);
-  }
-  for (const [, token] of input.matchAll(/(?:^|[\s<>"'(\[]|\\[nrt])([^\s<>"'()[\]\\]+)/g)) {
-    const address = token.replace(/[.,!?;:]+$/, "");
-    if (!bareDomain.test(address)) continue;
+  for (const [, token] of input.matchAll(/(?:^|[\s<>"'`(\[])([^\s<>"'`()[\]\\]+)/g)) {
+    const source = ignoreFragments ? token.split("#", 1)[0] : token;
+    const https = /^https:\/\//i.test(source);
+    const address = source.replace(https ? /[.,!?]+$/ : /[.,!?;:]+$/, "");
+    if (!https && !bareDomain.test(address)) continue;
     const url = namedPageUrl(address);
     if (url) addresses.add(url);
   }
   return addresses;
+}
+
+function publicOrigins(messages: readonly (string | null | undefined)[]) {
+  return new Set(Array.from(publicAddresses(messages.join("\n"), true), (address) => new URL(address).origin));
 }
 
 function sameOriginPageLinks(text: string, page: URL): string[] {
@@ -82,8 +88,8 @@ function sameOriginPageLinks(text: string, page: URL): string[] {
   return [...addresses];
 }
 
-export function opperWebTools(input: string, provider: { baseUrl: string; apiKey: string }, access: ToolAccess,
-  steering?: () => string[]): Tool[] {
+export function opperWebTools(context: OpperWebContext, provider: { baseUrl: string; apiKey: string }, access: ToolAccess,
+  steering?: () => readonly string[]): Tool[] {
   const base = parseBuiltInAgentUrl(provider.baseUrl);
   const prefix = base.pathname.match(/^(.*)\/v3\/compat\/?$/)?.[1] ?? "";
   const searchEndpoint = new URL(base.origin);
@@ -91,21 +97,27 @@ export function opperWebTools(input: string, provider: { baseUrl: string; apiKey
   const fetchEndpoint = new URL(base.origin);
   fetchEndpoint.pathname = `${prefix}/v3/tools/web/fetch`;
   const headers = { authorization: `Bearer ${provider.apiKey}`, "content-type": "application/json" };
-  const addresses = publicAddresses(input);
+  const addresses = publicAddresses(context.relatedText?.join("\n") ?? "");
+  const requestOrigins = publicOrigins(context.requestText);
   const pageFetch = publicAgentFetch({ ...access, endpoint: fetchEndpoint, timeout: toolTimeout, maxBytes: 512 * 1024 });
   const searchFetch = publicAgentFetch({ ...access, endpoint: searchEndpoint, timeout: searchTimeout, maxBytes: 64 * 1024 });
   return [
     tool({
       name: "read_public_page",
-      description: "Read a public HTTPS address named in the conversation, returned by public web search, or listed in followableLinks from a page you read. Use the address as supplied, including bare domains. Cite its URL if you use it.",
+      description: "Read a public HTTPS page on an origin named in the current request or saved instructions. You can also read exact URLs from conversation context, web search, or followableLinks from a page you read. Cite the URL if you use it.",
       parameters: z.object({ url: z.string().max(2_000) }),
       execute: ({ url }) => observeAgentTool(access.trace, "read_public_page", async (markOutcome) => {
         const address = namedPageUrl(url);
-        if (!address || (!addresses.has(address) && !steering?.().some((message) => publicAddresses(message).has(address)))) {
-          markOutcome("blocked", address ? { url: new URL(address).origin, reason: "link_not_allowed" } : { reason: "invalid_url" });
-          return "Choose a public page or domain named in the conversation, returned by public web search, or listed in followableLinks.";
+        if (!address) {
+          markOutcome("blocked", { reason: "invalid_url" });
+          return "Choose a valid public HTTPS address.";
         }
         const requested = new URL(address);
+        if (!requestOrigins.has(requested.origin) && !addresses.has(address)
+          && !(steering && publicOrigins(steering()).has(requested.origin))) {
+          markOutcome("blocked", { url: requested.origin, reason: "link_not_allowed" });
+          return "Choose a public HTTPS address on an origin named in the request or saved instructions, or use an exact link from conversation context, web search, or followableLinks.";
+        }
         const displayUrl = requested.origin + requested.pathname;
         try {
           const response = await pageFetch(fetchEndpoint, {

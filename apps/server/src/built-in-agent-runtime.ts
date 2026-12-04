@@ -11,7 +11,7 @@ import type { AgentConversationMessage } from "./agent-conversation.js";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import { McpOAuthReconnectError } from "./built-in-agent-oauth.js";
 import { TracedResponsesModel, type AgentRunTrace } from "./built-in-agent-run-trace.js";
-import { opperWebTools, openBuiltInAgentConnector, type BuiltInAgentConnector } from "./built-in-agent-tools.js";
+import { opperWebTools, openBuiltInAgentConnector, type BuiltInAgentConnector, type OpperWebContext } from "./built-in-agent-tools.js";
 import { AgentToolApprovalRequired, maxMcpApprovalStateBytes, mcpApprovalAction, sameMcpApprovalAction,
   type McpApprovalControl, type McpApprovalTarget } from "./mcp-agent-approval.js";
 import { normalizeReactionEmoji } from "./reaction-emoji.js";
@@ -30,7 +30,7 @@ export type BuiltInAgentRequest = {
   scheduled?: boolean;
   trace?: AgentRunTrace;
   input: string;
-  webContext: string;
+  webContext: OpperWebContext;
   web: boolean;
   connectors?: BuiltInAgentConnector[];
   approval?: McpApprovalControl;
