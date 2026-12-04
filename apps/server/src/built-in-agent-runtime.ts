@@ -53,7 +53,7 @@ type RuntimeConnector = BuiltInAgentConnector & { authorize?: ConnectorAccess["a
 
 const runTimeout = 55_000;
 const channelAgentMaxTurns = 5;
-export const scheduledChannelAgentRunLimits = { maxTurns: channelAgentMaxTurns, timeoutMs: runTimeout } as const;
+export const scheduledChannelAgentRunLimits = { maxTurns: 50, timeoutMs: runTimeout } as const;
 const modelTimeout = 22_000;
 const maxAnswerLength = 8_000;
 const maxRuntimeTools = 128;

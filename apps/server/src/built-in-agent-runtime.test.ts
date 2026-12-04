@@ -187,6 +187,35 @@ test("runtime routes same-named tools to their selected MCP servers and closes b
   }
 });
 
+for (const { scheduled, limit, answerAt } of [
+  { scheduled: true, limit: 50, answerAt: 50 },
+  { scheduled: true, limit: 50, answerAt: 51 },
+  { scheduled: false, limit: 5, answerAt: 6 },
+]) {
+  const trigger = scheduled ? "scheduled" : "interactive";
+  test(`the ${trigger} channel agent allows ${limit} model turns when an answer needs ${answerAt}`, async () => {
+    const repository = mcpFixture("repository");
+    let turns = 0;
+    const transport: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url === repository.config.url) return repository.respond(request);
+      assert.equal(request.url, `${profiles[0].baseUrl}/responses`);
+      turns++;
+      if (turns === answerAt) return streamResponse(modelText("The repository summary is ready."));
+      return streamResponse(modelTool("connector_1", {}, `lookup_${turns}`));
+    };
+    const result = runBuiltInAgent({ ...connectorRun(repository.config), scheduled }, transport);
+    if (answerAt <= limit) {
+      assert.equal(await result, "The repository summary is ready.");
+    } else {
+      await assert.rejects(result, /reached its model-turn limit/);
+    }
+    assert.equal(turns, limit);
+    assert.equal(repository.calls.length, Math.min(answerAt - 1, limit));
+    assert.ok(repository.closed);
+  });
+}
+
 test("runtime closes open MCP sessions and skips the model when a selected tool is unsafe", async () => {
   const crm = mcpFixture("crm");
   const catalog = mcpFixture("catalog", { readOnlyHint: true, destructiveHint: true });
