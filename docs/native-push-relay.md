@@ -39,6 +39,8 @@ After [workspace setup](../apps/web/src/workspace-onboarding.tsx) creates the fi
 2. The dashboard lists connected instances and shows whether push is active, how much of the instance limit it has used, and how to disconnect. Members enable **Alerts** separately on each device. Public self-service still requires verified device opt-in on iPhone, iPad, and Mac.
 3. Keep the instance registration reusable for future services such as hosted notification email. Each service needs its own opt-in and scoped credential. Keep the first dashboard focused on registration and push. A future subscription or included allowance can be attached to the instance without requiring users to pair again.
 
+The dashboard could later offer **Create hosted instance** alongside **Connect an existing instance**. Eldstad would provision and operate the hosted workspace, with the owner covering its hosting costs. Both kinds of instance would appear in the same dashboard and use the same optional services. Establish the operating costs before setting a price.
+
 ## Device opt-in
 
 - In the official app, the user turns on **Alerts** for the selected workspace. Show that Eldstad’s relay and Apple will deliver notifications, then request system permission if needed. The authenticated workspace asks the relay to mint a single-use ticket for this attempt. The ticket expires within minutes. The workspace ties it to the current account, session, and installation.
