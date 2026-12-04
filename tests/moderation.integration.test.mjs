@@ -113,6 +113,38 @@ test("moderation protects report evidence, audits actions, and limits abuse", {
   await expect(queue, undefined, 401);
   await expect(queue, reporter, 403);
 
+  await t.test("direct deletion follows current workspace roles and channel access", async () => {
+    const { channel } = await json(`${chat}/channels`, post(author.cookie, { name: "staff-deletion", visibility: "private" }), 201);
+    const message = await send(author, channel.id, "A post for direct moderation");
+    const remove = (person, id, status) => expect(messagePath(channel.id, id), { ...person, method: "DELETE" }, status);
+    await remove(owner, message.id, 404);
+    await remove(moderator, message.id, 404);
+    for (const person of [moderator, reporter]) {
+      await expect(`${channelPath(channel.id)}/members/${person.id}`, { ...author, method: "PUT" }, 204);
+    }
+    await remove(reporter, message.id, 404);
+    await expect(messagePath(channel.id, message.id), {
+      ...moderator, method: "PATCH", body: { body: "An edit by someone else", expectedVersion: 0 },
+    }, 404);
+    await remove(moderator, message.id, 204);
+    await remove(moderator, message.id, 204);
+    const after = await json(`${chat}?channelId=${channel.id}`, reporter);
+    assert.ok(!after.messages.some(({ id }) => id === message.id));
+
+    const next = await send(reporter, channel.id, "A member's post in a private channel");
+    await remove(author, next.id, 404);
+    const setModeratorRole = (role) => json(`${members}/${moderator.id}/role`, {
+      cookie: owner.cookie, method: "PATCH", body: { role },
+    });
+    await setModeratorRole("member");
+    try {
+      await remove(moderator, next.id, 404);
+    } finally {
+      await setModeratorRole("admin");
+    }
+    await remove(reporter, next.id, 204);
+  });
+
   await t.test("staff posting privileges still require channel access", async (postingTest) => {
     const { channel } = await json(`${chat}/channels`, post(author.cookie, { name: "staff-posting", visibility: "private" }), 201);
     const roomPath = channelPath(channel.id);

@@ -257,7 +257,7 @@ In an unshared channel, choose **Pin to channel** from a post or reply’s menu 
 
 Use **Edit message** in the menu of a post or reply you sent from this workspace. Readers see **Edited** next to the original time after you save.
 
-Use **Delete message** in the same menu to remove your post or reply. Deleted text and attachments disappear from chat and search. A post with replies leaves a **Message deleted** placeholder so people can still open and reply to the thread.
+Use **Delete message** in the same menu to remove your post or reply. Workspace owners and admins can also delete other people’s posts and replies in active conversations they can access on their workspace. Deleted text and attachments disappear from chat and search. A post with replies leaves a **Message deleted** placeholder so people can still open and reply to the thread.
 
 In a local channel post or reply, type `@` and choose a channel member to mention them. The recipient sees the message in **Activity**, including replies in threads they haven't followed. Open that item to jump to the message. **Mark read** in the channel or thread updates its unread state.
 
