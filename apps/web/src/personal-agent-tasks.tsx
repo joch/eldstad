@@ -6,6 +6,7 @@ import { api, ApiError, messageForError } from "./api";
 import { ChatIcon } from "./chat-icons";
 import { hourCycleOptions, type TimeFormat } from "./clock-format";
 import { choosePersonalTaskSource, type PersonalAgentTaskChannel } from "./personal-agent-task-draft";
+import { isScheduleTime, ScheduleTimeField } from "./schedule-time-field";
 import { OptionPicker } from "./search-channel-picker";
 import { useTimeFormat } from "./time-format";
 import "./personal-agent-tasks.css";
@@ -77,7 +78,7 @@ function TaskEditor({ initial, task, proposal, channels, pending, onCancel, onSa
   const { time, timeZone } = value;
   const previewKey = JSON.stringify([recurrence, time, timeZone, date, weekday, retry]);
   const preview = next?.key === previewKey ? next : undefined;
-  const canPreview = !onDemand && Boolean(time && timeZone.trim() && (recurrence !== "once" || date));
+  const canPreview = !onDemand && isScheduleTime(time) && Boolean(timeZone.trim() && (recurrence !== "once" || date));
 
   useLayoutEffect(() => {
     (proposal || task ? formHeading : field).current?.focus({ preventScroll: true });
@@ -139,9 +140,7 @@ function TaskEditor({ initial, task, proposal, channels, pending, onCancel, onSa
           onChange={(event) => setValue({ ...value, date: event.currentTarget.value })} />
       </div>}
       {!onDemand && <div className="personal-task-field">
-        <label htmlFor={id + "-time"}>Time</label>
-        <input id={id + "-time"} type="time" value={time} required disabled={pending}
-          onChange={(event) => setValue({ ...value, time: event.currentTarget.value })} />
+        <ScheduleTimeField id={id + "-time"} value={time} disabled={pending} onChange={(time) => setValue({ ...value, time })} />
       </div>}
     </div>
     {!onDemand && <>
