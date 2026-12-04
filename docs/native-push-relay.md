@@ -31,6 +31,14 @@ After [workspace setup](../apps/web/src/workspace-onboarding.tsx) creates the fi
 2. The instance stores the pending enrollment and authenticates further status and credential requests with a server-held secret. Repeated clicks and interrupted requests resume the same enrollment. The beta returns **Pending approval** until an operator approves that instance. The owner can finish setup meanwhile.
 3. Approval activates the instance's stored, revocable relay credential. Setup and Settings show **Connected** once the instance verifies access. The owner can see the status, retry a failed setup, or disconnect in Settings. The relay credential stays out of the browser and logs. A relay outage leaves workspace creation and sign-in usable.
 
+## Hosted services dashboard
+
+`dash.eldstad.cloud` is the proposed dashboard for owners to register self-hosted instances and manage optional Eldstad services. Each owner account can manage multiple instances. `push.eldstad.cloud` continues to handle device pairing and push delivery.
+
+1. The workspace owner selects **Connect to Eldstad services** during setup or in Settings. The instance starts a short-lived claim over an outbound connection and opens the dashboard. The owner signs in to the dashboard, confirms the instance, and enables **Native push**. The instance retrieves its service credential server to server, so owners can connect a server that is reachable only over a private network.
+2. The dashboard lists connected instances and shows whether push is active, how much of the instance limit it has used, and how to disconnect. Members enable **Alerts** separately on each device. Public self-service still requires verified device opt-in on iPhone, iPad, and Mac.
+3. Keep the instance registration reusable for future services such as hosted notification email. Each service needs its own opt-in and scoped credential. Keep the first dashboard focused on registration and push. A future subscription or included allowance can be attached to the instance without requiring users to pair again.
+
 ## Device opt-in
 
 - In the official app, the user turns on **Alerts** for the selected workspace. Show that Eldstad’s relay and Apple will deliver notifications, then request system permission if needed. The authenticated workspace asks the relay to mint a single-use ticket for this attempt. The ticket expires within minutes. The workspace ties it to the current account, session, and installation.
