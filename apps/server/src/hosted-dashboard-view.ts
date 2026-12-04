@@ -19,8 +19,12 @@ export const hostedDashboardPage = `<!doctype html>
     </div>
   </header>
   <main class="shell">
-    <h1>Hosted services</h1>
-    <p id="feedback" class="notice" role="status" hidden></p>
+    <nav id="operator-nav" class="view-nav" aria-label="Dash views" hidden>
+      <a id="owner-nav-link" href="/">Your instances</a>
+      <a id="operator-nav-link" href="/operator">Instances</a>
+    </nav>
+    <h1 id="page-heading">Hosted services</h1>
+    <p id="feedback" class="notice" role="status" tabindex="-1" hidden></p>
     <p id="error" class="notice error" role="alert" hidden></p>
     <p id="loading" role="status">Loading dashboard…</p>
     <section id="authentication" class="panel auth-panel" aria-labelledby="auth-heading" hidden>
@@ -55,6 +59,26 @@ export const hostedDashboardPage = `<!doctype html>
       </div>
       <div id="instances" class="panel instances" aria-live="polite"></div>
     </section>
+    <p id="operator-denied" hidden>
+      This page requires Dash operator access. <a href="/">Go to your instances</a>.
+    </p>
+    <div id="operator-panel" hidden>
+      <section aria-labelledby="pending-heading">
+        <div class="section-heading">
+          <h2 id="pending-heading">Pending approval</h2>
+          <button id="operator-refresh" class="secondary" type="button">Refresh instances</button>
+        </div>
+        <div id="operator-pending" class="panel instances"></div>
+      </section>
+      <section aria-labelledby="connected-heading">
+        <h2 id="connected-heading">Connected</h2>
+        <div id="operator-connected" class="panel instances"></div>
+      </section>
+      <section aria-labelledby="audit-heading">
+        <h2 id="audit-heading">Audit history</h2>
+        <div id="operator-audit" class="panel instances"></div>
+      </section>
+    </div>
     <noscript><p>Enable JavaScript to manage your Eldstad instances.</p></noscript>
   </main>
 </body>
@@ -139,11 +163,22 @@ button:disabled, input:disabled { opacity: .63; cursor: wait; }
 .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-block-start: 1rem; }
 .notice { margin-block-end: 1rem; border-inline-start: .2rem solid var(--accent); padding-inline-start: .65rem; }
 .error { border-color: var(--error); color: var(--error); }
+.view-nav { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin-block-end: 1rem; font-size: .9rem; }
+.view-nav a { padding-block: .2rem; text-decoration: none; }
+.view-nav a:hover, .view-nav a[aria-current="page"] { text-decoration: underline; text-underline-offset: .25em; }
+.view-nav a[aria-current="page"] { color: var(--text); font-weight: 700; }
 .section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
 .instances { margin-block-start: .85rem; }
 .instance { padding: 1rem 1.15rem; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .8rem 1.2rem; }
 .instance + .instance { border-block-start: 1px solid var(--line); }
 .instance h3 { margin-block-end: .3rem; }
+#operator-panel { display: grid; gap: 1.75rem; }
+.operator-origin { overflow-wrap: anywhere; }
+.operator-meta { display: flex; flex-wrap: wrap; gap: .2rem 1rem; font-size: .875rem; overflow-wrap: anywhere; }
+.audit-list { padding: 0; margin: 0; list-style: none; }
+.audit-list li { padding: .8rem 1.15rem; }
+.audit-list li + li { border-block-start: 1px solid var(--line); }
+.audit-list h3 { margin-block-end: .2rem; }
 .push { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .6rem; margin-block-start: .65rem; font-size: .875rem; }
 .status { color: var(--muted); font-weight: 640; }
 .status.connected, .status.pending { padding: .12rem .45rem; border-radius: .3rem; }
@@ -160,9 +195,17 @@ button:disabled, input:disabled { opacity: .63; cursor: wait; }
 export const hostedDashboardScript = String.raw`
 "use strict";
 const element = (id) => document.getElementById(id);
+const operatorPage = location.pathname === "/operator";
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 let claimCode = "";
 let showingSignup = false;
 let busy = false;
+element(operatorPage ? "operator-nav-link" : "owner-nav-link").setAttribute("aria-current", "page");
+if (operatorPage) {
+  document.title = "Instances · Eldstad";
+  element("page-heading").textContent = "Instances";
+  element("auth-mode").hidden = true;
+}
 if (location.pathname === "/claim") {
   const fragment = location.hash.slice(1);
   if (/^[A-Za-z0-9_-]{43}$/.test(fragment)) claimCode = fragment;
@@ -214,11 +257,18 @@ function setSignup(signup) {
 }
 
 function showAuth() {
-  element("auth-purpose").hidden = !claimCode;
+  message("auth-purpose", operatorPage ? "Sign in to review instance approvals."
+    : claimCode ? "Sign in to connect your Eldstad instance." : "");
   element("authentication").hidden = false;
   element("account").hidden = true;
+  element("account-email").textContent = "";
   element("instances-panel").hidden = true;
+  element("instances").replaceChildren();
   element("claim-panel").hidden = true;
+  element("operator-nav").hidden = true;
+  element("operator-panel").hidden = true;
+  element("operator-denied").hidden = true;
+  clearOperatorLists();
 }
 
 function textNode(tag, text, className) {
@@ -278,6 +328,86 @@ async function loadInstances() {
   renderInstances(instances);
 }
 
+function formattedTime(value) {
+  const date = new Date(value);
+  const time = textNode("time", dateFormat.format(date));
+  time.dateTime = date.toISOString();
+  return time;
+}
+
+function clearOperatorLists() {
+  element("operator-pending").replaceChildren();
+  element("operator-connected").replaceChildren();
+  element("operator-audit").replaceChildren();
+}
+
+function renderOperatorInstances(instances, status) {
+  const list = element("operator-" + status);
+  list.replaceChildren();
+  const pending = status === "pending";
+  const action = pending ? "approve" : "revoke";
+  const label = pending ? "Approve" : "Revoke";
+  const visible = instances.filter((instance) => instance.status === status);
+  if (visible.length === 0) {
+    list.append(textNode("p", pending ? "No instances are waiting for approval." : "No connected instances.", "empty"));
+  }
+  for (const instance of visible) {
+    const row = document.createElement("article");
+    row.className = "instance";
+    const details = document.createElement("div");
+    const metadata = document.createElement("p");
+    metadata.className = "operator-meta";
+    const claimed = textNode("span", "Claimed ");
+    claimed.append(formattedTime(instance.claimedAt));
+    metadata.append(textNode("span", "Owner: " + instance.ownerEmail), claimed);
+    details.append(textNode("h3", instance.origin, "operator-origin"), metadata);
+    const button = textNode("button", label, pending ? "primary" : "secondary");
+    button.type = "button";
+    button.setAttribute("aria-label", label + " " + instance.origin);
+    button.addEventListener("click", () => {
+      if (busy || (!pending && !window.confirm("Revoke native push for everyone on " + instance.origin + "?"))) return;
+      void run(button, async () => {
+        const { user } = await request("/session");
+        if (!showSession(user) || user.canOperate !== true) return;
+        await request("/operator/instances/" + encodeURIComponent(instance.instanceId) + "/" + action, {});
+        message("feedback", pending ? "Instance approved." : "Instance access revoked.");
+        await loadOperator();
+        element("feedback").focus();
+      });
+    });
+    row.append(details, button);
+    list.append(row);
+  }
+}
+
+function renderOperatorAudit(audit) {
+  const panel = element("operator-audit");
+  panel.replaceChildren();
+  if (audit.length === 0) {
+    panel.append(textNode("p", "No operator actions recorded yet.", "empty"));
+    return;
+  }
+  const list = document.createElement("ol");
+  list.className = "audit-list";
+  for (const entry of audit) {
+    const row = document.createElement("li");
+    const metadata = document.createElement("p");
+    metadata.className = "operator-meta";
+    metadata.append(textNode("span", entry.actorEmail), formattedTime(entry.occurredAt));
+    const action = entry.action === "approve" ? "Approved " : "Revoked ";
+    row.append(textNode("h3", action + entry.origin, "operator-origin"), metadata);
+    list.append(row);
+  }
+  panel.append(list);
+}
+
+async function loadOperator() {
+  const { instances, audit } = await request("/operator/instances");
+  renderOperatorInstances(instances, "pending");
+  renderOperatorInstances(instances, "connected");
+  renderOperatorAudit(audit);
+}
+
 async function showClaim() {
   if (!claimCode) {
     if (location.pathname === "/claim") tellInvalidClaim();
@@ -294,8 +424,7 @@ async function showClaim() {
   }
 }
 
-async function refreshSession() {
-  const { user } = await request("/session");
+function showSession(user) {
   if (!user) {
     showAuth();
     return false;
@@ -303,7 +432,22 @@ async function refreshSession() {
   element("authentication").hidden = true;
   element("account").hidden = false;
   element("account-email").textContent = user.email;
-  element("instances-panel").hidden = false;
+  const canOperate = user.canOperate === true;
+  element("operator-nav").hidden = !canOperate;
+  element("instances-panel").hidden = operatorPage;
+  element("operator-panel").hidden = !operatorPage || !canOperate;
+  element("operator-denied").hidden = !operatorPage || canOperate;
+  if (!canOperate) clearOperatorLists();
+  return true;
+}
+
+async function refreshSession() {
+  const { user } = await request("/session");
+  if (!showSession(user)) return false;
+  if (operatorPage) {
+    if (user.canOperate === true) await loadOperator();
+    return true;
+  }
   await loadInstances();
   await showClaim();
   return true;
@@ -312,7 +456,7 @@ async function refreshSession() {
 function clearClaim() {
   claimCode = "";
   element("claim-panel").hidden = true;
-  history.replaceState(null, "", "/");
+  if (location.pathname === "/claim") history.replaceState(null, "", "/");
 }
 
 async function run(button, action) {
@@ -352,8 +496,6 @@ element("auth-form").addEventListener("submit", (event) => {
 element("signout").addEventListener("click", () => {
   void run(element("signout"), async () => {
     await request("/signout", {});
-    element("account-email").textContent = "";
-    element("instances").replaceChildren();
     clearClaim();
     setSignup(false);
     showAuth();
@@ -363,6 +505,10 @@ element("signout").addEventListener("click", () => {
 
 element("refresh").addEventListener("click", () => {
   void run(element("refresh"), loadInstances);
+});
+
+element("operator-refresh").addEventListener("click", () => {
+  void run(element("operator-refresh"), refreshSession);
 });
 
 element("claim-submit").addEventListener("click", () => {
@@ -383,7 +529,11 @@ element("claim-cancel").addEventListener("click", () => {
   heading.focus();
 });
 
-void refreshSession().catch((error) => {
-  message("error", error.message);
-}).finally(() => { element("loading").hidden = true; });
+const initialRefresh = element(operatorPage ? "operator-refresh" : "refresh");
+const signout = element("signout");
+signout.disabled = true;
+void run(initialRefresh, refreshSession).finally(() => {
+  signout.disabled = false;
+  element("loading").hidden = true;
+});
 `;

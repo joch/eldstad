@@ -13,6 +13,13 @@ type Registration = {
 type DashboardInstance = {
   instanceId: string; origin: string; status: InstanceStatus; usedThisMinute: number; limitPerMinute: number;
 };
+type OperatorAction = "approve" | "revoke";
+type OperatorInstance = {
+  instanceId: string; origin: string; status: Exclude<InstanceStatus, "disconnected">; ownerEmail: string; claimedAt: Date;
+};
+type OperatorAudit = {
+  id: string; origin: string; action: OperatorAction; actorEmail: string; occurredAt: Date;
+};
 
 const tables = "eldstad_push_relay";
 const pairingLifetime = "5 minutes";
@@ -81,6 +88,15 @@ export class PushRelayStore {
         );
         create index if not exists relay_dashboard_instance_owners_owner
           on ${tables}.dashboard_instance_owners(owner_id, claimed_at);
+        create table if not exists ${tables}.dashboard_operator_audit (
+          id bigint generated always as identity primary key,
+          instance_id uuid not null,
+          origin text not null,
+          actor_id text not null,
+          actor_email text not null,
+          action text not null check (action in ('approve', 'revoke')),
+          occurred_at timestamptz not null default clock_timestamp()
+        );
         create table if not exists ${tables}.pairings (
           ticket_hash bytea primary key,
           instance_id uuid not null references ${tables}.instances(id) on delete cascade,
@@ -280,6 +296,47 @@ export class PushRelayStore {
     });
   }
 
+  async operatorDashboard() {
+    const [instances, audit] = await Promise.all([
+      this.pool.query<OperatorInstance>(`
+        select instance.id as "instanceId", instance.origin, instance.status,
+          owner.email as "ownerEmail", ownership.claimed_at as "claimedAt"
+        from ${tables}.instances as instance
+        join ${tables}.dashboard_instance_owners as ownership on ownership.instance_id = instance.id
+        join dash_user as owner on owner.id = ownership.owner_id
+        where instance.status in ('pending', 'connected')
+        order by (instance.status = 'pending') desc, ownership.claimed_at, instance.id
+      `),
+      this.pool.query<OperatorAudit>(`
+        select id::text, origin, action, actor_email as "actorEmail", occurred_at as "occurredAt"
+        from ${tables}.dashboard_operator_audit order by id desc limit 100
+      `),
+    ]);
+    return { instances: instances.rows, audit: audit.rows };
+  }
+
+  async reviewDashboardInstance(id: string, action: OperatorAction, actor: { id: string; email: string }): Promise<void> {
+    await this.transaction(async (client) => {
+      const { rows: [instance] } = await client.query<{ origin: string; status: InstanceStatus }>(`
+        select instance.origin, instance.status from ${tables}.instances as instance
+        join ${tables}.dashboard_instance_owners as ownership on ownership.instance_id = instance.id
+        join dash_user as owner on owner.id = ownership.owner_id
+        where instance.id = $1 for update of instance
+      `, [id]);
+      if (!instance) throw unavailable();
+      const desired = action === "approve" ? "connected" : "disconnected";
+      if (instance.status === desired) return;
+      const expected = action === "approve" ? "pending" : "connected";
+      if (instance.status !== expected) throw new RelayError(409, "The instance status changed. Refresh and try again.");
+      if (action === "approve") await this.connectInstance(client, id);
+      else await this.disconnectInstance(client, id);
+      await client.query(`
+        insert into ${tables}.dashboard_operator_audit(instance_id, origin, actor_id, actor_email, action)
+        values ($1, $2, $3, $4, $5)
+      `, [id, instance.origin, actor.id, actor.email, action]);
+    });
+  }
+
   async pendingEnrollments() {
     const result = await this.pool.query<{ instanceId: string; origin: string; requestedAt: Date }>(`
       select id as "instanceId", origin, updated_at as "requestedAt"
@@ -289,12 +346,16 @@ export class PushRelayStore {
   }
 
   async approve(id: string): Promise<InstanceStatus> {
-    const result = await this.pool.query(`
+    await this.connectInstance(this.pool, id);
+    return "connected";
+  }
+
+  private async connectInstance(database: Pool | PoolClient, id: string): Promise<void> {
+    const result = await database.query(`
       update ${tables}.instances set status = 'connected', updated_at = now()
       where id = $1 and status in ('pending', 'connected')
     `, [id]);
     if (!result.rowCount) throw unavailable();
-    return "connected";
   }
 
   async disconnect(id: string, credential?: string): Promise<InstanceStatus> {
