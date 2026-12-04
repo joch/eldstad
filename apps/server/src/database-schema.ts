@@ -419,6 +419,7 @@ export interface Tables {
     session_id: string;
     installation_id: string;
     token: string;
+    preview_key: Generated<Buffer | null>;
   };
   mention_push_jobs: {
     id: Generated<string>;

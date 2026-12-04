@@ -227,7 +227,8 @@ final class WorkspaceBrowserController: UIViewController {
         let name = title ?? "this workspace"
         Task { [weak self] in
             do {
-                let enabled = try await workspace.pushSubscription.isEnabled()
+                let preferences = try await workspace.pushSubscription.alerts()
+                let enabled = preferences.enabled
                 let blocked = enabled ? !(await WorkspacePushDevice.shared.notificationsAllowed()) : false
                 guard let self else { return }
                 self.updatingNotifications = false
@@ -237,15 +238,28 @@ final class WorkspaceBrowserController: UIViewController {
                 if blocked {
                     message = "Notifications for \(name) are blocked in system settings."
                 } else if enabled {
-                    message = "Notifications for \(name) are on for this device."
+                    message = preferences.previewsEnabled ? "Message previews are on for \(name)."
+                        : "Notifications for \(name) are on for this device."
                 } else {
                     message = "Receive a push notification when someone mentions you in \(name)."
                 }
                 let alert = UIAlertController(title: "Workspace notifications", message: message, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
                 if blocked { self.addOpenSettingsAction(to: alert) }
+                if enabled && (preferences.previewsEnabled || (preferences.previewsAvailable && !blocked)) {
+                    let showPreviews = !preferences.previewsEnabled
+                    alert.addAction(UIAlertAction(title: showPreviews ? "Show message previews" : "Hide message previews", style: .default) { [weak self] _ in
+                        self?.updateNotifications(for: workspace, message: showPreviews ? "Message previews are on for this workspace."
+                                                  : "Message previews are off for this workspace.") { subscription in
+                            try await subscription.setPreviewsEnabled(showPreviews)
+                        }
+                    })
+                }
                 alert.addAction(UIAlertAction(title: enabled ? "Turn off" : "Turn on", style: .default) { [weak self] _ in
-                    self?.setNotifications(!enabled, for: workspace)
+                    self?.updateNotifications(for: workspace, message: enabled ? "Notifications are off for this workspace."
+                                              : "Notifications are on for this workspace.") { subscription in
+                        try await subscription.setEnabled(!enabled)
+                    }
                 })
                 self.present(alert, animated: true)
             } catch {
@@ -255,15 +269,15 @@ final class WorkspaceBrowserController: UIViewController {
         }
     }
 
-    private func setNotifications(_ enabled: Bool, for workspace: WorkspaceViewController) {
+    private func updateNotifications(for workspace: WorkspaceViewController, message: String,
+                                     operation: @escaping (WorkspacePushSubscription) async throws -> Void) {
         updatingNotifications = true
         Task { [weak self] in
             defer { self?.updatingNotifications = false }
             do {
-                try await workspace.pushSubscription.setEnabled(enabled)
+                try await operation(workspace.pushSubscription)
                 if self?.workspaceView === workspace {
-                    self?.showNotificationMessage(enabled ? "Notifications are on for this workspace."
-                        : "Notifications are off for this workspace.")
+                    self?.showNotificationMessage(message)
                 }
             } catch {
                 if self?.workspaceView === workspace { self?.showNotificationError(error) }

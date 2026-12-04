@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { generateKeyPairSync, randomBytes, randomUUID, verify } from "node:crypto";
+import { createDecipheriv, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, randomUUID, verify } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createApnsServer } from "node:http2";
@@ -186,7 +186,7 @@ test("native mention push flows from an authorized installation to APNs", {
   const device = { ...anonymousDevice, accountId: nora.id };
   const { defaultChannelId: channelId } = await json("/api/chat/channels", { cookie: johnnyCookie });
   assert.ok(channelId);
-  assert.deepEqual(await json(nativePath, { cookie: noraCookie }), { available: true, accountId: nora.id });
+  assert.deepEqual(await json(nativePath, { cookie: noraCookie }), { available: true, accountId: nora.id, previews: true });
   assert.equal((await json("/api/push/config", { cookie: noraCookie })).publicKey, null);
   await write("/api/push/subscriptions", post({
     endpoint: "https://fcm.googleapis.com/fcm/send/fixture",
@@ -283,10 +283,48 @@ test("native mention push flows from an authorized installation to APNs", {
   }
   assert.equal(apns.received.length, 2);
 
+  const previewKeys = generateKeyPairSync("x25519");
+  const previewKey = previewKeys.publicKey.export({ format: "jwk" }).x;
+  assert.ok(previewKey);
+  await write(subscriptionPath, put({ ...device, previewKey: "invalid" }, secondNoraCookie), 400);
+  await write(subscriptionPath, put({ ...device, previewKey }, secondNoraCookie), 204);
+  const previewMessage = await mention("private preview text");
+  const previewRequest = await waitFor("the encrypted preview at the APNs fixture", () => apns.received[2]);
+  assert.ok(!previewRequest.body.includes("private preview text"));
+  assert.ok(!previewRequest.body.includes("Johnny"));
+  const previewPayload = JSON.parse(previewRequest.body);
+  const { preview, ...genericAlert } = previewPayload;
+  assert.deepEqual(genericAlert, {
+    aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default", "mutable-content": 1 },
+    origin: app.origin, path: `/messages/${previewMessage.id}`,
+  });
+  const ephemeral = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "X25519", x: preview.ephemeralKey } });
+  const shared = diffieHellman({ privateKey: previewKeys.privateKey, publicKey: ephemeral });
+  const key = Buffer.from(hkdfSync("sha256", shared, "", "eldstad-notification-preview-v1", 32));
+  const box = Buffer.from(preview.box, "base64url");
+  function decrypt(origin, path) {
+    const decipher = createDecipheriv("aes-256-gcm", key, box.subarray(0, 12));
+    decipher.setAAD(Buffer.from(`${origin}\n${path}`));
+    decipher.setAuthTag(box.subarray(-16));
+    return JSON.parse(Buffer.concat([decipher.update(box.subarray(12, -16)), decipher.final()]).toString("utf8"));
+  }
+  const decoded = decrypt(previewPayload.origin, previewPayload.path);
+  assert.match(decoded.title, /Johnny.*#general/);
+  assert.match(decoded.body, /private preview text/);
+  assert.throws(() => decrypt("https://other.example", previewPayload.path));
+  assert.throws(() => decrypt(previewPayload.origin, `/messages/${randomUUID()}`));
+
   await write(subscriptionPath, put(device, secondNoraCookie), 204);
+  const afterOptOut = await mention("after preview opt-out");
+  const genericRequest = await waitFor("the generic alert after preview opt-out", () => apns.received[3]);
+  assert.deepEqual(JSON.parse(genericRequest.body), {
+    aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default" },
+    origin: app.origin, path: `/messages/${afterOptOut.id}`,
+  });
+
   await app.close();
   app = await startApp(t, database, uploads, authSecret, apns);
-  assert.deepEqual(await json(nativePath, { cookie: secondNoraCookie }), { available: false, accountId: nora.id });
+  assert.deepEqual(await json(nativePath, { cookie: secondNoraCookie }), { available: false, accountId: nora.id, previews: true });
   assert.equal((await subscription(device.installationId))?.user_id, nora.id);
   assert.deepEqual(await nativeJobs((await mention("after the server disabled APNs")).id), []);
   await write(subscriptionPath, put(device, secondNoraCookie), 503);

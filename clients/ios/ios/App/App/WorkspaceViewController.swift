@@ -351,6 +351,9 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 refreshPushSubscription()
             }
         }
+        if !signedIn && surface == .unavailable {
+            Task { [weak self] in await self?.pushSubscription.clearPreviewsAfterSignOut() }
+        }
         let name = (state["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let height = (state["tabBarHeight"] as? Double).flatMap { (1...240).contains($0) ? CGFloat($0) : nil }
         updateWorkspaceState(surface, name: name.flatMap { $0.isEmpty || $0.count > 120 ? nil : $0 }, tabBarHeight: height)

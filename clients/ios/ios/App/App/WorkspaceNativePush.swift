@@ -3,7 +3,7 @@ import UserNotifications
 import WebKit
 
 enum WorkspacePushError: LocalizedError {
-    case unavailable, signedOut, permission, registration, connection, busy
+    case unavailable, signedOut, permission, registration, connection, busy, previewStorage
 
     var errorDescription: String? {
         switch self {
@@ -13,6 +13,7 @@ enum WorkspacePushError: LocalizedError {
         case .registration: return "Apple could not register this device for notifications. Try again."
         case .connection: return "Could not update notifications. Check your connection and try again."
         case .busy: return "Notifications are updating. Try again in a moment."
+        case .previewStorage: return "Couldn’t update message previews on this device."
         }
     }
 }
@@ -91,9 +92,16 @@ final class WorkspacePushDevice {
 
 @MainActor
 final class WorkspacePushSubscription {
+    struct Alerts {
+        let enabled: Bool
+        let previewsAvailable: Bool
+        let previewsEnabled: Bool
+    }
+
     private struct Settings {
         let account: String
         let available: Bool
+        let previews: Bool
     }
 
     private static let preferencePrefix = "eldstad.nativePushAccount."
@@ -132,11 +140,14 @@ final class WorkspacePushSubscription {
         registeredToken = nil
     }
 
-    func isEnabled() async throws -> Bool {
+    private var previewOrigin: String { origin.url.absoluteString }
+
+    func alerts() async throws -> Alerts {
         let settings = try await readSettings()
-        if preferredAccount == settings.account { return true }
-        guard settings.available else { throw WorkspacePushError.unavailable }
-        return false
+        let enabled = preferredAccount == settings.account
+        guard enabled || settings.available else { throw WorkspacePushError.unavailable }
+        return Alerts(enabled: enabled, previewsAvailable: settings.available && settings.previews,
+                      previewsEnabled: enabled && NotificationPreviewKey.publicKey(for: previewOrigin) != nil)
     }
 
     func setEnabled(_ enabled: Bool) async throws {
@@ -149,13 +160,63 @@ final class WorkspacePushSubscription {
             guard settings.available else { throw WorkspacePushError.unavailable }
             let token = try await WorkspacePushDevice.shared.registrationToken(requestPermission: true)
             guard version == sessionVersion else { throw WorkspacePushError.signedOut }
+            if preferredAccount != settings.account && NotificationPreviewKey.publicKey(for: previewOrigin) != nil {
+                try NotificationPreviewKey.remove(for: previewOrigin)
+            }
             _ = try await Self.request("PUT", in: webView, origin: origin, accountID: settings.account, token: token)
             UserDefaults.standard.set(settings.account, forKey: Self.preferenceKey(workspaceID))
             if version == sessionVersion { registeredToken = token }
         } else {
+            if NotificationPreviewKey.publicKey(for: previewOrigin) != nil {
+                try NotificationPreviewKey.remove(for: previewOrigin)
+            }
+            registeredToken = nil
             try await Self.unsubscribe(in: webView, origin: origin)
             Self.forget(workspaceID)
-            registeredToken = nil
+        }
+    }
+
+    func setPreviewsEnabled(_ enabled: Bool) async throws {
+        guard !updating else { throw WorkspacePushError.busy }
+        updating = true
+        defer { finishUpdate() }
+        registeredToken = nil
+        if !enabled {
+            // Removing the local key also hides any previews already queued by the server.
+            do { try NotificationPreviewKey.remove(for: previewOrigin) }
+            catch { throw WorkspacePushError.previewStorage }
+            refreshPending = true
+            return
+        }
+
+        let version = sessionVersion
+        let settings = try await readSettings()
+        guard preferredAccount == settings.account else { throw WorkspacePushError.signedOut }
+        guard settings.available && settings.previews else { throw WorkspacePushError.unavailable }
+        let token = try await WorkspacePushDevice.shared.registrationToken(requestPermission: false)
+        guard version == sessionVersion else { throw WorkspacePushError.signedOut }
+        let key: String
+        do { key = try NotificationPreviewKey.create(for: previewOrigin) }
+        catch { throw WorkspacePushError.previewStorage }
+        do {
+            _ = try await Self.request("PUT", in: webView, origin: origin, accountID: settings.account, token: token, previewKey: key)
+            guard version == sessionVersion else { throw WorkspacePushError.signedOut }
+            registeredToken = token
+        } catch {
+            try? NotificationPreviewKey.remove(for: previewOrigin)
+            throw error
+        }
+    }
+
+    func clearPreviewsAfterSignOut() async {
+        guard NotificationPreviewKey.publicKey(for: previewOrigin) != nil else { return }
+        let version = sessionVersion
+        do {
+            _ = try await readSettings()
+        } catch WorkspacePushError.signedOut where version == sessionVersion {
+            try? NotificationPreviewKey.remove(for: previewOrigin)
+        } catch {
+            // An unavailable server does not establish that the account signed out.
         }
     }
 
@@ -168,7 +229,8 @@ final class WorkspacePushSubscription {
         do {
             let token = try await WorkspacePushDevice.shared.registrationToken(requestPermission: false)
             guard version == sessionVersion, registeredToken != token else { return }
-            _ = try await Self.request("PUT", in: webView, origin: origin, accountID: account, token: token)
+            let key = NotificationPreviewKey.publicKey(for: previewOrigin)
+            _ = try await Self.request("PUT", in: webView, origin: origin, accountID: account, token: token, previewKey: key)
             if version == sessionVersion { registeredToken = token }
         } catch {
             // A prompted action reports errors. A later sign-in, foreground, or token change retries refresh.
@@ -185,7 +247,7 @@ final class WorkspacePushSubscription {
     private func readSettings() async throws -> Settings {
         let answer = try await Self.request("GET", in: webView, origin: origin)
         guard let account = answer["accountId"] as? String, !account.isEmpty else { throw WorkspacePushError.signedOut }
-        return Settings(account: account, available: answer["available"] as? Bool == true)
+        return Settings(account: account, available: answer["available"] as? Bool == true, previews: answer["previews"] as? Bool == true)
     }
 
     static func unsubscribe(in webView: WKWebView, origin: WorkspaceOrigin) async throws {
@@ -201,12 +263,14 @@ final class WorkspacePushSubscription {
         in webView: WKWebView,
         origin: WorkspaceOrigin,
         accountID: String? = nil,
-        token: String? = nil
+        token: String? = nil,
+        previewKey: String? = nil
     ) async throws -> [String: Any] {
         guard let current = webView.url, origin.contains(current) else { throw WorkspacePushError.connection }
         var binding: [String: String] = ["installationId": WorkspacePushDevice.shared.installationID]
         if let accountID { binding["accountId"] = accountID }
         if let token { binding["token"] = token }
+        if let previewKey { binding["previewKey"] = previewKey }
         let result: Any?
         do {
             result = try await webView.callAsyncJavaScript(
@@ -219,8 +283,8 @@ final class WorkspacePushSubscription {
                     if (method === 'GET') {
                         const config = await fetch(new URL('/api/push/native', origin), options);
                         if (!config.ok) return { status: config.status };
-                        const { available, accountId } = await config.json();
-                        return { status: 200, accountId, available };
+                        const { available, accountId, previews } = await config.json();
+                        return { status: 200, accountId, available, previews: previews === true };
                     }
                     const subscription = await fetch(new URL('/api/push/native/subscription', origin), {
                         ...options, method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(binding)
@@ -243,7 +307,8 @@ final class WorkspacePushSubscription {
         }
         switch status {
         case 200 where method == "GET", 204 where method != "GET": return answer
-        case 401, 409 where method == "PUT": throw WorkspacePushError.signedOut
+        case 401: throw WorkspacePushError.signedOut
+        case 409 where method == "PUT": throw WorkspacePushError.signedOut
         case 404, 405, 503: throw WorkspacePushError.unavailable
         default: throw WorkspacePushError.connection
         }

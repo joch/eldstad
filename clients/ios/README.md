@@ -29,6 +29,8 @@ The client supports same-origin sign-in, such as a workspace password. Google an
 
 The workspace server must have APNs configured for the official app. In a signed-in workspace, choose **Alerts** in the workspace rail, choose **Turn on**, and allow notifications in the system prompt. On iPhone, open the rail from Home first. Use the same control to turn notifications off for that workspace. Test delivery on a physical device with a signed build by mentioning the opted-in account from another account.
 
+Choose **Show message previews** in **Alerts** to see a short excerpt, sender, and channel for mentions in that workspace. Previews are optional and encrypted for the device. If the device can't decrypt an excerpt, it shows the generic mention alert. The iPhone's **Show Previews** setting controls when notification contents appear on the Lock Screen.
+
 ## Internal TestFlight push diagnostic
 
 Run `npm run sync:ios:testflight` before archiving an internal TestFlight build to include **Test push on this device** on the workspace picker. On the iPhone, choose **Enable push for testing** and copy the APNs device token into Apple’s Push Notifications Console. Send a production alert for `cloud.eldstad.app`. To test tapping through to a message, include the exact saved workspace `origin` and a `path` such as `/messages/<message-id>` as top-level payload fields alongside `aps`.

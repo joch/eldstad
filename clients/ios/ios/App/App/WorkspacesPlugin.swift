@@ -291,6 +291,9 @@ final class WorkspacesPlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
                 do {
+                    if NotificationPreviewKey.publicKey(for: origin.url.absoluteString) != nil {
+                        try NotificationPreviewKey.remove(for: origin.url.absoluteString)
+                    }
                     try await self.disablePush(for: id, origin: origin)
                 } catch {
                     call.reject("Couldn’t turn off this workspace’s notifications. Check your connection and try again.")

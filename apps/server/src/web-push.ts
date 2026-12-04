@@ -4,6 +4,7 @@ import type { ChatPushConfig, ChatPushSubscription, ChatUser, UpdateChatPushPref
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { generateRequestDetails } from "web-push";
 import { createApplePushTransport, type ApplePushConfig, type NativePushTransport } from "./apns.js";
+import { encryptNativePushPreview } from "./native-push-preview.js";
 import { RequestError, type ChatStore, type PushOutcome } from "./store.js";
 
 type VapidDetails = { publicKey: string; privateKey: string; subject: string };
@@ -162,10 +163,13 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
   let outcome: PushOutcome = "done";
   if (delivery && subscription && "token" in subscription) {
     if (nativeTransport && delivery.kind === "mention" && job.message_id) {
+      const path = `/messages/${job.message_id}`;
+      const preview = subscription.preview && encryptNativePushPreview(subscription.preview, origin, path);
       const payload = JSON.stringify({
-        aps: { alert: { title: "Eldstad", body: pushBodies.mention }, sound: "default" },
+        aps: { alert: { title: "Eldstad", body: pushBodies.mention }, sound: "default", ...(preview && { "mutable-content": 1 }) },
         origin,
-        path: `/messages/${job.message_id}`,
+        path,
+        ...(preview && { preview }),
       });
       try {
         outcome = await nativeTransport(subscription.token, payload, job.id, signal);

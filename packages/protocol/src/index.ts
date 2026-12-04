@@ -938,6 +938,18 @@ export interface ChatPushSubscription {
 export interface ChatNativePushSubscription {
   installationId: string;
   token: string;
+  previewKey?: string;
+}
+
+export interface ChatNativePushConfig {
+  available: boolean;
+  accountId: string;
+  previews: true;
+}
+
+export interface ChatNativePushPreview {
+  ephemeralKey: string;
+  box: string;
 }
 
 export interface ChatSearchFilters {
