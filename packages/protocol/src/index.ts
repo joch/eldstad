@@ -1006,6 +1006,10 @@ export interface NativePushRelayStatus {
   status: "disconnected" | "pending" | "connected" | "unavailable";
 }
 
+export interface WorkspacePushRelayClaim {
+  url: string;
+}
+
 export interface ChatNativePushPreview {
   ephemeralKey: string;
   box: string;

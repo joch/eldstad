@@ -25,18 +25,18 @@ sequenceDiagram
 
 ## Instance onboarding
 
-After [workspace setup](../apps/web/src/workspace-onboarding.tsx) creates the first owner and signs them in, offer **Set up app notifications** and **Skip for now**. Put the same control in **Workspace settings → Notifications** for existing instances. Enabling app notifications connects the instance to Eldstad’s relay. Members still turn on **Alerts** separately on each device.
+After [workspace setup](../apps/web/src/workspace-onboarding.tsx) creates the first owner and signs them in, offer **Connect to Eldstad services** and **Skip for now**. Existing owners can connect under **Workspace settings → Notifications**. Members turn on **Alerts** separately on each device.
 
-1. The owner selects **Set up app notifications**. The server verifies the active owner session, then requests enrollment from the relay with a stable installation ID and the configured workspace origin. All calls are outbound HTTPS, including for private or VPN-only workspaces. The relay never fetches a workspace URL.
-2. The instance stores the pending enrollment and authenticates further status and credential requests with a server-held secret. Repeated clicks and interrupted requests resume the same enrollment. The beta returns **Pending approval** until an operator approves that instance. The owner can finish setup meanwhile.
+1. The owner selects **Connect to Eldstad services**. The server verifies the active owner session, requests enrollment with its instance ID and workspace origin, and requests a short-lived dashboard claim. All calls are outbound HTTPS, including for private or VPN-only workspaces. The relay never fetches a workspace URL.
+2. The instance stores the pending enrollment and authenticates further requests with a server-held secret. Open the dashboard using the link returned to the owner, then confirm the workspace there. Repeat the setup step to replace an expired or lost link. The beta shows **Pending approval** until an operator approves that instance. The owner can finish workspace setup meanwhile.
 3. Approval activates the instance's stored, revocable relay credential. Setup and Settings show **Connected** once the instance verifies access. The owner can see the status, retry a failed setup, or disconnect in Settings. The relay credential stays out of the browser and logs. A relay outage leaves workspace creation and sign-in usable.
 
 ## Hosted services dashboard
 
 `dash.eldstad.cloud` is the shared hostname for the hosted services dashboard and the push API. Owners register and manage instances in the dashboard. Apps and workspace servers use `/v1/` for push pairing and delivery. HTTPS ingress routes those API requests to the standalone relay.
 
-1. The workspace owner selects **Connect to Eldstad services** during setup or in Settings. The instance starts a short-lived claim over an outbound connection and opens the dashboard. The owner signs in to the dashboard, confirms the instance, and enables **Native push**. The instance retrieves its service credential server to server, so owners can connect a server that is reachable only over a private network.
-2. The dashboard lists connected instances and shows whether push is active, how much of the instance limit it has used, and how to disconnect. Members enable **Alerts** separately on each device. Public self-service still requires verified device opt-in on iPhone, iPad, and Mac.
+1. In the invite-only beta, Eldstad provides an invitation addressed to the owner's email. The owner creates a dashboard account, signs in, and confirms the claimed instance's origin. The claim attaches the instance to that account without putting relay credentials in the dashboard or requiring inbound access to the workspace.
+2. The dashboard lists claimed instances with push status, the current minute's usage against the instance limit, and a disconnect action. The relay operator still approves delivery separately. Public self-service requires verified device opt-in on iPhone, iPad, and Mac.
 3. Keep the instance registration reusable for future services such as hosted notification email. Each service needs its own opt-in and scoped credential. Keep the first dashboard focused on registration and push. A future subscription or included allowance can be attached to the instance without requiring users to pair again.
 
 The dashboard could later offer **Create hosted instance** alongside **Connect an existing instance**. Eldstad would provision and operate the hosted workspace, with the owner covering its hosting costs. Both kinds of instance would appear in the same dashboard and use the same optional services. Establish the operating costs before setting a price.
@@ -84,10 +84,13 @@ Run `node apps/server/dist/push-relay-service-main.js` from the Eldstad image as
 | `ELDSTAD_PUSH_RELAY_DATABASE_URL` | Connection to the relay database |
 | `ELDSTAD_PUSH_RELAY_STORAGE_KEY_FILE` | Read-only file containing one random 32-byte base64url secret for protecting device tokens |
 | `ELDSTAD_PUSH_RELAY_OPERATOR_SECRET_FILE` | Separate read-only file containing another random 32-byte base64url secret for reviewing enrollments |
+| `ELDSTAD_DASH_SESSION_SECRET_FILE` | Additional random 32-byte base64url secret in a read-only file. Set this to enable dashboard pages and invite-only account registration. |
 | `ELDSTAD_APNS_TEAM_ID`, `ELDSTAD_APNS_KEY_ID`, `ELDSTAD_APNS_KEY_FILE` | Production signing credentials for the official `cloud.eldstad.app` bundle |
 
 Set `ELDSTAD_PUSH_RELAY_URL=https://dash.eldstad.cloud` on participating workspace servers to make owner enrollment available. The approved relay credential is stored with the instance’s database and protected by its existing session secret. Keep this secret stable when restoring the same instance. A copy running at a different origin must enroll separately.
 
-Review pending requests with `GET /v1/enrollments` and an operator bearer credential. Match the enrollment to the invited operator and intended workspace, then use `POST /v1/instances/:id/approve`. Use `POST /v1/instances/:id/revoke` to suspend delivery from an instance. Put request limits in front of this trusted-operator beta and keep the operator endpoints available only to operators.
+To invite a dashboard owner, use `POST /v1/dashboard/invitations` with an operator bearer credential and JSON `{"email":"owner@example.com"}`. Share the returned one-time code with the intended owner privately. It expires in 24 hours.
+
+Review pending requests with `GET /v1/enrollments` and an operator bearer credential. Match the enrollment to the invited operator and intended workspace, then use `POST /v1/instances/:id/approve`. Use `POST /v1/instances/:id/revoke` to suspend delivery from an instance. Put request limits in front of this trusted-operator beta and restrict the operator endpoints to operators. Route `/`, `/claim`, `/dashboard.js`, `/dashboard.css`, `/api/dash/`, and `/v1/` to the relay service on `dash.eldstad.cloud`.
 
 Apple describes the [provider signing model](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns), [notification request limits and expiry](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns), and [response handling for token invalidation and throttling](https://developer.apple.com/documentation/usernotifications/handling-notification-responses-from-apns).

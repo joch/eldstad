@@ -322,5 +322,5 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }
 
-  return { sections, pending: pending || pushRelay.pending === "enroll" || pushRelay.pending === "disconnect" };
+  return { sections, pending: pending || pushRelay.pending === "claim" || pushRelay.pending === "disconnect" };
 }

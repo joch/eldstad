@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { createApplePushTransport, readApplePushConfig } from "./apns.js";
+import { initializeHostedDashboard } from "./hosted-dashboard-auth.js";
 import { createPushRelayService, decodePushRelaySecret } from "./push-relay-service.js";
 import { PushRelayStore } from "./push-relay-service-store.js";
 
@@ -26,14 +27,22 @@ async function main() {
     loadSecret(env.ELDSTAD_PUSH_RELAY_OPERATOR_SECRET_FILE, "ELDSTAD_PUSH_RELAY_OPERATOR_SECRET_FILE"),
   ]);
   if (storageKey.equals(operatorSecret)) throw new Error("The storage key and operator secret must be different.");
+  const dashboardSecret = env.ELDSTAD_DASH_SESSION_SECRET_FILE
+    ? await loadSecret(env.ELDSTAD_DASH_SESSION_SECRET_FILE, "ELDSTAD_DASH_SESSION_SECRET_FILE") : undefined;
+  if (dashboardSecret?.equals(storageKey) || dashboardSecret?.equals(operatorSecret)) {
+    throw new Error("The dashboard session secret must be separate from the relay secrets.");
+  }
   const pool = new Pool({ connectionString, connectionTimeoutMillis: 3000, statement_timeout: 5000 });
   const failure = () => console.error("Push relay operation failed.");
   pool.on("error", failure);
   const store = new PushRelayStore(pool, storageKey);
   const apnsTransport = createApplePushTransport(apns, failure);
-  const app = createPushRelayService(store, apnsTransport.send, operatorSecret, failure);
+  let app: ReturnType<typeof createPushRelayService>;
   try {
     await store.initialize();
+    const dashboard = dashboardSecret
+      ? await initializeHostedDashboard(pool, "https://dash.eldstad.cloud", dashboardSecret.toString("base64url")) : undefined;
+    app = createPushRelayService(store, apnsTransport.send, operatorSecret, failure, dashboard);
     await store.prune();
     await app.listen({ host: env.HOST ?? "127.0.0.1", port });
   } catch {

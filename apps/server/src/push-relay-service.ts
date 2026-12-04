@@ -1,6 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyRequest } from "fastify";
 import type { NativePushTransport } from "./apns.js";
+import { registerHostedDashboard } from "./hosted-dashboard.js";
+import type { HostedDashboard } from "./hosted-dashboard-auth.js";
 import { PushRelayStore, RelayError } from "./push-relay-service-store.js";
 
 type Instance = { instanceId: string };
@@ -58,7 +60,7 @@ function validatesPreview(preview: Preview): boolean {
 }
 
 export function createPushRelayService(store: PushRelayStore, send: NativePushTransport, operatorSecret: Buffer,
-  onFailure: () => void = () => {}) {
+  onFailure: () => void = () => {}, dashboard?: HostedDashboard) {
   if (operatorSecret.length !== 32) throw new Error("The relay operator credential must contain 32 bytes.");
   const app = Fastify({
     logger: false, bodyLimit: 8192, requestTimeout: 10_000,
@@ -82,6 +84,12 @@ export function createPushRelayService(store: PushRelayStore, send: NativePushTr
     try { await store.ready(); } catch { return reply.code(503).send({ ready: false }); }
     return { ready: true };
   });
+  if (dashboard) {
+    registerHostedDashboard(app, store, dashboard, (request) => checkOperator(request, operatorSecret));
+    app.post<{ Params: Instance }>("/v1/instances/:instanceId/dashboard-claim", {
+      schema: { params: instanceParams, body: fields({}) },
+    }, async (request) => store.createDashboardClaim(request.params.instanceId, bearer(request)));
+  }
   app.get("/v1/enrollments", async (request) => {
     checkOperator(request, operatorSecret);
     return { enrollments: await store.pendingEnrollments() };

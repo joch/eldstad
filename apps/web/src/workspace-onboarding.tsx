@@ -222,7 +222,7 @@ export function WorkspacePushRelayOnboarding({ onContinue, onSessionExpired }: {
 }) {
   const title = useRef<HTMLHeadingElement>(null);
   const relay = useWorkspacePushRelay(true, onSessionExpired);
-  const connectedOrRequested = relay.status === "connected" || relay.status === "pending" || relay.pending === "enroll";
+  const connectedOrRequested = relay.status === "connected" || relay.status === "pending" || Boolean(relay.dashboardUrl);
 
   useEffect(() => { title.current?.focus(); }, []);
   useEffect(() => {

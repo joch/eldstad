@@ -10,7 +10,7 @@ import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, Personal
   PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, ModerationReport, ModerationReportInput, ModerationResolutionInput,
   ModerationReportReview, ModerationReportsResponse, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 import type { CommunityPolicyKind, WorkspaceCommunityJoinPage, WorkspaceCommunityJoinSettings, WorkspaceCommunityPolicyPage } from "@eldstad/protocol";
-import type { NativePushRelayStatus, ScheduledChannelAgentRun, ScheduledChannelAgentRunTrace } from "@eldstad/protocol";
+import type { NativePushRelayStatus, ScheduledChannelAgentRun, ScheduledChannelAgentRunTrace, WorkspacePushRelayClaim } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string; challengeToken?: string };
@@ -384,7 +384,7 @@ export const api = {
   },
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
   workspacePushRelay: (signal: AbortSignal) => request<NativePushRelayStatus>(workspacePushRelayPath, { signal }),
-  enrollWorkspacePushRelay: (signal: AbortSignal) => post<NativePushRelayStatus>(workspacePushRelayPath, {}, signal),
+  claimWorkspacePushRelay: (signal: AbortSignal) => post<WorkspacePushRelayClaim>(`${workspacePushRelayPath}/claim`, {}, signal),
   disconnectWorkspacePushRelay: async (signal: AbortSignal): Promise<void> => {
     await requestResponse(workspacePushRelayPath, { method: "DELETE", signal });
   },

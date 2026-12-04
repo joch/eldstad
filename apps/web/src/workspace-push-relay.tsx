@@ -2,26 +2,37 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { NativePushRelayStatus } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 
-type Action = "check" | "enroll" | "disconnect";
+type Action = "check" | "claim" | "disconnect";
 
 const statusMessage: Record<NativePushRelayStatus["status"], string> = {
   disconnected: "Connect this workspace so members can receive mentions in the official Eldstad app.",
-  pending: "Pending approval. You can continue using the workspace while Eldstad reviews your request.",
+  pending: "Native push is pending Eldstad approval.",
   connected: "Connected. Members can turn on Alerts in the Eldstad app.",
   unavailable: "App notification setup is unavailable on this instance.",
 };
 
 const failureMessage: Record<Action, string> = {
   check: "Could not check the notification setup. Try again.",
-  enroll: "Could not submit the notification setup request. Try again.",
+  claim: "Could not open the Eldstad dashboard. Try again.",
   disconnect: "Could not disconnect app notifications. Try again.",
 };
+
+function safeDashboardLink(value: string) {
+  let url: URL;
+  try { url = new URL(value); } catch { return; }
+  if (url.pathname !== "/claim" || !/^#[A-Za-z0-9_-]{43}$/.test(url.hash) || url.search || url.username || url.password) return;
+  const loopback = ["localhost", "127.0.0.1", "[::1]"];
+  const localRelay = loopback.includes(window.location.hostname) && loopback.includes(url.hostname)
+    && (url.protocol === "http:" || url.protocol === "https:");
+  if (url.origin === "https://dash.eldstad.cloud" || localRelay) return url.href;
+}
 
 export function useWorkspacePushRelay(enabled: boolean, onSessionExpired: () => void) {
   const active = useRef<AbortController>(null);
   const [status, setStatus] = useState<NativePushRelayStatus["status"]>();
   const [pending, setPending] = useState<Action>();
   const [error, setError] = useState<string>();
+  const [dashboardUrl, setDashboardUrl] = useState<string>();
   const [hasUnreachableEnrollment, setHasUnreachableEnrollment] = useState(false);
 
   const run = useCallback(async (action: Action) => {
@@ -30,6 +41,7 @@ export function useWorkspacePushRelay(enabled: boolean, onSessionExpired: () => 
     active.current = request;
     setPending(action);
     setError(undefined);
+    if (action !== "check") setDashboardUrl(undefined);
     try {
       if (action === "disconnect") {
         await api.disconnectWorkspacePushRelay(request.signal);
@@ -37,12 +49,19 @@ export function useWorkspacePushRelay(enabled: boolean, onSessionExpired: () => 
           setStatus("disconnected");
           setHasUnreachableEnrollment(false);
         }
+      } else if (action === "claim") {
+        const result = await api.claimWorkspacePushRelay(request.signal);
+        const url = safeDashboardLink(result.url);
+        if (!url) throw new Error(failureMessage.claim);
+        if (!request.signal.aborted) {
+          setDashboardUrl(url);
+          setHasUnreachableEnrollment(false);
+        }
       } else {
-        const result = await (action === "enroll"
-          ? api.enrollWorkspacePushRelay(request.signal)
-          : api.workspacePushRelay(request.signal));
+        const result = await api.workspacePushRelay(request.signal);
         if (!request.signal.aborted) {
           setStatus(result.status);
+          if (result.status === "disconnected" || result.status === "unavailable") setDashboardUrl(undefined);
           setHasUnreachableEnrollment(false);
         }
       }
@@ -51,6 +70,7 @@ export function useWorkspacePushRelay(enabled: boolean, onSessionExpired: () => 
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
       else if (action === "check" && cause instanceof ApiError && (cause.status === 403 || cause.status === 404)) {
         setStatus("unavailable");
+        setDashboardUrl(undefined);
         setHasUnreachableEnrollment(false);
       } else {
         setError(messageForError(cause, failureMessage[action]));
@@ -75,7 +95,7 @@ export function useWorkspacePushRelay(enabled: boolean, onSessionExpired: () => 
     };
   }, [enabled, run]);
 
-  return { status, pending, error, hasUnreachableEnrollment, run };
+  return { status, pending, error, dashboardUrl, hasUnreachableEnrollment, run };
 }
 
 export function WorkspacePushRelayControls({ relay, canDisconnect = false }: {
@@ -83,12 +103,18 @@ export function WorkspacePushRelayControls({ relay, canDisconnect = false }: {
   canDisconnect?: boolean;
 }) {
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
-  const { status, pending, error, hasUnreachableEnrollment, run } = relay;
-  const disconnectAvailable = canDisconnect && (status === "pending" || status === "connected" || hasUnreachableEnrollment);
-  const checkAvailable = status === "pending" || (Boolean(error) && status !== "disconnected");
+  const dashboardLink = useRef<HTMLAnchorElement>(null);
+  const { status, pending, error, dashboardUrl, hasUnreachableEnrollment, run } = relay;
+  const connectAvailable = status === "disconnected" || status === "pending" || status === "connected";
+  const disconnectAvailable = canDisconnect && (status === "pending" || status === "connected" || Boolean(dashboardUrl) || hasUnreachableEnrollment);
+  const checkAvailable = status === "pending" || Boolean(dashboardUrl) || (Boolean(error) && status !== "disconnected");
+  useEffect(() => {
+    if (dashboardUrl) dashboardLink.current?.focus();
+  }, [dashboardUrl]);
   return <div className="workspace-push-relay" aria-busy={Boolean(pending)}>
     {!status && !error && <p className="input-hint" role="status">Checking app notification setup…</p>}
-    {status && <p className="input-hint" role="status">{statusMessage[status]}</p>}
+    {status && <p className="input-hint" role="status">{dashboardUrl && status !== "connected"
+      ? "Open the dashboard to confirm this workspace." : statusMessage[status]}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {confirmDisconnect && disconnectAvailable ? <>
       <p className="input-hint">This stops app notifications for all members of this workspace.</p>
@@ -100,8 +126,12 @@ export function WorkspacePushRelayControls({ relay, canDisconnect = false }: {
         }}>{pending === "disconnect" ? "Disconnecting…" : "Disconnect app notifications"}</button>
       </div>
     </> : <div className="workspace-push-relay-actions">
-      {status === "disconnected" && <button type="button" className="primary" disabled={Boolean(pending)}
-        onClick={() => void run("enroll")}>{pending === "enroll" ? "Requesting setup…" : "Set up app notifications"}</button>}
+      {dashboardUrl && <a className="primary workspace-push-relay-link" href={dashboardUrl} ref={dashboardLink} rel="noreferrer">
+        Open Eldstad dashboard
+      </a>}
+      {connectAvailable && <button type="button" className={dashboardUrl ? "secondary" : "primary"} disabled={Boolean(pending)}
+        onClick={() => void run("claim")}>{pending === "claim" ? "Preparing dashboard link…" : dashboardUrl ? "Get a new link"
+          : status === "connected" ? "Manage in Eldstad dashboard" : "Connect to Eldstad services"}</button>}
       {checkAvailable && <button type="button" className="secondary" disabled={Boolean(pending)}
         onClick={() => void run("check")}>{pending === "check" ? "Checking…" : "Check status"}</button>}
       {disconnectAvailable && <button type="button" className="text-button" disabled={Boolean(pending)}

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import { sql } from "kysely";
 import { DatabaseError } from "pg";
-import type { ChatNativePushPreview, NativePushRelayStatus } from "@eldstad/protocol";
+import type { ChatNativePushPreview, NativePushRelayStatus, WorkspacePushRelayClaim } from "@eldstad/protocol";
 import type { Database } from "./database-schema.js";
 import { isLoopback } from "./public-origin.js";
 import { RequestError } from "./request-error.js";
@@ -147,6 +147,28 @@ export class WorkspacePushRelay {
       const row = await this.enrollment(transaction, workspaceId).forNoKeyUpdate().executeTakeFirst();
       if (!row || row.state === "disconnecting") throw new RequestError(503, "The relay is disconnecting. Try again shortly.");
       return this.refreshEnrollment(transaction, row, "PUT");
+    });
+  }
+
+  async dashboardClaim(userId: string): Promise<WorkspacePushRelayClaim> {
+    const relayOrigin = this.relayOrigin;
+    const status = await this.enroll(userId);
+    if (!relayOrigin || status === "unavailable") {
+      throw new RequestError(503, "App notification setup is unavailable on this instance.");
+    }
+    // The dashboard can disconnect an instance before the workspace polls for that change.
+    if (status === "disconnected") await this.enroll(userId);
+    return this.db.transaction().execute(async (transaction) => {
+      const { id } = await workspaceForRole(transaction, userId, "owner", { lock: true });
+      const row = await this.enrollment(transaction, id).forNoKeyUpdate().executeTakeFirst();
+      if (!row || row.state === "disconnecting" || !this.sameOrigin(row)) {
+        throw new RequestError(409, "App notification setup changed. Start again from the workspace.");
+      }
+      const { code } = await this.body(await this.request(row, "POST", "/dashboard-claim", {}));
+      if (typeof code !== "string" || !secretPattern.test(code) || Buffer.from(code, "base64url").toString("base64url") !== code) {
+        throw relayDown();
+      }
+      return { url: new URL(`/claim#${code}`, relayOrigin).href };
     });
   }
 

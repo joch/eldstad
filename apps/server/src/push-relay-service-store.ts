@@ -10,11 +10,16 @@ type Registration = {
   id: string; instance_id: string; workspace_id: string; ticket_hash: Buffer; token_hash: Buffer;
   encrypted_token: Buffer; active: boolean; expires_at: Date; generation: string;
 };
+type DashboardInstance = {
+  instanceId: string; origin: string; status: InstanceStatus; usedThisMinute: number; limitPerMinute: number;
+};
 
 const tables = "eldstad_push_relay";
 const pairingLifetime = "5 minutes";
 const pendingLifetime = "10 minutes";
 const registrationLifetime = "30 days";
+const dashboardClaimLifetime = "15 minutes";
+const instanceDeliveryLimit = 300;
 
 export class RelayError extends Error {
   constructor(readonly statusCode: number, message: string) { super(message); }
@@ -22,6 +27,8 @@ export class RelayError extends Error {
 
 const unavailable = () => new RelayError(404, "Registration or enrollment not found.");
 const limited = () => new RelayError(429, "Push relay limit reached. Try again later.");
+const claimUnavailable = () => new RelayError(404, "This instance link has expired or was already used.");
+const alreadyClaimed = () => new RelayError(409, "This instance is already linked to a dashboard account.");
 const digest = (value: string) => createHash("sha256").update(value).digest();
 const randomSecret = () => randomBytes(32).toString("base64url");
 
@@ -60,6 +67,20 @@ export class PushRelayStore {
           status text not null check (status in ('pending', 'connected', 'disconnected')),
           updated_at timestamptz not null default now()
         );
+        create table if not exists ${tables}.dashboard_claims (
+          instance_id uuid primary key references ${tables}.instances(id) on delete cascade,
+          code_hash bytea not null unique,
+          expires_at timestamptz not null,
+          used_at timestamptz
+        );
+        create index if not exists relay_dashboard_claims_expiry on ${tables}.dashboard_claims(expires_at);
+        create table if not exists ${tables}.dashboard_instance_owners (
+          instance_id uuid primary key references ${tables}.instances(id) on delete cascade,
+          owner_id text not null,
+          claimed_at timestamptz not null default now()
+        );
+        create index if not exists relay_dashboard_instance_owners_owner
+          on ${tables}.dashboard_instance_owners(owner_id, claimed_at);
         create table if not exists ${tables}.pairings (
           ticket_hash bytea primary key,
           instance_id uuid not null references ${tables}.instances(id) on delete cascade,
@@ -110,6 +131,7 @@ export class PushRelayStore {
 
   async prune(): Promise<void> {
     // Keep each sweep in its own transaction so housekeeping never holds locks across tables.
+    await this.pool.query(`delete from ${tables}.dashboard_claims where expires_at <= now()`);
     await this.pool.query(`delete from ${tables}.pairings where expires_at <= now()`);
     await this.pool.query(`delete from ${tables}.deliveries where expires_at <= now()`);
     await this.pool.query(`delete from ${tables}.registrations where expires_at <= now()`);
@@ -170,6 +192,93 @@ export class PushRelayStore {
     return this.transaction((client) => this.instance(client, id, credential));
   }
 
+  async createDashboardClaim(id: string, credential: string): Promise<{ code: string }> {
+    return this.transaction(async (client) => {
+      const status = await this.instance(client, id, credential);
+      if (status === "disconnected") throw unavailable();
+      await this.consume(client, "dashboard-claims", 1000);
+      await this.consume(client, `dashboard-claims:${id}`, 10);
+      const code = randomSecret();
+      await client.query(`
+        insert into ${tables}.dashboard_claims(instance_id, code_hash, expires_at)
+        values ($1, $2, clock_timestamp() + $3::interval)
+        on conflict (instance_id) do update set
+          code_hash = excluded.code_hash, expires_at = excluded.expires_at, used_at = null
+      `, [id, digest(code), dashboardClaimLifetime]);
+      return { code };
+    });
+  }
+
+  async previewDashboardClaim(code: string): Promise<{ instanceId: string; origin: string }> {
+    const result = await this.pool.query<{ instanceId: string; origin: string }>(`
+      select instance.id as "instanceId", instance.origin from ${tables}.dashboard_claims as claim
+      join ${tables}.instances as instance on instance.id = claim.instance_id
+      where claim.code_hash = $1 and claim.expires_at > clock_timestamp()
+        and claim.used_at is null and instance.status <> 'disconnected'
+    `, [digest(code)]);
+    if (!result.rows[0]) throw claimUnavailable();
+    return result.rows[0];
+  }
+
+  async claimDashboardInstance(code: string, ownerId: string): Promise<void> {
+    const hash = digest(code);
+    await this.transaction(async (client) => {
+      // Take the instance lock first, as in link creation and disconnect.
+      const instance = (await client.query<{ id: string }>(`
+        select instance.id from ${tables}.dashboard_claims as claim
+        join ${tables}.instances as instance on instance.id = claim.instance_id
+        where claim.code_hash = $1 and claim.expires_at > clock_timestamp() and instance.status <> 'disconnected'
+        for update of instance
+      `, [hash])).rows[0];
+      if (!instance) throw claimUnavailable();
+      // Recheck the claim after locking its instance in case another request rotated it.
+      const claim = (await client.query<{ used_at: Date | null }>(`
+        select used_at from ${tables}.dashboard_claims
+        where instance_id = $1 and code_hash = $2 and expires_at > clock_timestamp() for update
+      `, [instance.id, hash])).rows[0];
+      if (!claim) throw claimUnavailable();
+      const existing = (await client.query<{ owner_id: string }>(`
+        select owner_id from ${tables}.dashboard_instance_owners where instance_id = $1
+      `, [instance.id])).rows[0];
+      if (existing && existing.owner_id !== ownerId) throw claim.used_at ? claimUnavailable() : alreadyClaimed();
+      if (existing && claim.used_at) return;
+      if (!existing) {
+        await client.query(`
+          insert into ${tables}.dashboard_instance_owners(instance_id, owner_id) values ($1, $2)
+        `, [instance.id, ownerId]);
+      }
+      await client.query(`
+        update ${tables}.dashboard_claims set used_at = clock_timestamp()
+        where instance_id = $1 and code_hash = $2
+      `, [instance.id, hash]);
+    });
+  }
+
+  async dashboardInstances(ownerId: string): Promise<DashboardInstance[]> {
+    const instances = await this.pool.query<Omit<DashboardInstance, "limitPerMinute">>(`
+      select instance.id as "instanceId", instance.origin, instance.status, coalesce(quota.count, 0) as "usedThisMinute"
+      from ${tables}.dashboard_instance_owners as ownership
+      join ${tables}.instances as instance on instance.id = ownership.instance_id
+      left join ${tables}.quotas as quota on quota.bucket = 'send:' || instance.id::text
+        and quota.minute = date_trunc('minute', now())
+      where ownership.owner_id = $1
+      order by ownership.claimed_at desc, instance.id
+    `, [ownerId]);
+    return instances.rows.map((instance) => ({ ...instance, limitPerMinute: instanceDeliveryLimit }));
+  }
+
+  async disconnectDashboardInstance(ownerId: string, instanceId: string): Promise<void> {
+    await this.transaction(async (client) => {
+      const owned = await client.query(`
+        select instance.id from ${tables}.instances as instance
+        join ${tables}.dashboard_instance_owners as ownership on ownership.instance_id = instance.id
+        where instance.id = $1 and ownership.owner_id = $2 for update of instance
+      `, [instanceId, ownerId]);
+      if (!owned.rowCount) throw unavailable();
+      await this.disconnectInstance(client, instanceId);
+    });
+  }
+
   async pendingEnrollments() {
     const result = await this.pool.query<{ instanceId: string; origin: string; requestedAt: Date }>(`
       select id as "instanceId", origin, updated_at as "requestedAt"
@@ -190,14 +299,19 @@ export class PushRelayStore {
   async disconnect(id: string, credential?: string): Promise<InstanceStatus> {
     return this.transaction<InstanceStatus>(async (client) => {
       if (credential) await this.instance(client, id, credential);
-      const result = await client.query(`
-        update ${tables}.instances set status = 'disconnected', updated_at = now() where id = $1
-      `, [id]);
-      if (!result.rowCount) throw unavailable();
-      await client.query(`delete from ${tables}.pairings where instance_id = $1`, [id]);
-      await client.query(`delete from ${tables}.registrations where instance_id = $1`, [id]);
+      await this.disconnectInstance(client, id);
       return "disconnected";
     });
+  }
+
+  private async disconnectInstance(client: PoolClient, id: string): Promise<void> {
+    const result = await client.query(`
+      update ${tables}.instances set status = 'disconnected', updated_at = now() where id = $1
+    `, [id]);
+    if (!result.rowCount) throw unavailable();
+    await client.query(`delete from ${tables}.dashboard_claims where instance_id = $1`, [id]);
+    await client.query(`delete from ${tables}.pairings where instance_id = $1`, [id]);
+    await client.query(`delete from ${tables}.registrations where instance_id = $1`, [id]);
   }
 
   async makePairing(id: string, credential: string): Promise<{ ticket: string; expiresAt: string }> {
@@ -318,7 +432,7 @@ export class PushRelayStore {
       if (request?.outcome) return { kind: request.outcome };
       if (request?.claimed_until && request.claimed_until.getTime() > now) return { kind: "retry" };
 
-      await this.consume(client, `send:${id}`, 300);
+      await this.consume(client, `send:${id}`, instanceDeliveryLimit);
       await this.consume(client, `device:${active.token_hash.toString("hex")}`, 20);
       await this.consume(client, "send", 6000);
       const claimId = randomUUID();

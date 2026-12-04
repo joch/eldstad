@@ -71,6 +71,10 @@ export function registerNativePushRoutes(app: FastifyInstance, store: ChatStore,
     const session = await requireSession(request);
     return reply.header("Cache-Control", "no-store").send({ status: await relay.enroll(session.userId) });
   });
+  app.post(`${ownerPath}/claim`, { bodyLimit: 1024 }, async (request, reply) => {
+    const session = await requireSession(request);
+    return reply.header("Cache-Control", "no-store").send(await relay.dashboardClaim(session.userId));
+  });
   app.delete(ownerPath, async (request, reply) => {
     const session = await requireSession(request);
     await relay.disconnect(session.userId);

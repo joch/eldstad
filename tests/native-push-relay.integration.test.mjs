@@ -78,10 +78,10 @@ async function startWorkspace(t, relayOrigin, setupToken, uploads) {
 }
 
 function client(origin, authorization) {
-  return async (path, { method = "GET", cookie, json, expected = 200 } = {}) => {
+  return async (path, { method = "GET", cookie, json, originHeader = origin, expected = 200 } = {}) => {
     const response = await fetch(origin + path, {
       method, redirect: "error", signal: AbortSignal.timeout(7000),
-      headers: { Origin: origin, ...(authorization && { Authorization: `Bearer ${authorization}` }),
+      headers: { Origin: originHeader, ...(authorization && { Authorization: `Bearer ${authorization}` }),
         ...(cookie && { Cookie: cookie }), ...(json !== undefined && { "Content-Type": "application/json" }) },
       body: json === undefined ? undefined : JSON.stringify(json),
     });
@@ -102,7 +102,7 @@ function readPreview(payload, privateKey, reference = payload.reference) {
   return JSON.parse(Buffer.concat([decipher.update(box.subarray(12, -16)), decipher.final()]).toString("utf8"));
 }
 
-test("a self-hosted workspace enrolls, relays an encrypted mention, and resolves a private notification tap", {
+test("an owner links a self-hosted workspace in the dashboard and relays an encrypted thread mention", {
   skip: (!workspaceDatabase || !relayDatabase) && "Set both ELDSTAD_RELAY_FLOW_*_DATABASE_URL values to fresh loopback databases.",
   timeout: 55_000,
 }, async (t) => {
@@ -118,18 +118,27 @@ test("a self-hosted workspace enrolls, relays an encrypted mention, and resolves
 
   const { PushRelayStore } = await import("../apps/server/dist/push-relay-service-store.js");
   const { createPushRelayService } = await import("../apps/server/dist/push-relay-service.js");
+  const { initializeHostedDashboard } = await import("../apps/server/dist/hosted-dashboard-auth.js");
   const store = new PushRelayStore(relayPool, randomBytes(32));
   await store.initialize();
+  const relayPort = await availablePort();
+  const dash = `http://127.0.0.1:${relayPort}`;
+  const dashboard = await initializeHostedDashboard(relayPool, dash, randomBytes(32).toString("base64url"));
   const deliveries = [];
   const operatorKey = randomBytes(32);
   const relay = createPushRelayService(store, async (token, payload) => {
     deliveries.push({ token, payload });
     return "done";
-  }, operatorKey);
-  const relayOrigin = await relay.listen({ host: "127.0.0.1", port: 0 });
+  }, operatorKey, undefined, dashboard);
+  const relayOrigin = await relay.listen({ host: "127.0.0.1", port: relayPort });
   t.after(() => relay.close());
+  const page = await fetch(dash + "/claim");
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+  assert.match(await page.text(), /Hosted services/);
   const administrator = client(relayOrigin, operatorKey.toString("base64url"));
   const pairing = client(relayOrigin);
+  const dashPath = "/api/dash";
   const setupToken = randomBytes(32).toString("base64url");
   const uploads = await mkdtemp(join(tmpdir(), "eldstad-relay-flow-"));
   t.after(() => rm(uploads, { recursive: true, force: true }));
@@ -138,10 +147,24 @@ test("a self-hosted workspace enrolls, relays an encrypted mention, and resolves
   const password = randomBytes(32).toString("base64url");
   const ownerEmail = "owner@example.test";
   const recipientEmail = "recipient@example.test";
+  const dashPassword = randomBytes(32).toString("base64url");
+  const cookieFrom = (headers) => headers.getSetCookie().map((entry) => entry.split(";", 1)[0]).join("; ");
+
+  async function createDashboardAccount(email) {
+    const { data: { inviteCode } } = await administrator("/v1/dashboard/invitations", { method: "POST", json: { email }, expected: 201 });
+    const json = { email, password: dashPassword, inviteCode };
+    await pairing(dashPath + "/signup", { method: "POST", originHeader: "https://elsewhere.test", json, expected: 403 });
+    const signup = await pairing(dashPath + "/signup", { method: "POST", json, expected: 204 });
+    const cookie = cookieFrom(signup.headers);
+    assert.ok(cookie);
+    assert.ok(signup.headers.getSetCookie().every((value) => /HttpOnly/i.test(value)));
+    await pairing(dashPath + "/signup", { method: "POST", json, expected: 403 });
+    return cookie;
+  }
 
   async function signIn(email) {
     const { headers } = await workspace("/api/auth/sign-in/email", { method: "POST", json: { email, password } });
-    const cookie = headers.getSetCookie().map((entry) => entry.split(";", 1)[0]).join("; ");
+    const cookie = cookieFrom(headers);
     assert.ok(cookie);
     return cookie;
   }
@@ -159,12 +182,35 @@ test("a self-hosted workspace enrolls, relays an encrypted mention, and resolves
   const { data: { defaultChannelId } } = await workspace("/api/chat/channels", { cookie: owner });
   assert.ok(defaultChannelId);
   assert.deepEqual((await workspace(settings, { cookie: owner })).data, { status: "disconnected" });
-  await workspace(settings, { method: "POST", cookie: recipient, expected: 403 });
-  assert.deepEqual((await workspace(settings, { method: "POST", cookie: owner })).data, { status: "pending" });
+  await workspace(settings + "/claim", { method: "POST", cookie: recipient, json: {}, expected: 403 });
+  await pairing("/v1/dashboard/invitations", { method: "POST", json: { email: ownerEmail }, expected: 401 });
+  const { data: { url }, headers: claimHeaders } = await workspace(settings + "/claim", { method: "POST", cookie: owner, json: {} });
+  assert.equal(claimHeaders.get("cache-control"), "no-store");
+  const link = new URL(url);
+  assert.equal(link.origin, relayOrigin);
+  assert.equal(link.pathname + link.search, "/claim");
+  const claim = { code: link.hash.slice(1) };
+  assert.match(claim.code, /^[A-Za-z0-9_-]{43}$/);
+  await pairing(dashPath + "/claim/preview", { method: "POST", json: claim, cookie: owner, expected: 401 });
+  assert.deepEqual((await workspace(settings, { cookie: owner })).data, { status: "pending" });
   const { data: { enrollments } } = await administrator("/v1/enrollments");
   assert.equal(enrollments.length, 1);
   const instanceId = enrollments[0].instanceId;
+  const dashOwner = await createDashboardAccount(ownerEmail);
+  const otherDashOwner = await createDashboardAccount(recipientEmail);
+  assert.deepEqual((await pairing(dashPath + "/session", { cookie: dashOwner })).data, { user: { email: ownerEmail } });
+  assert.deepEqual((await pairing(dashPath + "/claim/preview", { method: "POST", cookie: dashOwner, json: claim })).data, { instanceId, origin });
+  await pairing(dashPath + "/claim", { method: "POST", cookie: dashOwner, json: claim, expected: 204 });
+  await pairing(dashPath + "/claim", { method: "POST", cookie: dashOwner, json: claim, expected: 204 });
+  await pairing(dashPath + "/claim", { method: "POST", cookie: otherDashOwner, json: claim, expected: 404 });
+  assert.deepEqual((await pairing(dashPath + "/instances", { cookie: otherDashOwner })).data, { instances: [] });
+  const dashInstances = async () => (await pairing(dashPath + "/instances", { cookie: dashOwner })).data.instances;
+  const [pendingInstance] = await dashInstances();
+  const { limitPerMinute, ...instanceSummary } = pendingInstance;
+  assert.deepEqual(instanceSummary, { instanceId, origin, status: "pending", usedThisMinute: 0 });
+  assert.ok(Number.isInteger(limitPerMinute) && limitPerMinute > 0);
   await administrator(`/v1/instances/${instanceId}/approve`, { method: "POST" });
+  assert.equal((await dashInstances())[0].status, "connected");
   assert.deepEqual((await workspace(settings, { cookie: owner })).data, { status: "connected" });
   assert.equal((await workspace(native, { cookie: recipient })).data.available, false);
   assert.equal((await workspace(native + "?relay=1", { cookie: recipient })).data.transport, "relay");
@@ -225,7 +271,23 @@ test("a self-hosted workspace enrolls, relays an encrypted mention, and resolves
   await client(relayOrigin, revokeToken)(`/v1/registrations/${registrationId}`, { method: "DELETE", expected: 204 });
   await workspace(native + "/subscription", { method: "DELETE", cookie: recipient, json: { installationId: installation.installationId }, expected: 204 });
   assert.equal((await workspacePool.query("select count(*)::int as count from native_push_subscriptions")).rows[0].count, 0);
-  await workspace(settings, { method: "DELETE", cookie: owner, expected: 204 });
-  assert.deepEqual((await workspace(settings, { cookie: owner })).data, { status: "disconnected" });
+  const dashDisconnect = `${dashPath}/instances/${instanceId}/disconnect`;
+  await pairing(dashDisconnect, { method: "POST", cookie: otherDashOwner, json: {}, expected: 404 });
+  await pairing(dashDisconnect, { method: "POST", cookie: dashOwner, originHeader: "https://elsewhere.test", json: {}, expected: 403 });
+  await pairing(dashDisconnect, { method: "POST", cookie: dashOwner, json: {}, expected: 204 });
+  assert.equal((await dashInstances())[0].status, "disconnected");
+  const { data: { url: reconnectUrl } } = await workspace(settings + "/claim", { method: "POST", cookie: owner, json: {} });
+  const { data: reconnect } = await pairing(dashPath + "/claim/preview", {
+    method: "POST", cookie: dashOwner, json: { code: new URL(reconnectUrl).hash.slice(1) },
+  });
+  assert.notEqual(reconnect.instanceId, instanceId);
+  assert.equal(reconnect.origin, origin);
+  assert.deepEqual((await workspace(settings, { cookie: owner })).data, { status: "pending" });
   assert.equal((await workspace(native + "?relay=1", { cookie: recipient })).data.available, false);
+  await pairing(dashPath + "/signout", { method: "POST", cookie: dashOwner, json: {}, expected: 204 });
+  await pairing(dashPath + "/instances", { cookie: dashOwner, expected: 401 });
+  const { headers: signinHeaders } = await pairing(dashPath + "/signin", {
+    method: "POST", json: { email: ownerEmail, password: dashPassword }, expected: 204,
+  });
+  assert.equal((await pairing(dashPath + "/instances", { cookie: cookieFrom(signinHeaders) })).data.instances[0].instanceId, instanceId);
 });
