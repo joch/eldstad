@@ -19,7 +19,7 @@ import { browserSupportsPasskeys, loadPasskeyAuth, requirePasskeyResult } from "
 import { PasswordRecovery } from "./password-recovery";
 import { PasswordSecondFactor } from "./password-second-factor";
 import { initializeTimeFormat } from "./time-format";
-import { InvitationGate, WorkspaceOnboarding, WorkspaceSignupRequest } from "./workspace-onboarding";
+import { InvitationGate, WorkspaceOnboarding, WorkspacePushRelayOnboarding, WorkspaceSignupRequest } from "./workspace-onboarding";
 import "./styles.css";
 
 async function signedInSession() {
@@ -222,6 +222,7 @@ function App() {
   const [user, setUser] = useState<ChatUser | null>(null);
   const [demo, setDemo] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
+  const [offerPushRelaySetup, setOfferPushRelaySetup] = useState(false);
   const [openSignup, setOpenSignup] = useState(false);
   const [signupChallengeSiteKey, setSignupChallengeSiteKey] = useState<string>();
   const [emailSignup, setEmailSignup] = useState(true);
@@ -311,23 +312,27 @@ function App() {
   const signedOut = useCallback(() => {
     void clearConversationCache();
     setUser(null);
+    setOfferPushRelaySetup(false);
     setNotice("");
     setOpenSignup(false);
     setAuthReturn({});
     setAttempt((previous) => previous + 1);
   }, []);
 
+  const finishPushRelaySetup = useCallback(() => setOfferPushRelaySetup(false), []);
+
   const signInForAgentOAuth = useCallback(() => {
     setUser(null);
     setNotice("Sign in to continue connecting your bot.");
   }, []);
 
-  async function accountCreated(email: string, password: string) {
+  async function accountCreated(email: string, password: string, createdWorkspace = false) {
     try {
       const result = await api.signIn(email, password);
       if (result.twoFactorRedirect) throw new Error("Two-factor verification required");
       const session = await signedInSession();
       setUser(session.user);
+      setOfferPushRelaySetup(createdWorkspace && !session.user.guest);
       updateSignInOptions(session);
     } catch {
       setNotice("Your account is ready. Sign in to continue.");
@@ -390,11 +395,14 @@ function App() {
       ssoResult={authReturn.ssoResult} onCreated={accountCreated} />;
   }
   if (user?.guest) return <GuestChat key={user.id} user={user} onSignOut={signedOut} />;
+  if (user && offerPushRelaySetup) return <WorkspacePushRelayOnboarding
+    onContinue={finishPushRelaySetup} onSessionExpired={signedOut} />;
   if (user) return <Chat key={user.id} user={user} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn}
     openSettingsSection={authReturn.section} googleLinkError={authReturn.section === "security" ? authReturn.googleError : undefined}
     demo={demo} companySsoResult={authReturn.ssoResult} onSignInOptionsChanged={updateSignInOptions}
     onProfileUpdated={setUser} onSignOut={signedOut} />;
-  if (setupRequired) return <WorkspaceOnboarding mode={{ kind: "setup" }} onCreated={accountCreated} />;
+  if (setupRequired) return <WorkspaceOnboarding mode={{ kind: "setup" }}
+    onCreated={(email, password) => accountCreated(email, password, true)} />;
   return <SignIn demo={demo} openSignup={openSignup} passwordSignIn={passwordSignIn} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn}
     googleError={authReturn.googleError} companySso={companySso} ssoResult={authReturn.ssoResult} notice={notice} onSuccess={setUser} />;
 }

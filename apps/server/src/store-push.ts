@@ -19,10 +19,13 @@ export interface PushJob {
 export type PushOutcome = "done" | "gone" | "retry";
 export type PushKind = "direct" | "mention" | "thread" | "channel" | "moderation";
 export type TargetedPush = { recipients?: string[]; threadRecipients?: string[] };
-export type AuthorizedPush = { kind: PushKind; subscription: ChatPushSubscription | { token: string; preview?: NativePushPreviewContent } };
+type RelaySubscription = { relayInstanceId: string; registrationId: string; workspaceId: string; expiresAt: Date; preview?: NativePushPreviewContent };
+export type NativeRelayOrigins = { workspaceOrigin: string; relayOrigin: string | undefined };
+export type AuthorizedPush = { kind: PushKind;
+  subscription: ChatPushSubscription | { token: string; preview?: NativePushPreviewContent } | RelaySubscription };
 
 const PUSH_RETRY_SECONDS = [5, 30, 120, 300];
-const PUSH_SUBSCRIPTION_LIMIT = 16;
+export const PUSH_SUBSCRIPTION_LIMIT = 16;
 
 export async function getPushPreferences(database: Database, userId: string): Promise<ChatPushPreferences> {
   const membership = await database.selectFrom("workspace_members as member")
@@ -81,7 +84,8 @@ export async function unsubscribePush(database: Database, userId: string, endpoi
 }
 
 export async function subscribeNativePush(database: Database, userId: string, sessionId: string,
-  { installationId: rawInstallationId, token: rawToken, previewKey }: ChatNativePushSubscription): Promise<void> {
+  { installationId: rawInstallationId, token: rawToken, previewKey }: ChatNativePushSubscription,
+  relay?: NativeRelayOrigins): Promise<void> {
   const installationId = rawInstallationId.toLowerCase();
   const token = rawToken.toLowerCase();
   const preview_key = previewKey === undefined ? null : Buffer.from(previewKey, "base64url");
@@ -113,12 +117,23 @@ export async function subscribeNativePush(database: Database, userId: string, se
       const saved = await transaction.insertInto("native_push_subscriptions").values({
         user_id: userId, session_id: sessionId, installation_id: installationId, token, preview_key,
       }).onConflict((conflict) => conflict.column("installation_id").doUpdateSet({
-        session_id: sessionId, token, preview_key,
+        session_id: sessionId, token, preview_key, relay_instance_id: null, relay_registration_id: null, relay_workspace_id: null,
         binding_id: sql<string>`case
           when native_push_subscriptions.session_id = ${sessionId} and native_push_subscriptions.token = ${token}
             then native_push_subscriptions.binding_id
           else gen_random_uuid() end`,
-      }).where("native_push_subscriptions.user_id", "=", userId)).returning("id").executeTakeFirst();
+      }).where("native_push_subscriptions.user_id", "=", userId).where((filter) => {
+        const direct = filter("native_push_subscriptions.relay_registration_id", "is", null);
+        if (!relay) return direct;
+        if (!relay.relayOrigin) return sql<boolean>`true`;
+        // A legacy direct request cannot replace a live relay binding. An explicit direct fallback
+        // can still replace a stale enrollment when this workspace no longer uses that relay.
+        return filter.or([direct, filter.not(filter.exists(filter.selectFrom("workspace_push_relays")
+          .select("instance_id").where("workspace_origin", "=", relay.workspaceOrigin).where("relay_origin", "=", relay.relayOrigin)
+          .where("state", "=", "connected")
+          .whereRef("instance_id", "=", "native_push_subscriptions.relay_instance_id")))]);
+      }))
+      .returning("id").executeTakeFirst();
       if (!saved) throw new RequestError(409, conflictMessage);
     });
   } catch (error) {
@@ -131,8 +146,14 @@ export async function subscribeNativePush(database: Database, userId: string, se
 
 export async function unsubscribeNativePush(database: Database, userId: string, installationId: string): Promise<void> {
   // A device can turn off its own registration after signing back into the same account.
-  await database.deleteFrom("native_push_subscriptions").where("user_id", "=", userId)
-    .where("installation_id", "=", installationId).execute();
+  await database.transaction().execute(async (transaction) => {
+    const user = await transaction.selectFrom("user").select("id").where("id", "=", userId).forNoKeyUpdate().executeTakeFirst();
+    if (!user) return;
+    await transaction.deleteFrom("native_push_subscriptions").where("user_id", "=", userId)
+      .where("installation_id", "=", installationId).execute();
+    await transaction.deleteFrom("workspace_push_relay_pairings").where("user_id", "=", userId)
+      .where("installation_id", "=", installationId).execute();
+  });
 }
 
 export async function claimPush(database: Database): Promise<PushJob | undefined> {
@@ -205,7 +226,9 @@ export async function authorizedPush(database: Database, job: PushJob): Promise<
     .where((filter) => filter.or([
       sql<boolean>`message.sequence > coalesce(position.through_sequence, 0)`, filter("mention.unread_edit", "=", true),
     ]))
-    .select(["web_device.endpoint", "web_device.p256dh", "web_device.auth", "native_device.token"])
+    .select(["web_device.endpoint", "web_device.p256dh", "web_device.auth", "native_device.token",
+      "native_device.relay_instance_id", "native_device.relay_registration_id", "native_device.relay_workspace_id",
+      "native_device.user_id", "job.channel_id", "job.expires_at"])
     .$if(job.native_subscription_id !== null, (query) => query
       .leftJoin("user as preview_author", (join) => join.onRef("preview_author.id", "=", "message.author_id")
         .on("native_device.preview_key", "is not", null).on(eligibleMention))
@@ -242,14 +265,24 @@ export async function authorizedPush(database: Database, job: PushJob): Promise<
           .where("root.id", "=", filter.ref("message.thread_id"))),
       ])).then("thread" as const).end().as("kind")).executeTakeFirst();
   if (!row?.kind) return;
-  if (row.token !== null) {
+  if (row.token !== null || row.relay_registration_id !== null) {
     if (row.kind !== "mention") return;
     const author = row.preview_author && previewText(row.preview_author, 64);
     const channel = row.preview_channel && previewText(row.preview_channel, 64);
     const body = row.preview_body && previewText(row.preview_body, 180);
     const preview = row.preview_key && author && channel && body
       ? { key: row.preview_key.toString("base64url"), title: `${author} · #${channel}`, body } : undefined;
-    return { kind: row.kind, subscription: { token: row.token, ...(preview && { preview }) } };
+    if (row.token !== null) return { kind: row.kind, subscription: { token: row.token, ...(preview && { preview }) } };
+    if (row.relay_instance_id && row.relay_registration_id && row.relay_workspace_id && row.user_id && row.channel_id) {
+      // The queue ID is independently generated and never exposes the actual message or user ID.
+      await database.insertInto("workspace_push_relay_destinations").values({
+        reference: job.id, user_id: row.user_id, channel_id: row.channel_id, message_id: job.message_id,
+      }).onConflict((conflict) => conflict.column("reference").doNothing()).execute();
+      return { kind: row.kind, subscription: {
+        relayInstanceId: row.relay_instance_id, registrationId: row.relay_registration_id, workspaceId: row.relay_workspace_id,
+        expiresAt: row.expires_at, ...(preview && { preview }),
+      } };
+    }
   }
   if (row.endpoint !== null && row.p256dh !== null && row.auth !== null) {
     return { kind: row.kind, subscription: { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } } };

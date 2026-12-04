@@ -72,12 +72,18 @@ jobs:
       - name: Run integration tests
         run: |
           docker exec "$TEST_POSTGRES_CONTAINER" createdb -U eldstad native_push_http
+          docker exec "$TEST_POSTGRES_CONTAINER" createdb -U eldstad push_relay_service
+          docker exec "$TEST_POSTGRES_CONTAINER" createdb -U eldstad push_relay_flow
+          docker exec "$TEST_POSTGRES_CONTAINER" createdb -U eldstad push_relay_workspace
           pnpm test:integration
         env:
           TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           ELDSTAD_AGENT_OAUTH_TEST_DATABASE_URL: ${{ steps.demo.outputs.oauth_database_url }}
           ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/built_in_agents
           ELDSTAD_NATIVE_PUSH_TEST_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/native_push_http
+          ELDSTAD_PUSH_RELAY_TEST_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/push_relay_service
+          ELDSTAD_RELAY_FLOW_RELAY_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/push_relay_flow
+          ELDSTAD_RELAY_FLOW_WORKSPACE_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/push_relay_workspace
       - name: Show demo logs on failure
         if: failure()
         run: docker compose logs --no-color

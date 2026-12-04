@@ -218,6 +218,10 @@ final class WorkspaceBrowserController: UIViewController {
             guard let self, let next, self.workspaceView === next else { return }
             self.onWorkspaceVisit?(workspace.id)
         }
+        next.onRelayNotificationUnavailable = { [weak self, weak next] in
+            guard let self, let next, self.workspaceView === next else { return }
+            self.showNotificationMessage("This notification’s message is unavailable. You can still browse the workspace.")
+        }
         next.onWorkspaceLogo = { [weak self] data in
             self?.rail.setLogo(data, for: workspace.id)
         }
@@ -251,6 +255,8 @@ final class WorkspaceBrowserController: UIViewController {
                 } else if enabled {
                     message = preferences.previewsEnabled ? "Message previews are on for \(name)."
                         : "Notifications for \(name) are on for this device."
+                } else if preferences.usesRelay {
+                    message = "Receive mention alerts for \(name) through the Eldstad relay and Apple."
                 } else {
                     message = "Receive a push notification when someone mentions you in \(name)."
                 }

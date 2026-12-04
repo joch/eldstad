@@ -15,6 +15,7 @@ import { WorkspaceBuiltInAgent } from "./workspace-built-in-agent";
 import { WorkspaceCompanySso } from "./workspace-company-sso";
 import { WorkspaceEmojiSettings } from "./workspace-emoji-settings";
 import { WorkspaceLogo } from "./workspace-logo";
+import { useWorkspacePushRelay, WorkspacePushRelayControls } from "./workspace-push-relay";
 import { WorkspaceRoles } from "./workspace-roles";
 import type { WorkspaceRoleCatalog } from "./workspace-roles";
 
@@ -24,7 +25,7 @@ type SettingsCallbacks = {
   onSessionExpired: () => void;
 };
 export type WorkspaceSection = "general" | "people" | "moderation" | "roles" | "signin" | "community-join"
-  | "ai-providers" | "built-in-agent" | "federation" | "custom-emoji";
+  | "ai-providers" | "built-in-agent" | "federation" | "custom-emoji" | "workspace-notifications";
 type GeneralFields = Pick<SettingsData, "defaultChannelId" | "channelCreationPolicy"> & {
   name: string; communityMode: boolean; communityChannelAgentsEnabled: boolean;
 };
@@ -238,6 +239,8 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
   const [rolesError, setRolesError] = useState("");
   const [rolesAttempt, setRolesAttempt] = useState(0);
   const [pending, setPending] = useState(false);
+  const managesWorkspace = workspace?.role === "owner" && workspace.canManageSettings;
+  const pushRelay = useWorkspacePushRelay(managesWorkspace, onSessionExpired);
   const sections: SettingsSection<WorkspaceSection>[] = [];
   const needsRoles = workspace?.canManageMembers && (visited.has("people") || visited.has("roles") || active === "people" || active === "roles");
 
@@ -274,6 +277,11 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
     sections.push({ id: "general", label: "Workspace details", icon: "settings",
       panel: (visited.has("general") || active === "general") && <WorkspaceGeneral
         onChanged={onChanged} onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
+  }
+  if (managesWorkspace && pushRelay.status !== "unavailable"
+    && (pushRelay.status || pushRelay.error || active === "workspace-notifications")) {
+    sections.push({ id: "workspace-notifications", label: "Notifications", icon: "bell",
+      panel: active === "workspace-notifications" && <WorkspacePushRelayControls relay={pushRelay} canDisconnect /> });
   }
   if (workspace?.canManageMembers) {
     sections.push({ id: "people", label: "People", icon: "people",
@@ -314,5 +322,5 @@ export function useWorkspaceSettings({ workspace, channels, active, companySsoRe
         onPendingChange={setPending} onSessionExpired={onSessionExpired} /> });
   }
 
-  return { sections, pending };
+  return { sections, pending: pending || pushRelay.pending === "enroll" || pushRelay.pending === "disconnect" };
 }

@@ -135,7 +135,8 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
     ...(canViewInvitations ? [{ id: "invitations", label: "Channel invitations", icon: "inbox", group: "Personal",
       panel: active === "invitations" && <FederationInvitations active onChanged={onFederationChanged}
         onPendingChange={setInvitationsPending} onSessionExpired={onSignedOut} /> } satisfies SettingsSection<SettingsPage>] : []),
-    ...workspaceSettings.sections.filter(({ id }) => id === "general").map((item) => ({ ...item, group: "Workspace" })),
+    ...workspaceSettings.sections.filter(({ id }) => id === "general" || id === "workspace-notifications")
+      .map((item) => ({ ...item, group: "Workspace" })),
     { id: "channels", label: "Channels", icon: "settings", group: "Workspace",
       hideHeading: true,
       panel: <>

@@ -39,7 +39,7 @@ enum NotificationPreviewKey {
 
     static func decrypt(_ userInfo: [AnyHashable: Any]) -> NotificationPreviewContent? {
         guard let preview = EncryptedNotificationPreview(userInfo),
-              let privateKey = try? read(for: preview.origin) else { return nil }
+              let privateKey = try? read(for: preview.keyAccount) else { return nil }
         return try? preview.decrypt(using: privateKey)
     }
 
@@ -79,24 +79,40 @@ struct NotificationPreviewContent: Decodable {
 }
 
 struct EncryptedNotificationPreview {
-    let origin: String
-    private let path: String
+    let keyAccount: String
+    private let additionalData: Data
+    private let sharedInfo: Data
     private let ephemeralKey: Data
     private let box: Data
 
     init?(_ userInfo: [AnyHashable: Any]) {
-        guard let origin = userInfo["origin"] as? String, !origin.isEmpty, origin.utf8.count <= 1024,
-              let path = userInfo["path"] as? String, path.hasPrefix("/"), path.utf8.count <= 1024,
-              !origin.contains(where: \.isNewline), !path.contains(where: \.isNewline),
-              let preview = userInfo["preview"] as? [String: Any],
+        guard let preview = userInfo["preview"] as? [String: Any],
               let publicKey = preview["ephemeralKey"] as? String, publicKey.utf8.count == 43,
               let ephemeralKey = Data(base64URL: publicKey), ephemeralKey.count == 32,
               let payload = preview["box"] as? String, payload.utf8.count <= 4096,
               let box = Data(base64URL: payload), box.count >= 28 else { return nil }
-        self.origin = origin
-        self.path = path
+        if userInfo["workspaceId"] != nil || userInfo["reference"] != nil {
+            guard let workspace = Self.canonicalUUID(userInfo["workspaceId"]),
+                  let reference = Self.canonicalUUID(userInfo["reference"]) else { return nil }
+            keyAccount = "relay:" + workspace
+            sharedInfo = Data("eldstad-notification-preview-v2".utf8)
+            additionalData = Data("\(workspace)\n\(reference)".utf8)
+        } else {
+            guard let origin = userInfo["origin"] as? String, !origin.isEmpty, origin.utf8.count <= 1024,
+                  let path = userInfo["path"] as? String, path.hasPrefix("/"), path.utf8.count <= 1024,
+                  !origin.contains(where: \.isNewline), !path.contains(where: \.isNewline) else { return nil }
+            keyAccount = origin
+            sharedInfo = Data("eldstad-notification-preview-v1".utf8)
+            additionalData = Data("\(origin)\n\(path)".utf8)
+        }
         self.ephemeralKey = ephemeralKey
         self.box = box
+    }
+
+    private static func canonicalUUID(_ value: Any?) -> String? {
+        guard let string = value as? String, let id = UUID(uuidString: string),
+              id.uuidString.lowercased() == string else { return nil }
+        return string
     }
 
     func decrypt(using privateKey: Curve25519.KeyAgreement.PrivateKey) throws -> NotificationPreviewContent {
@@ -105,13 +121,13 @@ struct EncryptedNotificationPreview {
         let key = secret.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: Data(),
-            sharedInfo: Data("eldstad-notification-preview-v1".utf8),
+            sharedInfo: sharedInfo,
             outputByteCount: 32
         )
         let plaintext = try AES.GCM.open(
             AES.GCM.SealedBox(combined: box),
             using: key,
-            authenticating: Data("\(origin)\n\(path)".utf8)
+            authenticating: additionalData
         )
         return try JSONDecoder().decode(NotificationPreviewContent.self, from: plaintext)
     }

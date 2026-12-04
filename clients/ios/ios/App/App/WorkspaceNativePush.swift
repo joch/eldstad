@@ -96,21 +96,25 @@ final class WorkspacePushSubscription {
         let enabled: Bool
         let previewsAvailable: Bool
         let previewsEnabled: Bool
+        let usesRelay: Bool
     }
 
     private struct Settings {
         let account: String
         let available: Bool
         let previews: Bool
+        let usesRelay: Bool
     }
 
     private static let preferencePrefix = "eldstad.nativePushAccount."
+    private static let relayPreferencePrefix = "eldstad.nativePushRelay."
     private let workspaceID: UUID
     private let origin: WorkspaceOrigin
     private let webView: WKWebView
     private var updating = false
     private var refreshPending = false
     private var registeredToken: String?
+    private var registeredAt: Date?
     private var sessionVersion = 0
 
     init(workspaceID: UUID, origin: WorkspaceOrigin, webView: WKWebView) {
@@ -129,6 +133,11 @@ final class WorkspacePushSubscription {
 
     static func forget(_ workspaceID: UUID) {
         UserDefaults.standard.removeObject(forKey: preferenceKey(workspaceID))
+        UserDefaults.standard.removeObject(forKey: relayPreferencePrefix + workspaceID.uuidString)
+    }
+
+    static func usesRelay(for workspaceID: UUID) -> Bool {
+        UserDefaults.standard.bool(forKey: relayPreferencePrefix + workspaceID.uuidString)
     }
 
     private var preferredAccount: String? {
@@ -140,14 +149,29 @@ final class WorkspacePushSubscription {
         registeredToken = nil
     }
 
-    private var previewOrigin: String { origin.url.absoluteString }
+    static func relayPreviewKeyID(_ workspaceID: UUID) -> String {
+        "relay:" + workspaceID.uuidString.lowercased()
+    }
+
+    static func removePreviewKeys(for workspaceID: UUID, origin: WorkspaceOrigin) throws {
+        for key in [origin.url.absoluteString, relayPreviewKeyID(workspaceID)] where NotificationPreviewKey.publicKey(for: key) != nil {
+            try NotificationPreviewKey.remove(for: key)
+        }
+    }
+
+    private func previewKeyID(usesRelay: Bool) -> String {
+        usesRelay ? Self.relayPreviewKeyID(workspaceID) : origin.url.absoluteString
+    }
 
     func alerts() async throws -> Alerts {
         let settings = try await readSettings()
-        let enabled = preferredAccount == settings.account
+        let savedRelay = Self.usesRelay(for: workspaceID)
+        let usesRelay = settings.available ? settings.usesRelay : savedRelay
+        let enabled = preferredAccount == settings.account && usesRelay == savedRelay
         guard enabled || settings.available else { throw WorkspacePushError.unavailable }
         return Alerts(enabled: enabled, previewsAvailable: settings.available && settings.previews,
-                      previewsEnabled: enabled && NotificationPreviewKey.publicKey(for: previewOrigin) != nil)
+                      previewsEnabled: enabled && NotificationPreviewKey.publicKey(for: previewKeyID(usesRelay: usesRelay)) != nil,
+                      usesRelay: usesRelay)
     }
 
     func setEnabled(_ enabled: Bool) async throws {
@@ -160,18 +184,26 @@ final class WorkspacePushSubscription {
             guard settings.available else { throw WorkspacePushError.unavailable }
             let token = try await WorkspacePushDevice.shared.registrationToken(requestPermission: true)
             guard version == sessionVersion else { throw WorkspacePushError.signedOut }
-            if preferredAccount != settings.account && NotificationPreviewKey.publicKey(for: previewOrigin) != nil {
-                try NotificationPreviewKey.remove(for: previewOrigin)
+            if preferredAccount != settings.account || Self.usesRelay(for: workspaceID) != settings.usesRelay {
+                try Self.removePreviewKeys(for: workspaceID, origin: origin)
             }
-            _ = try await Self.request("PUT", in: webView, origin: origin, accountID: settings.account, token: token)
+            try await bind(settings, token: token, previewKey: nil, version: version)
+            guard version == sessionVersion else { throw WorkspacePushError.signedOut }
+            if !settings.usesRelay { try WorkspacePushRelay.shared.revoke(workspaceID) }
             UserDefaults.standard.set(settings.account, forKey: Self.preferenceKey(workspaceID))
-            if version == sessionVersion { registeredToken = token }
+            UserDefaults.standard.set(settings.usesRelay, forKey: Self.relayPreferencePrefix + workspaceID.uuidString)
+            registeredToken = token
+            registeredAt = Date()
         } else {
-            if NotificationPreviewKey.publicKey(for: previewOrigin) != nil {
-                try NotificationPreviewKey.remove(for: previewOrigin)
-            }
+            try Self.removePreviewKeys(for: workspaceID, origin: origin)
             registeredToken = nil
-            try await Self.unsubscribe(in: webView, origin: origin)
+            if Self.usesRelay(for: workspaceID) {
+                // The device revocation can finish even if the workspace is offline.
+                try WorkspacePushRelay.shared.revoke(workspaceID)
+                try? await Self.unsubscribe(in: webView, origin: origin)
+            } else {
+                try await Self.unsubscribe(in: webView, origin: origin)
+            }
             Self.forget(workspaceID)
         }
     }
@@ -181,9 +213,11 @@ final class WorkspacePushSubscription {
         updating = true
         defer { finishUpdate() }
         registeredToken = nil
+        let usesRelay = Self.usesRelay(for: workspaceID)
+        let keyID = previewKeyID(usesRelay: usesRelay)
         if !enabled {
             // Removing the local key also hides any previews already queued by the server.
-            do { try NotificationPreviewKey.remove(for: previewOrigin) }
+            do { try NotificationPreviewKey.remove(for: keyID) }
             catch { throw WorkspacePushError.previewStorage }
             refreshPending = true
             return
@@ -191,30 +225,33 @@ final class WorkspacePushSubscription {
 
         let version = sessionVersion
         let settings = try await readSettings()
-        guard preferredAccount == settings.account else { throw WorkspacePushError.signedOut }
+        guard preferredAccount == settings.account, settings.usesRelay == usesRelay else { throw WorkspacePushError.signedOut }
         guard settings.available && settings.previews else { throw WorkspacePushError.unavailable }
         let token = try await WorkspacePushDevice.shared.registrationToken(requestPermission: false)
         guard version == sessionVersion else { throw WorkspacePushError.signedOut }
         let key: String
-        do { key = try NotificationPreviewKey.create(for: previewOrigin) }
+        do { key = try NotificationPreviewKey.create(for: keyID) }
         catch { throw WorkspacePushError.previewStorage }
         do {
-            _ = try await Self.request("PUT", in: webView, origin: origin, accountID: settings.account, token: token, previewKey: key)
+            try await bind(settings, token: token, previewKey: key, version: version)
             guard version == sessionVersion else { throw WorkspacePushError.signedOut }
             registeredToken = token
+            registeredAt = Date()
         } catch {
-            try? NotificationPreviewKey.remove(for: previewOrigin)
+            try? NotificationPreviewKey.remove(for: keyID)
             throw error
         }
     }
 
     func clearPreviewsAfterSignOut() async {
-        guard NotificationPreviewKey.publicKey(for: previewOrigin) != nil else { return }
+        let usesRelay = Self.usesRelay(for: workspaceID)
+        guard usesRelay || NotificationPreviewKey.publicKey(for: previewKeyID(usesRelay: false)) != nil else { return }
         let version = sessionVersion
         do {
             _ = try await readSettings()
         } catch WorkspacePushError.signedOut where version == sessionVersion {
-            try? NotificationPreviewKey.remove(for: previewOrigin)
+            try? Self.removePreviewKeys(for: workspaceID, origin: origin)
+            if usesRelay { try? WorkspacePushRelay.shared.revoke(workspaceID) }
         } catch {
             // An unavailable server does not establish that the account signed out.
         }
@@ -228,10 +265,25 @@ final class WorkspacePushSubscription {
         let version = sessionVersion
         do {
             let token = try await WorkspacePushDevice.shared.registrationToken(requestPermission: false)
-            guard version == sessionVersion, registeredToken != token else { return }
-            let key = NotificationPreviewKey.publicKey(for: previewOrigin)
-            _ = try await Self.request("PUT", in: webView, origin: origin, accountID: account, token: token, previewKey: key)
-            if version == sessionVersion { registeredToken = token }
+            let usesRelay = Self.usesRelay(for: workspaceID)
+            let renewalDue = usesRelay && Date().timeIntervalSince(registeredAt ?? .distantPast) >= 86400
+            guard version == sessionVersion, registeredToken != token || renewalDue else { return }
+            let settings = try await readSettings()
+            guard version == sessionVersion else { return }
+            guard settings.account == account else {
+                try Self.removePreviewKeys(for: workspaceID, origin: origin)
+                if usesRelay { try WorkspacePushRelay.shared.revoke(workspaceID) }
+                Self.forget(workspaceID)
+                return
+            }
+            // Moving from direct delivery to the relay requires the user's opt-in.
+            guard settings.available, settings.usesRelay == usesRelay else { return }
+            let key = NotificationPreviewKey.publicKey(for: previewKeyID(usesRelay: usesRelay))
+            try await bind(settings, token: token, previewKey: key, version: version)
+            if version == sessionVersion {
+                registeredToken = token
+                registeredAt = Date()
+            }
         } catch {
             // A prompted action reports errors. A later sign-in, foreground, or token change retries refresh.
         }
@@ -245,32 +297,66 @@ final class WorkspacePushSubscription {
     }
 
     private func readSettings() async throws -> Settings {
-        let answer = try await Self.request("GET", in: webView, origin: origin)
+        let answer = try await Self.request("GET", path: "/api/push/native?relay=1", in: webView, origin: origin)
         guard let account = answer["accountId"] as? String, !account.isEmpty else { throw WorkspacePushError.signedOut }
-        return Settings(account: account, available: answer["available"] as? Bool == true, previews: answer["previews"] as? Bool == true)
+        return Settings(account: account, available: answer["available"] as? Bool == true,
+                        previews: answer["previews"] as? Bool == true, usesRelay: answer["transport"] as? String == "relay")
+    }
+
+    private func bind(_ settings: Settings, token: String, previewKey: String?, version: Int) async throws {
+        var binding = ["installationId": WorkspacePushDevice.shared.installationID, "accountId": settings.account]
+        if !settings.usesRelay {
+            binding["token"] = token
+            binding["previewKey"] = previewKey
+            _ = try await Self.request("PUT", path: "/api/push/native/subscription", in: webView, origin: origin, binding: binding)
+            return
+        }
+
+        let answer = try await Self.request("POST", path: "/api/push/native/relay/pair", in: webView, origin: origin, binding: binding)
+        guard version == sessionVersion else { throw WorkspacePushError.signedOut }
+        guard let ticket = answer["ticket"] as? String,
+              ticket.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil else { throw WorkspacePushError.connection }
+        let relay = WorkspacePushRelay.shared
+        let registration = try await relay.redeem(ticket: ticket, token: token, workspaceID: workspaceID)
+        do {
+            guard version == sessionVersion else { throw WorkspacePushError.signedOut }
+            binding["ticket"] = ticket
+            binding["registrationId"] = registration.registrationId.uuidString.lowercased()
+            binding["workspaceId"] = workspaceID.uuidString.lowercased()
+            binding["previewKey"] = previewKey
+            _ = try await Self.request("POST", path: "/api/push/native/relay/activate", in: webView, origin: origin, binding: binding)
+            guard version == sessionVersion else { throw WorkspacePushError.signedOut }
+            try relay.finish(registration, for: workspaceID, activated: true)
+        } catch {
+            try? relay.finish(registration, for: workspaceID, activated: false)
+            throw error
+        }
     }
 
     static func unsubscribe(in webView: WKWebView, origin: WorkspaceOrigin) async throws {
         do {
-            _ = try await request("DELETE", in: webView, origin: origin)
+            _ = try await request("DELETE", path: "/api/push/native/subscription", in: webView, origin: origin,
+                                  binding: ["installationId": WorkspacePushDevice.shared.installationID])
         } catch WorkspacePushError.signedOut {
             // The server binding belongs to the expired or signed-out session.
         }
     }
 
+    static func relayDestination(_ reference: UUID, in webView: WKWebView, origin: WorkspaceOrigin) async throws -> URL {
+        let path = "/api/push/native/relay/destination/" + reference.uuidString.lowercased()
+        let answer = try await request("GET", path: path, in: webView, origin: origin)
+        guard let destination = (answer["path"] as? String).flatMap(origin.messageURL) else { throw WorkspacePushError.connection }
+        return destination
+    }
+
     private static func request(
         _ method: String,
+        path: String,
         in webView: WKWebView,
         origin: WorkspaceOrigin,
-        accountID: String? = nil,
-        token: String? = nil,
-        previewKey: String? = nil
+        binding: [String: String] = [:]
     ) async throws -> [String: Any] {
         guard let current = webView.url, origin.contains(current) else { throw WorkspacePushError.connection }
-        var binding: [String: String] = ["installationId": WorkspacePushDevice.shared.installationID]
-        if let accountID { binding["accountId"] = accountID }
-        if let token { binding["token"] = token }
-        if let previewKey { binding["previewKey"] = previewKey }
         let result: Any?
         do {
             result = try await webView.callAsyncJavaScript(
@@ -280,21 +366,16 @@ final class WorkspacePushSubscription {
                 const timer = setTimeout(() => controller.abort(), 8000);
                 const options = { credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal };
                 try {
-                    if (method === 'GET') {
-                        const config = await fetch(new URL('/api/push/native', origin), options);
-                        if (!config.ok) return { status: config.status };
-                        const { available, accountId, previews } = await config.json();
-                        return { status: 200, accountId, available, previews: previews === true };
-                    }
-                    const subscription = await fetch(new URL('/api/push/native/subscription', origin), {
+                    const response = await fetch(new URL(path, origin), method === 'GET' ? options : {
                         ...options, method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(binding)
                     });
-                    return { status: subscription.status };
+                    const data = response.ok && response.status !== 204 ? await response.json() : {};
+                    return { ...data, status: response.status };
                 } finally {
                     clearTimeout(timer);
                 }
                 """,
-                arguments: ["origin": origin.url.absoluteString, "method": method, "binding": binding],
+                arguments: ["origin": origin.url.absoluteString, "path": path, "method": method, "binding": binding],
                 in: nil,
                 contentWorld: .defaultClient
             )
@@ -306,9 +387,9 @@ final class WorkspacePushSubscription {
             throw WorkspacePushError.connection
         }
         switch status {
-        case 200 where method == "GET", 204 where method != "GET": return answer
+        case 200...299: return answer
         case 401: throw WorkspacePushError.signedOut
-        case 409 where method == "PUT": throw WorkspacePushError.signedOut
+        case 409 where method == "PUT" || method == "POST": throw WorkspacePushError.signedOut
         case 404, 405, 503: throw WorkspacePushError.unavailable
         default: throw WorkspacePushError.connection
         }

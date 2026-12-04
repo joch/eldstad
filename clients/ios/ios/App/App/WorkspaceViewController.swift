@@ -10,6 +10,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     var onToggleRail: (() -> Void)?
     var onWorkspaceLogo: ((Data?) -> Void)?
     var onWorkspaceEntered: (() -> Void)?
+    var onRelayNotificationUnavailable: (() -> Void)?
 
     private static let macWorkspaceStyles = """
         /* Paint up to the Mac window chrome while retaining the headers' safe-area spacing. */
@@ -38,12 +39,16 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     private var tabBarHeight: CGFloat?
     private(set) var signedIn = false
     private var contentProcessTerminated = false
+    private var pendingRelayReference: UUID?
+    private var resolvingRelayReference: UUID?
     private var activeDownload: (task: WKDownload, file: WorkspaceDownloadFile?)?
     private lazy var backGesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(swipeBack))
 
     init(workspaceID: UUID, dataStore: WKWebsiteDataStore, origin: WorkspaceOrigin, destination: URL, compactRailExpanded: Bool) {
         self.origin = origin
-        self.destination = destination
+        let relayReference = WorkspaceOrigin.relayReference(destination.path)
+        self.destination = relayReference == nil ? destination : origin.url
+        self.pendingRelayReference = relayReference
         self.compactRailExpanded = compactRailExpanded
 
         let configuration = WKWebViewConfiguration()
@@ -321,9 +326,16 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         if signedIn { onWorkspaceEntered?() }
         setCompactRailExpanded(compactRailExpanded)
         if contentProcessTerminated { webView.reload() }
+        resolveRelayNotification()
     }
 
     func openMessage(_ destination: URL) {
+        if let reference = WorkspaceOrigin.relayReference(destination.path) {
+            pendingRelayReference = reference
+            resolveRelayNotification()
+            return
+        }
+        pendingRelayReference = nil
         guard signedIn, let currentURL = webView.url, origin.contains(currentURL) else {
             webView.load(URLRequest(url: destination))
             return
@@ -337,6 +349,26 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 self.webView.load(URLRequest(url: destination))
             }
         )
+    }
+
+    private func resolveRelayNotification() {
+        guard signedIn, parent != nil, let reference = pendingRelayReference, resolvingRelayReference != reference else { return }
+        resolvingRelayReference = reference
+        Task { [weak self] in
+            guard let self else { return }
+            defer { if self.resolvingRelayReference == reference { self.resolvingRelayReference = nil } }
+            do {
+                let message = try await WorkspacePushSubscription.relayDestination(reference, in: self.webView, origin: self.origin)
+                guard self.signedIn, self.parent != nil, self.pendingRelayReference == reference else { return }
+                self.openMessage(message)
+            } catch WorkspacePushError.signedOut {
+                // Retry after this workspace signs in.
+            } catch {
+                guard self.parent != nil, self.pendingRelayReference == reference else { return }
+                self.pendingRelayReference = nil
+                self.onRelayNotificationUnavailable?()
+            }
+        }
     }
 
     func setCompactRailExpanded(_ expanded: Bool) {
@@ -381,6 +413,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             if signedIn {
                 onWorkspaceEntered?()
                 refreshPushSubscription()
+                resolveRelayNotification()
             }
         }
         if !signedIn && surface == .unavailable {
