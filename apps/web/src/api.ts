@@ -10,6 +10,7 @@ import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, Personal
   PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, ModerationReport, ModerationReportInput, ModerationResolutionInput,
   ModerationReportReview, ModerationReportsResponse, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 import type { CommunityPolicyKind, WorkspaceCommunityJoinPage, WorkspaceCommunityJoinSettings, WorkspaceCommunityPolicyPage } from "@eldstad/protocol";
+import type { ScheduledChannelAgentRun, ScheduledChannelAgentRunTrace } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string; challengeToken?: string };
@@ -166,6 +167,10 @@ function personalAgentWritingDraftPath(id: string) {
 
 function agentRunsPath(channelId: string, threadId: string) {
   return `${channelPath(channelId)}/threads/${encodeURIComponent(threadId)}/agent-runs`;
+}
+
+function scheduledAgentRunsPath(agentId: string, channelId: string) {
+  return `${builtInAgentSettingsPath}/${encodeURIComponent(agentId)}/channels/${encodeURIComponent(channelId)}/schedule-runs`;
 }
 
 function workspaceRolePath(id: string) {
@@ -423,6 +428,10 @@ export const api = {
   testAiProvider: (kind: AiProviderKind, model: string, signal: AbortSignal) =>
     post<{ ok: true }>(`${aiProvidersPath}/${encodeURIComponent(kind)}/test`, { model }, signal),
   builtInAgentSettings: (signal: AbortSignal) => request<BuiltInAgentSettings>(builtInAgentSettingsPath, { signal }),
+  scheduledChannelAgentRuns: (agentId: string, channelId: string, signal: AbortSignal) =>
+    request<{ runs: ScheduledChannelAgentRun[] }>(scheduledAgentRunsPath(agentId, channelId), { signal }),
+  scheduledChannelAgentRunTrace: (agentId: string, channelId: string, runId: string, signal: AbortSignal) =>
+    request<ScheduledChannelAgentRunTrace>(`${scheduledAgentRunsPath(agentId, channelId)}/${encodeURIComponent(runId)}`, { signal }),
   builtInAgentConnectorTools: (input: Omit<BuiltInAgentConnectorInput, "tools"> & { agentId?: string; channelId: string }, signal: AbortSignal) =>
     post<{ tools: BuiltInAgentConnectorTool[] }>(`${builtInAgentSettingsPath}/connector/tools`, input, signal),
   startBuiltInAgentConnectorOAuth: (input: { agentId?: string; channelId: string; url: string }, signal: AbortSignal) =>

@@ -1,12 +1,16 @@
 import { Agent, MaxTurnsExceededError, ModelTimeoutError, OpenAIResponsesModel, RunState, Runner, tool, webSearchTool,
   type ModelResponse, type RunToolApprovalItem, type Tool } from "@openai/agents";
-import { personalAgentWritingDraftLimit, personalAgentWritingDraftTitleLimit, type PersonalAgentWritingDraftContent } from "@eldstad/protocol";
+import {
+  personalAgentWritingDraftLimit, personalAgentWritingDraftTitleLimit,
+  type PersonalAgentWritingDraftContent, type ScheduledChannelAgentRunErrorCode,
+} from "@eldstad/protocol";
 import { toUSVString } from "node:util";
 import OpenAI from "openai";
 import { z } from "zod";
 import type { AgentConversationMessage } from "./agent-conversation.js";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import { McpOAuthReconnectError } from "./built-in-agent-oauth.js";
+import { TracedResponsesModel, type AgentRunTrace } from "./built-in-agent-run-trace.js";
 import { opperWebTools, openBuiltInAgentConnector, type BuiltInAgentConnector } from "./built-in-agent-tools.js";
 import { AgentToolApprovalRequired, maxMcpApprovalStateBytes, mcpApprovalAction, sameMcpApprovalAction,
   type McpApprovalControl, type McpApprovalTarget } from "./mcp-agent-approval.js";
@@ -24,6 +28,7 @@ export type BuiltInAgentRequest = {
   workflowInvocation?: boolean;
   listenEvent?: boolean;
   scheduled?: boolean;
+  trace?: AgentRunTrace;
   input: string;
   webContext: string;
   web: boolean;
@@ -40,12 +45,15 @@ type ModelRun = Pick<BuiltInAgentRequest, "provider" | "name" | "instructions" |
   maxTurns: number;
   maxTokens: number;
   transport?: typeof fetch;
+  trace?: AgentRunTrace;
 };
 type ConnectorAccess = Parameters<typeof openBuiltInAgentConnector>[1];
 type OpenConnector = Awaited<ReturnType<typeof openBuiltInAgentConnector>>;
 type RuntimeConnector = BuiltInAgentConnector & { authorize?: ConnectorAccess["authorize"] };
 
 const runTimeout = 55_000;
+const channelAgentMaxTurns = 5;
+export const scheduledChannelAgentRunLimits = { maxTurns: channelAgentMaxTurns, timeoutMs: runTimeout } as const;
 const modelTimeout = 22_000;
 const maxAnswerLength = 8_000;
 const maxRuntimeTools = 128;
@@ -119,7 +127,7 @@ function withWebSources(text: string, response: ModelResponse | undefined): stri
 }
 
 export class BuiltInAgentRuntimeError extends Error {
-  constructor(message: string, readonly retryable: boolean) {
+  constructor(message: string, readonly retryable: boolean, readonly code: ScheduledChannelAgentRunErrorCode = "unexpected") {
     super(message);
   }
 }
@@ -138,7 +146,7 @@ function approvalAction(items: RunToolApprovalItem[], targets: McpApprovalTarget
   }
 }
 
-async function modelRun({ provider, name, input, instructions, tools, signal, steering, authorize, transport, maxTurns, maxTokens,
+async function modelRun({ provider, name, input, instructions, tools, signal, steering, authorize, transport, trace, maxTurns, maxTokens,
   approval, approvalTargets = [] }: ModelRun): Promise<string> {
   const base = parseBuiltInAgentUrl(provider.baseUrl);
   if (base.href.includes("?")) throw new BuiltInAgentRuntimeError("The model base URL must omit query parameters.", false);
@@ -159,7 +167,7 @@ async function modelRun({ provider, name, input, instructions, tools, signal, st
     name,
     instructions,
     tools,
-    model: new OpenAIResponsesModel(connection, provider.model),
+    model: trace ? new TracedResponsesModel(connection, provider.model, trace) : new OpenAIResponsesModel(connection, provider.model),
     modelSettings: {
       store: false,
       parallelToolCalls: false,
@@ -212,18 +220,20 @@ async function modelRun({ provider, name, input, instructions, tools, signal, st
 function modelError(error: unknown): BuiltInAgentRuntimeError {
   if (error instanceof BuiltInAgentRuntimeError) return error;
   if (error instanceof ModelTimeoutError || error instanceof OpenAI.APIConnectionTimeoutError) {
-    return new BuiltInAgentRuntimeError("The model took too long to respond.", true);
+    return new BuiltInAgentRuntimeError("The model took too long to respond.", true, "model_timeout");
   }
   if (error instanceof MaxTurnsExceededError) {
-    return new BuiltInAgentRuntimeError("The agent reached its tool-call limit.", false);
+    return new BuiltInAgentRuntimeError("The agent reached its model-turn limit.", false, "turn_limit");
   }
   if (error instanceof OpenAI.APIError) {
-    if (error.status === 401 || error.status === 403) return new BuiltInAgentRuntimeError("The model provider rejected the credentials.", false);
+    if (error.status === 401 || error.status === 403) return new BuiltInAgentRuntimeError("The model provider rejected the credentials.", false,
+      "provider_credentials");
     if (error.status === 400 || error.status === 404 || error.status === 422) {
       return new BuiltInAgentRuntimeError("The provider rejected the Responses request. Check the base URL and chosen model.", false);
     }
-    if (error.status === 429) return new BuiltInAgentRuntimeError("The model provider rate limited the request.", true);
-    if (error.status && error.status >= 500) return new BuiltInAgentRuntimeError("The model provider is temporarily unavailable.", true);
+    if (error.status === 429) return new BuiltInAgentRuntimeError("The model provider rate limited the request.", true, "rate_limited");
+    if (error.status && error.status >= 500) return new BuiltInAgentRuntimeError("The model provider is temporarily unavailable.", true,
+      "provider_unavailable");
   }
   return new BuiltInAgentRuntimeError("The model response could not be completed.", true);
 }
@@ -240,18 +250,18 @@ async function addConnectorTools(configs: readonly RuntimeConnector[], access: C
     }
   }
   if (tools.length > maxRuntimeTools) {
-    throw new BuiltInAgentRuntimeError("The connected MCP servers expose too many tools for a single run.", false);
+    throw new BuiltInAgentRuntimeError("The connected MCP servers expose too many tools for a single run.", false, "connector_unavailable");
   }
   if (sessions.length === connections.length) return;
   if (connections.some((connection) => connection.status === "rejected" && connection.reason instanceof McpOAuthReconnectError)) {
-    throw new BuiltInAgentRuntimeError("Reconnect an MCP server in agent settings, then retry this run.", true);
+    throw new BuiltInAgentRuntimeError("Reconnect an MCP server in agent settings, then retry this run.", true, "connector_unavailable");
   }
-  throw new BuiltInAgentRuntimeError("An MCP server or a selected read-only tool was unavailable.", true);
+  throw new BuiltInAgentRuntimeError("An MCP server or a selected read-only tool was unavailable.", true, "connector_unavailable");
 }
 
 export async function runBuiltInAgent(request: BuiltInAgentRequest, transport?: typeof fetch): Promise<string> {
   const accessRevoked = new AbortController();
-  const timeout = AbortSignal.timeout(runTimeout);
+  const timeout = AbortSignal.timeout(request.scheduled ? scheduledChannelAgentRunLimits.timeoutMs : runTimeout);
   const signal = AbortSignal.any([request.signal, timeout, accessRevoked.signal]);
   const authorize = async () => {
     signal.throwIfAborted();
@@ -259,11 +269,11 @@ export async function runBuiltInAgent(request: BuiltInAgentRequest, transport?: 
       await request.authorize();
     } catch {
       accessRevoked.abort();
-      throw new BuiltInAgentRuntimeError("The agent or requester no longer has access.", false);
+      throw new BuiltInAgentRuntimeError("The agent or requester no longer has access.", false, "access_revoked");
     }
     signal.throwIfAborted();
   };
-  const access = { authorize, signal, transport };
+  const access = { authorize, signal, transport, trace: request.trace };
   const tools: Tool[] = [];
   const connectors: OpenConnector[] = [];
   const approval = request.scheduled ? undefined : request.approval;
@@ -297,15 +307,15 @@ export async function runBuiltInAgent(request: BuiltInAgentRequest, transport?: 
       // Changing run context belongs in input so the shared instructions and role remain cacheable.
       instructions: `${channelRules}\n\nAgent instructions:\n${request.instructions}`,
       tools, approvalTargets,
-      maxTurns: 5,
+      maxTurns: request.scheduled ? scheduledChannelAgentRunLimits.maxTurns : channelAgentMaxTurns,
       maxTokens: 1_600,
     });
     await authorize();
     return response.slice(0, maxAnswerLength);
   } catch (error) {
     if (request.signal.aborted) throw request.signal.reason;
-    if (accessRevoked.signal.aborted) throw new BuiltInAgentRuntimeError("The agent or requester no longer has access.", false);
-    if (timeout.aborted) throw new BuiltInAgentRuntimeError("The agent run timed out.", true);
+    if (accessRevoked.signal.aborted) throw new BuiltInAgentRuntimeError("The agent or requester no longer has access.", false, "access_revoked");
+    if (timeout.aborted) throw new BuiltInAgentRuntimeError("The agent run timed out.", true, "run_timeout");
     if (error instanceof AgentToolApprovalRequired) throw error;
     throw modelError(error);
   } finally {

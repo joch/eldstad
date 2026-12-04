@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
-import type { PersonalAgentWritingDraftContent } from "@eldstad/protocol";
+import type { PersonalAgentWritingDraftContent, ScheduledChannelAgentRunEvent } from "@eldstad/protocol";
 import { RunContext } from "@openai/agents";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
+import { AgentRunTrace } from "./built-in-agent-run-trace.js";
 import {
   BuiltInAgentRuntimeError, runBuiltInAgent, runPersonalAgentModel, testBuiltInAgentProvider,
   type BuiltInAgentConnector, type BuiltInAgentProvider,
@@ -481,9 +482,11 @@ test("Opper page reading accepts a named domain and keeps unrelated addresses ou
   assert.deepEqual(requests, ["https://opper.ai/", "https://opper.ai/", "https://example.org/about"]);
 });
 
-test("OpenAI uses hosted web search and includes clickable links from provider citations", async () => {
+test("a scheduled OpenAI run traces hosted search and includes clickable links from provider citations", async () => {
   const provider = profiles[0];
   const page = "https://example.com/public-report";
+  const events: Omit<ScheduledChannelAgentRunEvent, "id" | "at">[] = [];
+  const trace = new AgentRunTrace(async (event) => { events.push(event); });
   const transport: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     assert.equal(request.url, `${provider.baseUrl}/responses`);
@@ -492,7 +495,7 @@ test("OpenAI uses hosted web search and includes clickable links from provider c
     assert.equal(body.max_tool_calls, 3);
     assert.deepEqual(body.tools.map(({ type }: { type: string }) => type), ["web_search"]);
     const message = modelText("The report is public.");
-    return streamResponse(
+    const response = streamResponse(
       { id: "ws_fixture", type: "web_search_call", status: "completed", action: { type: "search", query: "public report" } },
       { ...message, content: [{ ...message.content[0], annotations: [
         { type: "url_citation", url: page, title: "Public report", start_index: 0, end_index: 20 },
@@ -500,12 +503,21 @@ test("OpenAI uses hosted web search and includes clickable links from provider c
         { type: "url_citation", url: "javascript:alert(1)", title: "Invalid URL", start_index: 0, end_index: 20 },
       ] }] },
     );
+    const lifecycle = ["response.web_search_call.in_progress", "response.web_search_call.completed"].map((type, sequence_number) =>
+      `event: ${type}\ndata: ${JSON.stringify({ type, item_id: "ws_fixture", output_index: 0, sequence_number })}\n\n`).join("");
+    return new Response(lifecycle + await response.text(), { headers: response.headers });
   };
   const answer = await runBuiltInAgent({
     provider, name: "Sales", instructions: "Find the public report.", input: "Find the public report.",
-    authorize: async () => {}, signal: new AbortController().signal, web: true, webContext: "",
+    authorize: async () => {}, signal: new AbortController().signal, web: true, webContext: "", scheduled: true, trace,
   }, transport);
   assert.equal(answer, `The report is public.\n\nSources\n${page}`);
+  assert.deepEqual(events.map(({ type, turn, tool, outcome }) => [type, turn, tool, outcome]), [
+    ["model_started", 1, undefined, undefined],
+    ["tool_started", 1, "web_search", undefined],
+    ["tool_finished", 1, "web_search", "succeeded"],
+    ["model_finished", 1, undefined, "succeeded"],
+  ]);
 });
 
 test("agent endpoint validation rejects known local addresses and response size is enforced while streaming", async () => {

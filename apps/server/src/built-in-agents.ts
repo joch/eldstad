@@ -3,7 +3,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { toUSVString } from "node:util";
 import {
   builtInAgentListenEvents, maxBuiltInAgentChannels, maxBuiltInAgentInstructionsLength,
-  type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings,
+  type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings, type ScheduledChannelAgentRun,
 } from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -14,8 +14,9 @@ import { connectorConfigInput, connectorConnectionInput, connectorEndpoint, conn
 import { describeAiProviders, listAiProviderModels, type AiProviderRegistry } from "./ai-providers.js";
 import { approvalDecisionInput, approvalDraftRevisionInput, readAgentCheckpoint, sealAgentCheckpoint } from "./agent-approval-checkpoint.js";
 import { reviseMcpApprovalDraft } from "./agent-approval-draft.js";
+import { AgentRunTrace } from "./built-in-agent-run-trace.js";
 import {
-  BuiltInAgentRuntimeError, channelAgentEventActions, runBuiltInAgent, testBuiltInAgentProvider,
+  BuiltInAgentRuntimeError, channelAgentEventActions, runBuiltInAgent, scheduledChannelAgentRunLimits, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
 import { discoverBuiltInAgentConnector } from "./built-in-agent-tools.js";
 import {
@@ -35,6 +36,8 @@ const uuid = z.uuid().transform((id) => id.toLowerCase());
 const threadParams = z.object({ channelId: uuid, threadId: uuid });
 const runParams = threadParams.extend({ runId: uuid });
 const agentParams = z.object({ agentId: uuid });
+const scheduleHistoryParams = agentParams.extend({ channelId: uuid });
+const scheduleTraceParams = scheduleHistoryParams.extend({ runId: uuid });
 // Every assigned channel can carry a schedule prompt, including escaped JSON characters.
 const configBodyLimit = 2 * 1024 * 1024;
 const providerKind = z.enum(["openai", "opper"]);
@@ -258,6 +261,18 @@ export function registerBuiltInAgentRoutes(
     return saveAgent(request, agentId);
   });
 
+  const scheduleRunsPath = `${path}/:agentId/channels/:channelId/schedule-runs`;
+  app.get(scheduleRunsPath, async (request) => {
+    const user = await requireUser(request);
+    const { agentId, channelId } = parse(scheduleHistoryParams, request.params, "Choose an agent and channel.");
+    return { runs: await store.listChannelAgentRuns(user.id, agentId, channelId) };
+  });
+  app.get(`${scheduleRunsPath}/:runId`, async (request) => {
+    const user = await requireUser(request);
+    const { agentId, channelId, runId } = parse(scheduleTraceParams, request.params, "Choose a scheduled run.");
+    return store.readChannelAgentRunTrace(user.id, agentId, channelId, runId);
+  });
+
   app.get(runPath, async (request) => {
     const user = await requireUser(request);
     const { channelId, threadId } = parse(threadParams, request.params, "Choose a channel thread.");
@@ -415,20 +430,36 @@ export async function runBuiltInAgentWorker(
   }
 }
 
+const scheduleInterrupted = { code: "interrupted", message: "The worker stopped before this run finished." } as const;
+const scheduleAccessChanged = { code: "access_revoked", message: "The schedule or channel access changed during this run." } as const;
+
 async function handleScheduledJob(store: ChatStore, secret: string, origin: string, providers: AiProviderRegistry,
-  job: ChannelAgentScheduleJob, shutdown: AbortSignal) {
+  job: ChannelAgentScheduleJob, shutdown: AbortSignal, onError: () => void) {
   const stopMonitor = new AbortController();
   const revoked = new AbortController();
-  const signal = AbortSignal.any([shutdown, revoked.signal, AbortSignal.timeout(75_000)]);
+  const deadline = AbortSignal.timeout(75_000);
+  const signal = AbortSignal.any([shutdown, revoked.signal, deadline]);
   const monitor = monitorAgentRun(() => store.mayRunChannelAgentSchedule(job),
     AbortSignal.any([signal, stopMonitor.signal]), revoked);
   let output: { body: string } | { error: string } | "requeue" = "requeue";
+  let failure: ScheduledChannelAgentRun["error"];
+  let traceAvailable = true;
+  const trace = new AgentRunTrace(async (event) => {
+    if (!traceAvailable) return;
+    try {
+      await store.recordChannelAgentRunEvent(job, event);
+    } catch {
+      traceAvailable = false;
+      onError();
+    }
+  });
   try {
     const work = await store.readChannelAgentScheduleJob(job);
     if (work) {
       const { agent, connectors, schedule, lastSucceededFor, recentMessages } = work;
       const provider = providers[agent.provider_kind];
-      if (!provider.apiKey) throw new BuiltInAgentRuntimeError("The agent’s model provider needs an API key on the server.", false);
+      if (!provider.apiKey) throw new BuiltInAgentRuntimeError("The agent’s model provider needs an API key on the server.", false,
+        "provider_credentials");
       const authorize = async () => {
         signal.throwIfAborted();
         if (!await store.mayRunChannelAgentSchedule(job)) throw new Error("This channel schedule is no longer available.");
@@ -437,6 +468,7 @@ async function handleScheduledJob(store: ChatStore, secret: string, origin: stri
         name: agent.name,
         instructions: agent.instructions,
         scheduled: true,
+        trace,
         input: JSON.stringify({
           channel: { name: agent.channel_name, visibility: agent.visibility },
           task: schedule.prompt,
@@ -458,23 +490,48 @@ async function handleScheduledJob(store: ChatStore, secret: string, origin: stri
       const post = toUSVString(body.replaceAll("\u0000", "")).trim();
       if (!post) throw new BuiltInAgentRuntimeError("The scheduled agent returned no post.", true);
       output = { body: post };
+    } else {
+      failure = scheduleAccessChanged;
     }
   } catch (error) {
-    output = { error: error instanceof BuiltInAgentRuntimeError ? error.message : "The scheduled channel agent could not complete its run." };
+    failure = error instanceof BuiltInAgentRuntimeError ? { code: error.code, message: error.message }
+      : deadline.aborted ? { code: "run_timeout", message: "The agent run timed out." }
+      : { code: "unexpected", message: "The scheduled channel agent could not complete its run." };
+    output = { error: failure.message };
   } finally {
     stopMonitor.abort();
     await monitor;
   }
-  await store.finishChannelAgentSchedule(job, shutdown.aborted ? "requeue" : output);
+  if (shutdown.aborted) {
+    await store.finishChannelAgentSchedule(job, "requeue", scheduleInterrupted);
+    return;
+  }
+  if (revoked.signal.aborted || failure?.code === "access_revoked") {
+    await store.finishChannelAgentSchedule(job, "requeue", scheduleAccessChanged);
+    return;
+  }
+  try {
+    await store.finishChannelAgentSchedule(job, output, failure);
+  } catch (error) {
+    if (output === "requeue" || !("body" in output)) throw error;
+    const publicationFailure = { code: "publication_failed", message: "The agent finished but Eldstad could not publish the post." } as const;
+    onError();
+    await store.finishChannelAgentSchedule(job, { error: publicationFailure.message }, publicationFailure);
+  }
 }
 
 export async function runScheduledChannelAgentWorker(store: ChatStore, secret: string, origin: string,
   providers: AiProviderRegistry, shutdown: AbortSignal, onError: () => void) {
+  let pruneAfter = 0;
   while (!shutdown.aborted) {
+    if (Date.now() >= pruneAfter) {
+      pruneAfter = Date.now() + 60 * 60_000;
+      await store.pruneChannelAgentRuns().catch(onError);
+    }
     try {
-      const job = await store.claimChannelAgentSchedule();
+      const job = await store.claimChannelAgentSchedule(scheduledChannelAgentRunLimits);
       if (job) {
-        await handleScheduledJob(store, secret, origin, providers, job, shutdown);
+        await handleScheduledJob(store, secret, origin, providers, job, shutdown, onError);
         continue;
       }
     } catch {

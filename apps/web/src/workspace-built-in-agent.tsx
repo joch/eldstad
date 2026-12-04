@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { createPortal } from "react-dom";
 import type {
   AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentListenEvent, BuiltInAgentListenSubscription, BuiltInAgentSettings,
   ChannelAgentSchedule, ChannelAgentScheduleInput,
@@ -13,6 +14,7 @@ import { hourCycleOptions } from "./clock-format";
 import { AgentConnectorFields, connectorDrafts, connectorDraftState, type ConnectorDraft } from "./mcp-connector-editor";
 import { avatarTypes, AvatarPreparationError, prepareAvatar } from "./prepare-avatar";
 import { ProviderModelPicker } from "./provider-model-picker";
+import { ScheduledChannelAgentRuns } from "./scheduled-channel-agent-runs";
 import { OptionPicker } from "./search-channel-picker";
 import { useTimeFormat } from "./time-format";
 import { aiProviderLabels } from "./workspace-ai-providers";
@@ -65,7 +67,7 @@ function validScheduleZone(timeZone: string): boolean {
   }
 }
 
-function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, available, enabled, onChange }: {
+function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, available, enabled, onChange, onViewRuns }: {
   channelId: string;
   channelLabel: string;
   schedule?: ChannelAgentScheduleInput;
@@ -73,6 +75,7 @@ function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, 
   available: boolean;
   enabled: boolean;
   onChange: (schedule?: ChannelAgentScheduleInput) => void;
+  onViewRuns?: () => void;
 }) {
   const id = useId();
   const timeFormat = useTimeFormat();
@@ -135,6 +138,8 @@ function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, 
         Last run {lastRun.error ? "failed" : "completed"} · <time dateTime={lastRun.at}>{formatInstant(lastRun.at)}</time>
         {lastRun.error && <>. {lastRun.error}</>}
       </p>}
+      {onViewRuns && <button type="button" className="text-button built-in-agent-run-link"
+        onClick={onViewRuns}>{lastRun ? "View run" : "Run history"}</button>}
     </fieldset>
   </details>;
 }
@@ -169,6 +174,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
   const avatarButton = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState(() => draftFor(saved, settings.providers.find(({ configured }) => configured)?.kind));
   const [pending, setPending] = useState<"save" | "upload" | "remove">();
+  const [runHistory, setRunHistory] = useState<{ channelId: string; label: string }>();
   const [error, setError] = useState("");
   const [avatarError, setAvatarError] = useState("");
 
@@ -360,7 +366,8 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
             </fieldset>
             <ChannelAgentScheduleFields channelId={id} channelLabel={label} schedule={schedule}
               saved={sameSchedule(schedule, savedSchedule) ? savedSchedule : undefined}
-              available={available} enabled={draft.enabled} onChange={(updated) => editSchedule(id, updated)} />
+              available={available} enabled={draft.enabled} onChange={(updated) => editSchedule(id, updated)}
+              onViewRuns={currentChannels.includes(id) ? () => setRunHistory({ channelId: id, label }) : undefined} />
           </>;
         }} />
       {unavailableChannels.length > 0 && draft.enabled && <p className="input-hint">Deselect unavailable channels or disable the agent.</p>}
@@ -401,6 +408,8 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
     </fieldset>
     {error && <p className="form-error" role="alert">{error}</p>}
     <button type="submit" className="primary" disabled={!canSave || Boolean(pending)}>{pending === "save" ? "Saving…" : "Save agent"}</button>
+    {saved && runHistory && createPortal(<ScheduledChannelAgentRuns agentId={saved.id} channelId={runHistory.channelId}
+      channelLabel={runHistory.label} onSessionExpired={onSessionExpired} onClose={() => setRunHistory(undefined)} />, document.body)}
   </form>;
 }
 

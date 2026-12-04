@@ -211,6 +211,7 @@
 .built-in-agent-channel-schedule summary { cursor: pointer; font-size: 12px; font-weight: 700; }
 .built-in-agent-channel-schedule summary small { margin-inline-start: 6px; color: var(--quiet); font-size: inherit; font-weight: 400; }
 .built-in-agent-channel-schedule[open] summary { margin-block-end: 8px; }
+.built-in-agent-run-link { justify-self: start; }
 .built-in-agent-event-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .built-in-agent-event-options label {
   display: inline-flex;
