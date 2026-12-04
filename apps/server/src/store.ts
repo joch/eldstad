@@ -16,7 +16,7 @@ import type {
   WorkspaceEmoji, WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
   CommunityPolicyKind, WorkspaceCommunityJoinSettings,
   ModerationReportInput, ModerationReportStatus, ModerationResolutionInput,
-  ChatActivitySummary, UpdateChatPushPreferences, UpdateWorkspaceSettingsInput,
+  ChatActivitySummary, ChatNativePushSubscription, UpdateChatPushPreferences, UpdateWorkspaceSettingsInput,
 } from "@eldstad/protocol";
 import { type Expression, type ExpressionBuilder, Kysely, type NotNull, PostgresDialect, type Selectable, sql } from "kysely";
 import { DatabaseError, Pool } from "pg";
@@ -55,7 +55,7 @@ import {
 import { ThreadSummaryReader } from "./store-thread-summaries.js";
 import * as moderationStore from "./store-moderation.js";
 import * as pushStore from "./store-push.js";
-import type { PushJob, PushKind, PushOutcome, TargetedPush } from "./store-push.js";
+import type { AuthorizedPush, PushJob, PushOutcome, TargetedPush } from "./store-push.js";
 import * as signInStore from "./store-sign-in.js";
 import { digestSecret, signInState, type CompanyOidcInput } from "./store-sign-in.js";
 import * as signupStore from "./store-signup.js";
@@ -362,10 +362,11 @@ function managedAgentOf(row: AgentRecord & { channel_ids: string[]; public_chann
   return { ...agentDetails(row), channelIds: row.channel_ids, ...(row.public_channel_workspace_id && { allPublicChannels: true }) };
 }
 
-export function connect(connectionString: string, attachmentQuota?: number, pushEnabled = false): { pool: Pool; store: ChatStore } {
+export function connect(connectionString: string, attachmentQuota?: number, pushEnabled = false, nativePushEnabled = false):
+  { pool: Pool; store: ChatStore } {
   const pool = new Pool({ connectionString, connectionTimeoutMillis: 5_000, max: 12 });
   const database = new Kysely<Tables>({ dialect: new PostgresDialect({ pool }) });
-  return { pool, store: new ChatStore(database, attachmentQuota, pushEnabled) };
+  return { pool, store: new ChatStore(database, attachmentQuota, pushEnabled, nativePushEnabled) };
 }
 
 export class ChatStore {
@@ -378,6 +379,7 @@ export class ChatStore {
     private readonly db: Database,
     private readonly attachmentQuota = DEFAULT_ATTACHMENT_QUOTA_BYTES,
     private readonly pushEnabled = false,
+    private readonly nativePushEnabled = false,
   ) {}
 
   async ready(): Promise<void> {
@@ -2621,11 +2623,19 @@ export class ChatStore {
     return pushStore.unsubscribePush(this.db, userId, endpoint);
   }
 
+  async subscribeNativePush(userId: string, sessionId: string, subscription: ChatNativePushSubscription): Promise<void> {
+    return pushStore.subscribeNativePush(this.db, userId, sessionId, subscription);
+  }
+
+  async unsubscribeNativePush(userId: string, installationId: string): Promise<void> {
+    return pushStore.unsubscribeNativePush(this.db, userId, installationId);
+  }
+
   async claimPush(): Promise<PushJob | undefined> {
     return pushStore.claimPush(this.db);
   }
 
-  async authorizedPush(job: PushJob): Promise<{ subscription: ChatPushSubscription; kind: PushKind } | undefined> {
+  async authorizedPush(job: PushJob): Promise<AuthorizedPush | undefined> {
     return pushStore.authorizedPush(this.db, job);
   }
 
@@ -3443,15 +3453,15 @@ export class ChatStore {
       const mentionRecipients = resolvedReferences.length
         ? await this.syncMentionRecipients(transaction, channelId, message.id, resolvedReferences) : [];
       let push: TargetedPush = {};
-      if (this.pushEnabled) {
+      if (this.pushEnabled || this.nativePushEnabled) {
         let recipients = mentionRecipients;
-        if (directPeerId) recipients = [directPeerId];
-        else if (directGroupIds) {
+        if (this.pushEnabled && directPeerId) recipients = [directPeerId];
+        else if (this.pushEnabled && directGroupIds) {
           const active = await this.activeWorkspaceMembers(transaction, workspaceId)
             .select("person.id").where("person.id", "in", directGroupIds).where("person.id", "!=", user.id).execute();
           recipients = active.map(({ id }) => id);
         }
-        const threadRecipients = !directPeerId && !directGroupIds && input.threadId
+        const threadRecipients = this.pushEnabled && !directPeerId && !directGroupIds && input.threadId
           ? await pushStore.threadPushRecipients(transaction, workspaceId, channelId, input.threadId, user.id)
           : [];
         push = { recipients, threadRecipients: threadRecipients.map(({ user_id }) => user_id) };
@@ -3506,8 +3516,9 @@ export class ChatStore {
           await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
           await this.saveReferences(transaction, channelId, messageId, resolved);
           const added = await this.syncMentionRecipients(transaction, channelId, messageId, resolved, true);
-          if (this.pushEnabled && added.length) {
-            await pushStore.queuePush(transaction, channelId, messageId, { recipients: added });
+          if ((this.pushEnabled || this.nativePushEnabled) && added.length) {
+            await pushStore.queuePush(transaction, channelId, messageId, { recipients: added }, undefined,
+              { web: this.pushEnabled, native: this.nativePushEnabled });
           }
         }
         const sequence = await this.nextSequence(transaction, channelId);
@@ -3579,7 +3590,9 @@ export class ChatStore {
 
   private async recordPost(database: Database, channelId: string, sequence: string, messageId: string,
     { authorId = null, ...push }: TargetedPush & { authorId?: string | null } = {}): Promise<void> {
-    if (this.pushEnabled) await pushStore.queuePush(database, channelId, messageId, push, authorId);
+    if (this.pushEnabled || this.nativePushEnabled) {
+      await pushStore.queuePush(database, channelId, messageId, push, authorId, { web: this.pushEnabled, native: this.nativePushEnabled });
+    }
     await recordMessageCreated(database, channelId, sequence, messageId);
   }
 

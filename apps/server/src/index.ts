@@ -15,6 +15,7 @@ import { agentOAuthAuthorizePath, agentOAuthLoginPath, createAgentOAuthProvider 
 import { registerAgentOAuthRoutes } from "./agent-oauth-routes.js";
 import { registerAgentRoutes } from "./agents.js";
 import { readAiProviders } from "./ai-providers.js";
+import { readApplePushConfig } from "./apns.js";
 import { registerAttachmentRoutes } from "./attachments.js";
 import { createAttachmentStorage } from "./attachment-storage.js";
 import { registerBrowserSecurity } from "./browser-security.js";
@@ -42,6 +43,7 @@ import { registerMessageActions } from "./message-actions.js";
 import { registerLinkPreviews } from "./link-previews.js";
 import { messageReferenceSchema } from "./message-reference-schema.js";
 import { registerModerationRoutes } from "./moderation.js";
+import { registerNativePushRoutes } from "./native-push.js";
 import { createGuestSignupMailer, createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
 import { bindPasswordProof, confirmTwoFactorSetupPath, passwordAttempt, passwordProofField, passwordTwoFactor,
   registerPasswordTwoFactor, verifyRecoveryCodePath, verifyTotpPath, type PasswordAttempt } from "./password-two-factor.js";
@@ -104,6 +106,7 @@ function getConfig() {
     signupChallenge: demo ? undefined : readSignupChallenge(process.env, hostname),
     passkeys: !demo && (hostname === "localhost" || (base.protocol === "https:" && isIP(hostname) === 0)) ? hostname : undefined,
     push: readPushConfig(process.env),
+    nativePush: readApplePushConfig(process.env),
   };
 }
 
@@ -215,7 +218,7 @@ function historyBounds({ before, after }: HistoryQuery) {
 
 async function serve(config: Config): Promise<void> {
   const attachmentStorage = createAttachmentStorage(process.env);
-  const { pool, store } = connect(config.connection, config.uploadQuota, Boolean(config.push));
+  const { pool, store } = connect(config.connection, config.uploadQuota, Boolean(config.push), Boolean(config.nativePush));
   const checkForUpdates = createReleaseUpdateCheck(config.version);
   const app = Fastify({
     // Bearer webhook URLs must never be serialized into request logs, even for unmatched routes.
@@ -527,6 +530,7 @@ async function serve(config: Config): Promise<void> {
   registerLinkPreviews(app, store, config.origin, requireUser);
   registerProfileRoutes(app, store, requireUser, currentUser);
   registerPushRoutes(app, store, config.push, requireUser);
+  registerNativePushRoutes(app, store, Boolean(config.nativePush), requireBrowserSession);
   registerSearchRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser, signInCapabilities, passwordResetMailer?.enqueue, signupMailer?.enqueue);
   if (!config.demo) {
@@ -731,8 +735,8 @@ async function serve(config: Config): Promise<void> {
       personalAgentWorker = runPersonalAgentWorker(personalAgents, store, config.secret, config.origin, readPersonalProvider, readPersonalContext,
         agentShutdown.signal, () => app.log.warn("Could not process a personal agent run."));
     }
-    if (config.push) {
-      pushWorker = runPushWorker(store, config.push, config.origin, pushShutdown.signal,
+    if (config.push || config.nativePush) {
+      pushWorker = runPushWorker(store, config.push, config.nativePush, config.origin, pushShutdown.signal,
         () => app.log.warn("Could not process pending push notifications"));
     }
   } catch (error) {

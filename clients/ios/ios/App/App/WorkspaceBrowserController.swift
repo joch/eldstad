@@ -30,12 +30,16 @@ final class WorkspaceBrowserController: UIViewController {
     private lazy var workspacesButton = UIBarButtonItem(
         title: "Workspaces", style: .plain, target: self, action: #selector(closeBrowser)
     )
+    private lazy var notificationsButton = UIBarButtonItem(
+        image: UIImage(systemName: "bell"), style: .plain, target: self, action: #selector(openNotificationSettings)
+    )
 
     private var workspaceView: WorkspaceViewController?
     private var workspaceViews: [UUID: WorkspaceViewController] = [:]
     private var selectedID: UUID?
     private var surface = WorkspaceSurface.loading
     private var tabBarHeight: CGFloat?
+    private var updatingNotifications = false
     private var compactRailExpanded = UserDefaults.standard.bool(forKey: WorkspaceBrowserController.compactRailPreference)
 
     init(
@@ -62,10 +66,18 @@ final class WorkspaceBrowserController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         navigationItem.leftBarButtonItem = workspacesButton
+        navigationItem.rightBarButtonItem = notificationsButton
+        notificationsButton.accessibilityLabel = "Workspace notifications"
         rail.isHidden = true
         refreshRail(selectedID: initialID)
         rail.onSelect = { [weak self] id in self?.show(id) }
         rail.onManage = { [weak self] in self?.closeBrowser() }
+        rail.onNotifications = { [weak self] in self?.openNotificationSettings() }
+        let notifications = NotificationCenter.default
+        notifications.addObserver(self, selector: #selector(refreshPushSubscriptions),
+                                  name: UIApplication.didBecomeActiveNotification, object: nil)
+        notifications.addObserver(self, selector: #selector(refreshPushSubscriptions),
+                                  name: WorkspacePushDevice.tokenChanged, object: nil)
 
         rail.translatesAutoresizingMaskIntoConstraints = false
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -159,12 +171,14 @@ final class WorkspaceBrowserController: UIViewController {
         ])
         next.didMove(toParent: self)
         next.resume(compactRailExpanded: compactRailExpanded)
+        next.refreshPushSubscription()
         if cached != nil, let destination { next.openMessage(destination) }
         return true
     }
 
     private func makeWorkspaceView(_ workspace: WorkspaceEntry, destination: URL) -> WorkspaceViewController {
         let next = WorkspaceViewController(
+            workspaceID: workspace.id,
             dataStore: dataStore(workspace.id),
             origin: workspace.origin,
             destination: destination,
@@ -197,6 +211,99 @@ final class WorkspaceBrowserController: UIViewController {
             self?.rail.setLogo(data, for: workspace.id)
         }
         return next
+    }
+
+    @objc private func refreshPushSubscriptions() {
+        for workspace in workspaceViews.values { workspace.refreshPushSubscription() }
+    }
+
+    @objc private func openNotificationSettings() {
+        guard !updatingNotifications, presentedViewController == nil, let workspace = workspaceView else { return }
+        guard workspace.signedIn else {
+            showNotificationError(WorkspacePushError.signedOut)
+            return
+        }
+        updatingNotifications = true
+        let name = title ?? "this workspace"
+        Task { [weak self] in
+            do {
+                let preferences = try await workspace.pushSubscription.alerts()
+                let enabled = preferences.enabled
+                let blocked = enabled ? !(await WorkspacePushDevice.shared.notificationsAllowed()) : false
+                guard let self else { return }
+                self.updatingNotifications = false
+                guard self.workspaceView === workspace, self.view.window != nil,
+                      self.presentedViewController == nil else { return }
+                let message: String
+                if blocked {
+                    message = "Notifications for \(name) are blocked in system settings."
+                } else if enabled {
+                    message = preferences.previewsEnabled ? "Message previews are on for \(name)."
+                        : "Notifications for \(name) are on for this device."
+                } else {
+                    message = "Receive a push notification when someone mentions you in \(name)."
+                }
+                let alert = UIAlertController(title: "Workspace notifications", message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                if blocked { self.addOpenSettingsAction(to: alert) }
+                if enabled && (preferences.previewsEnabled || (preferences.previewsAvailable && !blocked)) {
+                    let showPreviews = !preferences.previewsEnabled
+                    alert.addAction(UIAlertAction(title: showPreviews ? "Show message previews" : "Hide message previews", style: .default) { [weak self] _ in
+                        self?.updateNotifications(for: workspace, message: showPreviews ? "Message previews are on for this workspace."
+                                                  : "Message previews are off for this workspace.") { subscription in
+                            try await subscription.setPreviewsEnabled(showPreviews)
+                        }
+                    })
+                }
+                alert.addAction(UIAlertAction(title: enabled ? "Turn off" : "Turn on", style: .default) { [weak self] _ in
+                    self?.updateNotifications(for: workspace, message: enabled ? "Notifications are off for this workspace."
+                                              : "Notifications are on for this workspace.") { subscription in
+                        try await subscription.setEnabled(!enabled)
+                    }
+                })
+                self.present(alert, animated: true)
+            } catch {
+                self?.updatingNotifications = false
+                if self?.workspaceView === workspace { self?.showNotificationError(error) }
+            }
+        }
+    }
+
+    private func updateNotifications(for workspace: WorkspaceViewController, message: String,
+                                     operation: @escaping (WorkspacePushSubscription) async throws -> Void) {
+        updatingNotifications = true
+        Task { [weak self] in
+            defer { self?.updatingNotifications = false }
+            do {
+                try await operation(workspace.pushSubscription)
+                if self?.workspaceView === workspace {
+                    self?.showNotificationMessage(message)
+                }
+            } catch {
+                if self?.workspaceView === workspace { self?.showNotificationError(error) }
+            }
+        }
+    }
+
+    private func showNotificationError(_ error: Error) {
+        let message = (error as? WorkspacePushError)?.errorDescription ?? WorkspacePushError.connection.errorDescription
+        let permissionDenied = (error as? WorkspacePushError) == .permission
+        showNotificationMessage(message ?? "", offerSettings: permissionDenied)
+    }
+
+    private func showNotificationMessage(_ message: String, offerSettings: Bool = false) {
+        guard view.window != nil, presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "Workspace notifications", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+        if offerSettings { addOpenSettingsAction(to: alert) }
+        present(alert, animated: true)
+    }
+
+    private func addOpenSettingsAction(to alert: UIAlertController) {
+        guard let settings = URL(string: UIApplication.openNotificationSettingsURLString) else { return }
+        alert.addAction(UIAlertAction(title: "Open Settings", style: .default) { _ in
+            UIApplication.shared.open(settings)
+        })
     }
 
     @objc private func closeBrowser() {

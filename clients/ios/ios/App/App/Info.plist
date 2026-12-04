@@ -29,6 +29,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>EldstadNotificationPreviewKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)cloud.eldstad.app.notification-previews</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

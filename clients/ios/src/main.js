@@ -184,7 +184,7 @@ removeDialog.addEventListener("close", async () => {
   if (!workspace || removeDialog.returnValue !== "remove") return;
 
   const removed = await runOperation(listError, "Could not remove this workspace.", async () => {
-    await nativeWorkspaces.remove({ id: workspace.id });
+    await nativeWorkspaces.remove({ id: workspace.id, origin: workspace.origin });
     saveWorkspaces(workspaces.filter((entry) => entry.id !== workspace.id));
     status.textContent = `${workspace.name} was removed.`;
     return true;
@@ -232,3 +232,7 @@ async function openLaunchDestination() {
 void openLaunchDestination().catch(() => {
   // The workspace picker remains available when the launch check fails.
 });
+
+if (import.meta.env.MODE === "testflight" && Capacitor.isPluginAvailable("PushNotifications")) {
+  void import("./testflight-push.js").then(({ showPushTest }) => showPushTest(PushNotifications));
+}

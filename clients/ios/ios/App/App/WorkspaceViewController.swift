@@ -33,16 +33,17 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     private let origin: WorkspaceOrigin
     private let destination: URL
     private let webView: WKWebView
+    let pushSubscription: WorkspacePushSubscription
     private var compactRailExpanded: Bool
     private var surface = WorkspaceSurface.loading
     private var workspaceName: String?
     private var tabBarHeight: CGFloat?
-    private var signedIn = false
+    private(set) var signedIn = false
     private var contentProcessTerminated = false
     private var activeDownload: (task: WKDownload, file: WorkspaceDownloadFile?)?
     private lazy var backGesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(swipeBack))
 
-    init(dataStore: WKWebsiteDataStore, origin: WorkspaceOrigin, destination: URL, compactRailExpanded: Bool) {
+    init(workspaceID: UUID, dataStore: WKWebsiteDataStore, origin: WorkspaceOrigin, destination: URL, compactRailExpanded: Bool) {
         self.origin = origin
         self.destination = destination
         self.compactRailExpanded = compactRailExpanded
@@ -224,7 +225,9 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 """,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
         ))
-        self.webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        self.webView = webView
+        pushSubscription = WorkspacePushSubscription(workspaceID: workspaceID, origin: origin, webView: webView)
         super.init(nibName: nil, bundle: nil)
         configuration.userContentController.add(WorkspaceStateObserver(controller: self),
                                                 contentWorld: .defaultClient, name: "workspaceState")
@@ -275,6 +278,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         contentProcessTerminated = false
+        pushSubscription.sessionChanged()
         signedIn = false
         updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
     }
@@ -285,6 +289,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         contentProcessTerminated = true
+        pushSubscription.sessionChanged()
         signedIn = false
         updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
         if parent != nil { webView.reload() }
@@ -339,8 +344,15 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
               let surface = WorkspaceSurface(rawValue: value) else { return }
         let nextSignedIn = state["signedIn"] as? Bool == true
         if nextSignedIn != signedIn {
+            pushSubscription.sessionChanged()
             signedIn = nextSignedIn
-            if signedIn { onWorkspaceEntered?() }
+            if signedIn {
+                onWorkspaceEntered?()
+                refreshPushSubscription()
+            }
+        }
+        if !signedIn && surface == .unavailable {
+            Task { [weak self] in await self?.pushSubscription.clearPreviewsAfterSignOut() }
         }
         let name = (state["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let height = (state["tabBarHeight"] as? Double).flatMap { (1...240).contains($0) ? CGFloat($0) : nil }
@@ -355,6 +367,11 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         workspaceName = name
         self.tabBarHeight = tabBarHeight
         onWorkspaceState?(next, name, tabBarHeight)
+    }
+
+    func refreshPushSubscription() {
+        guard signedIn else { return }
+        Task { [weak self] in await self?.pushSubscription.refresh() }
     }
 
     @objc private func swipeBack(_ gesture: UIScreenEdgePanGestureRecognizer) {

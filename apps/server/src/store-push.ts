@@ -1,13 +1,16 @@
-import type { ChatPushPreferences, ChatPushSubscription, UpdateChatPushPreferences } from "@eldstad/protocol";
+import type { ChatNativePushSubscription, ChatPushPreferences, ChatPushSubscription, UpdateChatPushPreferences } from "@eldstad/protocol";
 import { sql } from "kysely";
+import { DatabaseError } from "pg";
 import type { Database } from "./database-schema.js";
+import type { NativePushPreviewContent } from "./native-push-preview.js";
 import { RequestError, unavailable } from "./request-error.js";
 import { isDirectChannel, isRoomChannel } from "./store-channel-queries.js";
-import { followedThreads } from "./store-messages.js";
+import { activityPreview, followedThreads } from "./store-messages.js";
 
 export interface PushJob {
   id: string;
-  subscription_id: string;
+  subscription_id: string | null;
+  native_subscription_id: string | null;
   binding_id: string;
   message_id: string | null;
   attempts: number;
@@ -16,6 +19,7 @@ export interface PushJob {
 export type PushOutcome = "done" | "gone" | "retry";
 export type PushKind = "direct" | "mention" | "thread" | "channel" | "moderation";
 export type TargetedPush = { recipients?: string[]; threadRecipients?: string[] };
+export type AuthorizedPush = { kind: PushKind; subscription: ChatPushSubscription | { token: string; preview?: NativePushPreviewContent } };
 
 const PUSH_RETRY_SECONDS = [5, 30, 120, 300];
 const PUSH_SUBSCRIPTION_LIMIT = 16;
@@ -76,6 +80,61 @@ export async function unsubscribePush(database: Database, userId: string, endpoi
   await database.deleteFrom("push_subscriptions").where("user_id", "=", userId).where("endpoint", "=", endpoint).execute();
 }
 
+export async function subscribeNativePush(database: Database, userId: string, sessionId: string,
+  { installationId: rawInstallationId, token: rawToken, previewKey }: ChatNativePushSubscription): Promise<void> {
+  const installationId = rawInstallationId.toLowerCase();
+  const token = rawToken.toLowerCase();
+  const preview_key = previewKey === undefined ? null : Buffer.from(previewKey, "base64url");
+  const conflictMessage = "This device is already registered for native notifications.";
+  try {
+    await database.transaction().execute(async (transaction) => {
+      await transaction.selectFrom("user").select("id").where("id", "=", userId).forNoKeyUpdate().executeTakeFirstOrThrow();
+      const membership = await transaction.selectFrom("workspace_members").select("workspace_id")
+        .where("user_id", "=", userId).where("revoked_at", "is", null).forShare().executeTakeFirst();
+      if (!membership) throw unavailable();
+      const session = await transaction.selectFrom("session").select("id").where("id", "=", sessionId)
+        .where("userId", "=", userId).where("expiresAt", ">", sql<Date>`clock_timestamp()`)
+        .forKeyShare().executeTakeFirst();
+      if (!session) throw new RequestError(401, "Sign in again to enable native notifications.");
+
+      // Reclaim expired installations before counting devices. A live binding never moves to a different user or installation.
+      await transaction.deleteFrom("native_push_subscriptions")
+        .where((filter) => filter.or([filter("user_id", "=", userId), filter("installation_id", "=", installationId)]))
+        .where(({ not, exists, selectFrom, ref }) => not(exists(selectFrom("session").select("id")
+          .where("id", "=", ref("native_push_subscriptions.session_id"))
+          .where("userId", "=", ref("native_push_subscriptions.user_id")).where("expiresAt", ">", sql<Date>`clock_timestamp()`))))
+        .execute();
+      const devices = await transaction.selectFrom("native_push_subscriptions").select("installation_id")
+        .where("user_id", "=", userId).execute();
+      if (devices.length >= PUSH_SUBSCRIPTION_LIMIT && !devices.some((device) => device.installation_id === installationId)) {
+        throw new RequestError(422, "Disable native notifications on another device before adding this one.");
+      }
+
+      const saved = await transaction.insertInto("native_push_subscriptions").values({
+        user_id: userId, session_id: sessionId, installation_id: installationId, token, preview_key,
+      }).onConflict((conflict) => conflict.column("installation_id").doUpdateSet({
+        session_id: sessionId, token, preview_key,
+        binding_id: sql<string>`case
+          when native_push_subscriptions.session_id = ${sessionId} and native_push_subscriptions.token = ${token}
+            then native_push_subscriptions.binding_id
+          else gen_random_uuid() end`,
+      }).where("native_push_subscriptions.user_id", "=", userId)).returning("id").executeTakeFirst();
+      if (!saved) throw new RequestError(409, conflictMessage);
+    });
+  } catch (error) {
+    if (error instanceof DatabaseError && error.code === "23505" && error.constraint === "native_push_subscriptions_token_key") {
+      throw new RequestError(409, conflictMessage);
+    }
+    throw error;
+  }
+}
+
+export async function unsubscribeNativePush(database: Database, userId: string, installationId: string): Promise<void> {
+  // A device can turn off its own registration after signing back into the same account.
+  await database.deleteFrom("native_push_subscriptions").where("user_id", "=", userId)
+    .where("installation_id", "=", installationId).execute();
+}
+
 export async function claimPush(database: Database): Promise<PushJob | undefined> {
   await database.deleteFrom("mention_push_jobs").where((filter) => filter.or([
     filter("expires_at", "<=", sql<Date>`clock_timestamp()`),
@@ -91,11 +150,16 @@ export async function claimPush(database: Database): Promise<PushJob | undefined
     return transaction.updateTable("mention_push_jobs").set({
       attempts: sql<number>`attempts + 1`,
       run_after: sql<Date>`clock_timestamp() + interval '30 seconds'`,
-    }).where("id", "=", due.id).returning(["id", "subscription_id", "binding_id", "message_id", "attempts"]).executeTakeFirstOrThrow();
+    }).where("id", "=", due.id).returning(["id", "subscription_id", "native_subscription_id", "binding_id", "message_id", "attempts"])
+      .executeTakeFirstOrThrow();
   });
 }
 
-export async function authorizedPush(database: Database, job: PushJob): Promise<{ subscription: ChatPushSubscription; kind: PushKind } | undefined> {
+function previewText(text: string, limit: number): string {
+  return activityPreview(text.replace(/\p{Bidi_Control}/gu, "").replace(/\p{Cc}/gu, " "), limit);
+}
+
+export async function authorizedPush(database: Database, job: PushJob): Promise<AuthorizedPush | undefined> {
   if (job.message_id === null) {
     const row = await database.selectFrom("mention_push_jobs as job")
       .innerJoin("workspace_moderation_reports as report", "report.id", "job.report_id")
@@ -110,44 +174,55 @@ export async function authorizedPush(database: Database, job: PushJob): Promise<
     if (!row) return;
     return { kind: "moderation", subscription: { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } } };
   }
+  const recipient = sql<string>`coalesce(web_device.user_id, native_device.user_id)`;
+  const eligibleMention = sql<boolean>`(${isRoomChannel} and member.push_mode <> 'muted' and mention.activity_read = false)`;
   const row = await database.selectFrom("mention_push_jobs as job")
-    .innerJoin("push_subscriptions as device", (join) => join.onRef("device.id", "=", "job.subscription_id")
-      .onRef("device.binding_id", "=", "job.binding_id"))
+    .leftJoin("push_subscriptions as web_device", (join) => join.onRef("web_device.id", "=", "job.subscription_id")
+      .onRef("web_device.binding_id", "=", "job.binding_id"))
+    .leftJoin("native_push_subscriptions as native_device", (join) => join.onRef("native_device.id", "=", "job.native_subscription_id")
+      .onRef("native_device.binding_id", "=", "job.binding_id"))
+    .leftJoin("session as native_session", (join) => join.onRef("native_session.id", "=", "native_device.session_id")
+      .onRef("native_session.userId", "=", "native_device.user_id").on("native_session.expiresAt", ">", sql<Date>`clock_timestamp()`))
     .innerJoin("messages as message", (join) => join.onRef("message.channel_id", "=", "job.channel_id")
       .onRef("message.id", "=", "job.message_id"))
     .innerJoin("channels as channel", "channel.id", "job.channel_id")
     .innerJoin("channel_members as member", (join) => join.onRef("member.channel_id", "=", "channel.id")
-      .onRef("member.user_id", "=", "device.user_id"))
+      .onRef("member.user_id", "=", recipient))
     .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.workspace_id", "=", "channel.workspace_id")
-      .onRef("workspace_member.user_id", "=", "device.user_id"))
+      .onRef("workspace_member.user_id", "=", recipient))
     .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "channel.id")
-      .onRef("position.user_id", "=", "device.user_id")
+      .onRef("position.user_id", "=", recipient)
       .onRef("position.topic_id", "=", sql<string>`coalesce(message.thread_id, message.channel_id)`))
     .leftJoin("message_mention_recipients as mention", (join) => join
       .onRef("mention.channel_id", "=", "job.channel_id").onRef("mention.message_id", "=", "job.message_id")
-      .onRef("mention.user_id", "=", "device.user_id").on("mention.active", "=", true))
+      .onRef("mention.user_id", "=", recipient).on("mention.active", "=", true))
     .where("job.id", "=", job.id).where("job.attempts", "=", job.attempts)
     .where("job.expires_at", ">", sql<Date>`clock_timestamp()`).where("workspace_member.revoked_at", "is", null)
+    .where((filter) => filter.or([filter("web_device.id", "is not", null), filter("native_session.id", "is not", null)]))
     .where("message.deleted_at", "is", null)
     .where("channel.archived_at", "is", null)
-    .where(sql<boolean>`message.author_id is distinct from device.user_id`)
+    .where(sql<boolean>`message.author_id is distinct from ${recipient}`)
     .where((filter) => filter.or([
       sql<boolean>`message.sequence > coalesce(position.through_sequence, 0)`, filter("mention.unread_edit", "=", true),
     ]))
-    .select(["device.endpoint", "device.p256dh", "device.auth"])
+    .select(["web_device.endpoint", "web_device.p256dh", "web_device.auth", "native_device.token"])
+    .$if(job.native_subscription_id !== null, (query) => query
+      .leftJoin("user as preview_author", (join) => join.onRef("preview_author.id", "=", "message.author_id")
+        .on("native_device.preview_key", "is not", null).on(eligibleMention))
+      .select(["native_device.preview_key", "preview_author.name as preview_author"])
+      .select([
+        sql<string | null>`case when preview_author.id is not null then channel.name end`.as("preview_channel"),
+        sql<string | null>`case when preview_author.id is not null then message.body end`.as("preview_body"),
+      ]))
     .select((filter) => filter.case()
       .when(filter.or([
-        filter.and([filter("device.user_id", "=", filter.ref("channel.direct_user_low")),
+        filter.and([filter(recipient, "=", filter.ref("channel.direct_user_low")),
           filter("message.author_id", "=", filter.ref("channel.direct_user_high"))]),
-        filter.and([filter("device.user_id", "=", filter.ref("channel.direct_user_high")),
+        filter.and([filter(recipient, "=", filter.ref("channel.direct_user_high")),
           filter("message.author_id", "=", filter.ref("channel.direct_user_low"))]),
-        sql<boolean>`device.user_id = any(channel.direct_group_ids) and message.author_id = any(channel.direct_group_ids)`,
+        sql<boolean>`${recipient} = any(channel.direct_group_ids) and message.author_id = any(channel.direct_group_ids)`,
       ])).then("direct" as const)
-      .when(filter.and([
-        isRoomChannel,
-        filter("member.push_mode", "!=", "muted"),
-        filter("mention.activity_read", "=", false),
-      ])).then("mention" as const)
+      .when(eligibleMention).then("mention" as const)
       .when(filter.and([
         isRoomChannel,
         filter("member.push_mode", "=", "all"),
@@ -162,12 +237,23 @@ export async function authorizedPush(database: Database, job: PushJob): Promise<
         ]),
         filter("job.followed_thread_eligible", "=", true),
         filter("workspace_member.followed_thread_push", "=", true),
-        filter.exists(followedThreads(database, filter.ref("device.user_id")).select("root.id")
+        filter.exists(followedThreads(database, recipient).select("root.id")
           .where("root.channel_id", "=", filter.ref("job.channel_id"))
           .where("root.id", "=", filter.ref("message.thread_id"))),
       ])).then("thread" as const).end().as("kind")).executeTakeFirst();
   if (!row?.kind) return;
-  return { kind: row.kind, subscription: { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } } };
+  if (row.token !== null) {
+    if (row.kind !== "mention") return;
+    const author = row.preview_author && previewText(row.preview_author, 64);
+    const channel = row.preview_channel && previewText(row.preview_channel, 64);
+    const body = row.preview_body && previewText(row.preview_body, 180);
+    const preview = row.preview_key && author && channel && body
+      ? { key: row.preview_key.toString("base64url"), title: `${author} · #${channel}`, body } : undefined;
+    return { kind: row.kind, subscription: { token: row.token, ...(preview && { preview }) } };
+  }
+  if (row.endpoint !== null && row.p256dh !== null && row.auth !== null) {
+    return { kind: row.kind, subscription: { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } } };
+  }
 }
 
 export async function finishPush(database: Database, job: PushJob, outcome: PushOutcome): Promise<void> {
@@ -179,9 +265,11 @@ export async function finishPush(database: Database, job: PushJob, outcome: Push
     return;
   }
   await database.transaction().execute(async (transaction) => {
-    if (outcome === "gone") {
+    const subscriptionId = job.native_subscription_id ?? job.subscription_id;
+    if (outcome === "gone" && subscriptionId !== null) {
       // A stale delivery must not remove a subscription rebound to another user or already claimed again.
-      await transaction.deleteFrom("push_subscriptions").where("id", "=", job.subscription_id)
+      await transaction.deleteFrom(job.native_subscription_id ? "native_push_subscriptions" : "push_subscriptions")
+        .where("id", "=", subscriptionId)
         .where("binding_id", "=", job.binding_id)
         .where((filter) => filter.exists(filter.selectFrom("mention_push_jobs").select("id")
           .where("id", "=", job.id).where("attempts", "=", job.attempts))).execute();
@@ -203,34 +291,57 @@ export async function threadPushRecipients(database: Database, workspaceId: stri
 }
 
 export async function queuePush(database: Database, channelId: string, messageId: string,
-  { recipients = [], threadRecipients = [] }: TargetedPush, authorId?: string | null) {
-  const userIds = [...new Set([...recipients, ...threadRecipients])];
-  if (!userIds.length && authorId === undefined) return;
-  // Only new posts can produce an ordinary channel notification. An edit can add mentions.
-  const channelMessage = authorId === undefined ? sql<boolean>`false`
-    : sql<boolean>`(${isRoomChannel} and member.push_mode = 'all' and member.user_id is distinct from ${authorId})`;
-  const devices = await database.selectFrom("push_subscriptions as device")
-    .innerJoin("channel_members as member", (join) => join.onRef("member.user_id", "=", "device.user_id").on("member.channel_id", "=", channelId))
+  { recipients = [], threadRecipients = [] }: TargetedPush, authorId: string | null | undefined,
+  { web, native }: { web: boolean; native: boolean }) {
+  const members = database.selectFrom("channel_members as member")
     .innerJoin("channels as channel", "channel.id", "member.channel_id")
     .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.user_id", "=", "member.user_id")
       .onRef("workspace_member.workspace_id", "=", "channel.workspace_id"))
-    .select(["device.id as subscription_id", "device.binding_id", "device.user_id", channelMessage.as("channel_message_eligible")])
+    .where("member.channel_id", "=", channelId)
     .where("workspace_member.revoked_at", "is", null)
-    .where((filter) => filter.or([isDirectChannel, filter("member.push_mode", "!=", "muted")]))
-    .where((filter) => userIds.length ? filter.or([channelMessage, filter("device.user_id", "in", userIds)]) : channelMessage)
-    .where(({ not, exists, selectFrom, ref }) => not(exists(selectFrom("message_mention_recipients")
-      .select("user_id").where("channel_id", "=", channelId).where("message_id", "=", messageId)
-      .where("user_id", "=", ref("device.user_id")).where("push_queued", "=", true))))
-    .forKeyShare("device").execute();
-  if (!devices.length) return;
-  const followers = new Set(threadRecipients);
-  await database.insertInto("mention_push_jobs").values(devices.map(({ user_id, ...device }) => ({
-    ...device, channel_id: channelId, message_id: messageId, followed_thread_eligible: followers.has(user_id),
-  }))).onConflict((conflict) => conflict.columns(["subscription_id", "message_id"]).doNothing()).execute();
-  await database.insertInto("message_mention_recipients").values([...new Set(devices.map(({ user_id }) => user_id))].map((user_id) => ({
-    channel_id: channelId, message_id: messageId, user_id, push_queued: true,
-  }))).onConflict((conflict) => conflict.columns(["channel_id", "message_id", "user_id"])
-    .doUpdateSet({ push_queued: true })).execute();
+    .where((filter) => filter.or([isDirectChannel, filter("member.push_mode", "!=", "muted")]));
+  if (web && (recipients.length || threadRecipients.length || authorId !== undefined)) {
+    const userIds = [...new Set([...recipients, ...threadRecipients])];
+    // Only new posts can produce an ordinary channel notification. An edit can add mentions.
+    const channelMessage = authorId === undefined ? sql<boolean>`false`
+      : sql<boolean>`(${isRoomChannel} and member.push_mode = 'all' and member.user_id is distinct from ${authorId})`;
+    const devices = await members.innerJoin("push_subscriptions as device", "device.user_id", "member.user_id")
+      .select(["device.id as subscription_id", "device.binding_id", "device.user_id", channelMessage.as("channel_message_eligible")])
+      .where((filter) => userIds.length ? filter.or([channelMessage, filter("device.user_id", "in", userIds)]) : channelMessage)
+      .where(({ not, exists, selectFrom, ref }) => not(exists(selectFrom("message_mention_recipients")
+        .select("user_id").where("channel_id", "=", channelId).where("message_id", "=", messageId)
+        .where("user_id", "=", ref("device.user_id")).where("push_queued", "=", true))))
+      .forKeyShare("device").execute();
+    if (devices.length) {
+      const followers = new Set(threadRecipients);
+      await database.insertInto("mention_push_jobs").values(devices.map(({ user_id, ...device }) => ({
+        ...device, channel_id: channelId, message_id: messageId, followed_thread_eligible: followers.has(user_id),
+      }))).onConflict((conflict) => conflict.columns(["subscription_id", "message_id"]).doNothing()).execute();
+      await database.insertInto("message_mention_recipients").values([...new Set(devices.map(({ user_id }) => user_id))].map((user_id) => ({
+        channel_id: channelId, message_id: messageId, user_id, push_queued: true,
+      }))).onConflict((conflict) => conflict.columns(["channel_id", "message_id", "user_id"])
+        .doUpdateSet({ push_queued: true })).execute();
+    }
+  }
+  if (native && recipients.length) {
+    const devices = await members.innerJoin("native_push_subscriptions as device", "device.user_id", "member.user_id")
+      .innerJoin("session as native_session", (join) => join.onRef("native_session.id", "=", "device.session_id")
+        .onRef("native_session.userId", "=", "device.user_id").on("native_session.expiresAt", ">", sql<Date>`clock_timestamp()`))
+      .innerJoin("message_mention_recipients as mention", (join) => join.onRef("mention.channel_id", "=", "channel.id")
+        .onRef("mention.user_id", "=", "device.user_id").on("mention.message_id", "=", messageId))
+      .where(isRoomChannel).where("device.user_id", "in", recipients)
+      .where("mention.active", "=", true).where("mention.activity_read", "=", false).where("mention.native_push_queued", "=", false)
+      .select(["device.id as native_subscription_id", "device.binding_id", "device.user_id"])
+      .forKeyShare("device").execute();
+    if (devices.length) {
+      await database.insertInto("mention_push_jobs").values(devices.map(({ user_id, ...device }) => ({
+        ...device, channel_id: channelId, message_id: messageId,
+      }))).onConflict((conflict) => conflict.columns(["native_subscription_id", "message_id"]).doNothing()).execute();
+      await database.updateTable("message_mention_recipients").set({ native_push_queued: true })
+        .where("channel_id", "=", channelId).where("message_id", "=", messageId)
+        .where("user_id", "in", [...new Set(devices.map(({ user_id }) => user_id))]).execute();
+    }
+  }
 }
 
 export async function queueModerationPush(database: Database, workspaceId: string, reportId: string, targetUserId: string) {

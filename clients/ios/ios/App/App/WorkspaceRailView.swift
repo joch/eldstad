@@ -48,6 +48,7 @@ final class WorkspaceRailView: UIView {
 
     var onSelect: ((UUID) -> Void)?
     var onManage: (() -> Void)?
+    var onNotifications: (() -> Void)?
 
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
@@ -75,19 +76,12 @@ final class WorkspaceRailView: UIView {
         stack.isLayoutMarginsRelativeArrangement = true
         stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 6, bottom: 8, trailing: 6)
 
-        var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
-        configuration.imagePlacement = .top
-        configuration.imagePadding = 3
-        configuration.attributedTitle = AttributedString("Manage", attributes: AttributeContainer([.font: Self.captionFont]))
-        configuration.baseForegroundColor = WorkspaceRailColor.accent
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
-        let manage = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
+        let manage = Self.footerButton(title: "Manage", icon: "plus", accessibilityLabel: "Manage workspaces") { [weak self] in
             self?.onManage?()
-        })
-        manage.translatesAutoresizingMaskIntoConstraints = false
-        manage.accessibilityLabel = "Manage workspaces"
-        manage.isPointerInteractionEnabled = true
+        }
+        let notifications = Self.footerButton(title: "Alerts", icon: "bell", accessibilityLabel: "Workspace notifications") { [weak self] in
+            self?.onNotifications?()
+        }
 
         let trailingDivider = makeDivider()
         let manageDivider = makeDivider()
@@ -95,6 +89,7 @@ final class WorkspaceRailView: UIView {
         scrollView.addSubview(stack)
         addSubview(trailingDivider)
         addSubview(manageDivider)
+        addSubview(notifications)
         addSubview(manage)
 
         let safeArea = safeAreaLayoutGuide
@@ -117,14 +112,35 @@ final class WorkspaceRailView: UIView {
 
             manageDivider.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 12),
             manageDivider.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -12),
-            manageDivider.bottomAnchor.constraint(equalTo: manage.topAnchor, constant: -5),
+            manageDivider.bottomAnchor.constraint(equalTo: notifications.topAnchor, constant: -5),
             manageDivider.heightAnchor.constraint(equalToConstant: 1),
+
+            notifications.leadingAnchor.constraint(equalTo: manage.leadingAnchor),
+            notifications.trailingAnchor.constraint(equalTo: manage.trailingAnchor),
+            notifications.bottomAnchor.constraint(equalTo: manage.topAnchor),
+            notifications.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
             manage.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 6),
             manage.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -6),
             manage.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7),
             manage.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
         ])
+    }
+
+    private static func footerButton(title: String, icon: String, accessibilityLabel: String,
+                                     action: @escaping () -> Void) -> UIButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
+        configuration.imagePlacement = .top
+        configuration.imagePadding = 3
+        configuration.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: captionFont]))
+        configuration.baseForegroundColor = WorkspaceRailColor.accent
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
+        let button = UIButton(configuration: configuration, primaryAction: UIAction { _ in action() })
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityLabel = accessibilityLabel
+        button.isPointerInteractionEnabled = true
+        return button
     }
 
     @available(*, unavailable)

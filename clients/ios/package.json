@@ -6,6 +6,7 @@
   "scripts": {
     "build": "vite build",
     "sync:ios": "npm run build && cap sync ios",
+    "sync:ios:testflight": "vite build --mode testflight && cap sync ios",
     "test": "node --test"
   },
   "dependencies": {
