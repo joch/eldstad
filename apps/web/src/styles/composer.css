@@ -151,7 +151,8 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
 .reference-options [role="option"]:hover { background: var(--hover); }
 .reference-options [role="option"][aria-selected="true"] { background: var(--selected); }
 @media (max-width: 680px), (pointer: coarse) { .reference-options [role="option"] { min-height: 44px; } }
-.composer-row { display: flex; align-items: flex-end; gap: 4px; min-width: 0; }
+.composer-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.composer-row > .formatted-reference { align-items: center; }
 .composer-row .reference-field { flex: 1; }
 .composer-row .attachment-picker { flex: none; }
 .composer-row .send { margin-inline-start: 0; }
