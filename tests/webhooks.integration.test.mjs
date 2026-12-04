@@ -79,6 +79,12 @@ test("Slack webhooks are post-only, idempotent, threadable, and can be retired i
   assert.equal(refreshed.filter((message) => message.author.id === issued.webhook.id).length, 1);
   assert.equal(refreshed.filter((message) => message.author.id === other.webhook.id).length, 2);
 
+  const { channel } = await json("/api/chat", { cookie: owner });
+  const removePost = (cookie) => request(`/api/chat/channels/${channel.id}/messages/${post.id}`, { method: "DELETE", cookie });
+  assert.equal((await removePost(member)).status, 404);
+  assert.equal((await removePost(owner)).status, 204);
+  await deliver(replacement.url, body, { key, status: 409, result: "idempotency_conflict" });
+
   const deletePath = `${settings}/${issued.webhook.id}`;
   assert.equal((await request(deletePath, { method: "DELETE" })).status, 401);
   assert.equal((await request(deletePath, { method: "DELETE", cookie: member })).status, 403);
@@ -95,7 +101,10 @@ test("Slack webhooks are post-only, idempotent, threadable, and can be retired i
   assert.ok(!available.some((item) => item.id === issued.webhook.id));
   assert.ok(available.some((item) => item.id === other.webhook.id));
   const history = (await json("/api/chat", { cookie: member })).messages;
-  assert.deepEqual(history.find((message) => message.id === post.id), post);
+  const removed = history.find((message) => message.id === post.id);
+  assert.equal(removed?.deleted, true);
+  assert.equal(removed.body, "");
+  assert.equal(removed.slack, undefined);
   assert.ok(history.some((message) => message.id === reply.message.id && message.threadId === post.id));
 });
 

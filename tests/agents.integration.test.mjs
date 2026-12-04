@@ -337,6 +337,12 @@ test("all-public agents can create and pick up a handoff in a newly created chan
   assert.equal(card?.handoff.state, "replied");
   assert.equal(card?.handoff.replyMessageId, reply.id);
   assert.equal(page.messages.find(({ id }) => id === reply.id)?.author.id, claimant.agent.id);
+  const remove = (id) => request(`/api/chat/channels/${channel.id}/messages/${id}`, { cookie: johnny, method: "DELETE" });
+  assert.equal((await remove(handoff.messageId)).status, 404);
+  assert.equal((await remove(reply.id)).status, 204);
+  const after = await json(`/api/chat/thread?channelId=${channel.id}&threadId=${thread.id}`, { cookie: nora });
+  assert.ok(after.page.messages.some(({ id }) => id === handoff.messageId));
+  assert.ok(!after.page.messages.some(({ id }) => id === reply.id));
   for (const [cookie, connection] of [[johnny, source], [nora, claimant]]) {
     const { agents } = await json("/api/agents", { cookie });
     assert.deepEqual(agents.find(({ id }) => id === connection.agent.id), connection.agent);

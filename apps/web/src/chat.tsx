@@ -137,6 +137,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const canPost = channel?.canPost !== false;
   const postingRole = localChannel?.postingPolicy === "moderators" ? workspace?.role : undefined;
   const snapshotRole = local.snapshot?.workspace.role;
+  const workspaceRole = workspace?.role ?? snapshotRole;
+  const canDeleteAnyPost = workspaceRole === "owner" || workspaceRole === "admin";
   useEffect(() => {
     if (postingRole && postingRole !== snapshotRole) local.reload();
   }, [postingRole, snapshotRole, local.reload]);
@@ -1550,7 +1552,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         error: "Could not mark as unread. Try again.", notice: "Marked unread.", activity: true,
       });
     } : undefined;
-    const onDelete = selectedLocalId && !archived && canChangeMessage(message, user.id) ? () => {
+    const canDelete = !message.deleted && !message.handoff && (canDeleteAnyPost || canChangeMessage(message, user.id));
+    const onDelete = selectedLocalId && !archived && canDelete ? () => {
       const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
       setActionNotice("");
       setDeleteTarget({ messageId: message.id, threadId: message.threadId, channelId: selectedLocalId, opener });

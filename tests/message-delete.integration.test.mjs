@@ -21,7 +21,7 @@ async function createChannel(cookie, visibility) {
   return channel.id;
 }
 
-test("only the author can delete a message and an open thread keeps its remaining replies", async () => {
+test("authors and workspace owners can delete messages while preserving remaining replies", async () => {
   const [owner, member] = await signInDemo();
   const id = await createChannel(owner, "workspace");
   const { user } = await snapshot(member, id);
@@ -37,7 +37,6 @@ test("only the author can delete a message and an open thread keeps its remainin
 
   assert.equal((await deleteMessage(undefined, id, root.id)).status, 401);
   assert.equal((await deleteMessage(member, id, root.id)).status, 404);
-  assert.equal((await deleteMessage(owner, id, reply.id)).status, 404, "channel ownership grants no deletion override");
   const stream = await request(`${scoped(`${chat}/events`, id)}&after=${before.cursor}`, { cookie: member });
   assert.equal(stream.status, 200);
   const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -81,7 +80,7 @@ test("only the author can delete a message and an open thread keeps its remainin
   await send(owner, id, original, 409);
 
   const { message: newer } = await send(owner, id, draft("The discussion can continue", root.id));
-  assert.equal((await deleteMessage(member, id, reply.id)).status, 204);
+  assert.equal((await deleteMessage(owner, id, reply.id)).status, 204);
   await resolve(member, "messages", reply.id, 404);
   assert.deepEqual((await snapshot(owner, id)).messages.map(({ id }) => id), [root.id, newer.id]);
   assert.equal((await deleteMessage(owner, id, newer.id)).status, 204);

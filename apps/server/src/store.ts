@@ -3542,11 +3542,12 @@ export class ChatStore {
 
   async deleteMessage(userId: string, selectedChannelId: string, messageId: string): Promise<void> {
     await this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
-      const message = await transaction.selectFrom("messages").select("deleted_at")
-        .where("channel_id", "=", channelId).where("id", "=", messageId).where("author_id", "=", userId)
+      const { channel_id: channelId, workspaceRole } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
+      const canDeleteAnyPost = workspaceRole === "owner" || workspaceRole === "admin";
+      const message = await transaction.selectFrom("messages").select(["author_id", "deleted_at"])
+        .where("channel_id", "=", channelId).where("id", "=", messageId).where("is_handoff", "=", false)
         .executeTakeFirst();
-      if (!message) throw unavailable();
+      if (!message || (!canDeleteAnyPost && message.author_id !== userId)) throw unavailable();
       if (!message.deleted_at) await this.removeMessageContents(transaction, channelId, messageId);
     });
   }
