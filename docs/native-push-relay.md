@@ -41,6 +41,12 @@ After [workspace setup](../apps/web/src/workspace-onboarding.tsx) creates the fi
 
 The dashboard could later offer **Create hosted instance** alongside **Connect an existing instance**. Eldstad would provision and operate the hosted workspace, with the owner covering its hosting costs. Both kinds of instance would appear in the same dashboard and use the same optional services. Establish the operating costs before setting a price.
 
+## Shared Apple and Android delivery
+
+Use Firebase Cloud Messaging (FCM) as the target sending API for the official Apple and Android apps. Workspaces send to the Dash relay, which holds the provider credentials, enforces quotas, and forwards encrypted previews to devices. Firebase forwards Apple notifications through APNs using the signing key configured for Eldstad. [FCM architecture](https://firebase.google.com/docs/cloud-messaging/fcm-architecture) · [Firebase's Apple platform support](https://firebase.google.com/docs/ios/learn-more)
+
+Before switching from the beta's direct APNs delivery, verify registration, receipt, encrypted previews, and thread taps on a signed Mac Catalyst build and a signed iPhone or iPad build. Verify that existing opt-ins can move to the new registration without duplicate notifications. A future Windows client can use the same Dash API with [Windows Push Notification Services](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/push-notifications/) behind the relay.
+
 ## Device opt-in
 
 - In the official app, the user turns on **Alerts** for the selected workspace. Show that Eldstad’s relay and Apple will deliver notifications, then request system permission if needed. The authenticated workspace asks the relay to mint a single-use ticket for this attempt. The ticket expires within minutes. The workspace ties it to the current account, session, and installation.
