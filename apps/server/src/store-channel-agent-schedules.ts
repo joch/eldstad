@@ -5,6 +5,7 @@ import type {
 import { type Expression, type Selectable, sql } from "kysely";
 import { channelAgentHistoryLimit, recentAgentMessages } from "./agent-conversation.js";
 import { parseBuiltInAgentUrl } from "./built-in-agent-http.js";
+import { channelAgentClaimDeadline, channelAgentRunLimits, type ChannelAgentRunLimits } from "./built-in-agent-run-limits.js";
 import type { ChannelAgentScheduleRecord, ChannelAgentScheduleRunRecord, Database } from "./database-schema.js";
 import { nextTaskRun } from "./personal-agent-task-clock.js";
 import { RequestError, unavailable } from "./request-error.js";
@@ -13,8 +14,8 @@ import { builtInAgentMessageOf, nextChannelSequence, selectMessages } from "./st
 
 export type ChannelAgentScheduleJob = {
   agentId: string; channelId: string; workspaceId: string; revision: string; scheduledFor: Date; claimId: string;
+  limits: ChannelAgentRunLimits;
 } & ({ trigger: "schedule" } | { trigger: "test"; requesterId: string; scheduleRevision: string; anchorAt: Date | null });
-export type ChannelAgentScheduleLimits = { maxTurns: number; timeoutMs: number };
 export type ChannelAgentScheduleOutput = { body: string } | { error: string } | "requeue";
 export type ChannelAgentScheduleRunError = NonNullable<ScheduledChannelAgentRun["error"]>;
 export type ChannelAgentScheduleEvent = Omit<ScheduledChannelAgentRunEvent, "id" | "at">;
@@ -26,7 +27,6 @@ const revokedRunError = { code: "access_revoked", message: "The schedule or agen
 const maxRunEvents = 200;
 const maxRunHistory = 30;
 const maxPageTraceUrlLength = 2_000;
-const claimDeadline = sql<Date>`clock_timestamp() + interval '150 seconds'`;
 const activeUnsharedChannel = sql<boolean>`channel.archived_at is null and ${isRoomChannel}
   and not exists (
     select 1 from channel_shares as share where share.channel_id = channel.id
@@ -171,27 +171,28 @@ function testSchedules(database: Database, requesterId: string) {
   return eligibleSchedules(database).where(channelOwnedByStaff(requesterId)).where(ownsAgentChannels(requesterId));
 }
 
-export async function claimChannelAgentSchedule(database: Database, limits: ChannelAgentScheduleLimits): Promise<ChannelAgentScheduleJob | undefined> {
+export async function claimChannelAgentSchedule(database: Database): Promise<ChannelAgentScheduleJob | undefined> {
   return database.transaction().execute(async (transaction) => {
     const due = await enabledSchedules(transaction)
       .select(["schedule.agent_id", "schedule.channel_id", "schedule.next_run_at", "schedule.claim_id", "settings.workspace_id",
-        "settings.revision", "settings.provider_kind", "settings.provider_model"])
+        "settings.revision", "settings.provider_kind", "settings.provider_model", "settings.max_run_turns", "settings.run_timeout_seconds"])
       .where("schedule.next_run_at", "<=", sql<Date>`clock_timestamp()`)
       .where((eb) => eb.or([eb("schedule.claim_until", "is", null), eb("schedule.claim_until", "<=", sql<Date>`clock_timestamp()`)]))
       .orderBy("schedule.next_run_at").orderBy("schedule.agent_id").orderBy("schedule.channel_id")
       .limit(1).forUpdate("schedule").skipLocked().executeTakeFirst();
     if (!due?.next_run_at) return;
     const claimId = randomUUID();
+    const limits = channelAgentRunLimits(due.max_run_turns, due.run_timeout_seconds, true);
     if (due.claim_id) await interruptRun(transaction, due.claim_id, expiredRunError);
     const lease = await transaction.updateTable("channel_agent_schedules").where("agent_id", "=", due.agent_id).where("channel_id", "=", due.channel_id)
-      .set({ claim_id: claimId, claim_until: claimDeadline })
+      .set({ claim_id: claimId, claim_until: channelAgentClaimDeadline(limits.timeoutMs) })
       .returning("claim_until").$narrowType<{ claim_until: Date }>().executeTakeFirstOrThrow();
     await transaction.insertInto("channel_agent_schedule_runs").values({
       id: claimId, agent_id: due.agent_id, channel_id: due.channel_id, scheduled_for: due.next_run_at, lease_until: lease.claim_until,
       provider: due.provider_kind, model: due.provider_model, max_turns: limits.maxTurns, timeout_ms: limits.timeoutMs,
     }).execute();
     return { trigger: "schedule", agentId: due.agent_id, channelId: due.channel_id, workspaceId: due.workspace_id,
-      revision: due.revision, scheduledFor: due.next_run_at, claimId };
+      revision: due.revision, scheduledFor: due.next_run_at, claimId, limits };
   });
 }
 
@@ -254,15 +255,17 @@ export async function readChannelAgentRunTrace(database: Database, agentId: stri
 
 // The caller holds the workspace and channel locks used to save an agent or publish a preview.
 export async function enqueueChannelAgentTestRun(database: Database, userId: string, agentId: string, channelId: string,
-  idempotencyKey: string, limits: ChannelAgentScheduleLimits): Promise<ScheduledChannelAgentRun> {
+  idempotencyKey: string): Promise<ScheduledChannelAgentRun> {
   const existing = await channelRuns(database, agentId, channelId, userId).where("id", "=", idempotencyKey)
     .where("trigger", "=", "test").executeTakeFirst();
   if (existing) return runOf(existing);
 
   const schedule = await testSchedules(database, userId).select([
     "schedule.config_revision", "schedule.last_succeeded_for", "settings.revision", "settings.provider_kind", "settings.provider_model",
+    "settings.max_run_turns", "settings.run_timeout_seconds",
   ]).where("schedule.agent_id", "=", agentId).where("schedule.channel_id", "=", channelId).executeTakeFirst();
   if (!schedule) throw new RequestError(409, "Save a schedule for this active, unshared channel before testing it.");
+  const limits = channelAgentRunLimits(schedule.max_run_turns, schedule.run_timeout_seconds, true);
 
   await database.updateTable("channel_agent_schedule_runs").set({ status: "interrupted", finished_at: sql<Date>`greatest(started_at, lease_until)`,
     error_code: expiredRunError.code, error_message: expiredRunError.message })
@@ -297,11 +300,12 @@ export async function claimChannelAgentTestRun(database: Database): Promise<Chan
       await interruptRun(transaction, id, revokedRunError);
       return;
     }
+    const limits = { maxTurns: queued.max_turns, timeoutMs: queued.timeout_ms };
     await transaction.updateTable("channel_agent_schedule_runs").set({ status: "running", started_at: sql<Date>`clock_timestamp()`,
-      lease_until: claimDeadline }).where("id", "=", id).execute();
+      lease_until: channelAgentClaimDeadline(limits.timeoutMs) }).where("id", "=", id).execute();
     return { trigger: "test", agentId: agent_id, channelId: channel_id, requesterId: requester_id, revision: agent_revision,
       scheduleRevision: schedule_revision, workspaceId: schedule.workspace_id, scheduledFor: queued.scheduled_for,
-      claimId: id, anchorAt: queued.anchor_at };
+      claimId: id, anchorAt: queued.anchor_at, limits };
   });
 }
 

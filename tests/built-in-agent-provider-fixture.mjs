@@ -50,6 +50,7 @@ export const scheduledChannelFixture = {
   },
   exhausted: {
     prompt: "Use the synthetic repository lookup until the model turn limit.",
+    timeoutPrompt: "Wait for the synthetic repository lookup until the run times out.",
     topic: "Use the private turn-limit fixture notes.",
   },
   restart: {
@@ -379,7 +380,9 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       assert.ok(report, `Unexpected scheduled channel ${context.channel.name}`);
       const otherTopics = Object.values(reports).filter((entry) => entry !== report).map(({ topic }) => topic);
       const preview = report === scheduledChannelFixture.preview && context.task === report.testPrompt;
-      assert.equal(context.task, preview ? report.testPrompt : report.prompt);
+      const exhausted = report === scheduledChannelFixture.exhausted;
+      const timeout = exhausted && context.task === report.timeoutPrompt;
+      if (!timeout) assert.equal(context.task, preview ? report.testPrompt : report.prompt);
       assert.ok(context.recentMessages.some(({ body }) => body === report.topic));
       assert.ok(!context.recentMessages.some(({ body }) => [privateBeacon, ...otherTopics].includes(body)));
       assert.equal(context.thread, undefined);
@@ -393,7 +396,10 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         preview ? [lookup.name, "read_public_page", "search_public_web"].sort() : [lookup.name]);
       const results = body.input.filter(({ type }) => type === "function_call_output");
       if (results.length) assert.ok(JSON.stringify(results[0].output).includes(scheduledChannelFixture.commit));
-      if (!results.length || report === scheduledChannelFixture.exhausted) {
+      if (!results.length && exhausted) {
+        await holdSteeringRequest(timeout ? "channel-digest-timeout" : "channel-digest-turn-limit", request);
+      }
+      if (!results.length || exhausted) {
         const id = randomUUID().replaceAll("-", "");
         pendingConnectorCalls.add(scheduledChannelFixture.connector);
         return streamResponse(body, [{ type: "function_call", id: `fc_${id}`, call_id: `call_${id}`,

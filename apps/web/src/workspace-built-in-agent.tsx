@@ -2,10 +2,13 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createPortal } from "react-dom";
 import type {
-  AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentListenEvent, BuiltInAgentListenSubscription, BuiltInAgentSettings,
+  AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentListenEvent, BuiltInAgentListenSubscription, BuiltInAgentRunLimits, BuiltInAgentSettings,
   ChannelAgentSchedule, ChannelAgentScheduleInput, ScheduledChannelAgentRun,
 } from "@eldstad/protocol";
-import { builtInAgentListenEvents, maxBuiltInAgentChannels, maxBuiltInAgentInstructionsLength, maxChannelAgentSchedulePromptLength } from "@eldstad/protocol";
+import {
+  builtInAgentListenEvents, builtInAgentRunDefaults, builtInAgentRunLimitBounds, maxBuiltInAgentChannels, maxBuiltInAgentInstructionsLength,
+  maxChannelAgentSchedulePromptLength,
+} from "@eldstad/protocol";
 import { AgentChannelPicker } from "./agent-channel-picker";
 import { api, ApiError, messageForError } from "./api";
 import { Avatar } from "./avatar";
@@ -38,9 +41,16 @@ const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frida
   .map((label, index) => ({ id: String(index), label }));
 const timeZones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
 
-type AgentDraft = Omit<BuiltInAgentConfigInput, "channelId" | "connectors" | "schedules">
+type AgentDraft = Omit<BuiltInAgentConfigInput, "channelId" | "connectors" | "schedules" | "runLimits">
   & { channelIds: string[]; listenSubscriptions: BuiltInAgentListenSubscription[]; connectors: ConnectorDraft[];
-    schedules: ChannelAgentScheduleInput[] };
+    schedules: ChannelAgentScheduleInput[]; runLimits: Record<keyof BuiltInAgentRunLimits, string> };
+
+function parseRunLimit(value: string, { min, max }: { min: number; max: number }): number | null | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const limit = Number(trimmed);
+  if (/^\d+$/.test(trimmed) && limit >= min && limit <= max) return limit;
+}
 
 function assignedChannels(config: BuiltInAgentConfig | undefined): string[] {
   return config?.channelIds ?? (config?.channelId ? [config.channelId] : []);
@@ -161,6 +171,10 @@ function draftFor(config: BuiltInAgentConfig | undefined, defaultProvider: AiPro
     channelIds: assignedChannels(config),
     listenSubscriptions: config?.listenSubscriptions ?? [],
     schedules: config?.schedules?.map(scheduleInput) ?? [],
+    runLimits: {
+      maxTurns: config?.runLimits?.maxTurns?.toString() ?? "",
+      timeoutSeconds: config?.runLimits?.timeoutSeconds?.toString() ?? "",
+    },
     enabled: config?.enabled ?? false,
     web: config?.web ?? false,
     provider: { kind: config?.provider.kind ?? defaultProvider, model: config?.provider.model ?? "" },
@@ -224,12 +238,19 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
   const validSchedules = schedules.every((schedule) => draft.channelIds.includes(schedule.channelId) && isScheduleTime(schedule.time)
     && validScheduleZone(schedule.timeZone) && (availableChannels.has(schedule.channelId)
       || (!draft.enabled && sameSchedule(schedule, savedSchedules.get(schedule.channelId)))));
+  const maxTurns = parseRunLimit(draft.runLimits.maxTurns, builtInAgentRunLimitBounds.maxTurns);
+  const timeoutSeconds = parseRunLimit(draft.runLimits.timeoutSeconds, builtInAgentRunLimitBounds.timeoutSeconds);
+  const runLimits = maxTurns !== undefined && timeoutSeconds !== undefined ? { maxTurns, timeoutSeconds } : undefined;
+  const runLimitsChanged = maxTurns !== (saved?.runLimits?.maxTurns ?? null)
+    || timeoutSeconds !== (saved?.runLimits?.timeoutSeconds ?? null);
   const input: BuiltInAgentConfigInput = {
     name: draft.name, instructions: draft.instructions.trim(), channelIds: draft.channelIds, listenSubscriptions: draft.listenSubscriptions,
     enabled: draft.enabled, provider, web: draft.web, connectors: connectors.input,
     ...(schedulesChanged && { schedules }),
+    ...(runLimits && runLimitsChanged && { runLimits }),
   };
-  const unchanged = saved && !schedulesChanged && connectors.unchanged && input.name === saved.name && input.instructions === saved.instructions
+  const unchanged = saved && !schedulesChanged && !runLimitsChanged && connectors.unchanged && input.name === saved.name
+    && input.instructions === saved.instructions
     && draft.channelIds.length === currentChannels.length && draft.channelIds[0] === currentChannels[0]
     && draft.channelIds.every((id) => currentChannels.includes(id)) && input.enabled === saved.enabled && input.provider.kind === saved.provider.kind
     && input.provider.model === saved.provider.model && input.web === saved.web
@@ -241,7 +262,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
   const canSave = !unchanged && Boolean(provider.model) && (!draft.enabled || providerConfigured)
     && draft.channelIds.length > 0 && draft.channelIds.length <= maxBuiltInAgentChannels
     && (unavailableChannels.length === 0 || canKeepUnavailableChannels)
-    && agentName.test(draft.name) && Boolean(input.instructions) && connectors.valid && validSchedules;
+    && agentName.test(draft.name) && Boolean(input.instructions) && connectors.valid && validSchedules && Boolean(runLimits);
 
   function editChannels(channelIds: string[]) {
     const added = channelIds.find((channelId) => !draft.channelIds.includes(channelId));
@@ -452,6 +473,29 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       <ProviderModelPicker key={provider.kind} id={id + "-model"} kind={provider.kind} configured={Boolean(providerConfigured)}
         value={draft.provider.model} readOnly={Boolean(pending)} onSessionExpired={onSessionExpired}
         onChange={(model) => edit({ provider: { kind: provider.kind, model } })} />
+    </fieldset>
+    <fieldset disabled={Boolean(pending)}>
+      <legend>Run limits</legend>
+      <div className="built-in-agent-run-limit-fields">
+        <div>
+          <label htmlFor={id + "-max-turns"}>Maximum model turns</label>
+          <input id={id + "-max-turns"} type="text" inputMode="numeric" placeholder="Use default"
+            value={draft.runLimits.maxTurns} aria-invalid={maxTurns === undefined} aria-describedby={id + "-max-turns-hint"}
+            onChange={(event) => edit({ runLimits: { ...draft.runLimits, maxTurns: event.currentTarget.value } })} />
+          <p id={id + "-max-turns-hint"} className={maxTurns === undefined ? "form-error" : "input-hint"}>{maxTurns === undefined
+            ? `Enter a whole number from ${builtInAgentRunLimitBounds.maxTurns.min} to ${builtInAgentRunLimitBounds.maxTurns.max}.`
+            : `Blank uses ${builtInAgentRunDefaults.scheduledMaxTurns} for scheduled and test runs and ${builtInAgentRunDefaults.maxTurns} for other runs.`}</p>
+        </div>
+        <div>
+          <label htmlFor={id + "-timeout-seconds"}>Time limit (seconds)</label>
+          <input id={id + "-timeout-seconds"} type="text" inputMode="numeric" placeholder="Use default"
+            value={draft.runLimits.timeoutSeconds} aria-invalid={timeoutSeconds === undefined} aria-describedby={id + "-timeout-seconds-hint"}
+            onChange={(event) => edit({ runLimits: { ...draft.runLimits, timeoutSeconds: event.currentTarget.value } })} />
+          <p id={id + "-timeout-seconds-hint"} className={timeoutSeconds === undefined ? "form-error" : "input-hint"}>{timeoutSeconds === undefined
+            ? `Enter a whole number from ${builtInAgentRunLimitBounds.timeoutSeconds.min} to ${builtInAgentRunLimitBounds.timeoutSeconds.max}.`
+            : `Blank uses ${builtInAgentRunDefaults.timeoutSeconds} seconds per run.`}</p>
+        </div>
+      </div>
     </fieldset>
     <fieldset disabled={Boolean(pending)}>
       <legend>Tools</legend>

@@ -12,6 +12,10 @@ A workspace admin can set up named agents and assign each to one or more local c
 2. In **Settings → Workspace → AI & agents → Channel agents**, the admin creates `@sales` with a name, instructions, provider, model, and the channels where it is available. Public web search and page reading are optional. The admin can connect up to eight remote MCP servers. Choose credentials appropriate for every assigned channel's audience.
 3. The admin saves and enables the agent. After saving, they can upload or replace its photo, which appears on its replies. The agent appears in the mention picker for eligible members in each selected channel. Disabling it removes it from the pickers and stops pending runs while preserving attribution on earlier replies.
 
+### Set run limits
+
+In the agent editor, use **Run limits** to set a maximum of 1–100 model turns and a time limit of 5–600 seconds. The settings apply to all of the agent’s channels, including mentions, workflows, listeners, scheduled runs, and test runs. Each field can be left blank to use its default. Runs get 55 seconds by default. Scheduled and test runs get 50 model turns by default, and other channel runs get five. Run history shows the limits used by each scheduled or test run.
+
 ### Use channel agents in a community
 
 With Community safeguards on, a workspace owner can turn on **Community channel agents** under **Settings → Workspace → Workspace details**. Owners and admins can then use **AI & agents** to check providers and configure channel agents. Members can mention enabled agents in their assigned channels. Channel agents can listen for events in channels staff configure, including member joins in the announcement channel.
@@ -32,7 +36,7 @@ Choose **Test run** to run a saved schedule immediately, including when it is pa
 
 In the agent editor, use **Listen for** to pick the events that can wake the agent in each assigned channel. Options include new channel messages, thread replies, message edits, reactions added or removed by members, and member joins. Listening starts off for each channel.
 
-Use the agent’s **Instructions** to say how to handle each event. It can add an emoji to the event’s message, post in its thread, do both, or stay silent. Listening sends the event and limited conversation context to the configured model. Events expire after five minutes, and the worker takes mentions and workflows before queued listening events. Mentions and workflow buttons can use the agent’s configured web and MCP tools.
+Use the agent’s **Instructions** to say how to handle each event. It can add an emoji to the event’s message, post in its thread, do both, or stay silent. Listening sends the event and limited conversation context to the configured model. A listening run must start within five minutes of the event. The worker takes mentions and workflows before queued listening events. Mentions and workflow buttons can use the agent’s configured web and MCP tools.
 
 ### Welcome new members
 
