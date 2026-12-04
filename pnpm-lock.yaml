@@ -59,6 +59,9 @@ importers:
       kysely:
         specifier: ^0.29.9
         version: 0.29.9
+      mdast-util-from-markdown:
+        specifier: ^2.1.0
+        version: 2.1.0
       nodemailer:
         specifier: ^10.6.2
         version: 10.6.2

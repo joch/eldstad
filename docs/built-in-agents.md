@@ -24,7 +24,7 @@ Edit a channel agent under **Settings → Workspace → AI & agents → Channel 
 
 Scheduled agents use configured public web access and connector tools marked read-only. Give the agent the source and reporting period for recurring summaries, or ask it to find open questions in its channel. Grant connectors access only to sources appropriate for the channel’s audience.
 
-Open **View run** in a channel’s schedule to see its recent runs. The timeline shows model turns and tool names, their duration and outcome, the reason a run stopped, and a link to the published post on success. The view refreshes while it is open. Agent managers with channel access can view traces for 30 days.
+Open **Run history** in a channel’s schedule to see its recent runs. The timeline shows model turns and tool names, their duration and outcome, the reason a run stopped, and a link to the published post on success. Opper page reads show the site and path without query parameters. For blocked reads, the trace shows the reason and only the site when the address is valid. The view refreshes while it is open. Agent managers with channel access can view traces for 30 days.
 
 Choose **Test run** to run a saved schedule immediately, including when it is paused. The test uses the channel’s context and the same model and tools as a scheduled run. The person who started the test can see its trace and preview in run history. An enabled agent can post that preview with **Publish to channel**. Test runs and their posts are separate from the recurring schedule.
 
@@ -75,7 +75,7 @@ Set the provider key and optional base URL in the server environment or Compose 
 
 Open **Settings → Workspace → AI & agents → AI providers** as a workspace owner or admin to test a model with synthetic data. Under **Workspace → AI & agents → Channel agents**, choose an unshared local channel you own, a provider, and a model. Both model fields offer searchable suggestions from the provider’s model endpoint and accept a model ID typed directly. Provider keys stay in the server environment. MCP connector tokens are encrypted separately with the instance secret and are write-only in the agent form.
 
-With **Allow public web access** enabled, OpenAI uses the Responses web search tool. Page opening depends on model support. Opper AI uses its public search and page-fetch endpoints with the configured Opper AI key. It can open a public HTTPS link or domain named in the conversation, or a public HTTPS link returned by search.
+With **Allow public web access** enabled, OpenAI uses the Responses web search tool. Page opening depends on model support. Opper AI uses its public search and page-fetch endpoints with the configured Opper AI key. It can open a public HTTPS link or domain named in the conversation, a public HTTPS link returned by search, or an exact link to the same origin found in the returned page text. The agent chooses which links to read within its tool budget.
 
 Choose **Add MCP server** and enter its public HTTPS Streamable HTTP endpoint. For **OAuth**, choose **Connect with OAuth**, open the authorization link, and approve access. Return to Eldstad and save the connection. Each MCP server on an agent has its own connection. Eldstad refreshes access when the server issues a refresh token. Use **Reconnect** when the provider requires consent again. Choose **Bearer token** for a server that provides a static credential, or **No authentication** for a public server.
 

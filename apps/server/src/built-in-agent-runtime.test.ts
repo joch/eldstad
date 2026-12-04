@@ -511,6 +511,63 @@ test("Opper page reading accepts a named domain and keeps unrelated addresses ou
   assert.deepEqual(requests, ["https://opper.ai/", "https://opper.ai/", "https://example.org/about"]);
 });
 
+test("Opper page reading follows exact same-origin Markdown links and records safe fetch details", async () => {
+  const listing = "https://github.com/joch/eldstad/commits/main";
+  const pull = "https://github.com/joch/eldstad/pull/63?token=fixture-only";
+  const missingPull = "https://github.com/joch/eldstad/pull/65";
+  const redirected = "https://github.com/redirected";
+  const requests: string[] = [];
+  const events: Omit<ScheduledChannelAgentRunEvent, "id" | "at">[] = [];
+  const read = opperWebTools(`Read ${listing} and ${redirected}.`, profiles[1], {
+    signal: new AbortController().signal,
+    authorize: async () => {},
+    trace: new AgentRunTrace(async (event) => { events.push(event); }),
+    transport: async (target, options) => {
+      const request = new Request(target, options);
+      assert.equal(request.url, "https://api.opper.ai/v3/tools/web/fetch");
+      const { url } = await request.json();
+      requests.push(url);
+      if (url === listing) return Response.json({ url, content: [
+        "[PR 63](../pull/63?token=fixture-only)",
+        "[PR 65][missing]",
+        "[missing]: /joch/eldstad/pull/65",
+        "[unused]: /joch/eldstad/pull/66",
+        "[External](https://other.example.com/elsewhere)",
+        "![Badge](/joch/eldstad/pull/67)",
+        "`[Example](/joch/eldstad/pull/68)`",
+      ].join("\n\n") });
+      if (url === redirected) return Response.json({
+        url: "https://other.example.com/final",
+        content: "[Link on the redirected site](/after-redirect)",
+      });
+      if (url === missingPull) return new Response(null, { status: 502 });
+      return Response.json({ url, content: "PR detail text." });
+    },
+  }).find((tool) => tool.type === "function" && tool.name === "read_public_page");
+  assert.ok(read?.type === "function");
+  const context = new RunContext();
+  const open = (url: string) => read.invoke(context, JSON.stringify({ url }));
+
+  const page = await open(listing);
+  assert.deepEqual((page as { followableLinks?: string[] }).followableLinks, [pull, missingPull]);
+  assert.deepEqual(requests, [listing], "link discovery must not fetch the linked pages");
+  assert.deepEqual(await open(pull), { url: pull, text: "PR detail text." });
+  await open(redirected);
+  for (const url of ["https://github.com/joch/eldstad/pull/64?secret=fixture-blocked",
+    "https://github.com/joch/eldstad/pull/66", "https://github.com/joch/eldstad/pull/67", "https://github.com/joch/eldstad/pull/68",
+    "https://other.example.com/elsewhere", "https://other.example.com/after-redirect",
+    "https://user:fixture-password@github.com/joch/eldstad/pull/63", missingPull]) {
+    await open(url);
+  }
+  assert.deepEqual(requests, [listing, pull, redirected, missingPull]);
+  const finished = events.filter(({ type }) => type === "tool_finished").map(({ outcome, page }) => ({ outcome, page }));
+  assert.deepEqual(finished[1], { outcome: "succeeded", page: { url: "https://github.com/joch/eldstad/pull/63" } });
+  assert.deepEqual(finished[3], { outcome: "blocked", page: { url: "https://github.com", reason: "link_not_allowed" } });
+  assert.deepEqual(finished.at(-2), { outcome: "blocked", page: { reason: "invalid_url" } });
+  assert.deepEqual(finished.at(-1), { outcome: "failed", page: { url: missingPull, reason: "fetch_failed" } });
+  assert.doesNotMatch(JSON.stringify(events), /fixture-(only|blocked|password)/);
+});
+
 test("a scheduled OpenAI run traces hosted search and includes clickable links from provider citations", async () => {
   const provider = profiles[0];
   const page = "https://example.com/public-report";

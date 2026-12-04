@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { BuiltInAgentConnectorTool } from "@eldstad/protocol";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { tool, type Tool } from "@openai/agents";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { z } from "zod";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import { McpOAuthReconnectError } from "./built-in-agent-oauth.js";
@@ -22,6 +23,7 @@ type ToolAccess = { authorize: () => Promise<void>; signal: AbortSignal; transpo
 const toolTimeout = 10_000;
 const searchTimeout = 20_000;
 const outputLimit = 8_000;
+const pageLinkLimit = 32;
 const searchResults = z.object({ results: z.array(z.object({ url: z.string(), title: z.string(), snippet: z.string() })) });
 const fetchedPage = z.object({ url: z.string(), content: z.string() });
 const bareDomain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?=[/?]|$)/i;
@@ -53,6 +55,33 @@ function publicAddresses(input: string) {
   return addresses;
 }
 
+function sameOriginPageLinks(text: string, page: URL): string[] {
+  const pending = fromMarkdown(text).children.toReversed();
+  const definitions = new Map<string, string>();
+  const links: ({ url: string } | { identifier: string })[] = [];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (node.type === "link") links.push({ url: node.url });
+    if (node.type === "linkReference") links.push({ identifier: node.identifier });
+    if (node.type === "definition" && !definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
+    if ("children" in node) pending.push(...node.children.toReversed());
+  }
+
+  const addresses = new Set<string>();
+  let totalLength = 0;
+  for (const link of links) {
+    const href = "url" in link ? link.url : definitions.get(link.identifier);
+    const resolved = href && URL.parse(href, page);
+    if (!resolved || resolved.origin !== page.origin || resolved.href === page.href) continue;
+    const address = candidateUrl(resolved.href);
+    if (!address || address.length > 2_000 || addresses.has(address) || totalLength + address.length > outputLimit) continue;
+    addresses.add(address);
+    totalLength += address.length;
+    if (addresses.size === pageLinkLimit) break;
+  }
+  return [...addresses];
+}
+
 export function opperWebTools(input: string, provider: { baseUrl: string; apiKey: string }, access: ToolAccess,
   steering?: () => string[]): Tool[] {
   const base = parseBuiltInAgentUrl(provider.baseUrl);
@@ -68,25 +97,38 @@ export function opperWebTools(input: string, provider: { baseUrl: string; apiKey
   return [
     tool({
       name: "read_public_page",
-      description: "Read a public HTTPS address named in the conversation or returned by public web search. Use the address as supplied, including bare domains. Cite its URL if you use it.",
+      description: "Read a public HTTPS address named in the conversation, returned by public web search, or listed in followableLinks from a page you read. Use the address as supplied, including bare domains. Cite its URL if you use it.",
       parameters: z.object({ url: z.string().max(2_000) }),
       execute: ({ url }) => observeAgentTool(access.trace, "read_public_page", async (markOutcome) => {
         const address = namedPageUrl(url);
         if (!address || (!addresses.has(address) && !steering?.().some((message) => publicAddresses(message).has(address)))) {
-          markOutcome("blocked");
-          return "Choose a public page or domain named in the conversation or returned by public web search.";
+          markOutcome("blocked", address ? { url: new URL(address).origin, reason: "link_not_allowed" } : { reason: "invalid_url" });
+          return "Choose a public page or domain named in the conversation, returned by public web search, or listed in followableLinks.";
         }
-        const response = await pageFetch(fetchEndpoint, {
-          method: "POST", headers, body: JSON.stringify({ url: address, max_chars: outputLimit }),
-        });
-        if (!response.ok) {
-          await response.body?.cancel();
-          throw new Error("The page was unavailable.");
+        const requested = new URL(address);
+        const displayUrl = requested.origin + requested.pathname;
+        try {
+          const response = await pageFetch(fetchEndpoint, {
+            method: "POST", headers, body: JSON.stringify({ url: address, max_chars: outputLimit }),
+          });
+          if (!response.ok) {
+            await response.body?.cancel();
+            throw new Error("The page was unavailable.");
+          }
+          const page = fetchedPage.parse(await response.json());
+          const canonicalUrl = candidateUrl(page.url);
+          if (!canonicalUrl || canonicalUrl.length > 2_000) throw new Error("The page did not resolve to a public HTTPS URL.");
+          const canonical = new URL(canonicalUrl);
+          const text = page.content.slice(0, outputLimit).trim();
+          // A redirect to a different origin cannot approve links on that origin.
+          const followableLinks = canonical.origin === requested.origin ? sameOriginPageLinks(text, canonical) : [];
+          for (const link of followableLinks) addresses.add(link);
+          markOutcome("succeeded", { url: displayUrl });
+          return { url: canonicalUrl, text, ...(followableLinks.length > 0 && { followableLinks }) };
+        } catch (error) {
+          markOutcome("failed", { url: displayUrl, reason: "fetch_failed" });
+          throw error;
         }
-        const page = fetchedPage.parse(await response.json());
-        const canonicalUrl = candidateUrl(page.url);
-        if (!canonicalUrl || canonicalUrl.length > 2_000) throw new Error("The page did not resolve to a public HTTPS URL.");
-        return { url: canonicalUrl, text: page.content.slice(0, outputLimit).trim() };
       }),
     }),
     tool({

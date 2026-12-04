@@ -3,7 +3,7 @@ import { OpenAIResponsesModel, type ModelRequest } from "@openai/agents";
 
 type Event = Omit<ScheduledChannelAgentRunEvent, "id" | "at">;
 type Outcome = NonNullable<Event["outcome"]>;
-type Finish = (outcome: Outcome) => Promise<void>;
+type Finish = (outcome: Outcome, page?: Event["page"]) => Promise<void>;
 
 export class AgentRunTrace {
   private turn = 0;
@@ -22,26 +22,28 @@ export class AgentRunTrace {
     const started = performance.now();
     const scope = tool ? { turn, tool } : { turn };
     await this.record({ type: tool ? "tool_started" : "model_started", ...scope });
-    return (outcome) => this.record({
+    return (outcome, page) => this.record({
       type: tool ? "tool_finished" : "model_finished", ...scope,
       outcome, durationMs: Math.round(performance.now() - started),
+      ...(page && { page }),
     });
   }
 }
 
 export async function observeAgentTool<Result>(
   trace: AgentRunTrace | undefined, tool: string,
-  execute: (markOutcome: (outcome: Outcome) => void) => Promise<Result>,
+  execute: (markOutcome: (outcome: Outcome, page?: Event["page"]) => void) => Promise<Result>,
 ): Promise<Result> {
   const finish = await trace?.startTool(tool);
   let outcome: Outcome = "succeeded";
+  let page: Event["page"];
   try {
-    return await execute((value) => { outcome = value; });
+    return await execute((value, details) => { outcome = value; page = details; });
   } catch (error) {
     outcome = "failed";
     throw error;
   } finally {
-    await finish?.(outcome);
+    await finish?.(outcome, page);
   }
 }
 

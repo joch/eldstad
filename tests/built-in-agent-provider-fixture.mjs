@@ -29,6 +29,13 @@ export const memberJoinFixtures = {
   silent: "Stay silent when someone joins.",
   reply: "Welcome to the workspace, Welcomed!",
 };
+export const scheduledPreviewPages = {
+  source: "https://public.eldstad.example.test/releases/index?key=fixture-page-query",
+  linked: "https://public.eldstad.example.test/releases/pull/42?key=fixture-page-query",
+  blocked: "https://public.eldstad.example.test/releases/unlisted-fixture-path?key=fixture-page-query",
+  failed: "https://public.eldstad.example.test/releases/pull/99?key=fixture-page-query",
+  detail: "Synthetic PR detail: clarify the scheduled digest footer.",
+};
 export const scheduledChannelFixture = {
   instructions: "Write concise reports for the channel.",
   prompt: "Summarize the latest Eldstad repository changes for the channel.",
@@ -52,7 +59,7 @@ export const scheduledChannelFixture = {
   },
   preview: {
     prompt: "Publish the normal digest for this workspace.",
-    testPrompt: "Preview the new digest format for the channel owner.",
+    testPrompt: `Preview the new digest format for the channel owner. Read ${scheduledPreviewPages.source}.`,
     topic: "Include the channel's synthetic release notes.",
     digest: "Original scheduled digest: Add the daily channel agent schedule.",
     testDigest: "Private test digest: Daily schedules are available.",
@@ -264,8 +271,14 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       assert.equal(request.method, "POST");
       assert.equal(request.redirect, "error");
       const { url: target, max_chars } = await request.json();
-      assert.equal(target, publicPage);
       assert.ok(Number.isInteger(max_chars) && max_chars > 0, "fetched page size must be bounded");
+      if (target === scheduledPreviewPages.source) return Response.json({ url: target, content: [
+        "[PR 42](./pull/42?key=fixture-page-query)",
+        "[PR 99](./pull/99?key=fixture-page-query)",
+      ].join("\n\n") });
+      if (target === scheduledPreviewPages.linked) return Response.json({ url: target, content: scheduledPreviewPages.detail });
+      if (target === scheduledPreviewPages.failed) return new Response(null, { status: 502 });
+      assert.equal(target, publicPage);
       return Response.json({ url: publicPage, title: "About Contoso", content: "Contoso builds wind turbines." });
     }
     assert.notEqual(url.href, publicPage, "Eldstad must let the provider fetch public pages");
@@ -374,15 +387,29 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       assert.match(context.scheduledFor, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
       assert.ok(Date.parse(context.currentTime.timestamp) >= Date.parse(context.scheduledFor));
       assert.equal(context.currentTime.timezone, "Europe/Stockholm");
-      assert.equal(body.tools.length, 1, "scheduled runs only receive the read-only connector tool");
-      assert.match(body.tools[0].description, /Read-only tool list_commits/);
-      const result = body.input.findLast(({ type }) => type === "function_call_output");
-      if (result) assert.ok(JSON.stringify(result.output).includes(scheduledChannelFixture.commit));
-      if (!result || report === scheduledChannelFixture.exhausted) {
+      const lookup = body.tools.find(({ description }) => /Read-only tool list_commits/.test(description));
+      assert.ok(lookup);
+      assert.deepEqual(body.tools.map(({ name }) => name).sort(),
+        preview ? [lookup.name, "read_public_page", "search_public_web"].sort() : [lookup.name]);
+      const results = body.input.filter(({ type }) => type === "function_call_output");
+      if (results.length) assert.ok(JSON.stringify(results[0].output).includes(scheduledChannelFixture.commit));
+      if (!results.length || report === scheduledChannelFixture.exhausted) {
         const id = randomUUID().replaceAll("-", "");
         pendingConnectorCalls.add(scheduledChannelFixture.connector);
         return streamResponse(body, [{ type: "function_call", id: `fc_${id}`, call_id: `call_${id}`,
-          status: "completed", name: body.tools[0].name, arguments: JSON.stringify({ repository: "joch/eldstad" }) }]);
+          status: "completed", name: lookup.name, arguments: JSON.stringify({ repository: "joch/eldstad" }) }]);
+      }
+      if (preview) {
+        assert.equal(baseUrl, opperBaseUrl, "page reads use Opper's model configuration");
+        const { source, linked, blocked, failed, detail } = scheduledPreviewPages;
+        if (results.length >= 2) {
+          assert.ok(JSON.stringify(results[1].output).includes(linked), "the first page exposes its absolute followable link");
+        }
+        if (results.length >= 3) assert.ok(JSON.stringify(results[2].output).includes(detail));
+        const nextPage = [source, linked, blocked, failed][results.length - 1];
+        if (nextPage) return streamResponse(body, [{ type: "function_call", id: `fc_preview_${results.length}`,
+          call_id: `call_preview_${results.length}`, status: "completed", name: "read_public_page",
+          arguments: JSON.stringify({ url: nextPage }) }]);
       }
       const repeat = context.lastSucceededFor != null;
       if (repeat) assert.ok(Date.parse(context.lastSucceededFor) < Date.parse(context.scheduledFor));
