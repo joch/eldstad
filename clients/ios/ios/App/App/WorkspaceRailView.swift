@@ -90,7 +90,7 @@ final class WorkspaceRailView: UIView {
         addSubview(manage)
 
         let safeArea = safeAreaLayoutGuide
-        let dividerTop = ProcessInfo.processInfo.isEldstadRunningOnMac ? topAnchor : scrollView.topAnchor
+        let dividerTop = ProcessInfo.processInfo.isEldstadRunningOnMac ? safeArea.topAnchor : scrollView.topAnchor
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 8),
             scrollView.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
