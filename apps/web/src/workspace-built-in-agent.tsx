@@ -14,6 +14,7 @@ import { hourCycleOptions } from "./clock-format";
 import { AgentConnectorFields, connectorDrafts, connectorDraftState, type ConnectorDraft } from "./mcp-connector-editor";
 import { avatarTypes, AvatarPreparationError, prepareAvatar } from "./prepare-avatar";
 import { ProviderModelPicker } from "./provider-model-picker";
+import { isScheduleTime, ScheduleTimeField } from "./schedule-time-field";
 import { ScheduledChannelAgentRuns } from "./scheduled-channel-agent-runs";
 import { OptionPicker } from "./search-channel-picker";
 import { useTimeFormat } from "./time-format";
@@ -90,7 +91,7 @@ function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, 
   const lastRun = saved?.lastRun;
   const cadence = schedule?.recurrence === "weekly" ? `Every ${weekdays[schedule.weekday ?? 1].label}`
     : scheduleRecurrences.find(({ id }) => id === schedule?.recurrence)?.label ?? "Scheduled";
-  const wallTime = schedule?.time && new Intl.DateTimeFormat(undefined, {
+  const wallTime = schedule && isScheduleTime(schedule.time) && new Intl.DateTimeFormat(undefined, {
     timeZone: "UTC", hour: "numeric", minute: "2-digit", ...hourCycleOptions(timeFormat),
   }).format(new Date(`1970-01-01T${schedule.time}:00Z`));
   const summary = !schedule ? "Off" : schedule.paused ? "Paused" : `${cadence}${wallTime ? ` at ${wallTime}` : ""}`;
@@ -116,9 +117,7 @@ function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, 
           onChange={(recurrence) => onChange({ ...schedule, recurrence })} />
         {schedule.recurrence === "weekly" && <OptionPicker label="Day" stacked floating options={weekdays} value={String(schedule.weekday ?? 1)}
           onChange={(weekday) => onChange({ ...schedule, weekday: Number(weekday) })} />}
-        <label htmlFor={`${id}-time`}>Time</label>
-        <input id={`${id}-time`} type="time" required value={schedule.time}
-          onChange={(event) => onChange({ ...schedule, time: event.currentTarget.value })} />
+        <ScheduleTimeField id={`${id}-time`} value={schedule.time} onChange={(time) => onChange({ ...schedule, time })} />
         <label htmlFor={`${id}-zone`}>Time zone</label>
         <input id={`${id}-zone`} list={`${id}-zones`} required maxLength={80} value={schedule.timeZone} spellCheck={false} autoComplete="off"
           aria-invalid={Boolean(schedule.timeZone) && !validZone} onChange={(event) => onChange({ ...schedule, timeZone: event.currentTarget.value })} />
@@ -222,7 +221,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
   const savedSchedules = new Map((saved?.schedules ?? []).map((schedule) => [schedule.channelId, schedule]));
   const schedulesChanged = schedules.length !== savedSchedules.size
     || schedules.some((schedule) => !sameSchedule(schedule, savedSchedules.get(schedule.channelId)));
-  const validSchedules = schedules.every((schedule) => draft.channelIds.includes(schedule.channelId) && Boolean(schedule.time)
+  const validSchedules = schedules.every((schedule) => draft.channelIds.includes(schedule.channelId) && isScheduleTime(schedule.time)
     && validScheduleZone(schedule.timeZone) && (availableChannels.has(schedule.channelId)
       || (!draft.enabled && sameSchedule(schedule, savedSchedules.get(schedule.channelId)))));
   const input: BuiltInAgentConfigInput = {
