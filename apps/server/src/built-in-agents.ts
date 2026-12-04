@@ -381,8 +381,11 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
         currentTime: { timestamp: startedAt.toISOString(), timezone: "UTC" },
       }),
       // Generated Eldstad links and author names do not qualify as user-supplied public URLs.
-      webContext: JSON.stringify([thread?.body, ...precedingReplies.map(({ body }) => body), request.body,
-        ...(workflow?.fields.map(({ value }) => value) ?? [])]),
+      webContext: {
+        requestText: [agent.instructions, workflow?.prompt ?? request.body],
+        relatedText: [thread?.body, ...precedingReplies.map(({ body }) => body),
+          ...(workflow ? [request.body, ...workflow.fields.map(({ value }) => String(value))] : [])],
+      },
       web: !automatic && agent.web,
       signal,
       steering: automatic ? undefined : async () => {
@@ -491,7 +494,7 @@ async function handleScheduledJob(store: ChatStore, secret: string, origin: stri
           currentTime: { timestamp: new Date().toISOString(), timezone: schedule.timeZone },
         }),
         web: agent.web,
-        webContext: JSON.stringify([agent.instructions, schedule.prompt]),
+        webContext: { requestText: [agent.instructions, schedule.prompt] },
         signal,
         authorize,
         provider: { kind: provider.kind, model: agent.provider_model, baseUrl: provider.baseUrl, apiKey: provider.apiKey },

@@ -1886,6 +1886,7 @@ test("channel agents can run independently with separate MCP credentials", {
       "select next_run_at, occurrence_id, claim_id, last_run_at, last_error, last_succeeded_for from channel_agent_schedules where agent_id = $1 and channel_id = $2",
       [agent.id, room.id])).rows[0];
     const pausedConfig = { ...config, provider: { kind: "opper", model: "fixture/model-alpha" }, web: true,
+      instructions: `${config.instructions} Read ${scheduledPreviewPages.source}.`,
       schedules: [{ ...config.schedules[0], prompt: report.testPrompt, paused: true }] };
     let manager = restartedOwner;
     try {
@@ -1926,10 +1927,10 @@ test("channel agents can run independently with separate MCP credentials", {
       assert.deepEqual(preview.run, testRun);
       assert.deepEqual(preview.preview, { body: report.testDigest, canPublish: true });
       assertSafeScheduledTrace(preview);
-      const { source, linked, blocked, failed } = scheduledPreviewPages;
+      const { source, pull, blocked, failed } = scheduledPreviewPages;
       assert.deepEqual(preview.events.filter(({ page }) => page).map(({ outcome, page }) => ({ outcome, page })), [
         { outcome: "succeeded", page: { url: source.split("?")[0] } },
-        { outcome: "succeeded", page: { url: linked.split("?")[0] } },
+        { outcome: "succeeded", page: { url: pull.split("?")[0] } },
         { outcome: "blocked", page: { url: new URL(blocked).origin, reason: "link_not_allowed" } },
         { outcome: "failed", page: { url: failed.split("?")[0], reason: "fetch_failed" } },
       ]);
