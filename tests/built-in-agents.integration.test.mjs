@@ -158,8 +158,10 @@ test("channel agents can run independently with separate MCP credentials", {
   }
 
   function assertSafeScheduledTrace(trace) {
-    const runKeys = new Set(["id", "scheduledFor", "startedAt", "finishedAt", "status", "provider", "model", "turns", "maxTurns",
-      "timeoutMs", "error", "messageId"]);
+    const { preview, ...metadata } = trace;
+    if (trace.run.trigger === "schedule") assert.equal(preview, undefined, "automatic runs do not expose private preview content");
+    const runKeys = new Set(["id", "trigger", "scheduledFor", "startedAt", "finishedAt", "status", "provider", "model", "turns", "maxTurns",
+      "timeoutMs", "error", "messageId", "publishedAt"]);
     assert.ok(Object.keys(trace.run).every((key) => runKeys.has(key)), "run summaries only expose their allowed metadata fields");
     const eventKeys = new Set(["id", "at", "type", "turn", "tool", "durationMs", "outcome"]);
     let previousId = 0;
@@ -170,11 +172,12 @@ test("channel agents can run independently with separate MCP credentials", {
       assert.ok(Date.parse(event.at) > 0);
       if (event.durationMs !== undefined) assert.ok(Number.isFinite(event.durationMs) && event.durationMs >= 0);
     }
-    const encoded = JSON.stringify(trace);
+    const encoded = JSON.stringify(metadata);
     for (const source of [scheduledChannelFixture.instructions, scheduledChannelFixture.prompt, scheduledChannelFixture.topic,
       scheduledChannelFixture.exhausted.prompt, scheduledChannelFixture.exhausted.topic, scheduledChannelFixture.restart.prompt,
-      scheduledChannelFixture.restart.topic, scheduledChannelFixture.commit, scheduledChannelFixture.digest, "joch/eldstad", connectorToken,
-      openaiKey, opperKey, scheduledChannelFixture.connector]) {
+      scheduledChannelFixture.restart.topic, scheduledChannelFixture.preview.testPrompt, scheduledChannelFixture.preview.topic,
+      scheduledChannelFixture.preview.testDigest, scheduledChannelFixture.commit, scheduledChannelFixture.digest, "joch/eldstad",
+      connectorToken, openaiKey, opperKey, scheduledChannelFixture.connector]) {
       assert.ok(!encoded.includes(source), "run traces omit credentials, prompts, channel content, and tool arguments and results");
     }
   }
@@ -1732,6 +1735,7 @@ test("channel agents can run independently with separate MCP credentials", {
       assert.deepEqual(await agentMessages(digestRoom.id, requester.cookie), first);
       assert.deepEqual(await agentMessages(releaseRoom.id, requester.cookie), []);
       const digestRun = await waitForScheduledRun(digestRunsPath, restartedOwner, ({ id, status }) => id === activeRun.id && status === "succeeded");
+      assert.equal(digestRun.trigger, "schedule");
       assert.equal(digestRun.messageId, first[0].id);
       assert.equal(digestRun.provider, "openai");
       assert.equal(digestRun.model, model);
@@ -1853,6 +1857,113 @@ test("channel agents can run independently with separate MCP credentials", {
       assert.deepEqual(chat.messages.map(({ body }) => body), [scheduledChannelFixture.exhausted.topic]);
     } finally {
       await json(`${settingsPath}/${agent.id}`, put({ ...config, enabled: false, schedules: [] }, restartedOwner));
+    }
+  });
+
+  await t.test("a schedule test stays private until its requester publishes it once", async () => {
+    const report = scheduledChannelFixture.preview;
+    const { room, agent, config, path } = await createScheduledTraceFixture("preview-digests", report, restartedOwner);
+    const agentPath = `${settingsPath}/${agent.id}`;
+    const testPath = `${path}/test`;
+    const detailPath = (run) => `${path}/${run.id}`;
+    const publishPath = (run) => `${detailPath(run)}/publish`;
+    const chat = async (cookie) => (await json(`/api/chat?channelId=${room.id}`, { cookie })).messages;
+    const scheduleState = async () => (await pool.query(
+      "select next_run_at, occurrence_id, claim_id, last_run_at, last_error, last_succeeded_for from channel_agent_schedules where agent_id = $1 and channel_id = $2",
+      [agent.id, room.id])).rows[0];
+    const pausedConfig = { ...config, schedules: [{ ...config.schedules[0], prompt: report.testPrompt, paused: true }] };
+    let manager = restartedOwner;
+    try {
+      const scheduled = await waitForScheduledRun(path, manager, ({ status }) => status === "succeeded");
+      assert.equal(scheduled.trigger, "schedule");
+      const { agent: paused } = await json(agentPath, put(pausedConfig, manager));
+      assert.equal(paused.schedules[0].nextRunAt, null);
+      assert.ok(paused.schedules[0].lastRun.at);
+      const savedSchedule = await scheduleState();
+      const initialMessages = await chat(requester.cookie);
+      assert.deepEqual(initialMessages.map(({ body }) => body), [report.topic, report.digest]);
+
+      const input = { idempotencyKey: randomUUID() };
+      await write(testPath, post(input, requester.cookie), 403);
+      const { run: queued } = await json(testPath, post(input, manager), 202);
+      assert.equal(queued.trigger, "test");
+      assert.equal(queued.status, "queued");
+      try {
+        assert.equal((await json(testPath, post(input, manager), 202)).run.id, queued.id, "retrying a test request keeps its run ID");
+        await app.waitForSteeringRequest("channel-digest-preview");
+        await waitForScheduledRun(path, manager, ({ id, status }) => id === queued.id && status === "running");
+        const running = await json(detailPath(queued), { cookie: manager });
+        assert.equal(running.preview, undefined);
+        assert.ok(running.events.some(({ type, tool, outcome }) => type === "tool_finished" && tool === "list_commits" && outcome === "succeeded"));
+        assertSafeScheduledTrace(running);
+        await write(publishPath(queued), post({}, manager), 409);
+        assert.deepEqual(await chat(requester.cookie), initialMessages);
+      } finally {
+        await app.releaseSteeringRequest("channel-digest-preview");
+      }
+
+      const testRun = await waitForScheduledRun(path, manager, ({ id, status }) => id === queued.id && status === "succeeded");
+      assert.equal(testRun.trigger, "test");
+      assert.equal(testRun.turns, 2);
+      assert.equal(testRun.messageId, undefined);
+      assert.equal(testRun.publishedAt, undefined);
+      const preview = await json(detailPath(testRun), { cookie: manager });
+      assert.deepEqual(preview.run, testRun);
+      assert.deepEqual(preview.preview, { body: report.testDigest, canPublish: true });
+      assertSafeScheduledTrace(preview);
+      assert.ok(!JSON.stringify(await json(path, { cookie: manager })).includes(report.testDigest), "test listings expose metadata only");
+      assert.deepEqual(await scheduleState(), savedSchedule, "running a test leaves the saved schedule and last result unchanged");
+      assert.deepEqual(await chat(requester.cookie), initialMessages);
+      await write(detailPath(testRun), { cookie: requester.cookie }, 403);
+      await write(publishPath(testRun), post({}, requester.cookie), 403);
+
+      const publications = await Promise.all([json(publishPath(testRun), post({}, manager)), json(publishPath(testRun), post({}, manager))]);
+      const { run: publish } = publications[0];
+      assert.deepEqual(publications[1].run, publish);
+      assert.deepEqual((await json(publishPath(testRun), post({}, manager))).run, publish);
+      assert.equal(publish.id, testRun.id);
+      assert.ok(Date.parse(publish.publishedAt) >= Date.parse(testRun.finishedAt));
+      const publishedTrace = await json(detailPath(testRun), { cookie: manager });
+      assert.deepEqual(publishedTrace.run, publish);
+      assert.equal(publishedTrace.preview, undefined);
+      assertSafeScheduledTrace(publishedTrace);
+      const publishedMessages = await chat(requester.cookie);
+      assert.deepEqual(publishedMessages.slice(0, -1), initialMessages);
+      const publishedMessage = publishedMessages.at(-1);
+      assert.equal(publishedMessage.id, publish.messageId);
+      assert.equal(publishedMessage.threadId, null);
+      assert.equal(publishedMessage.author.id, agent.id);
+      assert.equal(publishedMessage.body, report.testDigest);
+      assert.deepEqual(await scheduleState(), savedSchedule, "publishing a test keeps the regular schedule and last result unchanged");
+
+      await json(agentPath, put({ ...pausedConfig, enabled: false }, manager));
+      const { run: disabled } = await json(testPath, post({ idempotencyKey: randomUUID() }, manager), 202);
+      await waitForScheduledRun(path, manager, ({ id, status }) => id === disabled.id && status === "succeeded");
+      const savedPreview = await json(detailPath(disabled), { cookie: manager });
+      assert.deepEqual(savedPreview.preview, { body: report.testDigest, canPublish: false });
+      await write(publishPath(disabled), post({}, manager), 409);
+      assert.deepEqual(await chat(requester.cookie), publishedMessages);
+
+      await json(agentPath, put({ ...pausedConfig, schedules: [{ ...pausedConfig.schedules[0], prompt: report.prompt }] }, manager));
+      const available = await json(detailPath(disabled), { cookie: manager });
+      assert.deepEqual(available.preview, { body: savedPreview.preview.body, canPublish: true });
+      const { run: publishedSnapshot } = await json(publishPath(disabled), post({}, manager));
+      assert.equal(publishedSnapshot.id, disabled.id);
+      assert.deepEqual((await json(publishPath(disabled), post({}, manager))).run, publishedSnapshot);
+      const afterSnapshot = await chat(requester.cookie);
+      assert.deepEqual(afterSnapshot.slice(0, -1), publishedMessages);
+      assert.equal(afterSnapshot.at(-1)?.id, publishedSnapshot.messageId);
+      assert.equal(afterSnapshot.at(-1)?.body, savedPreview.preview.body);
+      assert.deepEqual((await json(detailPath(disabled), { cookie: manager })).events, savedPreview.events);
+
+      await json(`${channelsPath}/${room.id}/ownership`, put({ memberId: outsider.id }, manager));
+      manager = administrator;
+      assert.deepEqual((await json(path, { cookie: manager })).runs.map(({ id }) => id), [scheduled.id]);
+      assert.equal((await json(detailPath(scheduled), { cookie: manager })).run.id, scheduled.id);
+      await write(detailPath(disabled), { cookie: manager }, 404);
+      await write(publishPath(disabled), post({}, manager), 404);
+    } finally {
+      await json(agentPath, put({ ...pausedConfig, enabled: false, schedules: [] }, manager));
     }
   });
 

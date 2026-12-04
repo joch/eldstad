@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import type {
   ScheduledChannelAgentRun, ScheduledChannelAgentRunErrorCode, ScheduledChannelAgentRunEvent, ScheduledChannelAgentRunTrace,
 } from "@eldstad/protocol";
@@ -9,9 +9,13 @@ import { useTimeFormatters } from "./time-format";
 import { aiProviderLabels } from "./workspace-ai-providers";
 import "./scheduled-channel-agent-runs.css";
 
+const AgentMarkdown = lazy(() => import("./agent-markdown"));
+
 const runStatus = {
-  running: "Running", succeeded: "Completed", failed: "Failed", interrupted: "Interrupted",
+  queued: "Queued", running: "Running", succeeded: "Completed", failed: "Failed", interrupted: "Interrupted",
 } satisfies Record<ScheduledChannelAgentRun["status"], string>;
+
+const triggerLabel = { schedule: "Scheduled", test: "Test run" } as const;
 
 const runError = {
   turn_limit: "Turn limit reached",
@@ -44,26 +48,42 @@ function eventText(event: ScheduledChannelAgentRunEvent) {
   return `${label} ${event.type.endsWith("_started") ? "started" : "finished"}`;
 }
 
-function RunDetails({ run, trace, error, now, onRetry }: {
+function runIsActive(run: ScheduledChannelAgentRun) {
+  return run.status === "queued" || run.status === "running";
+}
+
+function RunDetails({ run, trace, error, now, onRetry, publishingRunId, publishError, onPublish }: {
   run: ScheduledChannelAgentRun;
   trace?: ScheduledChannelAgentRunTrace;
   error?: string;
   now: number;
   onRetry: () => void;
+  publishingRunId?: string;
+  publishError?: string;
+  onPublish: () => void;
 }) {
   const { dateTime } = useTimeFormatters();
   const id = useId();
-  const started = Date.parse(run.startedAt);
-  const elapsed = run.finishedAt ? Date.parse(run.finishedAt) - started : now - started;
+  const [selectedView, setSelectedView] = useState<"timeline" | "preview">();
+  const preview = run.trigger === "test" && !run.publishedAt ? trace?.preview : undefined;
+  const showsPreview = Boolean(preview && selectedView !== "timeline");
+  const startedAt = run.status === "queued" ? undefined : run.startedAt;
+  const started = Date.parse(startedAt ?? run.scheduledFor);
+  const elapsed = (run.finishedAt ? Date.parse(run.finishedAt) : now) - started;
   return <section className="scheduled-run-details" aria-labelledby={id}>
     <h3 id={id}>Run details</h3>
     <dl className="scheduled-run-metadata">
       <dt>Status</dt><dd>{runStatus[run.status]}</dd>
-      <dt>Scheduled for</dt><dd><time dateTime={run.scheduledFor}>{dateTime.format(new Date(run.scheduledFor))}</time></dd>
-      <dt>Started</dt><dd><time dateTime={run.startedAt}>{dateTime.format(new Date(run.startedAt))}</time></dd>
-      <dt>Elapsed</dt><dd>{duration(elapsed)}</dd>
+      <dt>Trigger</dt><dd>{triggerLabel[run.trigger]}</dd>
+      <dt>{run.trigger === "test" ? "Requested" : "Scheduled for"}</dt>
+      <dd><time dateTime={run.scheduledFor}>{dateTime.format(new Date(run.scheduledFor))}</time></dd>
+      {startedAt && <>
+        <dt>Started</dt><dd><time dateTime={startedAt}>{dateTime.format(new Date(startedAt))}</time></dd>
+        <dt>Elapsed</dt><dd>{duration(elapsed)}</dd>
+      </>}
       <dt>Model</dt><dd>{aiProviderLabels[run.provider]} · <code>{run.model}</code></dd>
       <dt>Budget</dt><dd>{run.turns} of {run.maxTurns} turns · {duration(run.timeoutMs)} limit</dd>
+      {run.publishedAt && <><dt>Published</dt><dd><time dateTime={run.publishedAt}>{dateTime.format(new Date(run.publishedAt))}</time></dd></>}
     </dl>
     {run.error && <div className="scheduled-run-error">
       <strong>{runError[run.error.code]}</strong>
@@ -71,13 +91,22 @@ function RunDetails({ run, trace, error, now, onRetry }: {
     </div>}
     {run.messageId && <a className="gate-link" href={chatPath({ kind: "messages", id: run.messageId })}
       target="_blank" rel="noopener noreferrer" aria-label="Open posted message in a new tab">Open posted message</a>}
-    <h4 id={`${id}-timeline`}>Timeline</h4>
-    <div key={run.id} className="scheduled-run-timeline-panel" role="region" aria-labelledby={`${id}-timeline`} tabIndex={0}>
+    {preview ? <div className="scheduled-run-views" role="group" aria-label="Run view">
+      <button type="button" className="text-button" aria-pressed={showsPreview} onClick={() => setSelectedView("preview")}>Private preview</button>
+      <button type="button" className="text-button" aria-pressed={!showsPreview} onClick={() => setSelectedView("timeline")}>Timeline</button>
+    </div> : <h4 id={`${id}-timeline`}>Timeline</h4>}
+    <div key={showsPreview ? "preview" : "timeline"} className="scheduled-run-timeline-panel" role="region"
+      aria-label={preview ? showsPreview ? "Private preview" : "Timeline" : undefined}
+      aria-labelledby={preview ? undefined : `${id}-timeline`} tabIndex={0}>
       {error && <div className="scheduled-run-read-error">
         <p className="form-error" role="alert">{error}</p>
         <button type="button" className="text-button" onClick={onRetry}>Try again</button>
       </div>}
-      {trace?.events.length ? <ol className="scheduled-run-timeline">
+      {showsPreview && preview ? <div className="scheduled-run-preview">
+        <Suspense fallback={<p className="input-hint" role="status">Loading preview…</p>}>
+          <AgentMarkdown body={preview.body} />
+        </Suspense>
+      </div> : trace?.events.length ? <ol className="scheduled-run-timeline">
         {trace.events.map((event) => <li key={event.id}>
           <time dateTime={event.at}>+{duration(Date.parse(event.at) - started)}</time>
           <div>
@@ -87,29 +116,66 @@ function RunDetails({ run, trace, error, now, onRetry }: {
             </small>}
           </div>
         </li>)}
-      </ol> : !error && <p className="input-hint" role="status">{!trace ? "Loading timeline…" : run.status === "running"
-        ? "Waiting for run activity…" : "No activity recorded."}</p>}
+      </ol> : !error && <p className="input-hint" role="status">{run.status === "queued" ? "Waiting to start…"
+        : !trace ? "Loading timeline…" : run.status === "running" ? "Waiting for run activity…" : "No activity recorded."}</p>}
     </div>
+    {preview && <div className="scheduled-run-publish">
+      {publishError && <p className="form-error" role="alert">{publishError}</p>}
+      {preview.canPublish ? <button type="button" className="primary" disabled={publishingRunId !== undefined}
+        onClick={onPublish}>{publishingRunId === run.id ? "Publishing…" : "Publish to channel"}</button>
+        : <p className="input-hint">Enable the agent in this channel to publish the preview.</p>}
+    </div>}
   </section>;
 }
 
-export function ScheduledChannelAgentRuns({ agentId, channelId, channelLabel, onSessionExpired, onClose }: {
+export function ScheduledChannelAgentRuns({ agentId, channelId, channelLabel, initialRun, onSessionExpired, onClose }: {
   agentId: string;
   channelId: string;
   channelLabel: string;
+  initialRun?: ScheduledChannelAgentRun;
   onSessionExpired: () => void;
   onClose: () => void;
 }) {
   const { dateTime } = useTimeFormatters();
   const historyTitle = useId();
-  const [runs, setRuns] = useState<ScheduledChannelAgentRun[]>();
-  const [selectedId, setSelectedId] = useState<string>();
+  const [runs, setRuns] = useState<ScheduledChannelAgentRun[] | undefined>(initialRun ? [initialRun] : undefined);
+  const [selectedId, setSelectedId] = useState(initialRun?.id);
   const [trace, setTrace] = useState<ScheduledChannelAgentRunTrace>();
   const [historyError, setHistoryError] = useState("");
   const [traceError, setTraceError] = useState<{ runId: string; message: string }>();
   const [attempt, setAttempt] = useState(0);
   const [now, setNow] = useState(Date.now);
+  const publishing = useRef<AbortController>(null);
+  const publishRevision = useRef(0);
+  const [publishingRunId, setPublishingRunId] = useState<string>();
+  const [publishError, setPublishError] = useState<{ runId: string; message: string }>();
   const retry = () => setAttempt((previous) => previous + 1);
+
+  useEffect(() => () => publishing.current?.abort(), []);
+
+  async function publish(runId: string) {
+    if (publishing.current) return;
+    const controller = new AbortController();
+    publishing.current = controller;
+    setPublishingRunId(runId);
+    setPublishError(undefined);
+    try {
+      const { run } = await api.publishChannelAgentTestRun(agentId, channelId, runId,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
+      if (controller.signal.aborted) return;
+      publishRevision.current += 1;
+      setRuns((previous) => previous?.map((row) => row.id === run.id ? run : row));
+      setTrace((previous) => previous?.run.id === run.id ? { run, events: previous.events } : previous);
+      retry();
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
+      else setPublishError({ runId, message: messageForError(cause, "Could not publish the test run. Try again.") });
+    } finally {
+      publishing.current = null;
+      if (!controller.signal.aborted) setPublishingRunId(undefined);
+    }
+  }
 
   useEffect(() => {
     const lifetime = new AbortController();
@@ -131,32 +197,36 @@ export function ScheduledChannelAgentRuns({ agentId, channelId, channelLabel, on
       if (lifetime.signal.aborted || document.hidden || loading) return;
       window.clearTimeout(timer);
       loading = true;
+      const revision = publishRevision.current;
+      const obsolete = () => lifetime.signal.aborted || publishRevision.current !== revision;
       let delay = 8_000;
       try {
         const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)]);
         const { runs } = await api.scheduledChannelAgentRuns(agentId, channelId, signal);
-        if (lifetime.signal.aborted) return;
+        if (obsolete()) return;
         setRuns(runs);
         setHistoryError("");
         setNow(Date.now());
-        if (runs.some(({ status }) => status === "running")) delay = 2_000;
+        if (runs.some(runIsActive)) delay = 2_000;
         const run = runs.find(({ id }) => id === selectedId) ?? runs[0];
-        if (!run || lastTrace?.run.id === run.id && lastTrace.run.status === run.status && run.status !== "running") return;
+        if (!run || lastTrace?.run.id === run.id && lastTrace.run.status === run.status
+          && lastTrace.run.messageId === run.messageId && lastTrace.run.publishedAt === run.publishedAt
+          && !runIsActive(run) && !lastTrace.preview) return;
         try {
           const next = await api.scheduledChannelAgentRunTrace(agentId, channelId, run.id, signal);
-          if (lifetime.signal.aborted) return;
+          if (obsolete()) return;
           lastTrace = next;
           setTrace(next);
           setTraceError(undefined);
           setRuns((previous) => previous?.map((row) => row.id === next.run.id ? next.run : row));
           setNow(Date.now());
         } catch (cause) {
-          if (!lifetime.signal.aborted && !accessEnded(cause)) {
+          if (!obsolete() && !accessEnded(cause)) {
             setTraceError({ runId: run.id, message: messageForError(cause, "Could not load the timeline.") });
           }
         }
       } catch (cause) {
-        if (lifetime.signal.aborted || accessEnded(cause)) return;
+        if (obsolete() || accessEnded(cause)) return;
         if (cause instanceof ApiError && cause.status === 404) {
           setRuns(undefined);
           setTrace(undefined);
@@ -188,7 +258,7 @@ export function ScheduledChannelAgentRuns({ agentId, channelId, channelLabel, on
   const selected = runs?.find(({ id }) => id === selectedId) ?? runs?.[0];
   const selectedTrace = trace?.run.id === selected?.id ? trace : undefined;
   return <ChannelWorkflowDialog title="Scheduled runs" channelName={channelLabel.replace(/^#/, "")} wide
-    className="scheduled-runs-dialog" onClose={onClose}>
+    className="scheduled-runs-dialog" busy={publishingRunId !== undefined} onClose={onClose}>
     {historyError && <div className="scheduled-run-read-error">
       <p className="form-error" role="alert">{historyError}</p>
       <button type="button" className="text-button" onClick={retry}>Try again</button>
@@ -201,13 +271,15 @@ export function ScheduledChannelAgentRuns({ agentId, channelId, channelLabel, on
           {runs?.map((run) => <li key={run.id}>
             <button type="button" aria-pressed={run.id === selected.id} onClick={() => setSelectedId(run.id)}>
               <time dateTime={run.scheduledFor}>{dateTime.format(new Date(run.scheduledFor))}</time>
-              <small>{runStatus[run.status]}</small>
+              <small>{triggerLabel[run.trigger]} · {run.publishedAt ? "Published" : runStatus[run.status]}</small>
             </button>
           </li>)}
         </ol>
       </section>
-      <RunDetails run={selected} trace={selectedTrace} error={traceError?.runId === selected.id ? traceError.message : undefined}
-        now={now} onRetry={retry} />
+      <RunDetails key={selected.id} run={selected} trace={selectedTrace} error={traceError?.runId === selected.id ? traceError.message : undefined}
+        now={now} onRetry={retry} publishingRunId={publishingRunId}
+        publishError={publishError?.runId === selected.id ? publishError.message : undefined}
+        onPublish={() => void publish(selected.id)} />
     </div>}
   </ChannelWorkflowDialog>;
 }

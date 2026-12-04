@@ -247,7 +247,7 @@
 .built-in-agent-channel-schedule { padding-block-start: 8px; border-block-start: 1px solid var(--divider); }
 .built-in-agent-channel-schedule h4 { margin: 0 0 8px; font-size: 12px; font-weight: 700; }
 .built-in-agent-channel-schedule h4 small { margin-inline-start: 6px; color: var(--quiet); font-size: inherit; font-weight: 400; }
-.built-in-agent-run-link { justify-self: start; }
+.built-in-agent-run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .built-in-agent-event-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .built-in-agent-event-options label {
   display: inline-flex;

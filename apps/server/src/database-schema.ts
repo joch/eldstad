@@ -108,13 +108,17 @@ export type ChannelAgentScheduleRecord = {
   prompt: string | null; paused: boolean; next_run_at: Date | null; occurrence_id: string;
   claim_id: string | null; claim_until: Date | null;
   last_run_at: Date | null; last_error: string | null; last_succeeded_for: Date | null;
+  config_revision: Generated<string>;
 };
 export type ChannelAgentScheduleRunRecord = {
-  id: string; agent_id: string; channel_id: string; scheduled_for: Date; started_at: Generated<Date>; lease_until: Date;
+  id: string; agent_id: string; channel_id: string; scheduled_for: Date; started_at: Generated<Date>; lease_until: Date | null;
   finished_at: Generated<Date | null>; status: Generated<ScheduledChannelAgentRun["status"]>;
   provider: AiProviderKind; model: string; turns: Generated<number>; max_turns: number; timeout_ms: number;
   event_count: Generated<number>; error_code: Generated<ScheduledChannelAgentRunErrorCode | null>;
   error_message: Generated<string | null>; message_id: Generated<string | null>;
+  trigger: Generated<ScheduledChannelAgentRun["trigger"]>; requester_id: Generated<string | null>;
+  agent_revision: Generated<string | null>; schedule_revision: Generated<string | null>; anchor_at: Generated<Date | null>;
+  preview_body: Generated<string | null>; published_at: Generated<Date | null>;
 };
 type ChannelAgentScheduleRunEventRecord = {
   run_id: string; id: number; at: Generated<Date>; type: ScheduledChannelAgentRunEvent["type"];

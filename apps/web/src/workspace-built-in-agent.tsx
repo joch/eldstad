@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { createPortal } from "react-dom";
 import type {
   AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentListenEvent, BuiltInAgentListenSubscription, BuiltInAgentSettings,
-  ChannelAgentSchedule, ChannelAgentScheduleInput,
+  ChannelAgentSchedule, ChannelAgentScheduleInput, ScheduledChannelAgentRun,
 } from "@eldstad/protocol";
 import { builtInAgentListenEvents, maxBuiltInAgentChannels, maxBuiltInAgentInstructionsLength, maxChannelAgentSchedulePromptLength } from "@eldstad/protocol";
 import { AgentChannelPicker } from "./agent-channel-picker";
@@ -67,7 +67,7 @@ function validScheduleZone(timeZone: string): boolean {
   }
 }
 
-function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, available, enabled, onChange, onViewRuns }: {
+function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, available, enabled, onChange, onViewRuns, testRun }: {
   channelId: string;
   channelLabel: string;
   schedule?: ChannelAgentScheduleInput;
@@ -75,7 +75,13 @@ function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, 
   available: boolean;
   enabled: boolean;
   onChange: (schedule?: ChannelAgentScheduleInput) => void;
-  onViewRuns?: () => void;
+  onViewRuns?: (opener: HTMLButtonElement) => void;
+  testRun?: {
+    blockedReason?: string;
+    pending: boolean;
+    error?: string;
+    onStart: (opener: HTMLButtonElement) => void;
+  };
 }) {
   const id = useId();
   const timeFormat = useTimeFormat();
@@ -136,8 +142,15 @@ function ChannelAgentScheduleFields({ channelId, channelLabel, schedule, saved, 
         Last run {lastRun.error ? "failed" : "completed"} · <time dateTime={lastRun.at}>{formatInstant(lastRun.at)}</time>
         {lastRun.error && <>. {lastRun.error}</>}
       </p>}
-      {onViewRuns && <button type="button" className="text-button built-in-agent-run-link"
-        onClick={onViewRuns}>{lastRun ? "View run" : "Run history"}</button>}
+      {(onViewRuns || testRun) && <div className="built-in-agent-run-actions">
+        {onViewRuns && <button type="button" className="text-button"
+          onClick={(event) => onViewRuns(event.currentTarget)}>Run history</button>}
+        {testRun && <button type="button" className="secondary" disabled={testRun.pending || Boolean(testRun.blockedReason)}
+          aria-describedby={`${id}-test-hint`}
+          onClick={(event) => testRun.onStart(event.currentTarget)}>{testRun.pending ? "Queuing…" : "Test run"}</button>}
+      </div>}
+      {testRun && <p id={`${id}-test-hint`} className="input-hint">{testRun.blockedReason ?? "Creates a private preview."}</p>}
+      {testRun?.error && <p className="form-error" role="alert">{testRun.error}</p>}
     </fieldset>
   </section>;
 }
@@ -167,14 +180,17 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
 }) {
   const id = useId();
   const action = useRef<AbortController>(null);
+  const historyOpener = useRef<HTMLButtonElement>(null);
+  const testKeys = useRef(new Map<string, string>());
   const handle = useRef<HTMLInputElement>(null);
   const avatarInput = useRef<HTMLInputElement>(null);
   const avatarButton = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState(() => draftFor(saved, settings.providers.find(({ configured }) => configured)?.kind));
-  const [pending, setPending] = useState<"save" | "upload" | "remove">();
+  const [pending, setPending] = useState<"save" | "upload" | "remove" | "test">();
   const [choosingChannels, setChoosingChannels] = useState(!saved);
   const [expandedChannel, setExpandedChannel] = useState<string>();
-  const [runHistory, setRunHistory] = useState<{ channelId: string; label: string }>();
+  const [runHistory, setRunHistory] = useState<{ channelId: string; label: string; initialRun?: ScheduledChannelAgentRun }>();
+  const [testState, setTestState] = useState<{ channelId: string; error?: string }>();
   const [error, setError] = useState("");
   const [avatarError, setAvatarError] = useState("");
 
@@ -189,6 +205,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
   function edit(fields: Partial<AgentDraft>) {
     setDraft((current) => ({ ...current, ...fields }));
     setError("");
+    setTestState(undefined);
   }
 
   const provider: Provider = { kind: draft.provider.kind, model: draft.provider.model.trim() };
@@ -256,7 +273,8 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
     edit({ listenSubscriptions });
   }
 
-  async function runAction(change: NonNullable<typeof pending>, update: (signal: AbortSignal) => Promise<void>) {
+  async function runAction(change: NonNullable<typeof pending>, update: (signal: AbortSignal) => Promise<void>,
+    onError?: (cause: unknown) => void) {
     if (action.current) return;
     const controller = new AbortController();
     action.current = controller;
@@ -269,6 +287,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
+      else if (onError) onError(cause);
       else if (change === "save") setError(messageForError(cause, "Could not save the agent."));
       else setAvatarError(cause instanceof AvatarPreparationError ? cause.message
         : messageForError(cause, change === "upload" ? "Could not upload the agent photo." : "Could not remove the agent photo."));
@@ -277,7 +296,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       if (!controller.signal.aborted) {
         setPending(undefined);
         onPendingChange(false);
-        if (change !== "save") requestAnimationFrame(() => avatarButton.current?.focus());
+        if (change === "upload" || change === "remove") requestAnimationFrame(() => avatarButton.current?.focus());
       }
     }
   }
@@ -288,9 +307,31 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
     void runAction("save", async (signal) => {
       const { agent } = saved ? await api.updateBuiltInAgent(saved.id, input, signal) : await api.createBuiltInAgent(input, signal);
       if (signal.aborted) return;
+      setTestState(undefined);
       setDraft(draftFor(agent));
       onSaved(agent, `@${agent.name} saved.`);
     });
+  }
+
+  function openRunHistory(channelId: string, label: string, opener: HTMLButtonElement, initialRun?: ScheduledChannelAgentRun) {
+    historyOpener.current = opener;
+    setRunHistory({ channelId, label, initialRun });
+  }
+
+  function testSchedule(channelId: string, label: string, opener: HTMLButtonElement) {
+    if (!saved || !unchanged || !providerConfigured || !savedSchedules.has(channelId)
+      || !availableChannels.has(channelId) || action.current) return;
+    const key = testKeys.current.get(channelId) ?? crypto.randomUUID();
+    testKeys.current.set(channelId, key);
+    setTestState({ channelId });
+    void runAction("test", async (signal) => {
+      const { run } = await api.testChannelAgentSchedule(saved.id, channelId, key,
+        AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+      if (signal.aborted) return;
+      testKeys.current.delete(channelId);
+      setTestState(undefined);
+      openRunHistory(channelId, label, opener, run);
+    }, (cause) => setTestState({ channelId, error: messageForError(cause, "Could not queue the test run.") }));
   }
 
   function updateAvatar(agent: BuiltInAgentConfig, file?: File) {
@@ -361,6 +402,10 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
           const schedule = draft.schedules.find((schedule) => schedule.channelId === channelId);
           const savedSchedule = savedSchedules.get(channelId);
           const available = availableChannels.has(channelId);
+          const testBlockedReason = !available ? "Choose an active, unshared channel to run a test."
+            : !savedSchedule || !unchanged ? "Save the agent to test this schedule."
+              : !providerConfigured ? "Configure the model provider before testing." : undefined;
+          const channelTest = testState?.channelId === channelId ? testState : undefined;
           return <>
             <button type="button" className="built-in-agent-channel-expand" aria-expanded={expanded} aria-controls={configurationId}
               onClick={() => setExpandedChannel(expanded ? undefined : channelId)}>
@@ -384,7 +429,9 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
                 <ChannelAgentScheduleFields channelId={channelId} channelLabel={label} schedule={schedule}
                   saved={sameSchedule(schedule, savedSchedule) ? savedSchedule : undefined}
                   available={available} enabled={draft.enabled} onChange={(updated) => editSchedule(channelId, updated)}
-                  onViewRuns={currentChannels.includes(channelId) ? () => setRunHistory({ channelId, label }) : undefined} />
+                  onViewRuns={currentChannels.includes(channelId) ? (opener) => openRunHistory(channelId, label, opener) : undefined}
+                  testRun={schedule || savedSchedule ? { blockedReason: testBlockedReason, pending: Boolean(channelTest && pending === "test"),
+                    error: channelTest?.error, onStart: (opener) => testSchedule(channelId, label, opener) } : undefined} />
               </>}
             </div>
           </>;
@@ -431,7 +478,10 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       <button type="submit" className="primary" disabled={!canSave || Boolean(pending)}>{pending === "save" ? "Saving…" : "Save agent"}</button>
     </div>
     {saved && runHistory && createPortal(<ScheduledChannelAgentRuns agentId={saved.id} channelId={runHistory.channelId}
-      channelLabel={runHistory.label} onSessionExpired={onSessionExpired} onClose={() => setRunHistory(undefined)} />, document.body)}
+      channelLabel={runHistory.label} initialRun={runHistory.initialRun} onSessionExpired={onSessionExpired} onClose={() => {
+        setRunHistory(undefined);
+        requestAnimationFrame(() => historyOpener.current?.focus({ preventScroll: true }));
+      }} />, document.body)}
   </form>;
 }
 
