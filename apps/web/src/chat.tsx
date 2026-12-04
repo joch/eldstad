@@ -434,7 +434,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, []);
 
   useLayoutEffect(() => {
-    if (searchRestore) return;
+    // Linked history can load while the channel directory still owns the loading screen.
+    if (!directoryReady || searchRestore) return;
     if (route.resumeDraft && !unavailableLink && selectedChannelId
       && draftScope(sharedLink ? "shared" : "local", selectedChannelId, threadId) === route.resumeDraft) return;
     if (focusId) {
@@ -446,16 +447,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (!threadId) return;
     if (window.matchMedia(phoneLayoutQuery).matches) backButton.current?.focus({ preventScroll: true });
     else threadHeading.current?.focus({ preventScroll: true });
-  }, [focusId, threadId, route, selectedChannelId, sharedLink, unavailableLink, centeredAnchor, searchRestore]);
+  }, [directoryReady, focusId, threadId, route, selectedChannelId, sharedLink, unavailableLink, centeredAnchor, searchRestore]);
 
   useLayoutEffect(() => {
     const anchor = centeredAnchor || activityAnchor;
-    if (!anchor) return;
+    if (!directoryReady || !anchor) return;
     const attribute = centeredAnchor ? "data-search-target" : "data-activity-target";
     const target = document.getElementById(anchor);
     target?.setAttribute(attribute, "");
     return () => target?.removeAttribute(attribute);
-  }, [activityAnchor, centeredAnchor, route]);
+  }, [directoryReady, activityAnchor, centeredAnchor, route]);
 
   useEffect(() => {
     if (!directoryReady || !acknowledgedId || !acknowledgeTarget || activityCovered) return;
