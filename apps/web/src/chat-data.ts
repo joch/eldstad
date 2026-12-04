@@ -3,15 +3,16 @@ import type { ChatChannelDelta, ChatChannelDirectory, ChatHistory, ChatMessage, 
 import { api, ApiError, channelEventsUrl, workspaceEventsUrl } from "./api";
 import type { ConversationHistoryTarget } from "./api";
 import { applyChannelDirectoryState, applyRoomUnread } from "./channel-directory";
-import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta } from "./chat-history";
+import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta, reconcileCachedHistory } from "./chat-history";
 import type { HistoryDirection } from "./chat-history";
+import type { ConversationCache, TimelinePosition } from "./conversation-cache";
 import { nextPollDelay, startPeriodicPoll } from "./periodic-poll";
 import type { WorkspaceLive } from "./workspace-live";
 
 const liveReconciliationInterval = 60_000;
 const pushRefreshDelay = 250;
 
-export function useChannelDirectory(onSessionExpired: () => void, live: WorkspaceLive) {
+export function useChannelDirectory(onSessionExpired: () => void, live: WorkspaceLive, cache: ConversationCache) {
   const [directory, setDirectory] = useState<ChatChannelDirectory>();
   const [failed, setFailed] = useState(false);
   const refreshRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
@@ -45,7 +46,10 @@ export function useChannelDirectory(onSessionExpired: () => void, live: Workspac
       lastSucceeded = false;
       if (error instanceof ApiError && error.status === 401) onSessionExpired();
       else {
-        if (error instanceof ApiError && error.status === 403) publish();
+        if (error instanceof ApiError && error.status === 403) {
+          cache.keepChannels(new Set());
+          publish();
+        }
         setFailed(true);
       }
     }
@@ -57,6 +61,7 @@ export function useChannelDirectory(onSessionExpired: () => void, live: Workspac
         try {
           const state = await api.channelDirectoryState(signal);
           if (!signal.aborted) {
+            cache.keepChannels(new Set([...state.rooms, ...(state.directMessages ?? [])].map(({ id }) => id)));
             const update = applyChannelDirectoryState(current, state);
             publish(update.directory);
             if (update.structureChanged) loadMetadata = true;
@@ -84,6 +89,7 @@ export function useChannelDirectory(onSessionExpired: () => void, live: Workspac
         try {
           const next = await api.listChannels(signal);
           if (!signal.aborted) {
+            cache.keepChannels(new Set([...next.channels, ...(next.archivedChannels ?? []), ...(next.directMessages ?? [])].map(({ id }) => id)));
             publish(next);
             metadataDue = Date.now() + metadataInterval;
             lastSucceeded = true;
@@ -173,7 +179,7 @@ export function useChannelDirectory(onSessionExpired: () => void, live: Workspac
       window.removeEventListener("focus", resume);
       window.removeEventListener("online", resume);
     };
-  }, [onSessionExpired, live]);
+  }, [onSessionExpired, live, cache]);
 
   return { directory, failed, refresh };
 }
@@ -314,6 +320,7 @@ type ChannelState = {
   channelId: string;
   status: "connecting" | "online" | "offline" | "unavailable";
   snapshot?: ChatHistory;
+  position?: TimelinePosition;
   targetKey?: string;
   targetStatus?: TargetStatus;
   targetMessage?: ChatMessage;
@@ -325,7 +332,7 @@ function isUnavailable(error: unknown) {
 }
 
 export function useChatData(channelId: string | undefined, target: ConversationHistoryTarget | undefined, targetVisit: object | undefined,
-  onSessionExpired: () => void, onUnavailable: () => void, live: WorkspaceLive) {
+  onSessionExpired: () => void, onUnavailable: () => void, live: WorkspaceLive, cache: ConversationCache) {
   const [state, setState] = useState<ChannelState>();
   const controls = useRef<{
     select: (target?: ConversationHistoryTarget) => void;
@@ -396,6 +403,8 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     let desiredTarget: ConversationHistoryTarget | undefined;
     let targetRevision = 0;
     let historicalRoots = false;
+    let cachedCursor: number | undefined;
+    let lastCacheWrite = 0;
     let needsReconciliation = false;
     let pending: Promise<unknown> = Promise.resolve();
 
@@ -414,9 +423,15 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       return next;
     }
 
-    function publish(snapshot: ChatHistory) {
+    function publish(snapshot: ChatHistory, fromHistory = false) {
       if (controller.signal.aborted) return;
       if (snapshot.channel.id !== selected) throw new Error("The response loaded another channel.");
+      const now = Date.now();
+      if (!historicalRoots && (fromHistory || (snapshot.cursor !== cachedCursor && now - lastCacheWrite >= 5_000))) {
+        cache.saveHistory(snapshot);
+        cachedCursor = snapshot.cursor;
+        lastCacheWrite = now;
+      }
       update({ snapshot, status: connection?.readyState === EventSource.OPEN ? "online" :
         current.status === "offline" ? "offline" : "connecting" });
       if (!connection) connect(snapshot.cursor);
@@ -440,6 +455,9 @@ export function useChatData(channelId: string | undefined, target: ConversationH
         onSessionExpired();
       } else if (isUnavailable(error)) {
         const notify = current.status !== "unavailable";
+        cache.forgetChannel(selected);
+        cachedCursor = undefined;
+        lastCacheWrite = 0;
         cancelReconnect();
         cancelNegotiation();
         closeConnection();
@@ -456,6 +474,14 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       connection = undefined;
     }
 
+    async function historyFromCache() {
+      const cached = await cache.getHistory(selected);
+      if (!cached || controller.signal.aborted) return;
+      // The authorized changes read verifies current access and applies edits and deletes before display.
+      const changes = await api.chatChanges(selected, cached.cursor, controller.signal);
+      return reconcileCachedHistory(cached, changes, selected, cache.userId);
+    }
+
     async function historyForTarget(revision: number, replace: boolean) {
       if (revision !== targetRevision) return false;
       const input = desiredTarget;
@@ -466,21 +492,25 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       }
 
       try {
-        const next = await api.chatHistory(selected, controller.signal, input);
+        const [cached, position] = !previous && !input && !replace
+          ? await Promise.all([historyFromCache(), cache.getPosition(selected)]) : [];
+        if (controller.signal.aborted || revision !== targetRevision) return false;
+        const next = cached ?? await api.chatHistory(selected, controller.signal, input);
         if (controller.signal.aborted || revision !== targetRevision) return false;
         const message = input && findHistoryTarget(next, input);
         const root = next.thread?.root ?? message;
         const keepRoots = !replace && previous && root && previous.page.messages.some(({ id }) => id === root.id);
         if (keepRoots && previous) {
           const summary = next.threads[root.id];
-          publish({ ...next, cursor: previous.cursor,
+          publish({ ...next, cursor: previous.cursor, profileVersion: previous.profileVersion,
             page: { ...previous.page, messages: previous.page.messages.map((item) => item.id === root.id ? root : item) },
             threads: { ...previous.threads, ...(summary && { [root.id]: summary }) },
           });
           if (next.cursor > previous.cursor) requestRefresh();
         } else {
-          publish(next);
           historicalRoots = Boolean(input);
+          if (position) update({ position });
+          publish(next, !cached);
         }
         update({ targetStatus: input ? message ? "ready" : "unavailable" : undefined, targetMessage: message });
         return true;
@@ -492,8 +522,8 @@ export function useChatData(channelId: string | undefined, target: ConversationH
           try {
             const latest = await api.chatHistory(selected, controller.signal);
             if (controller.signal.aborted || revision !== targetRevision) return false;
-            publish(latest);
             historicalRoots = false;
+            publish(latest, true);
           } catch (channelError) {
             handleChannelError(channelError);
           }
@@ -526,7 +556,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
         try {
           const changes = await api.chatChanges(selected, snapshot.cursor, controller.signal);
           if (controller.signal.aborted) return false;
-          if (changes.reset) return reloadHistory();
+          if (changes.reset || changes.profileVersion !== snapshot.profileVersion) return reloadHistory();
           publishIncremental(localHistoryChanges(snapshot, changes), changes);
           if (!refreshQueued) needsReconciliation = false;
           return true;
@@ -627,7 +657,8 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     function select(next?: ConversationHistoryTarget) {
       desiredTarget = next;
       const revision = ++targetRevision;
-      update({ targetKey: next && `${next.kind}:${next.id}`, targetStatus: next ? "loading" : undefined, targetMessage: undefined, paging: undefined });
+      update({ targetKey: next && `${next.kind}:${next.id}`, targetStatus: next ? "loading" : undefined, targetMessage: undefined,
+        paging: undefined, position: undefined });
       void queue(() => historyForTarget(revision, false));
     }
 
@@ -646,9 +677,9 @@ export function useChatData(channelId: string | undefined, target: ConversationH
           if (scope === "channel") {
             const next = await api.chatHistory(selected, controller.signal, input);
             if (controller.signal.aborted || revision !== targetRevision) return false;
+            if (direction === "latest") historicalRoots = false;
             publish({ ...snapshot, page: direction === "latest" ? next.page : mergeHistoryPage(page, next.page, direction),
               threads: direction === "latest" ? next.threads : { ...snapshot.threads, ...next.threads } });
-            if (direction === "latest") historicalRoots = false;
           } else if (activeThread) {
             const next = await api.chatThread(selected, activeThread.root.id, controller.signal, input);
             if (controller.signal.aborted || revision !== targetRevision) return false;
@@ -688,7 +719,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       window.removeEventListener("focus", retryOnFocus);
       window.removeEventListener("offline", offline);
     };
-  }, [channelId, onSessionExpired, onUnavailable, live]);
+  }, [channelId, onSessionExpired, onUnavailable, live, cache]);
 
   useEffect(() => {
     controls.current?.select(targetKind && targetId ? { kind: targetKind, id: targetId } : undefined);
@@ -696,6 +727,6 @@ export function useChatData(channelId: string | undefined, target: ConversationH
 
   const current = state?.channelId === channelId ? state : undefined;
   const selectedTarget = current?.targetKey === targetKey ? current : undefined;
-  return { snapshot: current?.snapshot, status: current?.status ?? "connecting", refresh, reload, loadPage, hasLiveDeltas, supportsTyping, paging: current?.paging,
+  return { snapshot: current?.snapshot, position: current?.position, status: current?.status ?? "connecting", refresh, reload, loadPage, hasLiveDeltas, supportsTyping, paging: current?.paging,
     targetStatus: targetKey ? selectedTarget?.targetStatus ?? "loading" : undefined, targetMessage: selectedTarget?.targetMessage };
 }

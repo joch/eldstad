@@ -6,6 +6,7 @@ import { ChatIcon } from "./chat-icons";
 import { Message, messageAnchor } from "./chat-message";
 import type { OpenMemberProfile, SaveMessageEdit } from "./chat-message";
 import type { ChatRoute } from "./chat-navigation";
+import type { TimelinePosition } from "./conversation-cache";
 import { continuesMessageGroup } from "./conversation-timeline";
 import "./conversation-timeline.css";
 import { MessageText } from "./message-text";
@@ -94,7 +95,7 @@ function QueuedMessage({ entry, offline, orphanedReply, onRetry }: {
 export function Timeline({
   scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
   onSaveEdit, onOpenChannel, onOpenProfile, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
-  threadParent, activeThreadId, history, replyCount,
+  threadParent, activeThreadId, history, replyCount, position, onPositionChange,
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
@@ -112,6 +113,8 @@ export function Timeline({
   threadParent?: ReactNode;
   activeThreadId?: string;
   history?: TimelineHistory;
+  position?: TimelinePosition;
+  onPositionChange?: (position: TimelinePosition | undefined) => void;
   replyCount?: number;
   renderActions?: (message: ChatMessage) => ReactNode;
   renderControls?: (message: ChatMessage, onEdit?: () => void) => ReactNode;
@@ -130,6 +133,7 @@ export function Timeline({
   const lastMessage = pending.at(-1)?.idempotencyKey ?? messages.at(-1)?.id;
   const positioned = useRef(false);
   const initialUnread = useRef(firstUnread);
+  const initialPosition = useRef(position);
   const stickToEnd = useRef(true);
   const prepend = useRef<{ id: string; top: number; visit: ChatRoute; focus: boolean }>(undefined);
   const jumpToEnd = useRef<{ visit: ChatRoute; focus: boolean }>(undefined);
@@ -159,17 +163,47 @@ export function Timeline({
   useLayoutEffect(() => {
     const element = list.current;
     if (!element) return;
+    const saved = !positioned.current ? initialPosition.current : undefined;
+    const anchor = saved && document.getElementById(saved.anchorId);
     if (!positioned.current && initialUnread.current) {
       const marker = element.querySelector(".unread-line");
       if (marker) {
         element.scrollTop += marker.getBoundingClientRect().top - element.getBoundingClientRect().top - 16;
       }
+    } else if (saved && anchor && element.contains(anchor)) {
+      element.scrollTop += anchor.getBoundingClientRect().top - element.getBoundingClientRect().top - saved.offset;
     } else if (stickToEnd.current && (positioned.current || scope === "channel")) {
       element.scrollTop = element.scrollHeight;
     }
     positioned.current = true;
     stickToEnd.current = element.scrollHeight - element.clientHeight - element.scrollTop < 64;
   }, [lastMessage, scope]);
+
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element || !onPositionChange) return;
+    let timer: number | undefined;
+    const save = () => {
+      timer = undefined;
+      if (!element.clientHeight) return;
+      if (element.scrollHeight - element.clientHeight - element.scrollTop < 64) return onPositionChange(undefined);
+      const top = element.getBoundingClientRect().top;
+      const anchor = Array.from(element.children).find((child) => child.tagName === "ARTICLE" && child.id && child.getBoundingClientRect().bottom > top);
+      if (anchor) onPositionChange({ anchorId: anchor.id, offset: Math.round(anchor.getBoundingClientRect().top - top) });
+    };
+    const scroll = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(save, 200);
+    };
+    element.addEventListener("scroll", scroll, { passive: true });
+    return () => {
+      element.removeEventListener("scroll", scroll);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        save();
+      }
+    };
+  }, [onPositionChange]);
 
   useLayoutEffect(() => {
     const element = list.current;

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { communityPolicyPaths, type ChatUser } from "@eldstad/protocol";
 import { api, messageForError } from "./api";
 import type { BrowserSession, CompanySso, CompanySsoResult } from "./api";
+import { clearConversationCache } from "./conversation-cache";
 import { AgentOAuthConsent } from "./agent-oauth-consent";
 import { initializeAppearance } from "./appearance";
 import { Brand, Chat } from "./chat";
@@ -276,6 +277,7 @@ function App() {
     const controller = new AbortController();
     api.session(controller.signal).then((session) => {
       if (controller.signal.aborted) return;
+      if (!session.user) void clearConversationCache();
       setUser(session.user);
       setDemo(session.demo);
       setSetupRequired(session.setupRequired);
@@ -307,6 +309,7 @@ function App() {
   }, []);
 
   const signedOut = useCallback(() => {
+    void clearConversationCache();
     setUser(null);
     setNotice("");
     setOpenSignup(false);
