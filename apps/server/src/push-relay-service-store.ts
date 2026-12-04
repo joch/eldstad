@@ -102,8 +102,9 @@ export class PushRelayStore {
         );
         create index if not exists relay_registrations_instance on ${tables}.registrations(instance_id);
         create index if not exists relay_registrations_expiry on ${tables}.registrations(expires_at);
-        create unique index if not exists relay_active_workspace
-          on ${tables}.registrations(instance_id, workspace_id) where active;
+        drop index if exists ${tables}.relay_active_workspace;
+        create index if not exists relay_active_workspace_generation
+          on ${tables}.registrations(instance_id, workspace_id, generation desc) where active;
         create table if not exists ${tables}.deliveries (
           registration_id uuid not null references ${tables}.registrations(id) on delete cascade,
           event_id uuid not null,
@@ -381,14 +382,19 @@ export class PushRelayStore {
       `, [id]);
       const current = (await client.query<{ generation: string }>(`
         select generation from ${tables}.registrations where instance_id = $1 and workspace_id = $2 and active
-      `, [id, workspaceId])).rows[0];
-      if (current && BigInt(current.generation) > BigInt(rows[0].generation)) throw unavailable();
-      if (!current) {
-        const devices = await client.query(`select id from ${tables}.registrations where instance_id = $1 and active limit 2000`, [id]);
+        order by generation desc limit 4
+      `, [id, workspaceId])).rows;
+      if (current[0] && BigInt(current[0].generation) > BigInt(rows[0].generation)) throw unavailable();
+      if (current.length === 4) throw limited();
+      if (current.length === 0) {
+        const devices = await client.query(`select distinct workspace_id from ${tables}.registrations
+          where instance_id = $1 and active limit 2000`, [id]);
         if (devices.rowCount === 2000) throw limited();
       }
+      // The workspace revokes its previous active receipt after committing the replacement.
+      // Retain that receipt if the activation response is lost and the workspace rolls back.
       await client.query(`
-        delete from ${tables}.registrations where instance_id = $1 and workspace_id = $2 and generation < $3
+        delete from ${tables}.registrations where instance_id = $1 and workspace_id = $2 and generation < $3 and not active
       `, [id, workspaceId, rows[0].generation]);
       await client.query(`update ${tables}.registrations set active = true, expires_at = now() + $2::interval where id = $1`,
         [registrationId, registrationLifetime]);

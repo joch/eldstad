@@ -130,6 +130,14 @@ test("an owner links a self-hosted workspace in the dashboard and relays an encr
     deliveries.push({ token, payload });
     return "done";
   }, operatorKey, undefined, dashboard);
+  let loseActivationResponse = false;
+  relay.addHook("onSend", async (request, reply, payload) => {
+    if (loseActivationResponse && request.url.endsWith("/activate") && reply.statusCode === 204) {
+      loseActivationResponse = false;
+      reply.code(503);
+    }
+    return payload;
+  });
   const relayOrigin = await relay.listen({ host: "127.0.0.1", port: relayPort });
   t.after(() => relay.close());
   const page = await fetch(dash + "/claim");
@@ -241,6 +249,19 @@ test("an owner links a self-hosted workspace in the dashboard and relays an encr
     "select token, relay_registration_id from native_push_subscriptions where installation_id = $1", [installation.installationId],
   );
   assert.deepEqual(localRegistration.rows, [{ token: null, relay_registration_id: registrationId }]);
+
+  const { data: renewal } = await workspace(native + "/relay/pair", { method: "POST", cookie: recipient, json: installation });
+  const { data: interrupted } = await pairing("/v1/pairings/redeem", {
+    method: "POST", json: { ...device, ticket: renewal.ticket },
+  });
+  loseActivationResponse = true;
+  await workspace(native + "/relay/activate", { method: "POST", cookie: recipient, expected: 503, json: {
+    ...binding, ticket: renewal.ticket, registrationId: interrupted.registrationId,
+  } });
+  assert.equal(loseActivationResponse, false);
+  await client(relayOrigin, interrupted.revokeToken)(`/v1/registrations/${interrupted.registrationId}`, {
+    method: "DELETE", expected: 204,
+  });
 
   const alertText = "This excerpt stays encrypted across the relay.";
   const messages = `/api/chat/messages?channelId=${defaultChannelId}`;

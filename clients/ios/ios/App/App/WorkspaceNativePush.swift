@@ -324,7 +324,14 @@ final class WorkspacePushSubscription {
             binding["registrationId"] = registration.registrationId.uuidString.lowercased()
             binding["workspaceId"] = workspaceID.uuidString.lowercased()
             binding["previewKey"] = previewKey
-            _ = try await Self.request("POST", path: "/api/push/native/relay/activate", in: webView, origin: origin, binding: binding)
+            let activationPath = "/api/push/native/relay/activate"
+            do {
+                _ = try await Self.request("POST", path: activationPath, in: webView, origin: origin, binding: binding)
+            } catch WorkspacePushError.connection {
+                // The workspace may have committed even if the native client missed its response.
+                guard version == sessionVersion else { throw WorkspacePushError.signedOut }
+                _ = try await Self.request("POST", path: activationPath, in: webView, origin: origin, binding: binding)
+            }
             guard version == sessionVersion else { throw WorkspacePushError.signedOut }
             try relay.finish(registration, for: workspaceID, activated: true)
         } catch {

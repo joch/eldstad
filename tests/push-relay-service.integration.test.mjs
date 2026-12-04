@@ -125,11 +125,18 @@ test("the relay pairs, delivers, and revokes across isolated instances", {
   assert.equal(sends[1].payload.aps["mutable-content"], 1);
   assert.equal(sends.length, 3);
 
+  const interruptedPairing = await pair(first);
+  const interrupted = await redeem(interruptedPairing.ticket, workspaceId, device());
+  await activate(first, interrupted.registrationId, interruptedPairing.ticket, workspaceId);
+  // The device revokes its new receipt if the workspace misses Dash's response and rolls back.
+  await request("DELETE", `/v1/registrations/${interrupted.registrationId}`, 204, interrupted.revokeToken);
+  assert.deepEqual(await deliver(first, event(pendingRegistration.registrationId)), { outcome: "done" });
+
   const replacementPairing = await pair(first);
   const replacement = await redeem(replacementPairing.ticket, workspaceId, device());
   await activate(first, replacement.registrationId, replacementPairing.ticket, workspaceId);
+  await request("DELETE", instancePath(first, `/registrations/${pendingRegistration.registrationId}`), 204, first.bearer);
   assert.deepEqual(await deliver(first, event(pendingRegistration.registrationId)), { outcome: "gone" });
-  await request("DELETE", `/v1/registrations/${pendingRegistration.registrationId}`, 204, pendingRegistration.revokeToken);
   assert.deepEqual(await deliver(first, event(replacement.registrationId)), { outcome: "done" });
   await request("DELETE", `/v1/registrations/${replacement.registrationId}`, 204, replacement.revokeToken);
   assert.deepEqual(await deliver(first, event(replacement.registrationId)), { outcome: "gone" });
