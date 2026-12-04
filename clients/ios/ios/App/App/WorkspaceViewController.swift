@@ -13,6 +13,11 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
 
     private static let macWorkspaceStyles = """
         :root { font-size: 18px; }
+        /* Paint up to the Mac window chrome while retaining the headers' safe-area spacing. */
+        .rail-column > .rail, .thread-column > .thread {
+            margin-block-start: calc(-1 * var(--safe-area-top));
+            padding-block-start: var(--safe-area-top);
+        }
         :root[data-eldstad-workspace-surface="desktop"],
         :root[data-eldstad-workspace-surface="desktop"] body {
             overflow: hidden;
