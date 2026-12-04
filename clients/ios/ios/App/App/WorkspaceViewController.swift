@@ -12,7 +12,6 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     var onWorkspaceEntered: (() -> Void)?
 
     private static let macWorkspaceStyles = """
-        :root { font-size: 18px; }
         /* Paint up to the Mac window chrome while retaining the headers' safe-area spacing. */
         .rail-column > .rail, .thread-column > .thread {
             margin-block-start: calc(-1 * var(--safe-area-top));
@@ -22,13 +21,6 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         :root[data-eldstad-workspace-surface="desktop"] body {
             overflow: hidden;
             overscroll-behavior: none;
-        }
-        .rail-workspace-name { font-size: 19px; }
-        .rail :is(.channel-entry, .account-name) { font-size: 16px; }
-        .channel-nav h2, .day-divider, .unread-line, .message-byline time, .thread-reply-time { font-size: 14px; }
-        .message-byline strong { font-size: 17px; }
-        .composer :is(textarea, .reference-preview), .message-editor :is(textarea, .reference-preview) {
-            font-size: 18px;
         }
         """
 
