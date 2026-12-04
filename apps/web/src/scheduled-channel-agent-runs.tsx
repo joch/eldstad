@@ -71,23 +71,25 @@ function RunDetails({ run, trace, error, now, onRetry }: {
     </div>}
     {run.messageId && <a className="gate-link" href={chatPath({ kind: "messages", id: run.messageId })}
       target="_blank" rel="noopener noreferrer" aria-label="Open posted message in a new tab">Open posted message</a>}
-    <h4>Timeline</h4>
-    {error && <div className="scheduled-run-read-error">
-      <p className="form-error" role="alert">{error}</p>
-      <button type="button" className="text-button" onClick={onRetry}>Try again</button>
-    </div>}
-    {trace?.events.length ? <ol className="scheduled-run-timeline">
-      {trace.events.map((event) => <li key={event.id}>
-        <time dateTime={event.at}>+{duration(Date.parse(event.at) - started)}</time>
-        <div>
-          <strong>{eventText(event)}</strong>
-          {(event.durationMs !== undefined || event.outcome) && <small>
-            {[event.outcome && eventOutcome[event.outcome], event.durationMs !== undefined && duration(event.durationMs)].filter(Boolean).join(" · ")}
-          </small>}
-        </div>
-      </li>)}
-    </ol> : !error && <p className="input-hint" role="status">{!trace ? "Loading timeline…" : run.status === "running"
-      ? "Waiting for run activity…" : "No activity recorded."}</p>}
+    <h4 id={`${id}-timeline`}>Timeline</h4>
+    <div key={run.id} className="scheduled-run-timeline-panel" role="region" aria-labelledby={`${id}-timeline`} tabIndex={0}>
+      {error && <div className="scheduled-run-read-error">
+        <p className="form-error" role="alert">{error}</p>
+        <button type="button" className="text-button" onClick={onRetry}>Try again</button>
+      </div>}
+      {trace?.events.length ? <ol className="scheduled-run-timeline">
+        {trace.events.map((event) => <li key={event.id}>
+          <time dateTime={event.at}>+{duration(Date.parse(event.at) - started)}</time>
+          <div>
+            <strong>{eventText(event)}</strong>
+            {(event.durationMs !== undefined || event.outcome) && <small>
+              {[event.outcome && eventOutcome[event.outcome], event.durationMs !== undefined && duration(event.durationMs)].filter(Boolean).join(" · ")}
+            </small>}
+          </div>
+        </li>)}
+      </ol> : !error && <p className="input-hint" role="status">{!trace ? "Loading timeline…" : run.status === "running"
+        ? "Waiting for run activity…" : "No activity recorded."}</p>}
+    </div>
   </section>;
 }
 
@@ -185,7 +187,8 @@ export function ScheduledChannelAgentRuns({ agentId, channelId, channelLabel, on
 
   const selected = runs?.find(({ id }) => id === selectedId) ?? runs?.[0];
   const selectedTrace = trace?.run.id === selected?.id ? trace : undefined;
-  return <ChannelWorkflowDialog title="Scheduled runs" channelName={channelLabel.replace(/^#/, "")} wide onClose={onClose}>
+  return <ChannelWorkflowDialog title="Scheduled runs" channelName={channelLabel.replace(/^#/, "")} wide
+    className="scheduled-runs-dialog" onClose={onClose}>
     {historyError && <div className="scheduled-run-read-error">
       <p className="form-error" role="alert">{historyError}</p>
       <button type="button" className="text-button" onClick={retry}>Try again</button>
