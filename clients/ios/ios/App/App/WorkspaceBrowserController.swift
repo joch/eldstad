@@ -14,6 +14,7 @@ final class WorkspaceBrowserController: UIViewController {
     // Keep enough room for the web client's channel sidebar alongside the rail.
     private static let minimumChatWidth: CGFloat = 700
     private static let compactRailPreference = "eldstad.compactWorkspaceRailExpanded"
+    private static let wideRailPreference = "eldstad.wideWorkspaceRailExpanded"
 
     private var workspaces: [WorkspaceEntry]
     private let initialID: UUID
@@ -41,6 +42,7 @@ final class WorkspaceBrowserController: UIViewController {
     private var tabBarHeight: CGFloat?
     private var updatingNotifications = false
     private var compactRailExpanded = UserDefaults.standard.bool(forKey: WorkspaceBrowserController.compactRailPreference)
+    private var wideRailExpanded = UserDefaults.standard.object(forKey: WorkspaceBrowserController.wideRailPreference) as? Bool ?? true
 
     init(
         workspaces: [WorkspaceEntry],
@@ -108,20 +110,22 @@ final class WorkspaceBrowserController: UIViewController {
         let wide = surface != .list && traitCollection.userInterfaceIdiom != .phone
             && view.safeAreaLayoutGuide.layoutFrame.width >= minimumWorkspaceWidth
         let compact = surface == .list && tabBarHeight != nil
-        if expandedLeading.isActive != wide {
-            (wide ? compactLeading : expandedLeading).isActive = false
-            (wide ? expandedLeading : compactLeading).isActive = true
+        let showWideRail = wide && wideRailExpanded
+        if expandedLeading.isActive != showWideRail {
+            (showWideRail ? compactLeading : expandedLeading).isActive = false
+            (showWideRail ? expandedLeading : compactLeading).isActive = true
         }
         let bottomInset = compact ? tabBarHeight ?? 0 : 0
         if railBottom.constant != -bottomInset {
             railBottom.constant = -bottomInset
         }
         rail.setCompact(compact)
-        let showRail = wide || compact
+        let showRail = showWideRail || compact
         if rail.isHidden == showRail {
             rail.isHidden = !showRail
         }
-        let showNavigation = !showRail && (surface == .unavailable || surface == .desktop)
+        // A wide desktop can restore its rail with the handle in the channel sidebar.
+        let showNavigation = !showRail && (surface == .unavailable || (surface == .desktop && !wide))
         if showNavigation != navigationTop.isActive {
             (showNavigation ? fullTop : navigationTop).isActive = false
             (showNavigation ? navigationTop : fullTop).isActive = true
@@ -129,6 +133,7 @@ final class WorkspaceBrowserController: UIViewController {
         if let navigationController, navigationController.isNavigationBarHidden == showNavigation {
             navigationController.setNavigationBarHidden(!showNavigation, animated: false)
         }
+        workspaceView?.setWideRail(available: wide && surface == .desktop, expanded: wideRailExpanded)
     }
 
     private func refreshRail(selectedID: UUID) {
@@ -184,11 +189,17 @@ final class WorkspaceBrowserController: UIViewController {
             destination: destination,
             compactRailExpanded: compactRailExpanded
         )
-        next.onToggleCompactRail = { [weak self, weak next] in
+        next.onToggleRail = { [weak self, weak next] in
             guard let self, let next, self.workspaceView === next else { return }
-            self.compactRailExpanded.toggle()
-            UserDefaults.standard.set(self.compactRailExpanded, forKey: Self.compactRailPreference)
-            next.setCompactRailExpanded(self.compactRailExpanded)
+            if self.surface == .desktop {
+                self.wideRailExpanded.toggle()
+                UserDefaults.standard.set(self.wideRailExpanded, forKey: Self.wideRailPreference)
+                self.updateLayout()
+            } else {
+                self.compactRailExpanded.toggle()
+                UserDefaults.standard.set(self.compactRailExpanded, forKey: Self.compactRailPreference)
+                next.setCompactRailExpanded(self.compactRailExpanded)
+            }
         }
         next.onWorkspaceState = { [weak self, weak next] surface, name, tabBarHeight in
             guard let self, let next, self.workspaceView === next else { return }

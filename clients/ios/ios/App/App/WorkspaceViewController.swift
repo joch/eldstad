@@ -7,7 +7,7 @@ enum WorkspaceSurface: String {
 
 final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     var onWorkspaceState: ((WorkspaceSurface, String?, CGFloat?) -> Void)?
-    var onToggleCompactRail: (() -> Void)?
+    var onToggleRail: (() -> Void)?
     var onWorkspaceLogo: ((Data?) -> Void)?
     var onWorkspaceEntered: (() -> Void)?
 
@@ -32,6 +32,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     private let webView: WKWebView
     let pushSubscription: WorkspacePushSubscription
     private var compactRailExpanded: Bool
+    private var wideRail = (available: false, expanded: true)
     private var surface = WorkspaceSurface.loading
     private var workspaceName: String?
     private var tabBarHeight: CGFloat?
@@ -67,6 +68,8 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 let pending = false;
                 let timedOut = false;
                 let railExpanded = \(compactRailExpanded);
+                let wideRailAvailable = false;
+                let wideRailExpanded = true;
                 let railTargets = [];
                 let reportedLogo;
                 const tabObserver = new ResizeObserver(scheduleReport);
@@ -76,7 +79,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 railToggle.type = "button";
                 Object.assign(railToggle.style, {
                     position: "fixed", zIndex: "3", display: "grid", placeItems: "center start",
-                    width: "44px", height: "44px", padding: "0", border: "0", background: "transparent",
+                    flex: "none", width: "44px", height: "44px", padding: "0", border: "0", background: "transparent",
                     boxSizing: "border-box", color: "var(--accent, currentColor)"
                 });
                 const handle = document.createElement("span");
@@ -103,24 +106,41 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                     scheduleReport();
                 }
 
-                function syncRailToggle(list, tabBarHeight) {
-                    if (!list) {
+                function setWideWorkspaceRail(available, expanded) {
+                    wideRailAvailable = available;
+                    wideRailExpanded = expanded;
+                    scheduleReport();
+                }
+
+                function syncRailToggle(list, tabBarHeight, account) {
+                    if (!list && !account) {
                         railTargets = [];
                         railToggle.remove();
                         return;
                     }
-                    const header = list.querySelector(".mobile-list-header");
+                    const header = list?.querySelector(".mobile-list-header");
                     railTargets = [
                         railToggle, header?.querySelector("h1"),
                         header?.querySelector(":scope > :is(.brand-mark, .workspace-logo-image)")
                     ].filter(Boolean);
-                    if (!railToggle.isConnected) document.body.append(railToggle);
-                    const railWidth = railExpanded ? \(WorkspaceRailView.width) : 0;
-                    railToggle.style.left = "calc(env(safe-area-inset-left, 0px) + " + railWidth + "px)";
-                    railToggle.style.bottom = tabBarHeight + 6 + "px";
-                    railToggle.setAttribute("aria-expanded", String(railExpanded));
-                    railToggle.setAttribute("aria-label", railExpanded ? "Hide workspace rail" : "Show workspace rail");
-                    arrow.style.transform = railExpanded ? "rotate(135deg)" : "rotate(-45deg)";
+                    if (account) {
+                        if (railToggle.nextElementSibling !== account) account.before(railToggle);
+                        railToggle.style.position = "relative";
+                        railToggle.style.left = "";
+                        railToggle.style.bottom = "";
+                    } else {
+                        if (railToggle.parentElement !== document.body) document.body.append(railToggle);
+                        railToggle.style.position = "fixed";
+                        const railWidth = railExpanded ? \(WorkspaceRailView.width) : 0;
+                        railToggle.style.left = "calc(env(safe-area-inset-left, 0px) + " + railWidth + "px)";
+                        railToggle.style.bottom = tabBarHeight + 6 + "px";
+                    }
+                    const expanded = account ? wideRailExpanded : railExpanded;
+                    const label = expanded ? "Hide workspace rail" : "Show workspace rail";
+                    railToggle.setAttribute("aria-expanded", String(expanded));
+                    railToggle.setAttribute("aria-label", label);
+                    railToggle.title = label;
+                    arrow.style.transform = expanded ? "rotate(135deg)" : "rotate(-45deg)";
                 }
 
                 function scheduleReport() {
@@ -175,12 +195,15 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                         return timedOut && !opening ? "unavailable" : "loading";
                     };
                     const surface = root.dataset.eldstadWorkspaceSurface ?? fallback();
-                    const overview = surface === "list" && !document.querySelector("dialog[open]")
+                    const dialogOpen = Boolean(document.querySelector("dialog[open]"));
+                    const overview = surface === "list" && !dialogOpen
                         ? document.querySelector(".workspace.mobile-overview") : null;
                     const tabs = overview?.querySelector(":scope > .mobile-navigation") ?? null;
                     const tabBarHeight = tabs?.getBoundingClientRect().height ?? 0;
                     const list = tabBarHeight > 0 ? overview.querySelector(":scope > .mobile-list") : null;
-                    syncRailToggle(list, tabBarHeight);
+                    const account = wideRailAvailable && surface === "desktop" && !dialogOpen
+                        ? document.querySelector(".workspace .rail-column > .rail > .account") : null;
+                    syncRailToggle(list, tabBarHeight, account);
                     const expandedList = railExpanded ? list : null;
                     // The native rail sits beside the list while the footer keeps the full web view width.
                     if (expandedList !== insetList) {
@@ -282,6 +305,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         setCompactRailExpanded(compactRailExpanded)
+        applyWideRail()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -320,12 +344,23 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         webView.evaluateJavaScript("setWorkspaceRailExpanded(\(expanded))", in: nil, in: .defaultClient, completionHandler: nil)
     }
 
+    func setWideRail(available: Bool, expanded: Bool) {
+        guard wideRail != (available, expanded) else { return }
+        wideRail = (available, expanded)
+        applyWideRail()
+    }
+
+    private func applyWideRail() {
+        webView.evaluateJavaScript("setWideWorkspaceRail(\(wideRail.available), \(wideRail.expanded))",
+                                   in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
     fileprivate func reportWorkspaceState(_ message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame,
               let url = message.frameInfo.request.url, origin.contains(url),
               let state = message.body as? [String: Any] else { return }
         if state["toggleRail"] as? Bool == true {
-            if surface == .list { onToggleCompactRail?() }
+            if surface == .list || (surface == .desktop && signedIn && wideRail.available) { onToggleRail?() }
             return
         }
         if let logo = state["logo"], signedIn {
