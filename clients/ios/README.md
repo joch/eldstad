@@ -17,11 +17,15 @@ open ios/App/App.xcodeproj
 
 Select an iPhone or iPad simulator in Xcode and run the App scheme. The app requires iOS or iPadOS 17 or later for per-workspace storage. Add the HTTPS base URL of a workspace. Debug builds also accept HTTP on loopback for the Compose demo.
 
+For the dedicated Mac app, select **My Mac (Mac Catalyst)** in the App scheme. This build requires macOS 14 or later and uses the same workspace picker and hosted web client.
+
 For a two-server test, start two disposable demos on different host ports using the setup in the repository README. Add both URLs, sign in with a different demo user on each server, then switch between them in the rail to check that the sessions persist independently. Removing a server also clears its data on this device.
 
 ## Apple signing
 
-The official bundle ID is `cloud.eldstad.app`. To sign an official build, select the Eldstad Apple Developer team in Xcode. The iPad app also runs on compatible Apple silicon Macs.
+The official bundle ID is `cloud.eldstad.app`. To sign an official build, select the Eldstad Apple Developer team in Xcode. The dedicated Mac build keeps this ID and the existing notification service extension, and uses macOS distribution profiles and entitlements. Upload the Mac archive to the macOS platform of the existing App Store Connect record for internal TestFlight.
+
+Before a Mac release, verify migration from the iPad app on Apple silicon, including saved workspaces and sign-in state. In the signed Mac build, verify a real mention, an opted-in message preview, and opening the matching thread with the app both running and quit.
 
 The client supports same-origin sign-in, such as a workspace password. Google and company SSO need a browser sign-in handoff back to the app.
 

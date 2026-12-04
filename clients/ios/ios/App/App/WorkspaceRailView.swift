@@ -42,7 +42,7 @@ final class WorkspaceRailView: UIView {
 
     static let width: CGFloat = 66
     fileprivate static let captionFont = UIFont.systemFont(
-        ofSize: ProcessInfo.processInfo.isiOSAppOnMac ? 11 : 10,
+        ofSize: ProcessInfo.processInfo.isEldstadRunningOnMac ? 11 : 10,
         weight: .semibold
     )
 
@@ -93,7 +93,7 @@ final class WorkspaceRailView: UIView {
         addSubview(manage)
 
         let safeArea = safeAreaLayoutGuide
-        let dividerTop = ProcessInfo.processInfo.isiOSAppOnMac ? topAnchor : scrollView.topAnchor
+        let dividerTop = ProcessInfo.processInfo.isEldstadRunningOnMac ? topAnchor : scrollView.topAnchor
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 8),
             scrollView.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),

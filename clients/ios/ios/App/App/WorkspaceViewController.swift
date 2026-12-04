@@ -56,7 +56,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         // The server WebView has no Capacitor bridge. Observe layout and the signed-in label in an isolated world.
-        if ProcessInfo.processInfo.isiOSAppOnMac {
+        if ProcessInfo.processInfo.isEldstadRunningOnMac {
             configuration.userContentController.addUserScript(WKUserScript(
                 source: """
                     const macStyles = document.createElement("style");
@@ -249,7 +249,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         webView.uiDelegate = self
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
-        if ProcessInfo.processInfo.isiOSAppOnMac { webView.scrollView.bounces = false }
+        if ProcessInfo.processInfo.isEldstadRunningOnMac { webView.scrollView.bounces = false }
         backGesture.edges = .left
         backGesture.isEnabled = false
         webView.addGestureRecognizer(backGesture)

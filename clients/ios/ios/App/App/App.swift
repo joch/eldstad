@@ -1,6 +1,10 @@
 import SwiftUI
 import Capacitor
 
+extension ProcessInfo {
+    var isEldstadRunningOnMac: Bool { isiOSAppOnMac || isMacCatalystApp }
+}
+
 @main
 struct CapacitorApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
