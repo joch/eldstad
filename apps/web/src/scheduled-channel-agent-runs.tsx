@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import type {
-  ScheduledChannelAgentRun, ScheduledChannelAgentRunErrorCode, ScheduledChannelAgentRunEvent, ScheduledChannelAgentRunTrace,
+  ScheduledChannelAgentPageReadReason, ScheduledChannelAgentRun, ScheduledChannelAgentRunErrorCode, ScheduledChannelAgentRunEvent,
+  ScheduledChannelAgentRunTrace,
 } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ChannelWorkflowDialog } from "./channel-workflow-dialog";
@@ -32,6 +33,12 @@ const runError = {
 } satisfies Record<ScheduledChannelAgentRunErrorCode, string>;
 
 const eventOutcome = { succeeded: "Succeeded", failed: "Failed", blocked: "Blocked" } as const;
+
+const pageReadReason = {
+  invalid_url: "The address must be a public HTTPS URL.",
+  link_not_allowed: "This URL wasn’t among the links the agent could follow in this run.",
+  fetch_failed: "The page fetch returned an error.",
+} satisfies Record<ScheduledChannelAgentPageReadReason, string>;
 
 function duration(milliseconds: number): string {
   const elapsed = Math.max(0, milliseconds);
@@ -114,6 +121,8 @@ function RunDetails({ run, trace, error, now, onRetry, publishingRunId, publishE
             {(event.durationMs !== undefined || event.outcome) && <small>
               {[event.outcome && eventOutcome[event.outcome], event.durationMs !== undefined && duration(event.durationMs)].filter(Boolean).join(" · ")}
             </small>}
+            {event.page?.url && <code className="scheduled-run-page-url" dir="ltr">{event.page.url}</code>}
+            {event.page?.reason && <small>{pageReadReason[event.page.reason]}</small>}
           </div>
         </li>)}
       </ol> : !error && <p className="input-hint" role="status">{run.status === "queued" ? "Waiting to start…"

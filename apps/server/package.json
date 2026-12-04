@@ -23,6 +23,7 @@
     "fastify": "^5.12.8",
     "ipaddr.js": "2.5.0",
     "kysely": "^0.29.9",
+    "mdast-util-from-markdown": "^2.1.0",
     "nodemailer": "^10.6.2",
     "openai": "^7.66.0",
     "openid-client": "6.9.1",

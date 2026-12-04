@@ -4,6 +4,7 @@ import type {
 } from "@eldstad/protocol";
 import { type Expression, type Selectable, sql } from "kysely";
 import { channelAgentHistoryLimit, recentAgentMessages } from "./agent-conversation.js";
+import { parseBuiltInAgentUrl } from "./built-in-agent-http.js";
 import type { ChannelAgentScheduleRecord, ChannelAgentScheduleRunRecord, Database } from "./database-schema.js";
 import { nextTaskRun } from "./personal-agent-task-clock.js";
 import { RequestError, unavailable } from "./request-error.js";
@@ -24,6 +25,7 @@ const expiredRunError = { code: "interrupted", message: "The worker stopped befo
 const revokedRunError = { code: "access_revoked", message: "The schedule or agent no longer has access to this channel." } as const;
 const maxRunEvents = 200;
 const maxRunHistory = 30;
+const maxPageTraceUrlLength = 2_000;
 const claimDeadline = sql<Date>`clock_timestamp() + interval '150 seconds'`;
 const activeUnsharedChannel = sql<boolean>`channel.archived_at is null and ${isRoomChannel}
   and not exists (
@@ -243,9 +245,10 @@ export async function readChannelAgentRunTrace(database: Database, agentId: stri
   const rows = await database.selectFrom("channel_agent_schedule_run_events").selectAll().where("run_id", "=", runId).orderBy("id").limit(maxRunEvents).execute();
   const preview = row.trigger === "test" && row.preview_body
     ? { body: row.preview_body, canPublish: await mayPublishTestRun(database, userId, agentId, channelId) } : undefined;
-  return { run: runOf(row), events: rows.map(({ id, at, type, turn, tool, duration_ms, outcome }) => ({
+  return { run: runOf(row), events: rows.map(({ id, at, type, turn, tool, duration_ms, outcome, page_url, page_reason }) => ({
     id, at: at.toISOString(), type, ...(turn !== null && { turn }), ...(tool && { tool }),
     ...(duration_ms !== null && { durationMs: duration_ms }), ...(outcome && { outcome }),
+    ...((page_url || page_reason) && { page: { ...(page_url && { url: page_url }), ...(page_reason && { reason: page_reason }) } }),
   })), ...(preview && { preview }) };
 }
 
@@ -332,6 +335,18 @@ export async function publishChannelAgentTestRun(database: Database, userId: str
   return runOf({ ...published, read_at: now });
 }
 
+function pageTraceUrl(value: string | undefined, blocked: boolean): string | null {
+  if (!value || value.length > maxPageTraceUrlLength) return null;
+  try {
+    const url = parseBuiltInAgentUrl(value);
+    // Keep only the origin for blocked targets, which may have been invented by the model.
+    const displayUrl = blocked ? url.origin : url.origin + url.pathname;
+    return displayUrl.length <= maxPageTraceUrlLength ? displayUrl : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function recordChannelAgentRunEvent(database: Database, job: ChannelAgentScheduleJob, event: ChannelAgentScheduleEvent): Promise<void> {
   await database.transaction().execute(async (transaction) => {
     const row = await transaction.selectFrom("channel_agent_schedule_runs").select(["turns", "event_count"])
@@ -346,10 +361,12 @@ export async function recordChannelAgentRunEvent(database: Database, job: Channe
       const duration = event.durationMs;
       const durationMs = duration !== undefined && Number.isFinite(duration) && duration >= 0
         ? Math.min(2_147_483_647, Math.round(duration)) : null;
+      const page = event.type === "tool_finished" && event.tool === "read_public_page" ? event.page : undefined;
       await transaction.insertInto("channel_agent_schedule_run_events").values({
         run_id: job.claimId, id: eventCount, type: event.type, turn: event.turn ?? null,
         tool: event.tool?.replaceAll("\u0000", "").trim().slice(0, 120) || null,
         duration_ms: durationMs, outcome: event.outcome ?? null,
+        page_url: pageTraceUrl(page?.url, event.outcome === "blocked"), page_reason: page?.reason ?? null,
       }).execute();
     }
     await transaction.updateTable("channel_agent_schedule_runs").set({ turns, event_count: eventCount }).where("id", "=", job.claimId).execute();

@@ -2,7 +2,7 @@ import type {
   AgentApprovalDraftEdits, AgentOAuthScope, AgentScope, AiProviderKind, BuiltInAgentListenEvent,
   BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
   ChannelAgentScheduleInput, ChannelAgentWorkflowInput, ChannelPostingPolicy, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
-  ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, ScheduledChannelAgentRun, ScheduledChannelAgentRunEvent,
+  ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, ScheduledChannelAgentPageReadReason, ScheduledChannelAgentRun, ScheduledChannelAgentRunEvent,
   ScheduledChannelAgentRunErrorCode, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { ColumnType, Generated, Kysely } from "kysely";
@@ -123,6 +123,7 @@ export type ChannelAgentScheduleRunRecord = {
 type ChannelAgentScheduleRunEventRecord = {
   run_id: string; id: number; at: Generated<Date>; type: ScheduledChannelAgentRunEvent["type"];
   turn: number | null; tool: string | null; duration_ms: number | null; outcome: NonNullable<ScheduledChannelAgentRunEvent["outcome"]> | null;
+  page_url: string | null; page_reason: ScheduledChannelAgentPageReadReason | null;
 };
 export type BuiltInAgentOAuthFlow = {
   id: string; state_digest: string; user_id: string; channel_id: string; agent_id: string | null; url: string;

@@ -703,6 +703,8 @@ export interface ScheduledChannelAgentRun {
   publishedAt?: string;
 }
 
+export type ScheduledChannelAgentPageReadReason = "invalid_url" | "link_not_allowed" | "fetch_failed";
+
 export interface ScheduledChannelAgentRunEvent {
   id: number;
   at: string;
@@ -711,6 +713,7 @@ export interface ScheduledChannelAgentRunEvent {
   tool?: string;
   durationMs?: number;
   outcome?: "succeeded" | "failed" | "blocked";
+  page?: { url?: string; reason?: ScheduledChannelAgentPageReadReason };
 }
 
 export interface ScheduledChannelAgentRunTrace {

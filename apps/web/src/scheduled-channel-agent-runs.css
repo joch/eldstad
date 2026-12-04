@@ -49,6 +49,7 @@
 .scheduled-run-timeline li + li { border-block-start: 1px solid var(--divider); }
 .scheduled-run-timeline time { color: var(--quiet); font-variant-numeric: tabular-nums; }
 .scheduled-run-timeline li > div { display: grid; gap: 2px; min-width: 0; }
+.scheduled-run-page-url { font-size: 12px; overflow-wrap: anywhere; }
 .scheduled-run-error { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--divider); border-radius: 6px; }
 .scheduled-run-error p, .scheduled-run-read-error p { margin: 0; }
 .scheduled-run-read-error { display: grid; gap: 4px; justify-items: start; }

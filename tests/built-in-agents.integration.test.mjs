@@ -15,7 +15,7 @@ import {
   alternateConnectorUrl, connectorAnswer, connectorUrl, openaiBaseUrl, opperBaseUrl, publicPageAnswer,
   contextFixtures, listeningFixtures, memberJoinFixtures, personalAgentModel, personalConnectorQuestion, personalDisconnectQuestion, personalDraft,
   personalOAuthQuestion, privateBeacon, publicBeacon, sampleAnswer, secondConnectorAnswer,
-  scheduledChannelFixture, secondConnectorUrl, steeringFixtures, waitForSteeringSignal, workflowWritePrompt, writeAnswer, writeArguments, writeQuestion,
+  scheduledChannelFixture, scheduledPreviewPages, secondConnectorUrl, steeringFixtures, waitForSteeringSignal, workflowWritePrompt, writeAnswer, writeArguments, writeQuestion,
   draftConnectorUrl, editDraftQuestion, fixtureDraftSent, fixtureMessage,
   writingDraftQuestion, writingDraftRevise, writingDraftConflict, writingDraftIndependent,
   personalHistoryQuestion, personalHistoryRevoked, personalStopQuestion, personalRetryQuestion,
@@ -101,7 +101,7 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
 
 test("channel agents can run independently with separate MCP credentials", {
   skip: !databaseSetting && "Set ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL to a fresh disposable loopback PostgreSQL database.",
-  timeout: 120_000,
+  timeout: 150_000,
 }, async (t) => {
   const database = new URL(databaseSetting);
   const { scheduledChannelAgentRunLimits: scheduledRunBudget } = await import("../apps/server/dist/built-in-agent-runtime.js");
@@ -163,7 +163,7 @@ test("channel agents can run independently with separate MCP credentials", {
     const runKeys = new Set(["id", "trigger", "scheduledFor", "startedAt", "finishedAt", "status", "provider", "model", "turns", "maxTurns",
       "timeoutMs", "error", "messageId", "publishedAt"]);
     assert.ok(Object.keys(trace.run).every((key) => runKeys.has(key)), "run summaries only expose their allowed metadata fields");
-    const eventKeys = new Set(["id", "at", "type", "turn", "tool", "durationMs", "outcome"]);
+    const eventKeys = new Set(["id", "at", "type", "turn", "tool", "durationMs", "outcome", "page"]);
     let previousId = 0;
     for (const event of trace.events) {
       assert.ok(Object.keys(event).every((key) => eventKeys.has(key)), "trace events only expose their allowed metadata fields");
@@ -171,13 +171,25 @@ test("channel agents can run independently with separate MCP credentials", {
       previousId = event.id;
       assert.ok(Date.parse(event.at) > 0);
       if (event.durationMs !== undefined) assert.ok(Number.isFinite(event.durationMs) && event.durationMs >= 0);
+      if (event.page) {
+        assert.equal(event.type, "tool_finished");
+        assert.equal(event.tool, "read_public_page");
+        assert.ok(Object.keys(event.page).every((key) => key === "url" || key === "reason"));
+        if (event.page.url) {
+          const target = new URL(event.page.url);
+          assert.equal(target.protocol, "https:");
+          assert.equal(target.username + target.password + target.search + target.hash, "");
+          if (event.outcome === "blocked") assert.equal(event.page.url, target.origin);
+        }
+      }
     }
     const encoded = JSON.stringify(metadata);
     for (const source of [scheduledChannelFixture.instructions, scheduledChannelFixture.prompt, scheduledChannelFixture.topic,
       scheduledChannelFixture.exhausted.prompt, scheduledChannelFixture.exhausted.topic, scheduledChannelFixture.restart.prompt,
       scheduledChannelFixture.restart.topic, scheduledChannelFixture.preview.testPrompt, scheduledChannelFixture.preview.topic,
       scheduledChannelFixture.preview.testDigest, scheduledChannelFixture.commit, scheduledChannelFixture.digest, "joch/eldstad",
-      connectorToken, openaiKey, opperKey, scheduledChannelFixture.connector]) {
+      connectorToken, openaiKey, opperKey, scheduledChannelFixture.connector, scheduledPreviewPages.detail,
+      "fixture-page-query", "unlisted-fixture-path"]) {
       assert.ok(!encoded.includes(source), "run traces omit credentials, prompts, channel content, and tool arguments and results");
     }
   }
@@ -1861,6 +1873,8 @@ test("channel agents can run independently with separate MCP credentials", {
   });
 
   await t.test("a schedule test stays private until its requester publishes it once", async () => {
+    await app.close();
+    app = await launch(opperKey);
     const report = scheduledChannelFixture.preview;
     const { room, agent, config, path } = await createScheduledTraceFixture("preview-digests", report, restartedOwner);
     const agentPath = `${settingsPath}/${agent.id}`;
@@ -1871,7 +1885,8 @@ test("channel agents can run independently with separate MCP credentials", {
     const scheduleState = async () => (await pool.query(
       "select next_run_at, occurrence_id, claim_id, last_run_at, last_error, last_succeeded_for from channel_agent_schedules where agent_id = $1 and channel_id = $2",
       [agent.id, room.id])).rows[0];
-    const pausedConfig = { ...config, schedules: [{ ...config.schedules[0], prompt: report.testPrompt, paused: true }] };
+    const pausedConfig = { ...config, provider: { kind: "opper", model: "fixture/model-alpha" }, web: true,
+      schedules: [{ ...config.schedules[0], prompt: report.testPrompt, paused: true }] };
     let manager = restartedOwner;
     try {
       const scheduled = await waitForScheduledRun(path, manager, ({ status }) => status === "succeeded");
@@ -1904,13 +1919,20 @@ test("channel agents can run independently with separate MCP credentials", {
 
       const testRun = await waitForScheduledRun(path, manager, ({ id, status }) => id === queued.id && status === "succeeded");
       assert.equal(testRun.trigger, "test");
-      assert.equal(testRun.turns, 2);
+      assert.equal(testRun.turns, 6);
       assert.equal(testRun.messageId, undefined);
       assert.equal(testRun.publishedAt, undefined);
       const preview = await json(detailPath(testRun), { cookie: manager });
       assert.deepEqual(preview.run, testRun);
       assert.deepEqual(preview.preview, { body: report.testDigest, canPublish: true });
       assertSafeScheduledTrace(preview);
+      const { source, linked, blocked, failed } = scheduledPreviewPages;
+      assert.deepEqual(preview.events.filter(({ page }) => page).map(({ outcome, page }) => ({ outcome, page })), [
+        { outcome: "succeeded", page: { url: source.split("?")[0] } },
+        { outcome: "succeeded", page: { url: linked.split("?")[0] } },
+        { outcome: "blocked", page: { url: new URL(blocked).origin, reason: "link_not_allowed" } },
+        { outcome: "failed", page: { url: failed.split("?")[0], reason: "fetch_failed" } },
+      ]);
       assert.ok(!JSON.stringify(await json(path, { cookie: manager })).includes(report.testDigest), "test listings expose metadata only");
       assert.deepEqual(await scheduleState(), savedSchedule, "running a test leaves the saved schedule and last result unchanged");
       assert.deepEqual(await chat(requester.cookie), initialMessages);
