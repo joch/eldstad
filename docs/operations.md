@@ -117,6 +117,8 @@ Versioned images show their installed version in **Settings → About Eldstad**.
 
 ## Native mention notifications for the Apple app
 
+To use the Eldstad-hosted push relay with the official app, follow [Dash enrollment for self-hosted workspaces](native-push-relay.md#instance-onboarding).
+
 Enable native push on a workspace you operate and trust with the APNs key for `cloud.eldstad.app`. Use a production key scoped to that app. Mount the `.p8` file read-only and set these variables in the server container's environment. With Docker Compose, use a workspace-specific override for the mount and variables.
 
 | Variable | Value |
