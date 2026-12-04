@@ -311,7 +311,6 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
     <button type="button" className="text-button built-in-agent-back" disabled={Boolean(pending)} onClick={onBack}>
       <ChatIcon name="chevronDown" />Back to agents
     </button>
-    {notice && <p className="members-notice" role="status">{notice}</p>}
     <fieldset disabled={Boolean(pending)}>
       <legend>{saved ? `Edit @${saved.name}` : "New channel agent"}</legend>
       {saved && <section className="profile-avatar-section built-in-agent-photo" aria-labelledby={id + "-photo"}>
@@ -343,33 +342,39 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
       <textarea className="built-in-agent-instructions" id={id + "-instructions"} rows={6} value={draft.instructions}
         maxLength={maxBuiltInAgentInstructionsLength} required onChange={(event) => edit({ instructions: event.currentTarget.value })} />
     </fieldset>
-    <div className="built-in-agent-channels">
-      <AgentChannelPicker legend="Channels and triggers" options={channelOptions} value={draft.channelIds} onChange={editChannels}
-        pending={Boolean(pending)} limit={maxBuiltInAgentChannels} selectedDetails={({ id, label }) => {
-          const events = draft.listenSubscriptions.find(({ channelId }) => channelId === id)?.events ?? [];
-          const schedule = draft.schedules.find(({ channelId }) => channelId === id);
-          const savedSchedule = savedSchedules.get(id);
-          const available = availableChannels.has(id);
-          return <>
-            <fieldset className="built-in-agent-channel-events" aria-label={`Listen for events in ${label}`}>
-              <legend>Listen for</legend>
-              <div className="built-in-agent-event-options">
-                {builtInAgentListenEvents.map((event) => {
-                  const checked = events.includes(event);
-                  return <label key={event}>
-                    <input type="checkbox" checked={checked} disabled={!checked && !available}
-                      onChange={(change) => editListenEvent(id, event, change.currentTarget.checked)} />
-                    {listenEventLabels[event]}
-                  </label>;
-                })}
-              </div>
-            </fieldset>
-            <ChannelAgentScheduleFields channelId={id} channelLabel={label} schedule={schedule}
-              saved={sameSchedule(schedule, savedSchedule) ? savedSchedule : undefined}
-              available={available} enabled={draft.enabled} onChange={(updated) => editSchedule(id, updated)}
-              onViewRuns={currentChannels.includes(id) ? () => setRunHistory({ channelId: id, label }) : undefined} />
-          </>;
-        }} />
+    <fieldset className="built-in-agent-channels" disabled={Boolean(pending)}>
+      <legend>Channels and triggers</legend>
+      {channelOptions.length > 0 && <details className="built-in-agent-channel-assignment" open={!saved}>
+        <summary>Choose channels</summary>
+        <AgentChannelPicker legend="Channel assignment" options={channelOptions} value={draft.channelIds} onChange={editChannels}
+          pending={Boolean(pending)} limit={maxBuiltInAgentChannels} pageSize={8} />
+      </details>}
+      {channelOptions.filter(({ id }) => draft.channelIds.includes(id)).map(({ id, label }) => {
+        const events = draft.listenSubscriptions.find(({ channelId }) => channelId === id)?.events ?? [];
+        const schedule = draft.schedules.find(({ channelId }) => channelId === id);
+        const savedSchedule = savedSchedules.get(id);
+        const available = availableChannels.has(id);
+        return <div className="built-in-agent-channel-entry" key={id}>
+          <h4>{label}</h4>
+          <fieldset className="built-in-agent-channel-events" aria-label={`Listen for events in ${label}`}>
+            <legend>Listen for</legend>
+            <div className="built-in-agent-event-options">
+              {builtInAgentListenEvents.map((event) => {
+                const checked = events.includes(event);
+                return <label key={event}>
+                  <input type="checkbox" checked={checked} disabled={!checked && !available}
+                    onChange={(change) => editListenEvent(id, event, change.currentTarget.checked)} />
+                  {listenEventLabels[event]}
+                </label>;
+              })}
+            </div>
+          </fieldset>
+          <ChannelAgentScheduleFields channelId={id} channelLabel={label} schedule={schedule}
+            saved={sameSchedule(schedule, savedSchedule) ? savedSchedule : undefined}
+            available={available} enabled={draft.enabled} onChange={(updated) => editSchedule(id, updated)}
+            onViewRuns={currentChannels.includes(id) ? () => setRunHistory({ channelId: id, label }) : undefined} />
+        </div>;
+      })}
       {unavailableChannels.length > 0 && draft.enabled && <p className="input-hint">Deselect unavailable channels or disable the agent.</p>}
       {!channelOptions.length && <p className="input-hint">You need a local channel you can manage to set up an agent.</p>}
       <label className="built-in-agent-toggle">
@@ -377,7 +382,7 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
           onChange={(event) => edit({ enabled: event.currentTarget.checked })} />
         Enable the agent in selected channels
       </label>
-    </div>
+    </fieldset>
     <fieldset disabled={Boolean(pending)}>
       <legend>Model provider</legend>
       <OptionPicker label="Provider" stacked options={providerOptions} value={provider.kind}
@@ -406,8 +411,11 @@ function AgentEditor({ settings, saved, notice, onSaved, onBack, onPendingChange
           setError("");
         }} />
     </fieldset>
-    {error && <p className="form-error" role="alert">{error}</p>}
-    <button type="submit" className="primary" disabled={!canSave || Boolean(pending)}>{pending === "save" ? "Saving…" : "Save agent"}</button>
+    <div className="built-in-agent-actions">
+      {notice && <p className="members-notice" role="status">{notice}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <button type="submit" className="primary" disabled={!canSave || Boolean(pending)}>{pending === "save" ? "Saving…" : "Save agent"}</button>
+    </div>
     {saved && runHistory && createPortal(<ScheduledChannelAgentRuns agentId={saved.id} channelId={runHistory.channelId}
       channelLabel={runHistory.label} onSessionExpired={onSessionExpired} onClose={() => setRunHistory(undefined)} />, document.body)}
   </form>;

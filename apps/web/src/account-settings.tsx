@@ -154,7 +154,7 @@ export function AccountSettings({ entry, user, directory, sharedChannels, google
       panel: active === "about" ? <AboutEldstad /> : null },
   ];
 
-  return <SettingsDialog title="Settings" subtitle={workspace?.name} closeLabel="Close settings"
+  return <SettingsDialog title="Settings" subtitle={workspace?.name} closeLabel="Close settings" wide={activePage === "workspace-ai"}
     sections={sections} active={activePage} pending={pending} startInDirectory={entry.showDirectory}
     onClose={() => { if (profile.canClose()) onClose(); }}
     onSelect={(next) => {
