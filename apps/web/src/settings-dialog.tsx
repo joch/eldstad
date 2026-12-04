@@ -115,14 +115,13 @@ export function SettingsSectionView<Id extends string>(
 }
 
 export function SettingsDialog<Id extends string>({
-  title, subtitle, closeLabel, onClose, detail, wide, startInDirectory = false, ...selection
+  title, subtitle, closeLabel, onClose, detail, startInDirectory = false, ...selection
 }: SectionSelection<Id> & {
   title: string;
   subtitle?: string;
   closeLabel: string;
   onClose: () => void;
   detail?: SettingsDetail;
-  wide?: boolean;
   startInDirectory?: boolean;
 }) {
   const id = useId();
@@ -156,7 +155,7 @@ export function SettingsDialog<Id extends string>({
     requestAnimationFrame(() => directory.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus());
   }
 
-  return <dialog className="members-dialog settings-dialog" aria-labelledby={`${id}-title`} ref={dialog} data-wide={wide || undefined}
+  return <dialog className="members-dialog settings-dialog" aria-labelledby={`${id}-title`} ref={dialog}
     onCancel={(event) => { event.preventDefault(); if (!pending) onClose(); }}
     onKeyDown={(event) => event.stopPropagation()}>
     <div className="settings-layout" data-tabs={showTabs || undefined}

@@ -194,35 +194,59 @@
 .built-in-agent-instructions { line-height: 1.55; }
 .built-in-agent-toggle { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .built-in-agent-toggle input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
-.built-in-agent-form .built-in-agent-channels {
+.built-in-agent-channels {
   display: grid;
   gap: 12px;
   min-width: 0;
 }
-.built-in-agent-channel-assignment summary { width: fit-content; cursor: pointer; font-size: 13px; font-weight: 650; }
-.built-in-agent-channel-assignment[open] summary { margin-block-end: 10px; }
-.built-in-agent-channel-assignment .agent-channel-picker legend { padding-block-end: 0; }
-.built-in-agent-channel-assignment .agent-channel-options {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-  max-block-size: none;
-  overflow: visible;
-}
-.agent-channel-more { justify-self: start; }
-.built-in-agent-channel-entry {
+.built-in-agent-channels .agent-channel-options { max-block-size: none; overflow: visible; padding: 0; }
+.agent-channel-more, .built-in-agent-choose-channels { justify-self: start; }
+.built-in-agent-channels .agent-channel-entry {
   display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: stretch;
+}
+.built-in-agent-channels .agent-channel-entry + .agent-channel-entry { border-block-start: 1px solid var(--divider); }
+.built-in-agent-channels .agent-channel-entry > .agent-channel-option {
+  grid-column: 1 / -1;
+  min-height: 44px;
+  padding-inline: 14px;
+}
+.agent-channel-assignment-toggle { display: grid; place-items: center; cursor: pointer; }
+.agent-channel-assignment-toggle input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.built-in-agent-channel-expand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 12px 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.built-in-agent-channel-expand .chat-icon { flex: none; width: 15px; height: 15px; }
+.built-in-agent-channel-expand[aria-expanded="true"] .chat-icon { transform: rotate(180deg); }
+.built-in-agent-channel-expand:hover { color: var(--accent); }
+.built-in-agent-channel-configuration:not([hidden]) {
+  display: grid;
+  grid-column: 1 / -1;
   gap: 10px;
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--divider);
-  border-radius: 8px;
+  padding: 8px 14px 14px;
   background: var(--panel);
 }
-.built-in-agent-channel-entry h4 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .built-in-agent-channel-events legend { margin: 0; padding-block-end: 6px; color: var(--quiet); font-size: 12px; }
 .built-in-agent-channel-schedule { padding-block-start: 8px; border-block-start: 1px solid var(--divider); }
-.built-in-agent-channel-schedule summary { cursor: pointer; font-size: 12px; font-weight: 700; }
-.built-in-agent-channel-schedule summary small { margin-inline-start: 6px; color: var(--quiet); font-size: inherit; font-weight: 400; }
-.built-in-agent-channel-schedule[open] summary { margin-block-end: 8px; }
+.built-in-agent-channel-schedule h4 { margin: 0 0 8px; font-size: 12px; font-weight: 700; }
+.built-in-agent-channel-schedule h4 small { margin-inline-start: 6px; color: var(--quiet); font-size: inherit; font-weight: 400; }
 .built-in-agent-run-link { justify-self: start; }
 .built-in-agent-event-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .built-in-agent-event-options label {
@@ -347,12 +371,11 @@
 .channel-lifecycle { padding-block-start: 18px; border-block-start: 1px solid var(--divider); }
 :is(.channel-ownership-confirmation, .channel-ownership-notice) { overflow-wrap: anywhere; }
 .members-dialog.settings-dialog {
-  width: min(var(--settings-width, 940px), calc(100vw - 2 * max(24px, var(--safe-area-left), var(--safe-area-right))));
-  height: min(var(--settings-height, 704px), calc(100dvh - 2 * max(24px, var(--safe-area-top), var(--safe-area-bottom))));
+  width: min(940px, calc(100vw - 2 * max(24px, var(--safe-area-left), var(--safe-area-right))));
+  height: min(704px, calc(100dvh - 2 * max(24px, var(--safe-area-top), var(--safe-area-bottom))));
   max-height: none;
   overflow: hidden;
 }
-.members-dialog.settings-dialog[data-wide] { --settings-width: 1120px; --settings-height: 860px; }
 .settings-layout {
   display: grid;
   grid-template: "header" auto "panel" minmax(0, 1fr) / minmax(0, 1fr);
