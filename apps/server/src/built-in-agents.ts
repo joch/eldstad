@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { toUSVString } from "node:util";
 import {
-  builtInAgentListenEvents, maxBuiltInAgentChannels, maxBuiltInAgentInstructionsLength,
+  builtInAgentListenEvents, builtInAgentRunLimitBounds, maxBuiltInAgentChannels, maxBuiltInAgentInstructionsLength,
   type BuiltInAgentProviderInput, type ChatUser, type PersonalAgentModelSettings, type ScheduledChannelAgentRun,
 } from "@eldstad/protocol";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
@@ -16,7 +16,7 @@ import { approvalDecisionInput, approvalDraftRevisionInput, readAgentCheckpoint,
 import { reviseMcpApprovalDraft } from "./agent-approval-draft.js";
 import { AgentRunTrace } from "./built-in-agent-run-trace.js";
 import {
-  BuiltInAgentRuntimeError, channelAgentEventActions, runBuiltInAgent, scheduledChannelAgentRunLimits, testBuiltInAgentProvider,
+  BuiltInAgentRuntimeError, channelAgentEventActions, runBuiltInAgent, testBuiltInAgentProvider,
 } from "./built-in-agent-runtime.js";
 import { discoverBuiltInAgentConnector } from "./built-in-agent-tools.js";
 import {
@@ -39,6 +39,7 @@ const agentParams = z.object({ agentId: uuid });
 const scheduleHistoryParams = agentParams.extend({ channelId: uuid });
 const scheduleTraceParams = scheduleHistoryParams.extend({ runId: uuid });
 const scheduleTestInput = z.strictObject({ idempotencyKey: uuid });
+const workerCleanupAllowance = 20_000;
 // Every assigned channel can carry a schedule prompt, including escaped JSON characters.
 const configBodyLimit = 2 * 1024 * 1024;
 const providerKind = z.enum(["openai", "opper"]);
@@ -57,6 +58,11 @@ const listenSubscriptionInput = z.strictObject({
   events: z.array(z.enum(builtInAgentListenEvents)).min(1).max(builtInAgentListenEvents.length)
     .refine((events) => new Set(events).size === events.length),
 });
+const runLimitsInput = z.strictObject({
+  maxTurns: z.number().int().min(builtInAgentRunLimitBounds.maxTurns.min).max(builtInAgentRunLimitBounds.maxTurns.max).nullable(),
+  timeoutSeconds: z.number().int().min(builtInAgentRunLimitBounds.timeoutSeconds.min)
+    .max(builtInAgentRunLimitBounds.timeoutSeconds.max).nullable(),
+});
 const configInput = z.strictObject({
   name: z.string().trim().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/),
   instructions: z.string().trim().min(1).max(maxBuiltInAgentInstructionsLength),
@@ -66,6 +72,7 @@ const configInput = z.strictObject({
   schedules: z.array(channelAgentScheduleInput).max(maxBuiltInAgentChannels).optional(),
   enabled: z.boolean(),
   provider: providerInput,
+  runLimits: runLimitsInput.optional(),
   web: z.boolean(),
   connectors: connectorConfigInput,
 }).refine(({ channelId, channelIds }) => channelIds
@@ -277,7 +284,7 @@ export function registerBuiltInAgentRoutes(
     const user = await requireUser(request);
     const { agentId, channelId } = parse(scheduleHistoryParams, request.params, "Choose an agent and channel.");
     const { idempotencyKey } = parse(scheduleTestInput, request.body, "Choose a valid test run ID.");
-    const run = await store.enqueueChannelAgentTestRun(user.id, agentId, channelId, idempotencyKey, scheduledChannelAgentRunLimits);
+    const run = await store.enqueueChannelAgentTestRun(user.id, agentId, channelId, idempotencyKey);
     return reply.code(202).send({ run });
   });
   app.post(`${scheduleRunsPath}/:runId/publish`, { bodyLimit: 1024 }, async (request) => {
@@ -329,7 +336,7 @@ function builtInAgentContextDigest({ agent, thread, precedingReplies, request, w
 async function handleJob(store: ChatStore, secret: string, origin: string, providers: AiProviderRegistry, job: BuiltInAgentJob,
   shutdown: AbortSignal, emitTyping: ReturnType<typeof createChatTyping>) {
   const startedAt = new Date();
-  const timeout = AbortSignal.timeout(75_000);
+  const timeout = AbortSignal.timeout(job.limits.timeoutMs + workerCleanupAllowance);
   const stopMonitor = new AbortController();
   const revoke = new AbortController();
   const signal = AbortSignal.any([shutdown, timeout, revoke.signal]);
@@ -369,6 +376,7 @@ async function handleJob(store: ChatStore, secret: string, origin: string, provi
     const body = await runBuiltInAgent({
       name: agent.name,
       instructions: agent.instructions,
+      limits: job.limits,
       workflowInvocation: Boolean(workflow),
       listenEvent: automatic,
       input: JSON.stringify({
@@ -453,7 +461,7 @@ async function handleScheduledJob(store: ChatStore, secret: string, origin: stri
   job: ChannelAgentScheduleJob, shutdown: AbortSignal, onError: () => void) {
   const stopMonitor = new AbortController();
   const revoked = new AbortController();
-  const deadline = AbortSignal.timeout(75_000);
+  const deadline = AbortSignal.timeout(job.limits.timeoutMs + workerCleanupAllowance);
   const signal = AbortSignal.any([shutdown, revoked.signal, deadline]);
   const monitor = monitorAgentRun(() => store.mayRunChannelAgentSchedule(job),
     AbortSignal.any([signal, stopMonitor.signal]), revoked);
@@ -483,6 +491,7 @@ async function handleScheduledJob(store: ChatStore, secret: string, origin: stri
       const body = await runBuiltInAgent({
         name: agent.name,
         instructions: agent.instructions,
+        limits: job.limits,
         scheduled: true,
         trace,
         input: JSON.stringify({
@@ -547,7 +556,7 @@ export async function runScheduledChannelAgentWorker(store: ChatStore, secret: s
       await store.pruneChannelAgentRuns().catch(onError);
     }
     try {
-      const job = await store.claimChannelAgentSchedule(scheduledChannelAgentRunLimits) ?? await store.claimChannelAgentTestRun();
+      const job = await store.claimChannelAgentSchedule() ?? await store.claimChannelAgentTestRun();
       if (job) {
         await handleScheduledJob(store, secret, origin, providers, job, shutdown, onError);
         continue;

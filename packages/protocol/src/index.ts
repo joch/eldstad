@@ -722,6 +722,18 @@ export interface ScheduledChannelAgentRunTrace {
   preview?: { body: string; canPublish: boolean };
 }
 
+export const builtInAgentRunLimitBounds = {
+  maxTurns: { min: 1, max: 100 },
+  timeoutSeconds: { min: 5, max: 600 },
+} as const;
+
+export const builtInAgentRunDefaults = { maxTurns: 5, scheduledMaxTurns: 50, timeoutSeconds: 55 } as const;
+
+export interface BuiltInAgentRunLimits {
+  maxTurns: number | null;
+  timeoutSeconds: number | null;
+}
+
 export interface BuiltInAgentConfigInput {
   name: string;
   instructions: string;
@@ -731,6 +743,7 @@ export interface BuiltInAgentConfigInput {
   schedules?: ChannelAgentScheduleInput[];
   enabled: boolean;
   provider: BuiltInAgentProviderInput;
+  runLimits?: BuiltInAgentRunLimits;
   web: boolean;
   connectors: BuiltInAgentConnectorInput[];
 }

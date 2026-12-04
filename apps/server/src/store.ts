@@ -22,6 +22,7 @@ import { type Expression, type ExpressionBuilder, Kysely, type NotNull, Postgres
 import { DatabaseError, Pool } from "pg";
 import { channelAgentHistoryLimit, includeSelectedAgentMessage, recentAgentMessages } from "./agent-conversation.js";
 import { readAgentEventBatch, type AgentMessageEventRow } from "./agent-event-batch.js";
+import { channelAgentClaimDeadline, channelAgentRunLimits, type ChannelAgentRunLimits } from "./built-in-agent-run-limits.js";
 import { createChannelBatches } from "./channel-batches.js";
 import type { ChannelDeltaReader, ChannelDeltaResult } from "./channel-delta-batches.js";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
@@ -87,7 +88,7 @@ type BuiltInAgentDetails = BuiltInAgentRecord & { name: string; avatar_id: strin
 
 function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAgentConnectorRecord[], schedules: ChannelAgentSchedule[] = []): BuiltInAgentConfig {
   const { agent_id, name, channel_id, channel_ids, listen_subscriptions,
-    enabled, instructions, web, provider_kind, provider_model, avatar_id } = settings;
+    enabled, instructions, web, provider_kind, provider_model, avatar_id, max_run_turns, run_timeout_seconds } = settings;
   return {
     id: agent_id, name, channelId: channel_id, channelIds: channel_ids, enabled, instructions, web,
     listenSubscriptions: channel_ids.flatMap((channelId) => {
@@ -95,6 +96,9 @@ function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAg
       return events?.length ? [{ channelId, events }] : [];
     }),
     provider: { kind: provider_kind, model: provider_model },
+    ...((max_run_turns !== null || run_timeout_seconds !== null) && {
+      runLimits: { maxTurns: max_run_turns, timeoutSeconds: run_timeout_seconds },
+    }),
     ...(schedules.length && { schedules }),
     ...(avatar_id && { avatarId: avatar_id }),
     connectors: connectors.map(({ url, tools, token, oauth_state, oauth_needs_reconnect }) => ({
@@ -103,7 +107,8 @@ function builtInAgentConfig(settings: BuiltInAgentDetails, connectors: BuiltInAg
     })),
   };
 }
-export type BuiltInAgentJob = Pick<BuiltInAgentRunRecord, "id" | "channel_id" | "thread_id" | "requester_id"> & { claim_id: string };
+export type BuiltInAgentJob = Pick<BuiltInAgentRunRecord, "id" | "channel_id" | "thread_id" | "requester_id">
+  & { claim_id: string; limits: ChannelAgentRunLimits };
 export type BuiltInAgentOutput = { body: string | null; reaction?: string } | { error: string; retryable: boolean } | "skip";
 
 type CustomRoleInput = Pick<CustomWorkspaceRole, "name" | "handle">;
@@ -4236,6 +4241,8 @@ export class ChatStore {
         throw new RequestError(403, "Channel agents are disabled in this community.");
       }
       const previous = updateId ? await this.managedBuiltInAgent(transaction, workspaceId, userId, updateId) : undefined;
+      const maxRunTurns = input.runLimits ? input.runLimits.maxTurns : previous?.max_run_turns ?? null;
+      const runTimeoutSeconds = input.runLimits ? input.runLimits.timeoutSeconds : previous?.run_timeout_seconds ?? null;
       const [primary, ...additional] = input.channelIds;
       const channelIds = [primary, ...additional.sort()];
       const requestedSubscriptions: BuiltInAgentRecord["listen_subscriptions"] = input.listenSubscriptions
@@ -4289,6 +4296,7 @@ export class ChatStore {
         && isDeepStrictEqual(previous.listen_subscriptions, listenSubscriptions)
         && previous.instructions === input.instructions && previous.web === input.web
         && previous.provider_kind === input.provider.kind && previous.provider_model === input.provider.model
+        && previous.max_run_turns === maxRunTurns && previous.run_timeout_seconds === runTimeoutSeconds
         && isDeepStrictEqual(savedConnectors, connectors)) {
         const schedules = await channelAgentSchedules.configureChannelAgentSchedules(transaction, agentId, userId, channelIds, input.schedules);
         return builtInAgentConfig(previous, savedConnectors, schedules);
@@ -4307,6 +4315,7 @@ export class ChatStore {
         workspace_id: workspaceId, agent_id: agentId, channel_id: primary, revision: randomUUID(),
         enabled: input.enabled, instructions: input.instructions, web: input.web, listen_subscriptions: listenSubscriptions,
         provider_kind: input.provider.kind, provider_model: input.provider.model,
+        max_run_turns: maxRunTurns, run_timeout_seconds: runTimeoutSeconds,
       };
       await transaction.insertInto("built_in_agent_settings").values(settings)
         .onConflict((conflict) => conflict.column("agent_id").doUpdateSet(settings)).execute();
@@ -4323,8 +4332,8 @@ export class ChatStore {
     });
   }
 
-  claimChannelAgentSchedule(limits: channelAgentSchedules.ChannelAgentScheduleLimits) {
-    return channelAgentSchedules.claimChannelAgentSchedule(this.db, limits);
+  claimChannelAgentSchedule() {
+    return channelAgentSchedules.claimChannelAgentSchedule(this.db);
   }
 
   claimChannelAgentTestRun() {
@@ -4364,11 +4373,10 @@ export class ChatStore {
     await this.authorizeChannelAgentRunHistory(database, userId, agentId, channelId);
   }
 
-  enqueueChannelAgentTestRun(userId: string, agentId: string, channelId: string, idempotencyKey: string,
-    limits: channelAgentSchedules.ChannelAgentScheduleLimits) {
+  enqueueChannelAgentTestRun(userId: string, agentId: string, channelId: string, idempotencyKey: string) {
     return this.db.transaction().execute(async (transaction) => {
       await this.lockChannelAgentRunManagement(transaction, userId, agentId, channelId);
-      return channelAgentSchedules.enqueueChannelAgentTestRun(transaction, userId, agentId, channelId, idempotencyKey, limits);
+      return channelAgentSchedules.enqueueChannelAgentTestRun(transaction, userId, agentId, channelId, idempotencyKey);
     });
   }
 
@@ -4583,19 +4591,24 @@ export class ChatStore {
           .select("built_in_run_id").where("decision", "=", "pending").where("expires_at", "<=", sql<Date>`clock_timestamp()`))
         .returning("id").execute();
       await this.closeBuiltInAgentApprovals(transaction, expires.map(({ id }) => id));
-      const candidate = await transaction.selectFrom("built_in_agent_runs").select("id")
-        .where((eb) => eb.or([eb("status", "=", "queued"),
-          eb.and([eb("status", "=", "running"), eb("claim_until", "<", sql<Date>`clock_timestamp()`)])]))
-        .where(sql<boolean>`(coalesce(listen_event ->> 'type' not in ('thread_reply', 'channel_message'), true)
-          or created_at <= clock_timestamp() - interval '2 seconds')`)
-        .orderBy(sql<boolean>`listen_event is not null`).orderBy("created_at").orderBy("id").limit(1)
-        .forUpdate().skipLocked().executeTakeFirst();
+      const candidate = await transaction.selectFrom("built_in_agent_runs as run")
+        .leftJoin("built_in_agent_settings as settings", (join) => join
+          .onRef("settings.agent_id", "=", "run.agent_id").onRef("settings.revision", "=", "run.revision"))
+        .select(["run.id", "settings.max_run_turns", "settings.run_timeout_seconds"])
+        .where((eb) => eb.or([eb("run.status", "=", "queued"),
+          eb.and([eb("run.status", "=", "running"), eb("run.claim_until", "<", sql<Date>`clock_timestamp()`)])]))
+        .where(sql<boolean>`(coalesce(run.listen_event ->> 'type' not in ('thread_reply', 'channel_message'), true)
+          or run.created_at <= clock_timestamp() - interval '2 seconds')`)
+        .orderBy(sql<boolean>`run.listen_event is not null`).orderBy("run.created_at").orderBy("run.id").limit(1)
+        .forUpdate("run").skipLocked().executeTakeFirst();
       if (!candidate) return undefined;
+      const limits = channelAgentRunLimits(candidate.max_run_turns, candidate.run_timeout_seconds, false);
       const claim_id = randomUUID();
       const run = await transaction.updateTable("built_in_agent_runs").where("id", "=", candidate.id)
-        .set({ status: "running", claim_id, claim_until: sql<Date>`clock_timestamp() + interval '150 seconds'` })
+        .set({ status: "running", claim_id, claim_started_at: sql<Date>`clock_timestamp()`,
+          claim_until: channelAgentClaimDeadline(limits.timeoutMs) })
         .returning(["id", "channel_id", "thread_id", "requester_id"]).executeTakeFirstOrThrow();
-      return { ...run, claim_id };
+      return { ...run, claim_id, limits };
     });
   }
 
@@ -4618,8 +4631,9 @@ export class ChatStore {
         : eb.exists(eb.selectFrom("message_references").select("agent_id")
           .where("message_id", "=", run.trigger_message_id).where("agent_id", "=", run.agent_id)));
     } else {
+      const claimStartedAt = run.status === "running" ? run.claim_started_at : null;
       eligible = query.where(sql<boolean>`settings.listen_subscriptions -> channel.id::text ? ${event.type}`)
-        .where(sql<boolean>`${run.created_at}::timestamptz > clock_timestamp() - interval '5 minutes'`)
+        .where(sql<boolean>`${run.created_at}::timestamptz > coalesce(${claimStartedAt}::timestamptz, clock_timestamp()) - interval '5 minutes'`)
         .where(sql<boolean>`coalesce(trigger.thread_id, trigger.id) = root.id`);
       if (event.type === "member_join") {
         eligible = eligible.whereRef("workspace.join_announcement_channel_id", "=", "channel.id").where("channel.visibility", "=", "workspace")

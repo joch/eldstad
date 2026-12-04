@@ -10,6 +10,7 @@ import { z } from "zod";
 import type { AgentConversationMessage } from "./agent-conversation.js";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import { McpOAuthReconnectError } from "./built-in-agent-oauth.js";
+import { channelAgentRunLimits, type ChannelAgentRunLimits } from "./built-in-agent-run-limits.js";
 import { TracedResponsesModel, type AgentRunTrace } from "./built-in-agent-run-trace.js";
 import { opperWebTools, openBuiltInAgentConnector, type BuiltInAgentConnector, type OpperWebContext } from "./built-in-agent-tools.js";
 import { AgentToolApprovalRequired, maxMcpApprovalStateBytes, mcpApprovalAction, sameMcpApprovalAction,
@@ -28,6 +29,7 @@ export type BuiltInAgentRequest = {
   workflowInvocation?: boolean;
   listenEvent?: boolean;
   scheduled?: boolean;
+  limits?: ChannelAgentRunLimits;
   trace?: AgentRunTrace;
   input: string;
   webContext: OpperWebContext;
@@ -44,6 +46,7 @@ type ModelRun = Pick<BuiltInAgentRequest, "provider" | "name" | "instructions" |
   approvalTargets?: McpApprovalTarget[];
   maxTurns: number;
   maxTokens: number;
+  modelTimeoutMs?: number;
   transport?: typeof fetch;
   trace?: AgentRunTrace;
 };
@@ -51,9 +54,7 @@ type ConnectorAccess = Parameters<typeof openBuiltInAgentConnector>[1];
 type OpenConnector = Awaited<ReturnType<typeof openBuiltInAgentConnector>>;
 type RuntimeConnector = BuiltInAgentConnector & { authorize?: ConnectorAccess["authorize"] };
 
-const runTimeout = 55_000;
-const channelAgentMaxTurns = 5;
-export const scheduledChannelAgentRunLimits = { maxTurns: 50, timeoutMs: runTimeout } as const;
+const personalRunTimeout = 55_000;
 const modelTimeout = 22_000;
 const maxAnswerLength = 8_000;
 const maxRuntimeTools = 128;
@@ -147,7 +148,7 @@ function approvalAction(items: RunToolApprovalItem[], targets: McpApprovalTarget
 }
 
 async function modelRun({ provider, name, input, instructions, tools, signal, steering, authorize, transport, trace, maxTurns, maxTokens,
-  approval, approvalTargets = [] }: ModelRun): Promise<string> {
+  modelTimeoutMs = modelTimeout, approval, approvalTargets = [] }: ModelRun): Promise<string> {
   const base = parseBuiltInAgentUrl(provider.baseUrl);
   if (base.href.includes("?")) throw new BuiltInAgentRuntimeError("The model base URL must omit query parameters.", false);
   const baseURL = base.href.replace(/\/+$/, "");
@@ -158,9 +159,9 @@ async function modelRun({ provider, name, input, instructions, tools, signal, st
     project: null,
     baseURL,
     maxRetries: 0,
-    timeout: modelTimeout,
+    timeout: modelTimeoutMs,
     logLevel: "off",
-    fetch: publicAgentFetch({ authorize, endpoint, maxBytes: 2 * 1024 * 1024, signal, timeout: modelTimeout, transport }),
+    fetch: publicAgentFetch({ authorize, endpoint, maxBytes: 2 * 1024 * 1024, signal, timeout: modelTimeoutMs, transport }),
   });
   const hostedSearch = tools.some(({ type }) => type === "hosted_tool");
   const agent = new Agent({
@@ -261,7 +262,9 @@ async function addConnectorTools(configs: readonly RuntimeConnector[], access: C
 
 export async function runBuiltInAgent(request: BuiltInAgentRequest, transport?: typeof fetch): Promise<string> {
   const accessRevoked = new AbortController();
-  const timeout = AbortSignal.timeout(request.scheduled ? scheduledChannelAgentRunLimits.timeoutMs : runTimeout);
+  const defaults = channelAgentRunLimits(undefined, undefined, Boolean(request.scheduled));
+  const limits = request.limits ?? defaults;
+  const timeout = AbortSignal.timeout(limits.timeoutMs);
   const signal = AbortSignal.any([request.signal, timeout, accessRevoked.signal]);
   const authorize = async () => {
     signal.throwIfAborted();
@@ -307,7 +310,8 @@ export async function runBuiltInAgent(request: BuiltInAgentRequest, transport?: 
       // Changing run context belongs in input so the shared instructions and role remain cacheable.
       instructions: `${channelRules}\n\nAgent instructions:\n${request.instructions}`,
       tools, approvalTargets,
-      maxTurns: request.scheduled ? scheduledChannelAgentRunLimits.maxTurns : channelAgentMaxTurns,
+      maxTurns: limits.maxTurns,
+      ...(limits.timeoutMs !== defaults.timeoutMs && { modelTimeoutMs: limits.timeoutMs }),
       maxTokens: 1_600,
     });
     await authorize();
@@ -348,7 +352,7 @@ export async function runPersonalAgentModel(request: Pick<ModelRun, "provider" |
 }, transport?: typeof fetch): Promise<string> {
   const { search } = request;
   const writeDraft = request.scheduled ? undefined : request.writeDraft;
-  const timeout = AbortSignal.timeout(runTimeout);
+  const timeout = AbortSignal.timeout(personalRunTimeout);
   const signal = AbortSignal.any([request.signal, timeout]);
   const authorize = async () => {
     signal.throwIfAborted();
