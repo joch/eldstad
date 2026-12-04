@@ -91,12 +91,15 @@ Run `node apps/server/dist/push-relay-service-main.js` from the Eldstad image as
 | `ELDSTAD_PUSH_RELAY_STORAGE_KEY_FILE` | Read-only file containing one random 32-byte base64url secret for protecting device tokens |
 | `ELDSTAD_PUSH_RELAY_OPERATOR_SECRET_FILE` | Separate read-only file containing another random 32-byte base64url secret for reviewing enrollments |
 | `ELDSTAD_DASH_SESSION_SECRET_FILE` | Additional random 32-byte base64url secret in a read-only file. Set this to enable dashboard pages and invite-only account registration. |
+| `ELDSTAD_DASH_OPERATOR_USER_ID` | Optional ID of an existing dashboard account allowed to approve and revoke instances in the browser. Read the account ID from `dash_user` in the Dash database after confirming the account belongs to the operator. |
 | `ELDSTAD_APNS_TEAM_ID`, `ELDSTAD_APNS_KEY_ID`, `ELDSTAD_APNS_KEY_FILE` | Production signing credentials for the official `cloud.eldstad.app` bundle |
 
 Set `ELDSTAD_PUSH_RELAY_URL=https://dash.eldstad.cloud` on participating workspace servers to make owner enrollment available. The approved relay credential is stored with the instance’s database and protected by its existing session secret. Keep this secret stable when restoring the same instance. A copy running at a different origin must enroll separately.
 
 To invite a dashboard owner, use `POST /v1/dashboard/invitations` with an operator bearer credential and JSON `{"email":"owner@example.com"}`. Share the returned one-time code with the intended owner privately. It expires in 24 hours.
 
-Review pending requests with `GET /v1/enrollments` and an operator bearer credential. Match the enrollment to the invited operator and intended workspace, then use `POST /v1/instances/:id/approve`. Use `POST /v1/instances/:id/revoke` to suspend delivery from an instance. Put request limits in front of this trusted-operator beta and restrict the operator endpoints to operators. Route `/`, `/claim`, `/dashboard.js`, `/dashboard.css`, `/api/dash/`, and `/v1/` to the relay service on `dash.eldstad.cloud`.
+Open **Instances** in Dash to review claimed workspaces. Confirm the listed owner and origin before approving. Revoking a connected instance disconnects it from Dash and clears its device registrations. Dash records the operator, instance origin, action, and timestamp for each change made in the browser.
+
+For command-line operations, list pending requests with `GET /v1/enrollments` and an operator bearer credential. Approve with `POST /v1/instances/:id/approve` and revoke with `POST /v1/instances/:id/revoke`. Keep these endpoints restricted to operators and apply request limits to the trusted beta. Route `/`, `/claim`, `/operator`, `/dashboard.js`, `/dashboard.css`, and `/api/dash/` to Dash, along with the workspace and app API routes under `/v1/`.
 
 Apple describes the [provider signing model](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns), [notification request limits and expiry](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns), and [response handling for token invalidation and throttling](https://developer.apple.com/documentation/usernotifications/handling-notification-responses-from-apns).

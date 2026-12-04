@@ -52,8 +52,16 @@ export function registerHostedDashboard(app: FastifyInstance, store: PushRelaySt
     return active.user.id;
   }
 
+  async function operator(request: FastifyRequest) {
+    const active = await session(request);
+    if (!active) throw new RelayError(401, "Sign in to the dashboard to continue.");
+    if (active.user.id !== dashboard.operatorUserId) throw new RelayError(403, "Operator access is required.");
+    return active.user;
+  }
+
   app.get("/", async (_request, reply) => sendPage(reply));
   app.get("/claim", async (_request, reply) => sendPage(reply));
+  app.get("/operator", async (_request, reply) => sendPage(reply));
   app.get("/dashboard.js", async (_request, reply) => reply.header("X-Content-Type-Options", "nosniff")
     .type("text/javascript; charset=utf-8").send(hostedDashboardScript));
   app.get("/dashboard.css", async (_request, reply) => reply.header("X-Content-Type-Options", "nosniff")
@@ -67,7 +75,8 @@ export function registerHostedDashboard(app: FastifyInstance, store: PushRelaySt
 
   app.get("/api/dash/session", async (request) => {
     const active = await session(request);
-    return { user: active ? { email: active.user.email } : null };
+    if (!active) return { user: null };
+    return { user: { email: active.user.email, ...(active.user.id === dashboard.operatorUserId && { canOperate: true }) } };
   });
   app.post<{ Body: { email: string; password: string; inviteCode: string } }>("/api/dash/signup", {
     schema: { body: fields({ email: emailAddress, password, inviteCode: claimCode }) },
@@ -89,6 +98,20 @@ export function registerHostedDashboard(app: FastifyInstance, store: PushRelaySt
   });
 
   app.get("/api/dash/instances", async (request) => ({ instances: await store.dashboardInstances(await owner(request)) }));
+  app.get("/api/dash/operator/instances", async (request) => {
+    await operator(request);
+    return store.operatorDashboard();
+  });
+  for (const action of ["approve", "revoke"] as const) {
+    app.post<{ Params: { instanceId: string } }>(`/api/dash/operator/instances/:instanceId/${action}`, {
+      schema: { params: fields({ instanceId: { type: "string", format: "uuid" } }), body: fields({}) },
+    }, async (request, reply) => {
+      localPost(request);
+      const actor = await operator(request);
+      await store.reviewDashboardInstance(request.params.instanceId, action, actor);
+      return reply.code(204).send();
+    });
+  }
   app.post<{ Body: { code: string } }>("/api/dash/claim/preview", { schema: { body: fields({ code: claimCode }) } }, async (request) => {
     localPost(request);
     await owner(request);

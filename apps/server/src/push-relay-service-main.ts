@@ -29,6 +29,10 @@ async function main() {
   if (storageKey.equals(operatorSecret)) throw new Error("The storage key and operator secret must be different.");
   const dashboardSecret = env.ELDSTAD_DASH_SESSION_SECRET_FILE
     ? await loadSecret(env.ELDSTAD_DASH_SESSION_SECRET_FILE, "ELDSTAD_DASH_SESSION_SECRET_FILE") : undefined;
+  const dashboardOperatorUserId = env.ELDSTAD_DASH_OPERATOR_USER_ID?.trim() || undefined;
+  if (dashboardOperatorUserId && !dashboardSecret) {
+    throw new Error("Dashboard sessions must be configured before assigning a dashboard operator.");
+  }
   if (dashboardSecret?.equals(storageKey) || dashboardSecret?.equals(operatorSecret)) {
     throw new Error("The dashboard session secret must be separate from the relay secrets.");
   }
@@ -41,7 +45,8 @@ async function main() {
   try {
     await store.initialize();
     const dashboard = dashboardSecret
-      ? await initializeHostedDashboard(pool, "https://dash.eldstad.cloud", dashboardSecret.toString("base64url")) : undefined;
+      ? await initializeHostedDashboard(pool, "https://dash.eldstad.cloud", dashboardSecret.toString("base64url"), dashboardOperatorUserId)
+      : undefined;
     app = createPushRelayService(store, apnsTransport.send, operatorSecret, failure, dashboard);
     await store.prune();
     await app.listen({ host: env.HOST ?? "127.0.0.1", port });

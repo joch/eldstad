@@ -7,7 +7,7 @@ import { RelayError } from "./push-relay-service-store.js";
 const invitations = "eldstad_push_relay.dashboard_invitations";
 const digest = (code: string) => createHash("sha256").update(code).digest();
 
-export async function initializeHostedDashboard(pool: Pool, origin: string, sessionSecret: string) {
+export async function initializeHostedDashboard(pool: Pool, origin: string, sessionSecret: string, operatorUserId?: string) {
   const config = {
     appName: "Eldstad Dashboard",
     baseURL: origin,
@@ -91,7 +91,7 @@ export async function initializeHostedDashboard(pool: Pool, origin: string, sess
     throw new RelayError(409, "Could not create the account. If you already have one, sign in.");
   }
 
-  return { origin, auth, invite, signUp, limitAuth };
+  return { origin, auth, invite, signUp, limitAuth, operatorUserId };
 }
 
 export type HostedDashboard = Awaited<ReturnType<typeof initializeHostedDashboard>>;
