@@ -24,6 +24,8 @@ Edit a channel agent under **Settings → Workspace → AI & agents → Channel 
 
 Scheduled agents use configured public web access and connector tools marked read-only. Give the agent the source and reporting period for recurring summaries, or ask it to find open questions in its channel. Grant connectors access only to sources appropriate for the channel’s audience.
 
+Open **View run** in a channel’s schedule to see its recent runs. The timeline shows model turns and tool names, their duration and outcome, the reason a run stopped, and a link to the published post on success. The view refreshes while it is open. Agent managers with channel access can view traces for 30 days.
+
 ### Listen for channel events
 
 In the agent editor, use **Listen for** to pick the events that can wake the agent in each assigned channel. Options include new channel messages, thread replies, message edits, reactions added or removed by members, and member joins. Listening starts off for each channel.

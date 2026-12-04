@@ -38,6 +38,7 @@ const personalConnectorsPath = "/api/personal-agent/connectors";
 const providersPath = "/api/workspace/ai-providers";
 const personalModelPath = `${providersPath}/personal-agent`;
 const channelsPath = "/api/chat/channels";
+const scheduleRunsPath = (agentId, channelId) => `${settingsPath}/${agentId}/channels/${channelId}/schedule-runs`;
 const avatarImage = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf9sAAAAASUVORK5CYII=", "base64");
 
 async function startApp(t, database, { setupToken, authSecret, openaiKey, opperKey, connectorToken, secondConnectorToken }) {
@@ -67,16 +68,16 @@ async function startApp(t, database, { setupToken, authSecret, openaiKey, opperK
   app.stdout.on("data", (chunk) => { logs = (logs + chunk).slice(-10_000); });
   app.stderr.on("data", (chunk) => { logs = (logs + chunk).slice(-10_000); });
   app.on("error", (error) => { logs += error.message; });
-  async function close() {
+  async function close(signal = "SIGTERM") {
     if (app.pid && app.exitCode === null && app.signalCode === null) {
       const exited = once(app, "exit");
-      app.kill("SIGTERM");
+      app.kill(signal);
       const timer = setTimeout(() => app.kill("SIGKILL"), 4_000);
       try { await exited; } finally { clearTimeout(timer); }
     }
     await rm(uploads, { recursive: true, force: true });
   }
-  t.after(close);
+  t.after(() => close());
   for (let attempt = 0; attempt < 80; attempt += 1) {
     if (app.exitCode !== null || app.signalCode !== null || !app.pid) break;
     const health = await fetch(`${origin}/healthz`, { signal: AbortSignal.timeout(500) }).catch(() => undefined);
@@ -103,6 +104,7 @@ test("channel agents can run independently with separate MCP credentials", {
   timeout: 120_000,
 }, async (t) => {
   const database = new URL(databaseSetting);
+  const { scheduledChannelAgentRunLimits: scheduledRunBudget } = await import("../apps/server/dist/built-in-agent-runtime.js");
   assert.match(database.protocol, /^postgres(?:ql)?:$/);
   assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(database.hostname) && database.port);
   const pool = new Pool({ connectionString: database.href });
@@ -144,6 +146,39 @@ test("channel agents can run independently with separate MCP credentials", {
   const write = async (path, options, status) => (await request(path, options, status)).body?.cancel();
   const post = (body, cookie) => ({ method: "POST", body, cookie });
   const put = (body, cookie) => ({ method: "PUT", body, cookie });
+  async function waitForScheduledRun(path, cookie, predicate) {
+    let runs;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      ({ runs } = await json(path, { cookie }));
+      const run = runs.find(predicate);
+      if (run) return run;
+      await wait(100);
+    }
+    assert.fail(`No matching scheduled run at ${path}: ${JSON.stringify(runs)}.\n${logs()}`);
+  }
+
+  function assertSafeScheduledTrace(trace) {
+    const runKeys = new Set(["id", "scheduledFor", "startedAt", "finishedAt", "status", "provider", "model", "turns", "maxTurns",
+      "timeoutMs", "error", "messageId"]);
+    assert.ok(Object.keys(trace.run).every((key) => runKeys.has(key)), "run summaries only expose their allowed metadata fields");
+    const eventKeys = new Set(["id", "at", "type", "turn", "tool", "durationMs", "outcome"]);
+    let previousId = 0;
+    for (const event of trace.events) {
+      assert.ok(Object.keys(event).every((key) => eventKeys.has(key)), "trace events only expose their allowed metadata fields");
+      assert.ok(Number.isSafeInteger(event.id) && event.id > previousId);
+      previousId = event.id;
+      assert.ok(Date.parse(event.at) > 0);
+      if (event.durationMs !== undefined) assert.ok(Number.isFinite(event.durationMs) && event.durationMs >= 0);
+    }
+    const encoded = JSON.stringify(trace);
+    for (const source of [scheduledChannelFixture.instructions, scheduledChannelFixture.prompt, scheduledChannelFixture.topic,
+      scheduledChannelFixture.exhausted.prompt, scheduledChannelFixture.exhausted.topic, scheduledChannelFixture.restart.prompt,
+      scheduledChannelFixture.restart.topic, scheduledChannelFixture.commit, scheduledChannelFixture.digest, "joch/eldstad", connectorToken,
+      openaiKey, opperKey, scheduledChannelFixture.connector]) {
+      assert.ok(!encoded.includes(source), "run traces omit credentials, prompts, channel content, and tool arguments and results");
+    }
+  }
+
   async function authorizeOAuth(callback, cookie, expected = [200], fetchMode = "navigate") {
     assert.equal(callback.origin, app.origin);
     const response = await new Promise((resolve, reject) => {
@@ -1639,6 +1674,8 @@ test("channel agents can run independently with separate MCP credentials", {
       await write(settingsPath, post({ ...config, schedules: [schedule, { ...schedule, time: releaseSchedule.time }] }, restartedOwner), 400);
       const { agent } = await json(settingsPath, post(config, restartedOwner), 201);
       digestSettingsPath = `${settingsPath}/${agent.id}`;
+      const digestRunsPath = scheduleRunsPath(agent.id, digestRoom.id);
+      const releaseRunsPath = scheduleRunsPath(agent.id, releaseRoom.id);
       const readSchedule = async (channelId) => (await json(settingsPath, { cookie: restartedOwner })).agents
         .find(({ id }) => id === agent.id).schedules.find((saved) => saved.channelId === channelId);
       const scheduleRow = async (channelId) => (await pool.query(
@@ -1663,10 +1700,17 @@ test("channel agents can run independently with separate MCP credentials", {
           [when, agent.id, channelId]);
         assert.equal(rowCount, 1);
       };
-      await forceDue(digestRoom.id, new Date(Date.now() - 90_000));
+      const due = new Date(Date.now() - 90_000);
+      await forceDue(digestRoom.id, due);
       let occurrenceId;
+      let activeRun;
       try {
         await app.waitForSteeringRequest("channel-digest-first");
+        activeRun = await waitForScheduledRun(digestRunsPath, restartedOwner, ({ status }) => status === "running");
+        assert.equal(activeRun.scheduledFor, due.toISOString());
+        assert.ok(Date.parse(activeRun.startedAt) >= due.getTime());
+        assert.equal(activeRun.finishedAt ?? undefined, undefined);
+        assert.equal(activeRun.messageId ?? undefined, undefined);
         assert.deepEqual((await messages(digestRoom.id, restartedOwner)).map(({ body }) => body), [scheduledChannelFixture.topic],
           "an in-flight schedule does not create a placeholder message");
         occurrenceId = (await scheduleRow(digestRoom.id)).occurrence_id;
@@ -1674,7 +1718,7 @@ test("channel agents can run independently with separate MCP credentials", {
         const { Kysely, PostgresDialect } = requireServer("kysely");
         const { claimChannelAgentSchedule } = await import("../apps/server/dist/store-channel-agent-schedules.js");
         const competitor = new Kysely({ dialect: new PostgresDialect({ pool }) });
-        assert.equal(await claimChannelAgentSchedule(competitor), undefined, "another worker cannot claim the active occurrence");
+        assert.equal(await claimChannelAgentSchedule(competitor, scheduledRunBudget), undefined, "another worker cannot claim the active occurrence");
       } finally {
         await app.releaseSteeringRequest("channel-digest-first");
       }
@@ -1687,6 +1731,30 @@ test("channel agents can run independently with separate MCP credentials", {
       assert.equal(first[0].body, scheduledChannelFixture.digest);
       assert.deepEqual(await agentMessages(digestRoom.id, requester.cookie), first);
       assert.deepEqual(await agentMessages(releaseRoom.id, requester.cookie), []);
+      const digestRun = await waitForScheduledRun(digestRunsPath, restartedOwner, ({ id, status }) => id === activeRun.id && status === "succeeded");
+      assert.equal(digestRun.messageId, first[0].id);
+      assert.equal(digestRun.provider, "openai");
+      assert.equal(digestRun.model, model);
+      assert.equal(digestRun.turns, 2);
+      assert.equal(digestRun.maxTurns, scheduledRunBudget.maxTurns);
+      assert.equal(digestRun.timeoutMs, scheduledRunBudget.timeoutMs);
+      assert.equal(digestRun.error, undefined);
+      assert.ok(Date.parse(digestRun.finishedAt) >= Date.parse(digestRun.startedAt));
+
+      const trace = await json(`${digestRunsPath}/${digestRun.id}`, { cookie: restartedOwner });
+      assert.deepEqual(trace.run, digestRun);
+      assert.deepEqual(trace.events.filter(({ type }) => type === "model_started").map(({ turn }) => turn), [1, 2]);
+      assert.deepEqual(trace.events.filter(({ type }) => type === "model_finished").map(({ turn, outcome }) => [turn, outcome]),
+        [[1, "succeeded"], [2, "succeeded"]]);
+      assert.deepEqual(trace.events.filter(({ type }) => type === "tool_started").map(({ tool }) => tool), ["list_commits"]);
+      assert.deepEqual(trace.events.filter(({ type }) => type === "tool_finished").map(({ tool, outcome }) => [tool, outcome]),
+        [["list_commits", "succeeded"]]);
+      assertSafeScheduledTrace(trace);
+      await write(digestRunsPath, { cookie: requester.cookie }, 403);
+      await write(`${digestRunsPath}/${digestRun.id}`, { cookie: requester.cookie }, 403);
+      await write(scheduleRunsPath(agent.id, defaultChannelId), { cookie: restartedOwner }, 404);
+      assert.deepEqual(await json(releaseRunsPath, { cookie: restartedOwner }), { runs: [] });
+      await write(`${releaseRunsPath}/${digestRun.id}`, { cookie: restartedOwner }, 404);
       assert.deepEqual(await scheduleRow(releaseRoom.id), initialRelease, "finishing one channel leaves the other schedule untouched");
       assert.equal((await pool.query("select id from messages where agent_id = $1 and idempotency_key = $2", [agent.id, occurrenceId])).rows[0]?.id,
         first[0].id, "the published message uses the scheduled occurrence as its idempotency key");
@@ -1709,9 +1777,13 @@ test("channel agents can run independently with separate MCP credentials", {
       assert.deepEqual(afterUnassigning.agent.schedules, [afterFirst], "omitting schedules keeps the schedule for the assigned channel");
       assert.equal(await scheduleRow(releaseRoom.id), undefined, "unassigning a channel removes only that schedule");
 
-      await forceDue(digestRoom.id, new Date(Date.now() - 30_000));
+      const repeatDue = new Date(Date.now() - 30_000);
+      await forceDue(digestRoom.id, repeatDue);
+      let repeatingRun;
       try {
         await app.waitForSteeringRequest("channel-digest-repeat");
+        repeatingRun = await waitForScheduledRun(digestRunsPath, restartedOwner,
+          ({ status, scheduledFor }) => status === "running" && scheduledFor === repeatDue.toISOString());
         await updateCommunitySettings(optOut);
       } finally {
         await app.releaseSteeringRequest("channel-digest-repeat");
@@ -1723,6 +1795,11 @@ test("channel agents can run independently with separate MCP credentials", {
         await wait(100);
       }
       assert.ok(!claim, `The opted-out run still holds its claim.\n${logs()}`);
+      const interrupted = await waitForScheduledRun(digestRunsPath, restartedOwner,
+        ({ status, id }) => status === "interrupted" && id === repeatingRun.id);
+      assert.equal(interrupted.error.code, "access_revoked");
+      assert.equal(interrupted.messageId ?? undefined, undefined);
+      assert.ok(Date.parse(interrupted.finishedAt) >= Date.parse(interrupted.startedAt));
       assert.deepEqual(await agentMessages(digestRoom.id, requester.cookie), first, "opting out during the next run prevents another post");
       const deleted = await json(digestSettingsPath, put({ ...agentConfig, channelIds: [digestRoom.id], enabled: false, schedules: [] }, restartedOwner));
       assert.deepEqual(deleted.agent.schedules ?? [], []);
@@ -1731,6 +1808,51 @@ test("channel agents can run independently with separate MCP credentials", {
     } finally {
       if (digestSettingsPath) await json(digestSettingsPath, put({ ...agentConfig, enabled: false, schedules: [] }, restartedOwner));
       await updateCommunitySettings({ communityMode: false, ...optOut });
+    }
+  });
+
+  async function createScheduledTraceFixture(roomName, report, cookie) {
+    const { channel: room } = await json(channelsPath, post({ name: roomName, visibility: "workspace" }, cookie), 201);
+    const timeZone = "Europe/Stockholm";
+    const time = new Intl.DateTimeFormat("en-GB", { timeZone, hourCycle: "h23", hour: "2-digit", minute: "2-digit" })
+      .format(Date.now() + 12 * 60 * 60_000);
+    await write(`/api/chat/messages?channelId=${room.id}`, post({ body: report.topic, threadId: null, idempotencyKey: randomUUID() }, cookie));
+    const config = { ...setup, name: roomName, channelId: room.id, instructions: scheduledChannelFixture.instructions,
+      connectors: [{ url: scheduledChannelFixture.connector, token: connectorToken }],
+      schedules: [{ channelId: room.id, recurrence: "daily", time, timeZone, paused: false, prompt: report.prompt }] };
+    const { agent } = await json(settingsPath, post(config, cookie), 201);
+    const due = new Date(Date.now() - 90_000);
+    const { rowCount } = await pool.query("update channel_agent_schedules set next_run_at = $1 where agent_id = $2 and channel_id = $3",
+      [due, agent.id, room.id]);
+    assert.equal(rowCount, 1);
+    return { room, agent, due, config, path: scheduleRunsPath(agent.id, room.id) };
+  }
+
+  await t.test("a scheduled channel run keeps bounded metadata when it reaches the model turn limit", async () => {
+    const { room, agent, due, config, path } = await createScheduledTraceFixture("exhausted-digests", scheduledChannelFixture.exhausted, restartedOwner);
+    try {
+      const failed = await waitForScheduledRun(path, restartedOwner, ({ status }) => status === "failed");
+      assert.equal(failed.scheduledFor, due.toISOString());
+      assert.equal(failed.provider, "openai");
+      assert.equal(failed.model, model);
+      assert.equal(failed.turns, scheduledRunBudget.maxTurns);
+      assert.equal(failed.maxTurns, scheduledRunBudget.maxTurns);
+      assert.equal(failed.timeoutMs, scheduledRunBudget.timeoutMs);
+      assert.equal(failed.error.code, "turn_limit");
+      assert.ok(failed.error.message.length > 0);
+      assert.equal(failed.messageId ?? undefined, undefined);
+      assert.ok(Date.parse(failed.finishedAt) >= Date.parse(failed.startedAt));
+      const trace = await json(`${path}/${failed.id}`, { cookie: restartedOwner });
+      assert.deepEqual(trace.run, failed);
+      assert.deepEqual(trace.events.filter(({ type }) => type === "model_started").map(({ turn }) => turn),
+        Array.from({ length: scheduledRunBudget.maxTurns }, (_, index) => index + 1));
+      const lookups = trace.events.filter(({ type }) => type === "tool_finished");
+      assert.ok(lookups.some(({ tool, outcome }) => tool === "list_commits" && outcome === "succeeded"));
+      assertSafeScheduledTrace(trace);
+      const chat = await json(`/api/chat?channelId=${room.id}`, { cookie: restartedOwner });
+      assert.deepEqual(chat.messages.map(({ body }) => body), [scheduledChannelFixture.exhausted.topic]);
+    } finally {
+      await json(`${settingsPath}/${agent.id}`, put({ ...config, enabled: false, schedules: [] }, restartedOwner));
     }
   });
 
@@ -1978,5 +2100,46 @@ test("channel agents can run independently with separate MCP credentials", {
     await acceptInvite("Afterarchive", cookie);
     assert.equal((await welcomeMessages()).filter(({ threadId }) => threadId === null).length, 4);
     await changeDestination(null);
+  });
+
+  await t.test("scheduled trace attempts survive a worker crash and restart without publishing twice", async () => {
+    const report = scheduledChannelFixture.restart;
+    const { room, agent, due, config, path } = await createScheduledTraceFixture("restart-digests", report, restartedOwner);
+    await app.waitForSteeringRequest("channel-digest-restart");
+    const before = await waitForScheduledRun(path, restartedOwner, ({ status }) => status === "running");
+    await app.close("SIGKILL");
+    // Let the new worker reclaim the occurrence without waiting for the real lease to expire.
+    const leaseExpired = new Date();
+    assert.equal((await pool.query("update channel_agent_schedules set claim_until = $1 where claim_id = $2",
+      [leaseExpired, before.id])).rowCount, 1);
+    assert.equal((await pool.query("update channel_agent_schedule_runs set lease_until = $1 where id = $2",
+      [leaseExpired, before.id])).rowCount, 1);
+    app = await launch(undefined);
+    const ownerAfterRestart = await signIn("owner@example.test");
+    try {
+      try {
+        await app.waitForSteeringRequest("channel-digest-restart");
+        const interrupted = await waitForScheduledRun(path, ownerAfterRestart, ({ id, status }) => id === before.id && status === "interrupted");
+        assert.equal(interrupted.scheduledFor, due.toISOString());
+        assert.equal(interrupted.error.code, "interrupted");
+        assert.equal(interrupted.messageId ?? undefined, undefined);
+        const retry = await waitForScheduledRun(path, ownerAfterRestart, ({ id, status }) => id !== before.id && status === "running");
+        assert.equal(retry.scheduledFor, interrupted.scheduledFor);
+      } finally {
+        await app.releaseSteeringRequest("channel-digest-restart");
+      }
+      const succeeded = await waitForScheduledRun(path, ownerAfterRestart, ({ status }) => status === "succeeded");
+      assert.notEqual(succeeded.id, before.id);
+      assert.equal((await json(path, { cookie: ownerAfterRestart })).runs.length, 2);
+      const { messages } = await json(`/api/chat?channelId=${room.id}`, { cookie: ownerAfterRestart });
+      assert.deepEqual(messages.filter(({ author }) => author.kind === "agent").map(({ id, threadId, body }) => [id, threadId, body]),
+        [[succeeded.messageId, null, report.digest]]);
+      const originalTrace = await json(`${path}/${before.id}`, { cookie: ownerAfterRestart });
+      assert.equal(originalTrace.run.status, "interrupted");
+      assert.ok(originalTrace.events.some(({ type }) => type === "tool_finished"));
+      assertSafeScheduledTrace(originalTrace);
+    } finally {
+      await json(`${settingsPath}/${agent.id}`, put({ ...config, enabled: false, schedules: [] }, ownerAfterRestart));
+    }
   });
 });

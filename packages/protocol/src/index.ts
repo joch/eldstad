@@ -682,6 +682,40 @@ export interface ChannelAgentSchedule extends ChannelAgentScheduleInput {
   lastRun?: { at: string; error?: string };
 }
 
+export type ScheduledChannelAgentRunErrorCode =
+  | "turn_limit" | "run_timeout" | "model_timeout" | "rate_limited" | "provider_credentials"
+  | "provider_unavailable" | "connector_unavailable" | "access_revoked" | "publication_failed" | "interrupted" | "unexpected";
+
+export interface ScheduledChannelAgentRun {
+  id: string;
+  scheduledFor: string;
+  startedAt: string;
+  finishedAt?: string;
+  status: "running" | "succeeded" | "failed" | "interrupted";
+  provider: AiProviderKind;
+  model: string;
+  turns: number;
+  maxTurns: number;
+  timeoutMs: number;
+  error?: { code: ScheduledChannelAgentRunErrorCode; message: string };
+  messageId?: string;
+}
+
+export interface ScheduledChannelAgentRunEvent {
+  id: number;
+  at: string;
+  type: "model_started" | "model_finished" | "tool_started" | "tool_finished";
+  turn?: number;
+  tool?: string;
+  durationMs?: number;
+  outcome?: "succeeded" | "failed" | "blocked";
+}
+
+export interface ScheduledChannelAgentRunTrace {
+  run: ScheduledChannelAgentRun;
+  events: ScheduledChannelAgentRunEvent[];
+}
+
 export interface BuiltInAgentConfigInput {
   name: string;
   instructions: string;

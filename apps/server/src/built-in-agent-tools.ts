@@ -6,6 +6,7 @@ import { tool, type Tool } from "@openai/agents";
 import { z } from "zod";
 import { parseBuiltInAgentUrl, publicAgentFetch } from "./built-in-agent-http.js";
 import { McpOAuthReconnectError } from "./built-in-agent-oauth.js";
+import { observeAgentTool, type AgentRunTrace } from "./built-in-agent-run-trace.js";
 import { applyMcpApprovalDraft, discoverMcpApprovalDraft, mcpApprovalAction, sameMcpApprovalAction,
   type McpApprovalControl, type McpApprovalTarget } from "./mcp-agent-approval.js";
 
@@ -16,7 +17,7 @@ type ConnectorConnection = { url: string; token?: string; oauth?: {
 type ConnectorTool = Awaited<ReturnType<Client["listTools"]>>["tools"][number];
 export type BuiltInAgentConnector = ConnectorConnection & { tools: string[]; approvalBinding?: string };
 export const connectorToolName = /^[a-zA-Z0-9_.-]{1,64}$/;
-type ToolAccess = { authorize: () => Promise<void>; signal: AbortSignal; transport?: typeof fetch };
+type ToolAccess = { authorize: () => Promise<void>; signal: AbortSignal; transport?: typeof fetch; trace?: AgentRunTrace };
 
 const toolTimeout = 10_000;
 const searchTimeout = 20_000;
@@ -69,9 +70,10 @@ export function opperWebTools(input: string, provider: { baseUrl: string; apiKey
       name: "read_public_page",
       description: "Read a public HTTPS address named in the conversation or returned by public web search. Use the address as supplied, including bare domains. Cite its URL if you use it.",
       parameters: z.object({ url: z.string().max(2_000) }),
-      execute: async ({ url }) => {
+      execute: ({ url }) => observeAgentTool(access.trace, "read_public_page", async (markOutcome) => {
         const address = namedPageUrl(url);
         if (!address || (!addresses.has(address) && !steering?.().some((message) => publicAddresses(message).has(address)))) {
+          markOutcome("blocked");
           return "Choose a public page or domain named in the conversation or returned by public web search.";
         }
         const response = await pageFetch(fetchEndpoint, {
@@ -85,13 +87,13 @@ export function opperWebTools(input: string, provider: { baseUrl: string; apiKey
         const canonicalUrl = candidateUrl(page.url);
         if (!canonicalUrl || canonicalUrl.length > 2_000) throw new Error("The page did not resolve to a public HTTPS URL.");
         return { url: canonicalUrl, text: page.content.slice(0, outputLimit).trim() };
-      },
+      }),
     }),
     tool({
       name: "search_public_web",
       description: "Find public web sources. Use public search terms only and omit private details from the conversation.",
       parameters: z.object({ query: z.string().min(1).max(220) }),
-      execute: async ({ query }) => {
+      execute: ({ query }) => observeAgentTool(access.trace, "search_public_web", async () => {
         const response = await searchFetch(searchEndpoint, {
           method: "POST", headers,
           body: JSON.stringify({ query, max_results: 5, search_context_size: "very_low" }),
@@ -107,7 +109,7 @@ export function opperWebTools(input: string, provider: { baseUrl: string; apiKey
           addresses.add(address);
           return [{ url: address, title: title.slice(0, 160), snippet: snippet.slice(0, 1_000) }];
         });
-      },
+      }),
     }),
   ];
 }
@@ -230,7 +232,7 @@ export async function openBuiltInAgentConnector(
         parameters,
         strict: false,
         needsApproval: !readOnly,
-        execute: async (args, _context, details) => {
+        execute: (args, _context, details) => observeAgentTool(access.trace, name, async (markOutcome) => {
           let approvedArguments: Record<string, unknown> | undefined;
           let editedFields: string[] = [];
           if (target) {
@@ -257,11 +259,12 @@ export async function openBuiltInAgentConnector(
             ? `The requester edited these arguments before approval: ${editedFields.join(", ")}. Do not report the original values as sent.\nConnector result: `
             : "";
           if (result.isError) {
+            markOutcome("failed");
             return editNotice + (readOnly ? "The connector could not complete that lookup." : "The connector returned an error for this action.");
           }
           const resultData = result.structuredContent ?? result.content.flatMap((item) => item.type === "text" ? [item.text] : []);
           return (editNotice + JSON.stringify(resultData)).slice(0, outputLimit);
-        },
+        }),
       })];
     });
     return { tools, approvalTargets, close };

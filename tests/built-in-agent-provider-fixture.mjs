@@ -41,6 +41,15 @@ export const scheduledChannelFixture = {
     topic: "Prioritize the changes that affect release operators.",
     digest: "Eldstad release notes: Add the daily channel agent schedule.",
   },
+  exhausted: {
+    prompt: "Use the synthetic repository lookup until the model turn limit.",
+    topic: "Use the private turn-limit fixture notes.",
+  },
+  restart: {
+    prompt: "Publish the synthetic repository digest after a worker restart.",
+    topic: "Retain the workspace notes across the restart.",
+    digest: "Eldstad restart digest: Add the daily channel agent schedule.",
+  },
 };
 export const connectorUrl = "https://crm.eldstad.example.test/mcp";
 export const secondConnectorUrl = "https://billing.eldstad.example.test/mcp";
@@ -339,13 +348,18 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
     const [initialInput] = userTexts(body.input);
     const context = initialInput?.startsWith("{") ? JSON.parse(initialInput) : undefined;
     if (context?.scheduledFor && body.instructions.includes(scheduledChannelFixture.instructions)) {
-      assert.ok(["daily-digests", "release-digests"].includes(context.channel.name));
-      const release = context.channel.name === "release-digests";
-      const report = release ? scheduledChannelFixture.release : scheduledChannelFixture;
-      const otherReport = release ? scheduledChannelFixture : scheduledChannelFixture.release;
+      const reports = {
+        "daily-digests": scheduledChannelFixture,
+        "release-digests": scheduledChannelFixture.release,
+        "exhausted-digests": scheduledChannelFixture.exhausted,
+        "restart-digests": scheduledChannelFixture.restart,
+      };
+      const report = reports[context.channel.name];
+      assert.ok(report, `Unexpected scheduled channel ${context.channel.name}`);
+      const otherTopics = Object.values(reports).filter((entry) => entry !== report).map(({ topic }) => topic);
       assert.equal(context.task, report.prompt);
       assert.ok(context.recentMessages.some(({ body }) => body === report.topic));
-      assert.ok(!context.recentMessages.some(({ body }) => [privateBeacon, otherReport.topic].includes(body)));
+      assert.ok(!context.recentMessages.some(({ body }) => [privateBeacon, ...otherTopics].includes(body)));
       assert.equal(context.thread, undefined);
       assert.equal(context.threadUrl, undefined);
       assert.match(context.scheduledFor, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
@@ -353,16 +367,18 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       assert.equal(context.currentTime.timezone, "Europe/Stockholm");
       assert.equal(body.tools.length, 1, "scheduled runs only receive the read-only connector tool");
       assert.match(body.tools[0].description, /Read-only tool list_commits/);
-      const result = body.input.find(({ type }) => type === "function_call_output");
-      if (!result) {
+      const result = body.input.findLast(({ type }) => type === "function_call_output");
+      if (result) assert.ok(JSON.stringify(result.output).includes(scheduledChannelFixture.commit));
+      if (!result || report === scheduledChannelFixture.exhausted) {
+        const id = randomUUID().replaceAll("-", "");
         pendingConnectorCalls.add(scheduledChannelFixture.connector);
-        return streamResponse(body, [{ type: "function_call", id: "fc_scheduled_digest", call_id: "call_scheduled_digest",
+        return streamResponse(body, [{ type: "function_call", id: `fc_${id}`, call_id: `call_${id}`,
           status: "completed", name: body.tools[0].name, arguments: JSON.stringify({ repository: "joch/eldstad" }) }]);
       }
-      assert.ok(JSON.stringify(result.output).includes(scheduledChannelFixture.commit));
       const repeat = context.lastSucceededFor != null;
       if (repeat) assert.ok(Date.parse(context.lastSucceededFor) < Date.parse(context.scheduledFor));
-      if (!release) await holdSteeringRequest(repeat ? "channel-digest-repeat" : "channel-digest-first", request);
+      if (report === scheduledChannelFixture) await holdSteeringRequest(repeat ? "channel-digest-repeat" : "channel-digest-first", request);
+      if (report === scheduledChannelFixture.restart) await holdSteeringRequest("channel-digest-restart", request);
       return streamResponse(body, [{ type: "message", id: "msg_scheduled_digest", role: "assistant", status: "completed",
         content: [{ type: "output_text", text: report.digest, annotations: [] }] }]);
     }

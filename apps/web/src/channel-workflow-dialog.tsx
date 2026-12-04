@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { ChatIcon } from "./chat-icons";
 import "./channel-agent-workflow.css";
 
-export function ChannelWorkflowDialog({ title, channelName, busy, wide, onClose, children }: {
-  title: string; channelName: string; busy?: boolean; wide?: boolean; onClose: () => void; children: ReactNode;
+export function ChannelWorkflowDialog({ title, channelName, busy, wide, className = "", onClose, children }: {
+  title: string; channelName: string; busy?: boolean; wide?: boolean; className?: string; onClose: () => void; children: ReactNode;
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -14,7 +14,7 @@ export function ChannelWorkflowDialog({ title, channelName, busy, wide, onClose,
     return () => element?.close();
   }, []);
 
-  return <dialog className={`channel-details-dialog channel-workflow-dialog${wide ? " channel-workflow-dialog-wide" : ""}`}
+  return <dialog className={`channel-details-dialog channel-workflow-dialog${wide ? " channel-workflow-dialog-wide" : ""} ${className}`}
     ref={dialog} aria-labelledby={titleId}
     onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}
     onClick={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}

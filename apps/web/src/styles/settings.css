@@ -196,21 +196,58 @@
 .built-in-agent-toggle input[type="checkbox"] { width: 15px; min-height: 15px; margin: 0; accent-color: var(--heat); }
 .built-in-agent-channels {
   display: grid;
-  gap: 7px;
+  gap: 12px;
   min-width: 0;
 }
-.built-in-agent-channels .agent-channel-options { max-block-size: min(390px, 52dvh); padding: 0; }
-.built-in-agent-channels .agent-channel-entry + .agent-channel-entry { border-block-start: 1px solid var(--hair); }
-.built-in-agent-channels .agent-channel-option { min-height: 42px; padding-inline: 12px; border-radius: 0; }
-.built-in-agent-channels .agent-channel-entry:has(> .built-in-agent-channel-events) { background: var(--panel); }
-.built-in-agent-channels .agent-channel-option:has(:checked) { background: transparent; }
-.built-in-agent-channels .agent-channel-option:has(:checked):hover { background: var(--heat-wash); }
-.built-in-agent-form .built-in-agent-channel-events { padding: 0 12px 12px 36px; }
+.built-in-agent-channels .agent-channel-options { max-block-size: none; overflow: visible; padding: 0; }
+.agent-channel-more, .built-in-agent-choose-channels { justify-self: start; }
+.built-in-agent-channels .agent-channel-entry {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: stretch;
+}
+.built-in-agent-channels .agent-channel-entry + .agent-channel-entry { border-block-start: 1px solid var(--divider); }
+.built-in-agent-channels .agent-channel-entry > .agent-channel-option {
+  grid-column: 1 / -1;
+  min-height: 44px;
+  padding-inline: 14px;
+}
+.agent-channel-assignment-toggle { display: grid; place-items: center; cursor: pointer; }
+.agent-channel-assignment-toggle input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.built-in-agent-channel-expand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 12px 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.built-in-agent-channel-expand .chat-icon { flex: none; width: 15px; height: 15px; }
+.built-in-agent-channel-expand[aria-expanded="true"] .chat-icon { transform: rotate(180deg); }
+.built-in-agent-channel-expand:hover { color: var(--accent); }
+.built-in-agent-channel-configuration:not([hidden]) {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 10px;
+  padding: 8px 14px 14px;
+  background: var(--panel);
+}
 .built-in-agent-channel-events legend { margin: 0; padding-block-end: 6px; color: var(--quiet); font-size: 12px; }
-.built-in-agent-channel-schedule { padding: 0 12px 12px 36px; }
-.built-in-agent-channel-schedule summary { cursor: pointer; font-size: 12px; font-weight: 700; }
-.built-in-agent-channel-schedule summary small { margin-inline-start: 6px; color: var(--quiet); font-size: inherit; font-weight: 400; }
-.built-in-agent-channel-schedule[open] summary { margin-block-end: 8px; }
+.built-in-agent-channel-schedule { padding-block-start: 8px; border-block-start: 1px solid var(--divider); }
+.built-in-agent-channel-schedule h4 { margin: 0 0 8px; font-size: 12px; font-weight: 700; }
+.built-in-agent-channel-schedule h4 small { margin-inline-start: 6px; color: var(--quiet); font-size: inherit; font-weight: 400; }
+.built-in-agent-run-link { justify-self: start; }
 .built-in-agent-event-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .built-in-agent-event-options label {
   display: inline-flex;
@@ -236,6 +273,24 @@
 .built-in-agent-event-options label:has(:checked) { background: var(--heat-wash); }
 .built-in-agent-event-options label:has(:disabled) { cursor: default; opacity: .6; }
 .built-in-agent-form .input-hint, .ai-providers-intro { margin: 0; }
+.built-in-agent-actions {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px 12px;
+  padding-block: 10px;
+  border-block-start: 1px solid var(--divider);
+  background: var(--surface);
+}
+.built-in-agent-actions p { flex: 1 1 200px; margin: 0; overflow-wrap: anywhere; }
+@supports (field-sizing: content) {
+  .built-in-agent-form textarea { field-sizing: content; min-block-size: calc(3lh + 16px); }
+  .built-in-agent-form textarea.built-in-agent-instructions { min-block-size: calc(5lh + 16px); }
+}
 .built-in-agent-connector {
   display: grid;
   gap: 8px;
@@ -257,6 +312,7 @@
   border-radius: 6px;
   list-style: none;
 }
+.built-in-agent-form .connector-tool-list { max-block-size: none; overflow: visible; }
 .connector-tool-list li + li { border-block-start: 1px solid var(--divider); }
 .connector-tool-entry { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 8px; padding: 9px 11px; overflow-wrap: anywhere; }
 .connector-tool-entry > :is(code, small) { flex-basis: 100%; color: var(--quiet); font-size: 12px; font-weight: 400; }
@@ -404,6 +460,7 @@
   scrollbar-color: var(--control-border) transparent;
   padding: clamp(24px, 4vw, 36px);
 }
+.settings-layout > .settings-panel:has(.built-in-agent-form) { scroll-padding-block-end: 72px; }
 .settings-panel-content, .settings-section-view { display: grid; align-content: start; gap: 20px; min-width: 0; }
 .settings-panel:focus-visible { outline-offset: -3px; }
 .settings-page-heading, .settings-channel-header { display: grid; gap: 4px; overflow-wrap: anywhere; }
