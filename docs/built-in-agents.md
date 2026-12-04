@@ -26,6 +26,8 @@ Scheduled agents use configured public web access and connector tools marked rea
 
 Open **View run** in a channel’s schedule to see its recent runs. The timeline shows model turns and tool names, their duration and outcome, the reason a run stopped, and a link to the published post on success. The view refreshes while it is open. Agent managers with channel access can view traces for 30 days.
 
+Choose **Test run** to run a saved schedule immediately, including when it is paused. The test uses the channel’s context and the same model and tools as a scheduled run. The person who started the test can see its trace and preview in run history. An enabled agent can post that preview with **Publish to channel**. Test runs and their posts are separate from the recurring schedule.
+
 ### Listen for channel events
 
 In the agent editor, use **Listen for** to pick the events that can wake the agent in each assigned channel. Options include new channel messages, thread replies, message edits, reactions added or removed by members, and member joins. Listening starts off for each channel.

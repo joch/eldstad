@@ -4326,6 +4326,10 @@ export class ChatStore {
     return channelAgentSchedules.claimChannelAgentSchedule(this.db, limits);
   }
 
+  claimChannelAgentTestRun() {
+    return channelAgentSchedules.claimChannelAgentTestRun(this.db);
+  }
+
   readChannelAgentScheduleJob(job: channelAgentSchedules.ChannelAgentScheduleJob) {
     return channelAgentSchedules.readChannelAgentScheduleJob(this.db, job);
   }
@@ -4351,17 +4355,41 @@ export class ChatStore {
     if (!grant) throw unavailable();
   }
 
+  private async lockChannelAgentRunManagement(database: Database, userId: string, agentId: string, channelId: string) {
+    const workspace = await workspaceForRole(database, userId, "admin", { lock: true });
+    const channel = await database.selectFrom("channels").select("id").where("id", "=", channelId)
+      .where("workspace_id", "=", workspace.id).forUpdate().executeTakeFirst();
+    if (!channel) throw unavailable();
+    await this.authorizeChannelAgentRunHistory(database, userId, agentId, channelId);
+  }
+
+  enqueueChannelAgentTestRun(userId: string, agentId: string, channelId: string, idempotencyKey: string,
+    limits: channelAgentSchedules.ChannelAgentScheduleLimits) {
+    return this.db.transaction().execute(async (transaction) => {
+      await this.lockChannelAgentRunManagement(transaction, userId, agentId, channelId);
+      return channelAgentSchedules.enqueueChannelAgentTestRun(transaction, userId, agentId, channelId, idempotencyKey, limits);
+    });
+  }
+
+  publishChannelAgentTestRun(userId: string, agentId: string, channelId: string, runId: string) {
+    return this.db.transaction().execute(async (transaction) => {
+      await this.lockChannelAgentRunManagement(transaction, userId, agentId, channelId);
+      return channelAgentSchedules.publishChannelAgentTestRun(transaction, userId, agentId, channelId, runId,
+        (database, postChannelId, sequence, messageId) => this.recordPost(database, postChannelId, sequence, messageId));
+    });
+  }
+
   listChannelAgentRuns(userId: string, agentId: string, channelId: string) {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       await this.authorizeChannelAgentRunHistory(transaction, userId, agentId, channelId);
-      return channelAgentSchedules.listChannelAgentRuns(transaction, agentId, channelId);
+      return channelAgentSchedules.listChannelAgentRuns(transaction, agentId, channelId, userId);
     });
   }
 
   readChannelAgentRunTrace(userId: string, agentId: string, channelId: string, runId: string) {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (transaction) => {
       await this.authorizeChannelAgentRunHistory(transaction, userId, agentId, channelId);
-      const trace = await channelAgentSchedules.readChannelAgentRunTrace(transaction, agentId, channelId, runId);
+      const trace = await channelAgentSchedules.readChannelAgentRunTrace(transaction, agentId, channelId, runId, userId);
       if (!trace) throw unavailable();
       return trace;
     });

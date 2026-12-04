@@ -432,6 +432,10 @@ export const api = {
     request<{ runs: ScheduledChannelAgentRun[] }>(scheduledAgentRunsPath(agentId, channelId), { signal }),
   scheduledChannelAgentRunTrace: (agentId: string, channelId: string, runId: string, signal: AbortSignal) =>
     request<ScheduledChannelAgentRunTrace>(`${scheduledAgentRunsPath(agentId, channelId)}/${encodeURIComponent(runId)}`, { signal }),
+  testChannelAgentSchedule: (agentId: string, channelId: string, idempotencyKey: string, signal: AbortSignal) =>
+    post<{ run: ScheduledChannelAgentRun }>(`${scheduledAgentRunsPath(agentId, channelId)}/test`, { idempotencyKey }, signal),
+  publishChannelAgentTestRun: (agentId: string, channelId: string, runId: string, signal: AbortSignal) =>
+    post<{ run: ScheduledChannelAgentRun }>(`${scheduledAgentRunsPath(agentId, channelId)}/${encodeURIComponent(runId)}/publish`, {}, signal),
   builtInAgentConnectorTools: (input: Omit<BuiltInAgentConnectorInput, "tools"> & { agentId?: string; channelId: string }, signal: AbortSignal) =>
     post<{ tools: BuiltInAgentConnectorTool[] }>(`${builtInAgentSettingsPath}/connector/tools`, input, signal),
   startBuiltInAgentConnectorOAuth: (input: { agentId?: string; channelId: string; url: string }, signal: AbortSignal) =>

@@ -38,6 +38,7 @@ const runParams = threadParams.extend({ runId: uuid });
 const agentParams = z.object({ agentId: uuid });
 const scheduleHistoryParams = agentParams.extend({ channelId: uuid });
 const scheduleTraceParams = scheduleHistoryParams.extend({ runId: uuid });
+const scheduleTestInput = z.strictObject({ idempotencyKey: uuid });
 // Every assigned channel can carry a schedule prompt, including escaped JSON characters.
 const configBodyLimit = 2 * 1024 * 1024;
 const providerKind = z.enum(["openai", "opper"]);
@@ -269,8 +270,20 @@ export function registerBuiltInAgentRoutes(
   });
   app.get(`${scheduleRunsPath}/:runId`, async (request) => {
     const user = await requireUser(request);
-    const { agentId, channelId, runId } = parse(scheduleTraceParams, request.params, "Choose a scheduled run.");
+    const { agentId, channelId, runId } = parse(scheduleTraceParams, request.params, "Choose a run.");
     return store.readChannelAgentRunTrace(user.id, agentId, channelId, runId);
+  });
+  app.post(`${scheduleRunsPath}/test`, { bodyLimit: 1024 }, async (request, reply) => {
+    const user = await requireUser(request);
+    const { agentId, channelId } = parse(scheduleHistoryParams, request.params, "Choose an agent and channel.");
+    const { idempotencyKey } = parse(scheduleTestInput, request.body, "Choose a valid test run ID.");
+    const run = await store.enqueueChannelAgentTestRun(user.id, agentId, channelId, idempotencyKey, scheduledChannelAgentRunLimits);
+    return reply.code(202).send({ run });
+  });
+  app.post(`${scheduleRunsPath}/:runId/publish`, { bodyLimit: 1024 }, async (request) => {
+    const user = await requireUser(request);
+    const { agentId, channelId, runId } = parse(scheduleTraceParams, request.params, "Choose a test run.");
+    return { run: await store.publishChannelAgentTestRun(user.id, agentId, channelId, runId) };
   });
 
   app.get(runPath, async (request) => {
@@ -514,9 +527,11 @@ async function handleScheduledJob(store: ChatStore, secret: string, origin: stri
     await store.finishChannelAgentSchedule(job, output, failure);
   } catch (error) {
     if (output === "requeue" || !("body" in output)) throw error;
-    const publicationFailure = { code: "publication_failed", message: "The agent finished but Eldstad could not publish the post." } as const;
+    const completionFailure = job.trigger === "test"
+      ? { code: "unexpected", message: "The agent finished but Eldstad could not save the preview." } as const
+      : { code: "publication_failed", message: "The agent finished but Eldstad could not publish the post." } as const;
     onError();
-    await store.finishChannelAgentSchedule(job, { error: publicationFailure.message }, publicationFailure);
+    await store.finishChannelAgentSchedule(job, { error: completionFailure.message }, completionFailure);
   }
 }
 
@@ -529,7 +544,7 @@ export async function runScheduledChannelAgentWorker(store: ChatStore, secret: s
       await store.pruneChannelAgentRuns().catch(onError);
     }
     try {
-      const job = await store.claimChannelAgentSchedule(scheduledChannelAgentRunLimits);
+      const job = await store.claimChannelAgentSchedule(scheduledChannelAgentRunLimits) ?? await store.claimChannelAgentTestRun();
       if (job) {
         await handleScheduledJob(store, secret, origin, providers, job, shutdown, onError);
         continue;

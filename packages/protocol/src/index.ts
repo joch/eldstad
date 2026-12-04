@@ -688,10 +688,11 @@ export type ScheduledChannelAgentRunErrorCode =
 
 export interface ScheduledChannelAgentRun {
   id: string;
+  trigger: "schedule" | "test";
   scheduledFor: string;
   startedAt: string;
   finishedAt?: string;
-  status: "running" | "succeeded" | "failed" | "interrupted";
+  status: "queued" | "running" | "succeeded" | "failed" | "interrupted";
   provider: AiProviderKind;
   model: string;
   turns: number;
@@ -699,6 +700,7 @@ export interface ScheduledChannelAgentRun {
   timeoutMs: number;
   error?: { code: ScheduledChannelAgentRunErrorCode; message: string };
   messageId?: string;
+  publishedAt?: string;
 }
 
 export interface ScheduledChannelAgentRunEvent {
@@ -714,6 +716,7 @@ export interface ScheduledChannelAgentRunEvent {
 export interface ScheduledChannelAgentRunTrace {
   run: ScheduledChannelAgentRun;
   events: ScheduledChannelAgentRunEvent[];
+  preview?: { body: string; canPublish: boolean };
 }
 
 export interface BuiltInAgentConfigInput {

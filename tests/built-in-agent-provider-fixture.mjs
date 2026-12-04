@@ -50,6 +50,13 @@ export const scheduledChannelFixture = {
     topic: "Retain the workspace notes across the restart.",
     digest: "Eldstad restart digest: Add the daily channel agent schedule.",
   },
+  preview: {
+    prompt: "Publish the normal digest for this workspace.",
+    testPrompt: "Preview the new digest format for the channel owner.",
+    topic: "Include the channel's synthetic release notes.",
+    digest: "Original scheduled digest: Add the daily channel agent schedule.",
+    testDigest: "Private test digest: Daily schedules are available.",
+  },
 };
 export const connectorUrl = "https://crm.eldstad.example.test/mcp";
 export const secondConnectorUrl = "https://billing.eldstad.example.test/mcp";
@@ -353,11 +360,13 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
         "release-digests": scheduledChannelFixture.release,
         "exhausted-digests": scheduledChannelFixture.exhausted,
         "restart-digests": scheduledChannelFixture.restart,
+        "preview-digests": scheduledChannelFixture.preview,
       };
       const report = reports[context.channel.name];
       assert.ok(report, `Unexpected scheduled channel ${context.channel.name}`);
       const otherTopics = Object.values(reports).filter((entry) => entry !== report).map(({ topic }) => topic);
-      assert.equal(context.task, report.prompt);
+      const preview = report === scheduledChannelFixture.preview && context.task === report.testPrompt;
+      assert.equal(context.task, preview ? report.testPrompt : report.prompt);
       assert.ok(context.recentMessages.some(({ body }) => body === report.topic));
       assert.ok(!context.recentMessages.some(({ body }) => [privateBeacon, ...otherTopics].includes(body)));
       assert.equal(context.thread, undefined);
@@ -379,8 +388,9 @@ if (process.env.ELDSTAD_AGENT_FIXTURE_CONNECTOR_TOKEN) {
       if (repeat) assert.ok(Date.parse(context.lastSucceededFor) < Date.parse(context.scheduledFor));
       if (report === scheduledChannelFixture) await holdSteeringRequest(repeat ? "channel-digest-repeat" : "channel-digest-first", request);
       if (report === scheduledChannelFixture.restart) await holdSteeringRequest("channel-digest-restart", request);
+      if (preview) await holdSteeringRequest("channel-digest-preview", request);
       return streamResponse(body, [{ type: "message", id: "msg_scheduled_digest", role: "assistant", status: "completed",
-        content: [{ type: "output_text", text: report.digest, annotations: [] }] }]);
+        content: [{ type: "output_text", text: preview ? report.testDigest : report.digest, annotations: [] }] }]);
     }
     if (context?.instructions && typeof context.body === "string" && body.instructions.includes("Revise the draft")) {
       assert.deepEqual(body.tools ?? [], [], "a draft revision must have no tools");
