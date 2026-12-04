@@ -10,7 +10,7 @@ import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, Personal
   PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, ModerationReport, ModerationReportInput, ModerationResolutionInput,
   ModerationReportReview, ModerationReportsResponse, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
 import type { CommunityPolicyKind, WorkspaceCommunityJoinPage, WorkspaceCommunityJoinSettings, WorkspaceCommunityPolicyPage } from "@eldstad/protocol";
-import type { ScheduledChannelAgentRun, ScheduledChannelAgentRunTrace } from "@eldstad/protocol";
+import type { NativePushRelayStatus, ScheduledChannelAgentRun, ScheduledChannelAgentRunTrace, WorkspacePushRelayClaim } from "@eldstad/protocol";
 
 type NewAccount = { name: string; email: string; password: string; token: string };
 export type GoogleAuthInput = { intent: "signin" | "link"; returnTo: string } | { intent: "join"; token?: string; challengeToken?: string };
@@ -145,6 +145,7 @@ function chatHistoryPath(path: string, channelId: string, input?: ConversationHi
 }
 
 const workspaceRolesPath = "/api/workspace/roles";
+const workspacePushRelayPath = "/api/workspace/native-push-relay";
 const twoFactorPath = "/api/auth/two-factor";
 const companySsoPath = "/api/auth/company-sso";
 const workspaceSsoPath = "/api/workspace/company-sso";
@@ -382,6 +383,11 @@ export const api = {
     await requestResponse(`/api/workspace/invite-links/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   },
   workspaceSettings: (signal: AbortSignal) => request<WorkspaceSettings>("/api/workspace/settings", { signal }),
+  workspacePushRelay: (signal: AbortSignal) => request<NativePushRelayStatus>(workspacePushRelayPath, { signal }),
+  claimWorkspacePushRelay: (signal: AbortSignal) => post<WorkspacePushRelayClaim>(`${workspacePushRelayPath}/claim`, {}, signal),
+  disconnectWorkspacePushRelay: async (signal: AbortSignal): Promise<void> => {
+    await requestResponse(workspacePushRelayPath, { method: "DELETE", signal });
+  },
   communityJoinPage: (token: string | undefined, signal: AbortSignal) =>
     post<{ page?: WorkspaceCommunityJoinPage }>("/api/workspace/community-join", { token }, signal),
   communityPolicy: (kind: CommunityPolicyKind, signal: AbortSignal) =>

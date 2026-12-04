@@ -8,7 +8,7 @@ const deviceTokenPattern = /^(?:[0-9a-f]{2}){16,128}$/;
 const tokenRefreshMs = 50 * 60 * 1000;
 
 export type ApplePushConfig = { teamId: string; keyId: string; privateKey: KeyObject };
-export type NativePushTransport = (token: string, payload: string, id: string, signal: AbortSignal) => Promise<PushOutcome>;
+export type NativePushTransport = (token: string, payload: string, id: string, signal: AbortSignal, expiresAt?: number) => Promise<PushOutcome>;
 
 export function readApplePushConfig(env: NodeJS.ProcessEnv): ApplePushConfig | undefined {
   const teamId = env.ELDSTAD_APNS_TEAM_ID?.trim();
@@ -58,15 +58,17 @@ export function createApplePushTransport(config: ApplePushConfig, onFailure: () 
     return next;
   }
 
-  const send: NativePushTransport = async (token, payload, id, signal) => {
+  const send: NativePushTransport = async (token, payload, id, signal, expiresAt) => {
     if (!deviceTokenPattern.test(token)) return "done";
     signal.throwIfAborted();
     const time = now();
+    const expires = Math.floor(Math.min(time + 60_000, expiresAt ?? Infinity) / 1000);
+    if (expires <= Math.floor(time / 1000)) return "done";
     const headers = {
       ":method": "POST", ":path": `/3/device/${token}`,
       authorization: authorization(time), "content-type": "application/json",
       "apns-topic": "cloud.eldstad.app", "apns-push-type": "alert", "apns-priority": "10",
-      "apns-expiration": String(Math.floor(time / 1000) + 60), "apns-id": id,
+      "apns-expiration": String(expires), "apns-id": id,
       [sensitiveHeaders]: ["authorization", ":path"],
     };
     const status = await new Promise<number>((resolve, reject) => {

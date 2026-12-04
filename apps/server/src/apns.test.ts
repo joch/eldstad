@@ -88,6 +88,11 @@ test("APNs sends private, signed HTTP/2 requests and reuses the connection and p
     responseStatus = 200;
     assert.equal(await client.send(token, payload, notificationId, signal), "done");
     assert.notEqual(requests.at(-1)?.authorization, first.authorization);
+    assert.equal(await client.send(token, payload, notificationId, signal, clock + 10_000), "done");
+    assert.equal(requests.at(-1)?.headers["apns-expiration"], String(clock / 1000 + 10));
+    const sent = requests.length;
+    assert.equal(await client.send(token, payload, notificationId, signal, clock - 1), "done");
+    assert.equal(requests.length, sent);
   } finally {
     client.close();
     const closed = once(server, "close");

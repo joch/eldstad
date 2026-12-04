@@ -9,6 +9,7 @@ import { CompanySsoAction } from "./company-sso";
 import { GoogleAction } from "./google-auth";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { SignupChallenge } from "./signup-challenge";
+import { useWorkspacePushRelay, WorkspacePushRelayControls } from "./workspace-push-relay";
 
 type OnboardingMode = { kind: "setup" } | { kind: "join" | "verified"; token: string };
 
@@ -213,6 +214,31 @@ export function WorkspaceOnboarding({ mode, passwordSignIn = true, googleSignIn,
       </div>
     </main>
   );
+}
+
+export function WorkspacePushRelayOnboarding({ onContinue, onSessionExpired }: {
+  onContinue: () => void;
+  onSessionExpired: () => void;
+}) {
+  const title = useRef<HTMLHeadingElement>(null);
+  const relay = useWorkspacePushRelay(true, onSessionExpired);
+  const connectedOrRequested = relay.status === "connected" || relay.status === "pending" || Boolean(relay.dashboardUrl);
+
+  useEffect(() => { title.current?.focus(); }, []);
+  useEffect(() => {
+    if (relay.status === "unavailable") onContinue();
+  }, [relay.status, onContinue]);
+
+  return <main className="gate">
+    <div className="sign-in workspace-onboarding">
+      <Brand />
+      <h1 ref={title} tabIndex={-1}>App notifications</h1>
+      <WorkspacePushRelayControls relay={relay} />
+      <button type="button" className="secondary" onClick={onContinue}>
+        {connectedOrRequested ? "Continue to workspace" : "Skip for now"}
+      </button>
+    </div>
+  </main>;
 }
 
 export function InvitationGate({ user, onSignOut, signup = false }: {

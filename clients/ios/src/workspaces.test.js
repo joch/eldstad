@@ -112,3 +112,19 @@ test("a notification tap uses the exact saved origin and an internal destination
   assert.equal(notificationDestination(workspaces, tap(first.origin, "/messages/not-an-id")), undefined);
   assert.equal(notificationDestination(workspaces, tap(first.origin)), undefined);
 });
+
+test("a relay alert opens only its saved workspace and opaque notification reference", () => {
+  const reference = "317ec5aa-b7c7-4b31-aee7-df9e768055dd";
+  const relayTap = (data) => ({ actionId: "tap", notification: { data } });
+  const alert = { workspaceId: second.id, reference };
+
+  assert.deepEqual(notificationDestination([first, second], relayTap(alert)), {
+    ...second, path: `/native-notifications/${reference}`,
+  });
+  assert.equal(notificationDestination([first], relayTap(alert)), undefined);
+  assert.equal(notificationDestination([first, second], relayTap({ ...alert, reference: "../messages/secret" })), undefined);
+  assert.equal(notificationDestination([first, second], relayTap({ ...alert, reference: reference + "\n" })), undefined);
+  assert.equal(notificationDestination([first, second], relayTap({
+    workspaceId: "unknown", reference, origin: second.origin, path: `/messages/${reference}`,
+  })), undefined);
+});

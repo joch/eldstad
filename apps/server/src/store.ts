@@ -368,10 +368,10 @@ function managedAgentOf(row: AgentRecord & { channel_ids: string[]; public_chann
 }
 
 export function connect(connectionString: string, attachmentQuota?: number, pushEnabled = false, nativePushEnabled = false):
-  { pool: Pool; store: ChatStore } {
+  { pool: Pool; store: ChatStore; database: Database } {
   const pool = new Pool({ connectionString, connectionTimeoutMillis: 5_000, max: 12 });
   const database = new Kysely<Tables>({ dialect: new PostgresDialect({ pool }) });
-  return { pool, store: new ChatStore(database, attachmentQuota, pushEnabled, nativePushEnabled) };
+  return { pool, store: new ChatStore(database, attachmentQuota, pushEnabled, nativePushEnabled), database };
 }
 
 export class ChatStore {
@@ -2628,8 +2628,9 @@ export class ChatStore {
     return pushStore.unsubscribePush(this.db, userId, endpoint);
   }
 
-  async subscribeNativePush(userId: string, sessionId: string, subscription: ChatNativePushSubscription): Promise<void> {
-    return pushStore.subscribeNativePush(this.db, userId, sessionId, subscription);
+  async subscribeNativePush(userId: string, sessionId: string, subscription: ChatNativePushSubscription,
+    relay?: pushStore.NativeRelayOrigins): Promise<void> {
+    return pushStore.subscribeNativePush(this.db, userId, sessionId, subscription, relay);
   }
 
   async unsubscribeNativePush(userId: string, installationId: string): Promise<void> {

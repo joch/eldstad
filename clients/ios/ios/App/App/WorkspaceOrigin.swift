@@ -44,6 +44,19 @@ struct WorkspaceOrigin {
         return url.appending(path: path)
     }
 
+    func notificationURL(_ path: String) -> URL? {
+        if Self.relayReference(path) != nil { return url.appending(path: path) }
+        return messageURL(path)
+    }
+
+    static func relayReference(_ path: String) -> UUID? {
+        let prefix = "/native-notifications/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let reference = String(path.dropFirst(prefix.count))
+        guard reference.utf8.count == 36 else { return nil }
+        return UUID(uuidString: reference)
+    }
+
     private static func defaultPort(_ scheme: String) -> Int {
         scheme == "https" ? 443 : 80
     }

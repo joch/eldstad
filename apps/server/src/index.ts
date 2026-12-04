@@ -60,6 +60,7 @@ import { connect, migrate, RequestError, type ChannelLinkKind, type ChatStore } 
 import { readPushConfig, registerPushRoutes, runPushWorker } from "./web-push.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
+import { readWorkspacePushRelayUrl, WorkspacePushRelay } from "./workspace-push-relay.js";
 import { browserSignInMethod } from "./sign-in-methods.js";
 import { readSignupChallenge } from "./signup-challenge.js";
 
@@ -107,6 +108,7 @@ function getConfig() {
     passkeys: !demo && (hostname === "localhost" || (base.protocol === "https:" && isIP(hostname) === 0)) ? hostname : undefined,
     push: readPushConfig(process.env),
     nativePush: readApplePushConfig(process.env),
+    pushRelayUrl: demo ? undefined : readWorkspacePushRelayUrl(process.env),
   };
 }
 
@@ -218,7 +220,9 @@ function historyBounds({ before, after }: HistoryQuery) {
 
 async function serve(config: Config): Promise<void> {
   const attachmentStorage = createAttachmentStorage(process.env);
-  const { pool, store } = connect(config.connection, config.uploadQuota, Boolean(config.push), Boolean(config.nativePush));
+  const { pool, store, database } = connect(config.connection, config.uploadQuota, Boolean(config.push),
+    Boolean(config.nativePush || config.pushRelayUrl));
+  const pushRelay = config.demo ? undefined : new WorkspacePushRelay(database, config.pushRelayUrl, config.origin, config.secret);
   const checkForUpdates = createReleaseUpdateCheck(config.version);
   const app = Fastify({
     // Bearer webhook URLs must never be serialized into request logs, even for unmatched routes.
@@ -530,7 +534,7 @@ async function serve(config: Config): Promise<void> {
   registerLinkPreviews(app, store, config.origin, requireUser);
   registerProfileRoutes(app, store, requireUser, currentUser);
   registerPushRoutes(app, store, config.push, requireUser);
-  registerNativePushRoutes(app, store, Boolean(config.nativePush), requireBrowserSession);
+  registerNativePushRoutes(app, store, Boolean(config.nativePush), requireBrowserSession, pushRelay);
   registerSearchRoutes(app, store, requireUser);
   registerWorkspaceRoutes(app, store, config, requireUser, signInCapabilities, passwordResetMailer?.enqueue, signupMailer?.enqueue);
   if (!config.demo) {
@@ -735,9 +739,9 @@ async function serve(config: Config): Promise<void> {
       personalAgentWorker = runPersonalAgentWorker(personalAgents, store, config.secret, config.origin, readPersonalProvider, readPersonalContext,
         agentShutdown.signal, () => app.log.warn("Could not process a personal agent run."));
     }
-    if (config.push || config.nativePush) {
+    if (config.push || config.nativePush || pushRelay?.configured) {
       pushWorker = runPushWorker(store, config.push, config.nativePush, config.origin, pushShutdown.signal,
-        () => app.log.warn("Could not process pending push notifications"));
+        () => app.log.warn("Could not process pending push notifications"), pushRelay);
     }
   } catch (error) {
     await app.close();

@@ -233,7 +233,7 @@ final class WorkspacesPlugin: CAPPlugin, CAPBridgedPlugin {
         let path = call.getString("path")
         let destination: URL
         if let path {
-            guard let message = workspace.origin.messageURL(path) else {
+            guard let message = workspace.origin.notificationURL(path) else {
                 call.reject("This notification has an invalid message link.")
                 return
             }
@@ -291,20 +291,26 @@ final class WorkspacesPlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
                 do {
-                    if NotificationPreviewKey.publicKey(for: origin.url.absoluteString) != nil {
-                        try NotificationPreviewKey.remove(for: origin.url.absoluteString)
+                    try WorkspacePushSubscription.removePreviewKeys(for: id, origin: origin)
+                    if !WorkspacePushSubscription.usesRelay(for: id) {
+                        try await self.disablePush(for: id, origin: origin)
                     }
-                    try await self.disablePush(for: id, origin: origin)
                 } catch {
                     call.reject("Couldn’t turn off this workspace’s notifications. Check your connection and try again.")
                     return
                 }
+            }
+            do { try WorkspacePushRelay.shared.removeWorkspace(id, relayEnabled: WorkspacePushSubscription.usesRelay(for: id)) }
+            catch {
+                call.reject("Couldn’t turn off this workspace’s notifications. Try again.")
+                return
             }
             WorkspacePushSubscription.forget(id)
             self.websiteDataStores.removeValue(forKey: id)
             do {
                 try await WKWebsiteDataStore.remove(forIdentifier: id)
             } catch {
+                WorkspacePushRelay.shared.restoreWorkspace(id)
                 call.reject("Couldn’t clear this workspace’s local data. Try again.")
                 return
             }

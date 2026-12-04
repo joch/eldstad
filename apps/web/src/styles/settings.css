@@ -339,6 +339,11 @@
 .ai-provider-endpoint dd { min-width: 0; overflow-wrap: anywhere; }
 .ai-provider-card .secondary { justify-self: start; }
 .settings-panel-stack { display: grid; gap: 18px; min-width: 0; }
+.workspace-push-relay { display: grid; gap: 12px; }
+.workspace-push-relay-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.workspace-push-relay-actions:empty { display: none; }
+.workspace-push-relay-link { display: inline-flex; align-items: center; text-decoration: none; }
+.workspace-push-relay-link:hover { background: color-mix(in srgb, var(--heat) 89%, var(--button-text)); }
 .federation-cards { display: grid; margin: 0; padding: 0; list-style: none; }
 .federation-card {
   display: grid;

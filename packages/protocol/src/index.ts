@@ -999,6 +999,15 @@ export interface ChatNativePushConfig {
   available: boolean;
   accountId: string;
   previews: true;
+  transport?: "relay";
+}
+
+export interface NativePushRelayStatus {
+  status: "disconnected" | "pending" | "connected" | "unavailable";
+}
+
+export interface WorkspacePushRelayClaim {
+  url: string;
 }
 
 export interface ChatNativePushPreview {

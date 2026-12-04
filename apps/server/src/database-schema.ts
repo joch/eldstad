@@ -440,8 +440,44 @@ export interface Tables {
     user_id: string;
     session_id: string;
     installation_id: string;
-    token: string;
+    token: string | null;
     preview_key: Generated<Buffer | null>;
+    relay_instance_id: Generated<string | null>;
+    relay_registration_id: Generated<string | null>;
+    relay_workspace_id: Generated<string | null>;
+  };
+  workspace_push_relays: {
+    instance_id: Generated<string>;
+    workspace_id: string;
+    workspace_origin: string;
+    relay_origin: string;
+    credential: string;
+    state: Generated<"pending" | "connected" | "disconnecting">;
+    retry_at: Generated<Date>;
+  };
+  workspace_push_relay_pairings: {
+    installation_id: string;
+    ticket_digest: Buffer;
+    instance_id: string;
+    user_id: string;
+    session_id: string;
+    registration_id: Generated<string | null>;
+    workspace_slot: Generated<string | null>;
+    activated_at: Generated<Date | null>;
+    expires_at: Date;
+  };
+  workspace_push_relay_destinations: {
+    reference: string;
+    user_id: string;
+    channel_id: string;
+    message_id: string;
+    expires_at: Generated<Date>;
+  };
+  workspace_push_relay_revocations: {
+    registration_id: string;
+    instance_id: string;
+    retry_at: Generated<Date>;
+    expires_at: Generated<Date>;
   };
   mention_push_jobs: {
     id: Generated<string>;

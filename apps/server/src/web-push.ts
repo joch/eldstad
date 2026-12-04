@@ -6,6 +6,7 @@ import { generateRequestDetails } from "web-push";
 import { createApplePushTransport, type ApplePushConfig, type NativePushTransport } from "./apns.js";
 import { encryptNativePushPreview } from "./native-push-preview.js";
 import { RequestError, type ChatStore, type PushOutcome } from "./store.js";
+import type { WorkspacePushRelay } from "./workspace-push-relay.js";
 
 type VapidDetails = { publicKey: string; privateKey: string; subject: string };
 type PushTransport = (subscription: ChatPushSubscription, payload: string, topic: string, signal: AbortSignal) => Promise<PushOutcome>;
@@ -155,13 +156,26 @@ function webPushTransport(config: VapidDetails): PushTransport {
 }
 
 export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "authorizedPush" | "finishPush">,
-  transport: PushTransport | undefined, origin: string, signal: AbortSignal, nativeTransport?: NativePushTransport): Promise<boolean> {
+  transport: PushTransport | undefined, origin: string, signal: AbortSignal, nativeTransport?: NativePushTransport,
+  relay?: Pick<WorkspacePushRelay, "deliver">): Promise<boolean> {
   const job = await store.claimPush();
   if (!job) return false;
   const delivery = await store.authorizedPush(job);
   const subscription = delivery?.subscription;
   let outcome: PushOutcome = "done";
-  if (delivery && subscription && "token" in subscription) {
+  if (delivery && subscription && "relayInstanceId" in subscription) {
+    if (relay && delivery.kind === "mention" && job.message_id) {
+      const preview = subscription.preview && encryptNativePushPreview(subscription.preview, subscription.workspaceId, job.id, "relay");
+      try {
+        outcome = await relay.deliver(subscription.relayInstanceId, {
+          registrationId: subscription.registrationId, eventId: job.id, reference: job.id,
+          expiresAt: subscription.expiresAt.toISOString(), ...(preview && { preview }),
+        }, signal);
+      } catch {
+        outcome = "retry";
+      }
+    }
+  } else if (delivery && subscription && "token" in subscription) {
     if (nativeTransport && delivery.kind === "mention" && job.message_id) {
       const path = `/messages/${job.message_id}`;
       const preview = subscription.preview && encryptNativePushPreview(subscription.preview, origin, path);
@@ -205,14 +219,19 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
 }
 
 export async function runPushWorker(store: ChatStore, config: VapidDetails | undefined, nativeConfig: ApplePushConfig | undefined,
-  origin: string, signal: AbortSignal, onFailure: () => void) {
+  origin: string, signal: AbortSignal, onFailure: () => void, relay?: WorkspacePushRelay) {
   const transport = config && webPushTransport(config);
   const nativeTransport = nativeConfig && createApplePushTransport(nativeConfig, onFailure);
   try {
     while (!signal.aborted) {
       let didWork = false;
       try {
-        didWork = await deliverNextPush(store, transport, origin, signal, nativeTransport?.send);
+        await relay?.maintain(signal);
+      } catch {
+        if (!signal.aborted) onFailure();
+      }
+      try {
+        didWork = await deliverNextPush(store, transport, origin, signal, nativeTransport?.send, relay);
       } catch {
         if (!signal.aborted) onFailure();
       }

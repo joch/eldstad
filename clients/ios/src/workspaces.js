@@ -107,7 +107,14 @@ export async function resolveLaunchWorkspace(workspaces, findTarget, mayOpen) {
 export function notificationDestination(workspaces, action) {
   if (action?.actionId !== "tap") return;
 
-  const { origin, path } = action.notification?.data ?? {};
+  const { origin, path, workspaceId, reference } = action.notification?.data ?? {};
+  if (workspaceId !== undefined || reference !== undefined) {
+    if (typeof workspaceId !== "string" || workspaceId.length !== 36 || !uuidPattern.test(workspaceId)
+      || typeof reference !== "string" || reference.length !== 36 || !uuidPattern.test(reference)) return;
+    const workspace = workspaces.find((entry) => entry.id.toLowerCase() === workspaceId.toLowerCase());
+    if (workspace) return { ...workspace, path: `/native-notifications/${reference.toLowerCase()}` };
+    return;
+  }
   if (typeof path !== "string" || !messagePathPattern.test(path)) return;
 
   const workspace = workspaces.find((entry) => entry.origin === origin);
