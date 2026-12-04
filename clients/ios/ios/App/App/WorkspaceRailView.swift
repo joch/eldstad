@@ -116,28 +116,49 @@ final class WorkspaceRailView: UIView {
             notifications.leadingAnchor.constraint(equalTo: manage.leadingAnchor),
             notifications.trailingAnchor.constraint(equalTo: manage.trailingAnchor),
             notifications.bottomAnchor.constraint(equalTo: manage.topAnchor),
-            notifications.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            notifications.heightAnchor.constraint(equalToConstant: 44),
 
             manage.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 6),
             manage.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -6),
             manage.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7),
-            manage.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            manage.heightAnchor.constraint(equalToConstant: 44),
         ])
     }
 
     private static func footerButton(title: String, icon: String, accessibilityLabel: String,
                                      action: @escaping () -> Void) -> UIButton {
-        var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
-        configuration.imagePlacement = .top
-        configuration.imagePadding = 3
-        configuration.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: captionFont]))
-        configuration.baseForegroundColor = WorkspaceRailColor.accent
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
-        let button = UIButton(configuration: configuration, primaryAction: UIAction { _ in action() })
+        let symbol = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
+        let imageView = UIImageView(image: symbol?.withRenderingMode(.alwaysTemplate))
+        imageView.tintColor = WorkspaceRailColor.accent
+
+        let label = UILabel()
+        label.text = title
+        label.font = captionFont
+        label.textColor = WorkspaceRailColor.accent
+        label.textAlignment = .center
+
+        let content = UIStackView(arrangedSubviews: [imageView, label])
+        content.axis = .vertical
+        content.alignment = .center
+        content.spacing = 3
+        content.isUserInteractionEnabled = false
+        content.accessibilityElementsHidden = true
+        content.translatesAutoresizingMaskIntoConstraints = false
+
+        let button = UIButton(configuration: .plain(), primaryAction: UIAction { _ in action() })
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityLabel = accessibilityLabel
         button.isPointerInteractionEnabled = true
+        button.configurationUpdateHandler = { [weak content] button in
+            content?.alpha = button.isHighlighted ? 0.65 : 1
+        }
+        button.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            content.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            content.leadingAnchor.constraint(greaterThanOrEqualTo: button.leadingAnchor),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: button.trailingAnchor),
+        ])
         return button
     }
 
