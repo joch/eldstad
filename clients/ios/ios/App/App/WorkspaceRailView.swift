@@ -41,10 +41,7 @@ final class WorkspaceRailView: UIView {
     }
 
     static let width: CGFloat = 66
-    fileprivate static let captionFont = UIFont.systemFont(
-        ofSize: ProcessInfo.processInfo.isEldstadRunningOnMac ? 11 : 10,
-        weight: .semibold
-    )
+    fileprivate static let captionFont = UIFont.systemFont(ofSize: 10, weight: .semibold)
 
     var onSelect: ((UUID) -> Void)?
     var onManage: (() -> Void)?
