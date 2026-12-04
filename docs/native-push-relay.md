@@ -2,7 +2,7 @@
 
 The official Apple app can receive mentions from a self-hosted workspace through an Eldstad-operated relay. The workspace keeps deciding who should receive an alert. The relay holds the Apple Push Notification service (APNs) signing key and delivers alerts only to devices that have opted in to that workspace.
 
-The first beta targets iPhone, iPad, and Mac builds signed by Eldstad, starting with Community and one separately operated self-hosted workspace. The standalone relay uses its own PostgreSQL database and reuses [Eldstad’s APNs transport](../apps/server/src/apns.ts). The official client uses `https://push.eldstad.cloud` as its relay endpoint.
+The first beta targets iPhone, iPad, and Mac builds signed by Eldstad, starting with Community and one separately operated self-hosted workspace. The standalone relay uses its own PostgreSQL database and reuses [Eldstad’s APNs transport](../apps/server/src/apns.ts). The official client uses `https://dash.eldstad.cloud` as its relay origin.
 
 ```mermaid
 sequenceDiagram
@@ -33,7 +33,7 @@ After [workspace setup](../apps/web/src/workspace-onboarding.tsx) creates the fi
 
 ## Hosted services dashboard
 
-`dash.eldstad.cloud` is the proposed dashboard for owners to register self-hosted instances and manage optional Eldstad services. Each owner account can manage multiple instances. `push.eldstad.cloud` continues to handle device pairing and push delivery.
+`dash.eldstad.cloud` is the shared hostname for the hosted services dashboard and the push API. Owners register and manage instances in the dashboard. Apps and workspace servers use `/v1/` for push pairing and delivery. HTTPS ingress routes those API requests to the standalone relay.
 
 1. The workspace owner selects **Connect to Eldstad services** during setup or in Settings. The instance starts a short-lived claim over an outbound connection and opens the dashboard. The owner signs in to the dashboard, confirms the instance, and enables **Native push**. The instance retrieves its service credential server to server, so owners can connect a server that is reachable only over a private network.
 2. The dashboard lists connected instances and shows whether push is active, how much of the instance limit it has used, and how to disconnect. Members enable **Alerts** separately on each device. Public self-service still requires verified device opt-in on iPhone, iPad, and Mac.
@@ -84,7 +84,7 @@ Run `node apps/server/dist/push-relay-service-main.js` from the Eldstad image as
 | `ELDSTAD_PUSH_RELAY_OPERATOR_SECRET_FILE` | Separate read-only file containing another random 32-byte base64url secret for reviewing enrollments |
 | `ELDSTAD_APNS_TEAM_ID`, `ELDSTAD_APNS_KEY_ID`, `ELDSTAD_APNS_KEY_FILE` | Production signing credentials for the official `cloud.eldstad.app` bundle |
 
-Set `ELDSTAD_PUSH_RELAY_URL=https://push.eldstad.cloud` on participating workspace servers to make owner enrollment available. The approved relay credential is stored with the instance’s database and protected by its existing session secret. Keep this secret stable when restoring the same instance. A copy running at a different origin must enroll separately.
+Set `ELDSTAD_PUSH_RELAY_URL=https://dash.eldstad.cloud` on participating workspace servers to make owner enrollment available. The approved relay credential is stored with the instance’s database and protected by its existing session secret. Keep this secret stable when restoring the same instance. A copy running at a different origin must enroll separately.
 
 Review pending requests with `GET /v1/enrollments` and an operator bearer credential. Match the enrollment to the invited operator and intended workspace, then use `POST /v1/instances/:id/approve`. Use `POST /v1/instances/:id/revoke` to suspend delivery from an instance. Put request limits in front of this trusted-operator beta and keep the operator endpoints available only to operators.
 

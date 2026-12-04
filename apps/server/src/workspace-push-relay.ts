@@ -17,7 +17,7 @@ type BrowserSession = { id: string; userId: string };
 type Binding = { installationId: string; registrationId: string; workspaceId: string; ticket: string; previewKey?: string };
 type RelayOutcome = "done" | "gone" | "retry";
 
-const officialRelayOrigin = "https://push.eldstad.cloud";
+const officialRelayOrigin = "https://dash.eldstad.cloud";
 const relayTimeoutMs = 5_000;
 const relayDown = () => new RequestError(503, "The Eldstad push relay could not be reached. Try again shortly.");
 const invalidPairing = () => new RequestError(409, "This notification pairing expired. Start again from Eldstad Alerts.");

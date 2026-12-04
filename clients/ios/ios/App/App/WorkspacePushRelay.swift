@@ -41,10 +41,10 @@ final class WorkspacePushRelay {
            let origin = WorkspaceOrigin(configured), origin.url.scheme == "http" {
             endpoint = origin.url
         } else {
-            endpoint = URL(string: "https://push.eldstad.cloud")!
+            endpoint = URL(string: "https://dash.eldstad.cloud")!
         }
         #else
-        endpoint = URL(string: "https://push.eldstad.cloud")!
+        endpoint = URL(string: "https://dash.eldstad.cloud")!
         #endif
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
