@@ -12,6 +12,13 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     var onWorkspaceEntered: (() -> Void)?
     var onRelayNotificationUnavailable: (() -> Void)?
 
+    private static let phoneWorkspaceStyles = """
+        /* Keep the home-indicator inset without stacking extra space below the tabs. */
+        .workspace.mobile-overview > .mobile-navigation {
+            padding-bottom: max(6px, var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+        }
+        """
+
     private static let macWorkspaceStyles = """
         /* Paint up to the Mac window chrome while retaining the headers' safe-area spacing. */
         .rail-column > .rail, .thread-column > .thread {
@@ -54,12 +61,20 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         // The server WebView has no Capacitor bridge. Observe layout and the signed-in label in an isolated world.
+        let workspaceStyles: String?
         if ProcessInfo.processInfo.isEldstadRunningOnMac {
+            workspaceStyles = Self.macWorkspaceStyles
+        } else if UIDevice.current.userInterfaceIdiom == .phone {
+            workspaceStyles = Self.phoneWorkspaceStyles
+        } else {
+            workspaceStyles = nil
+        }
+        if let workspaceStyles {
             configuration.userContentController.addUserScript(WKUserScript(
                 source: """
-                    const macStyles = document.createElement("style");
-                    macStyles.textContent = `\(Self.macWorkspaceStyles)`;
-                    document.head.append(macStyles);
+                    const style = document.createElement("style");
+                    style.textContent = `\(workspaceStyles)`;
+                    document.head.append(style);
                     """,
                 injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
             ))
