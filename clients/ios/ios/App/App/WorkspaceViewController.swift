@@ -276,10 +276,12 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         webView.scrollView.panGestureRecognizer.require(toFail: backGesture)
         view.backgroundColor = .systemBackground
         view.addSubview(webView)
-        // Resize the phone's web view for a docked keyboard while keeping the resting view edge to edge.
+        // Keep the web view's top fixed while UIKit makes room for a docked keyboard or input assistant.
         let keyboard = view.keyboardLayoutGuide
         keyboard.usesBottomSafeArea = false
-        let bottom = traitCollection.userInterfaceIdiom == .phone ? keyboard.topAnchor : view.bottomAnchor
+        let idiom = traitCollection.userInterfaceIdiom
+        let followsKeyboard = idiom == .phone || (idiom == .pad && !ProcessInfo.processInfo.isEldstadRunningOnMac)
+        let bottom = followsKeyboard ? keyboard.topAnchor : view.bottomAnchor
         NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: view.topAnchor),
             webView.bottomAnchor.constraint(equalTo: bottom),

@@ -59,7 +59,7 @@
 
 .mobile-navigation { display: none; }
 
-@media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+@media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
   .workspace.mobile-overview {
     grid-template-rows: minmax(0, 1fr) auto;
     padding-bottom: 0;

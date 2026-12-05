@@ -4,7 +4,7 @@
   .rail { --rail-gutter: 9px; }
 }
 
-@media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+@media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
   .workspace { --conversation-gutter: 14px; --composer-bottom: 12px; }
   .workspace, .workspace.has-thread {
     grid-template-columns: minmax(0, 1fr);
@@ -72,7 +72,7 @@
 }
 
 @media (orientation: landscape) and (min-width: 500px) and (max-height: 360px),
-  (orientation: landscape) and (pointer: coarse) and (max-height: 480px) {
+  (orientation: landscape) and (pointer: coarse) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
   .thread-header { display: flex; min-height: 52px; gap: 8px; padding-block: 4px; }
   .thread-header > :is(.mobile-only, .search-back) { flex: none; }
   .thread-header .section-title { flex: 1; }
