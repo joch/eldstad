@@ -90,7 +90,7 @@ In **Roles**, owners and admins can create a custom role such as Engineering, ch
 
 ### Enable notifications in the official Apple app
 
-Connect your workspace to Eldstad Dash to let members receive mention alerts in the official iPhone, iPad, and Mac apps. Owners verify their email and connect the workspace in Dash. Members turn on **Alerts** on each device. [Set up native push](docs/native-push-relay.md)
+Connect your workspace to Eldstad Dash to let members receive mention and channel alerts in the official iPhone, iPad, and Mac apps. Owners verify their email and connect the workspace in Dash. Members turn on **Alerts** on each device. [Set up native push](docs/native-push-relay.md)
 
 ### Enable Web Push
 
@@ -293,9 +293,9 @@ Use **Sign out** in the account menu to end your session. Open that menu from yo
 
 Once your operator has configured push, open **Settings → Personal → Notifications**, choose **Turn on**, and allow notifications when prompted. Repeat this on each device where you want alerts. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages. [Enable Web Push on the server](#enable-web-push)
 
-Enable **Replies in followed threads** to also receive push for new replies in local channel threads you follow. This account setting starts off and applies to every device where you have turned on Eldstad notifications. A reply that also mentions you sends one notification. Notification previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
+For Web Push, enable **Replies in followed threads** to also receive alerts for new replies in local channel threads you follow. This account setting starts off. A reply that also mentions you sends one notification per device. Web Push previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
 
-In **Channel details → Overview**, change **Notifications** for a channel on its home workspace. **Use my defaults** follows your account settings. **All messages** includes new posts and replies, **Mentions only** includes personal and role mentions, and **Muted** turns off push for the channel. The choice applies to all your devices with push enabled. Activity and unread indicators still work as usual.
+In **Channel details → Overview**, change **Notifications** for a channel on its home workspace. **Use my defaults** follows your account settings. **All messages** includes new posts and replies, including incoming webhooks, on Web Push and in the native Apple app. **Mentions only** includes personal and role mentions, and **Muted** turns off push for the channel. Activity and unread indicators still work as usual.
 
 ## Search
 

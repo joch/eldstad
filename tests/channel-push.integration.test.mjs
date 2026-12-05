@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { createECDH, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { connect, migrate } from "../apps/server/dist/store.js";
+import { deliverNextPush } from "../apps/server/dist/web-push.js";
+import { registerIncomingWebhooks, webhookUrl } from "../apps/server/dist/webhooks.js";
+
+const databaseUrl = process.env.ELDSTAD_CHANNEL_PUSH_TEST_DATABASE_URL;
+const requireServer = createRequire(new URL("../apps/server/package.json", import.meta.url));
+const fastify = requireServer("fastify");
+const origin = "https://workspace.example";
+
+test("All messages delivers new channel activity through Web Push, direct APNs and Dash", {
+  skip: !databaseUrl && "Set ELDSTAD_CHANNEL_PUSH_TEST_DATABASE_URL to a fresh disposable loopback PostgreSQL database.",
+}, async (t) => {
+  const database = new URL(databaseUrl);
+  assert.match(database.protocol, /^postgres(?:ql)?:$/);
+  assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(database.hostname) && database.port);
+  const { pool, store } = connect(databaseUrl, undefined, true, true);
+  t.after(() => store.close());
+  const { rows: [schema] } = await pool.query("select to_regclass('public.installation') as installation");
+  assert.equal(schema.installation, null, "use an empty database");
+  await migrate(pool);
+  const users = new Map();
+  await store.prepareDemo(async (email, name) => {
+    const user = { id: randomUUID(), email, name };
+    await pool.query('insert into "user" (id, name, email) values ($1, $2, $3)', [user.id, name, email]);
+    users.set(name, user);
+    return user;
+  });
+  const author = users.get("Johnny");
+  const recipient = users.get("Nora");
+  const room = await store.createChannel(author.id, { name: "test-channel-push", visibility: "private", description: "" });
+  await store.setPrivateChannelMember(author.id, room.id, recipient.id, true);
+
+  const sessionId = randomUUID();
+  await pool.query(
+    `insert into "session" (id, "userId", token, "expiresAt") values ($1, $2, $3, now() + interval '1 hour')`,
+    [sessionId, recipient.id, randomUUID()],
+  );
+  const browser = {
+    endpoint: "https://fcm.googleapis.com/wp/channel-push-fixture",
+    keys: { p256dh: createECDH("prime256v1").generateKeys().toString("base64url"), auth: randomBytes(16).toString("base64url") },
+  };
+  await store.subscribePush(recipient.id, browser);
+  const token = randomBytes(32).toString("hex");
+  const previewKey = generateKeyPairSync("x25519").publicKey.export({ format: "jwk" }).x;
+  await store.subscribeNativePush(recipient.id, sessionId, { installationId: randomUUID(), token, previewKey });
+  const { rows: [{ instance_id: instanceId }] } = await pool.query(
+    `insert into workspace_push_relays (workspace_id, workspace_origin, relay_origin, credential, state)
+     select workspace_id, $2, 'https://dash.eldstad.cloud', 'fixture-credential', 'connected'
+     from channels where id = $1 returning instance_id`, [room.id, origin],
+  );
+  const registrationId = randomUUID();
+  await pool.query(
+    `insert into native_push_subscriptions (user_id, session_id, installation_id,
+       relay_instance_id, relay_registration_id, relay_workspace_id, preview_key)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    [recipient.id, sessionId, randomUUID(), instanceId, registrationId, randomUUID(), Buffer.from(previewKey, "base64url")],
+  );
+
+  const app = fastify();
+  t.after(() => app.close());
+  registerIncomingWebhooks(app, store);
+  const { url } = webhookUrl(origin, await store.createWebhook(author.id, "Build alerts", room.id));
+  const webhook = (payload, key, query = "") =>
+    app.inject({ method: "POST", url: new URL(url).pathname + query, payload, headers: { "idempotency-key": key } });
+  const plain = { body: "A private update from the team." };
+  const mention = { body: "@Nora please check this.", references: [{ kind: "user", id: recipient.id, start: 0, end: 5 }] };
+  const post = (message = plain, threadId = null, channelId = room.id, sender = author) =>
+    store.post(sender, { ...message, threadId, idempotencyKey: randomUUID() }, channelId);
+  const setMode = (mode) => store.setChannelPushMode(recipient.id, room.id, mode);
+
+  const attempts = [];
+  const signal = new AbortController().signal;
+  async function drain() {
+    attempts.length = 0;
+    while (await deliverNextPush(store,
+      async (device, payload) => {
+        attempts.push({ transport: "web", device, payload: JSON.parse(payload) });
+        return "done";
+      }, origin, signal,
+      async (device, payload) => {
+        attempts.push({ transport: "apns", device, payload: JSON.parse(payload) });
+        return "done";
+      }, {
+        deliver: async (target, payload) => {
+          attempts.push({ transport: "dash", target, payload });
+          return "done";
+        },
+      })) {
+      assert.ok(attempts.length <= 3, "at most one alert reaches each enrolled device");
+    }
+    return Object.fromEntries(attempts.map(({ transport, ...attempt }) => [transport, attempt]));
+  }
+
+  async function expectChannelAlert(messageId, mentioned = false) {
+    const { web, apns, dash } = await drain();
+    assert.deepEqual(attempts.map(({ transport }) => transport).sort(), ["apns", "dash", "web"]);
+    const path = "/messages/" + messageId;
+    const alertText = mentioned ? "You were mentioned." : "You have a new channel message.";
+    assert.deepEqual(web.device, browser);
+    assert.equal(web.payload.kind, mentioned ? undefined : "channel");
+    assert.equal(web.payload.notification.body, alertText);
+    assert.equal(web.payload.notification.navigate, origin + path);
+    assert.equal(apns.device, token);
+    const { preview: directPreview, ...applePayload } = apns.payload;
+    assert.equal(Boolean(directPreview), mentioned, "only mentions include an encrypted APNs preview");
+    assert.deepEqual(applePayload, {
+      aps: { alert: { title: "Eldstad", body: alertText }, sound: "default", ...(mentioned && { "mutable-content": 1 }) },
+      origin, path,
+    });
+    assert.equal(dash.target, instanceId);
+    const { expiresAt, reference, preview: relayPreview, ...relayPayload } = dash.payload;
+    assert.ok(Date.parse(expiresAt) > Date.now());
+    assert.equal(Boolean(relayPreview), mentioned, "only mentions include an encrypted Dash preview");
+    assert.deepEqual(relayPayload, { registrationId, eventId: reference, ...(mentioned ? {} : { kind: "channel" }) });
+    const { rows } = await pool.query(
+      "select channel_id, message_id, user_id from workspace_push_relay_destinations where reference = $1", [reference],
+    );
+    assert.deepEqual(rows, [{ channel_id: room.id, message_id: messageId, user_id: recipient.id }]);
+  }
+
+  const root = await post();
+  assert.deepEqual(await drain(), {}, "default mode skips an ordinary post");
+  await store.setThreadFollow(recipient.id, root.id, true);
+  await store.setPushPreferences(recipient.id, { followedThreads: true });
+  await post(plain, root.id);
+  const followedReply = await drain();
+  assert.deepEqual(Object.keys(followedReply), ["web"]);
+  assert.equal(followedReply.web.payload.kind, "thread");
+
+  await setMode("all");
+  assert.deepEqual(await drain(), {}, "changing preference does not replay old posts");
+  const ordinary = await post();
+  await expectChannelAlert(ordinary.id);
+  await store.editMessage(author, room.id, ordinary.id, { ...mention, expectedVersion: 0 });
+  assert.deepEqual(await drain(), {}, "adding a mention to an already delivered message does not send another alert");
+  await expectChannelAlert((await post(plain, root.id)).id);
+  await expectChannelAlert((await post(mention, root.id)).id, true);
+  await post(plain, null, room.id, recipient);
+  assert.deepEqual(await drain(), {}, "an author does not receive their own ordinary alert");
+
+  const slack = { text: "Build update for @Nora <!channel>." };
+  const slackKey = randomUUID();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await webhook(slack, slackKey);
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body, "ok");
+  }
+  const { rows: [slackPost] } = await pool.query("select id from messages where webhook_id is not null and webhook_delivery_key = $1", [slackKey]);
+  await expectChannelAlert(slackPost.id);
+  const discord = await webhook({ content: "Build update <@1234>." }, randomUUID(), "?wait=true");
+  assert.equal(discord.statusCode, 200);
+  await expectChannelAlert(discord.json().id);
+
+  const read = await post(plain, root.id);
+  await store.markRead(recipient, { threadId: root.id, through: read.sequence }, room.id);
+  assert.deepEqual(await drain(), {}, "reading a reply suppresses its queued alerts");
+  const acknowledged = await post(mention);
+  await store.markMentionRead(recipient.id, acknowledged.id);
+  assert.deepEqual(await drain(), {}, "an acknowledged mention does not fall back to an ordinary alert");
+  const deleted = await post();
+  await store.deleteMessage(author.id, room.id, deleted.id);
+  assert.deepEqual(await drain(), {}, "deleting a post drops its pending alerts");
+  await post();
+  await setMode("mentions");
+  assert.deepEqual(await drain(), {}, "turning off All messages suppresses an ordinary alert already queued");
+  assert.equal((await webhook(slack, randomUUID())).statusCode, 200);
+  await post(plain, root.id);
+  assert.deepEqual(await drain(), {}, "Mentions only skips incoming webhooks and followed replies");
+  await expectChannelAlert((await post(mention)).id, true);
+  await post(mention);
+  await setMode("muted");
+  assert.deepEqual(await drain(), {}, "muting suppresses a mention already queued");
+
+  const direct = await store.openDirectMessage(author.id, recipient.id);
+  await post(mention, null, direct.id);
+  const dm = await drain();
+  assert.deepEqual(Object.keys(dm), ["web"]);
+  assert.equal(dm.web.payload.kind, "direct");
+
+  await setMode("all");
+  await post();
+  await store.setPrivateChannelMember(author.id, room.id, recipient.id, false);
+  assert.deepEqual(await drain(), {}, "losing channel access suppresses pending ordinary channel alerts");
+});

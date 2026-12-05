@@ -101,7 +101,7 @@ test("moderation Web Push links to the queue without carrying report details", a
   assert.equal(delivered, true);
 });
 
-test("native push sends only authorized mentions with the verified iOS routing fields", async () => {
+test("native push sends authorized mentions and channel messages with the verified iOS routing fields", async () => {
   const origin = "https://eldstad.example";
   const job = {
     id: "41cf32c4-834b-42b4-9391-ca5981168c9f", message_id: "fd9e5554-7b1e-4e17-bd88-9ede8277a702",
@@ -109,12 +109,14 @@ test("native push sends only authorized mentions with the verified iOS routing f
   };
   const token = "ab".repeat(32);
   const signal = new AbortController().signal;
-  for (const kind of ["mention", "channel"] as const) {
+  for (const kind of ["mention", "channel", "direct", "thread", "moderation"] as const) {
+    const body = kind === "mention" ? "You were mentioned."
+      : kind === "channel" ? "You have a new channel message." : undefined;
     let deliveries = 0;
     const processed = await deliverNextPush({
       claimPush: async () => job,
       authorizedPush: async () => ({ subscription: { token }, kind }),
-      finishPush: async (_job, outcome) => assert.equal(outcome, kind === "mention" ? "gone" : "done"),
+      finishPush: async (_job, outcome) => assert.equal(outcome, body ? "gone" : "done"),
     }, async () => assert.fail("Native devices cannot receive Web Push"), origin, signal,
     async (deviceToken, payload, id, abort) => {
       deliveries++;
@@ -122,13 +124,13 @@ test("native push sends only authorized mentions with the verified iOS routing f
       assert.equal(id, job.id);
       assert.equal(abort, signal);
       assert.deepEqual(JSON.parse(payload), {
-        aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default" },
+        aps: { alert: { title: "Eldstad", body }, sound: "default" },
         origin,
         path: `/messages/${job.message_id}`,
       });
       return "gone";
     });
     assert.equal(processed, true);
-    assert.equal(deliveries, kind === "mention" ? 1 : 0);
+    assert.equal(deliveries, body ? 1 : 0);
   }
 });

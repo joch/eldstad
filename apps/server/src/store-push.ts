@@ -266,7 +266,7 @@ export async function authorizedPush(database: Database, job: PushJob): Promise<
       ])).then("thread" as const).end().as("kind")).executeTakeFirst();
   if (!row?.kind) return;
   if (row.token !== null || row.relay_registration_id !== null) {
-    if (row.kind !== "mention") return;
+    if (row.kind !== "mention" && row.kind !== "channel") return;
     const author = row.preview_author && previewText(row.preview_author, 64);
     const channel = row.preview_channel && previewText(row.preview_channel, 64);
     const body = row.preview_body && previewText(row.preview_body, 180);
@@ -326,6 +326,9 @@ export async function threadPushRecipients(database: Database, workspaceId: stri
 export async function queuePush(database: Database, channelId: string, messageId: string,
   { recipients = [], threadRecipients = [] }: TargetedPush, authorId: string | null | undefined,
   { web, native }: { web: boolean; native: boolean }) {
+  // Only new posts can produce an ordinary channel notification. An edit can add mentions.
+  const channelMessage = authorId === undefined ? sql<boolean>`false`
+    : sql<boolean>`(${isRoomChannel} and member.push_mode = 'all' and member.user_id is distinct from ${authorId})`;
   const members = database.selectFrom("channel_members as member")
     .innerJoin("channels as channel", "channel.id", "member.channel_id")
     .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.user_id", "=", "member.user_id")
@@ -335,9 +338,6 @@ export async function queuePush(database: Database, channelId: string, messageId
     .where((filter) => filter.or([isDirectChannel, filter("member.push_mode", "!=", "muted")]));
   if (web && (recipients.length || threadRecipients.length || authorId !== undefined)) {
     const userIds = [...new Set([...recipients, ...threadRecipients])];
-    // Only new posts can produce an ordinary channel notification. An edit can add mentions.
-    const channelMessage = authorId === undefined ? sql<boolean>`false`
-      : sql<boolean>`(${isRoomChannel} and member.push_mode = 'all' and member.user_id is distinct from ${authorId})`;
     const devices = await members.innerJoin("push_subscriptions as device", "device.user_id", "member.user_id")
       .select(["device.id as subscription_id", "device.binding_id", "device.user_id", channelMessage.as("channel_message_eligible")])
       .where((filter) => userIds.length ? filter.or([channelMessage, filter("device.user_id", "in", userIds)]) : channelMessage)
@@ -356,23 +356,26 @@ export async function queuePush(database: Database, channelId: string, messageId
         .doUpdateSet({ push_queued: true })).execute();
     }
   }
-  if (native && recipients.length) {
+  if (native && (recipients.length || authorId !== undefined)) {
     const devices = await members.innerJoin("native_push_subscriptions as device", "device.user_id", "member.user_id")
       .innerJoin("session as native_session", (join) => join.onRef("native_session.id", "=", "device.session_id")
         .onRef("native_session.userId", "=", "device.user_id").on("native_session.expiresAt", ">", sql<Date>`clock_timestamp()`))
-      .innerJoin("message_mention_recipients as mention", (join) => join.onRef("mention.channel_id", "=", "channel.id")
+      .leftJoin("message_mention_recipients as mention", (join) => join.onRef("mention.channel_id", "=", "channel.id")
         .onRef("mention.user_id", "=", "device.user_id").on("mention.message_id", "=", messageId))
-      .where(isRoomChannel).where("device.user_id", "in", recipients)
-      .where("mention.active", "=", true).where("mention.activity_read", "=", false).where("mention.native_push_queued", "=", false)
-      .select(["device.id as native_subscription_id", "device.binding_id", "device.user_id"])
+      .where(isRoomChannel).where("mention.native_push_queued", "is distinct from", true)
+      .where((filter) => recipients.length ? filter.or([channelMessage, filter.and([
+        filter("device.user_id", "in", recipients), filter("mention.active", "=", true), filter("mention.activity_read", "=", false),
+      ])]) : channelMessage)
+      .select(["device.id as native_subscription_id", "device.binding_id", "device.user_id", channelMessage.as("channel_message_eligible")])
       .forKeyShare("device").execute();
     if (devices.length) {
       await database.insertInto("mention_push_jobs").values(devices.map(({ user_id, ...device }) => ({
         ...device, channel_id: channelId, message_id: messageId,
       }))).onConflict((conflict) => conflict.columns(["native_subscription_id", "message_id"]).doNothing()).execute();
-      await database.updateTable("message_mention_recipients").set({ native_push_queued: true })
-        .where("channel_id", "=", channelId).where("message_id", "=", messageId)
-        .where("user_id", "in", [...new Set(devices.map(({ user_id }) => user_id))]).execute();
+      await database.insertInto("message_mention_recipients").values([...new Set(devices.map(({ user_id }) => user_id))].map((user_id) => ({
+        channel_id: channelId, message_id: messageId, user_id, native_push_queued: true,
+      }))).onConflict((conflict) => conflict.columns(["channel_id", "message_id", "user_id"])
+        .doUpdateSet({ native_push_queued: true })).execute();
     }
   }
 }
