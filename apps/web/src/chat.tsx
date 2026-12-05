@@ -1522,6 +1522,20 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
   }
 
+  async function removeLinkPreview(messageId: string, editVersion: number) {
+    if (!selectedLocalId) throw new Error("This link preview cannot be removed here.");
+    try {
+      await api.removeMessageLinkPreview(selectedLocalId, messageId, editVersion);
+      local.refresh();
+    } catch (error) {
+      if (error instanceof ApiError) {
+        if (error.status === 401) onSignOut();
+        else if ([403, 404, 409].includes(error.status)) local.refresh();
+      }
+      throw error;
+    }
+  }
+
   async function deleteMessage(target: DeleteTarget) {
     try {
       await api.deleteMessage(target.channelId, target.messageId);
@@ -1687,7 +1701,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           pending={pendingRoots} sharedOffline={shared.snapshot?.offline}
           onRetryDelivery={sharedLink && canPost ? retrySharedDelivery : undefined}
           markingRead={actionsInFlight.includes("read:" + channel.id)} onRead={(through, automatic) => markRead(channel.id, null, through, automatic)}
-          renderControls={renderMessageControls} onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
+          renderControls={renderMessageControls} onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined}
+          onRemoveLinkPreview={selectedLocalId && !archived ? removeLinkPreview : undefined} onOpenChannel={selectChannel}
           renderActions={(message) => {
             const entries = sharedTimelines?.replies.get(message.id) ?? [];
             const queuedReplies = sharedTimelines?.pendingReplies.get(message.id);
@@ -1764,7 +1779,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
               threadParent={<Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
                 anchor={messageAnchor("thread", parentMessage.id)} controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)}
-                onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
+                onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined}
+                onRemoveLinkPreview={selectedLocalId && !archived ? removeLinkPreview : undefined} onOpenChannel={selectChannel}
                 onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}>
                 {renderReactions(parentMessage)}</Message>}
               onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
@@ -1774,7 +1790,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               onRetryDelivery={sharedLink ? retrySharedDelivery : undefined}
               firstUnread={firstUnread(activeReplies, threadReadThrough)?.id} markingRead={actionsInFlight.includes("read:" + parentMessage.id)}
               renderControls={(message, onEdit) => renderMessageControls(message, onEdit, true)} renderActions={renderReactions}
-              onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined} onOpenChannel={selectChannel}
+              onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined}
+              onRemoveLinkPreview={selectedLocalId && !archived ? removeLinkPreview : undefined} onOpenChannel={selectChannel}
               onRead={(through, automatic) => markRead(parentMessage.id, parentMessage.id, through, automatic)} />
             {channelAgentsAvailable && selectedLocalId && !direct && <ThreadAgentRuns key={`${selectedLocalId}:${parentMessage.id}`}
               channelId={selectedLocalId} threadId={parentMessage.id}

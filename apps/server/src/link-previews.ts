@@ -29,7 +29,7 @@ const path = "/api/chat/channels/:channelId/messages/:messageId/link-preview/:ed
 
 export function registerLinkPreviews(
   app: FastifyInstance,
-  store: ChatStore,
+  store: Pick<ChatStore, "messagePreviewBody" | "removeMessageLinkPreview">,
   origin: string,
   requireUser: (request: FastifyRequest) => Promise<ChatUser>,
 ) {
@@ -66,40 +66,58 @@ export function registerLinkPreviews(
     return promise;
   }
 
-  async function messagePreview(request: FastifyRequest<{ Params: Params }>) {
+  async function messageTarget(request: FastifyRequest<{ Params: Params }>) {
     const { id: userId } = await requireUser(request);
     const { channelId, messageId, editVersion } = request.params;
     const version = Number(editVersion);
     if (version > 2_147_483_647) throw new RequestError(400, "Invalid message revision.");
-    const body = await store.messagePreviewBody(userId, channelId.toLowerCase(), messageId.toLowerCase(), version);
-    const targetUrl = (link: string) => {
-      const original = new URL(link);
-      if (original.hostname.replace(/\.$/, "") === instanceHost) return;
-      const target = publicMediaPreviewLink(original)?.url ?? parsePreviewUrl(link);
-      if (target?.hostname !== instanceHost) return target;
-    };
-    const href = firstPreviewLink(body, (link) => !!targetUrl(link));
+    return [userId, channelId.toLowerCase(), messageId.toLowerCase(), version] as const;
+  }
+
+  function targetUrl(link: string) {
+    const original = new URL(link);
+    if (original.hostname.replace(/\.$/, "") === instanceHost) return;
+    const target = publicMediaPreviewLink(original)?.url ?? parsePreviewUrl(link);
+    if (target?.hostname !== instanceHost) return target;
+  }
+
+  function previewLink(body: string) {
+    return firstPreviewLink(body, (link) => !!targetUrl(link));
+  }
+
+  async function messagePreview(target: Awaited<ReturnType<typeof messageTarget>>) {
+    const body = await store.messagePreviewBody(...target);
+    const href = body && previewLink(body);
     if (!href) return null;
     const url = targetUrl(href);
     if (!url) return null;
     const page = await load(metadata, url, fetchLinkMetadata);
+    // The preview may have been removed while the shared fetch was pending.
+    if (page && await store.messagePreviewBody(...target) === null) return null;
     return page ? { page, href } : null;
   }
 
+  app.delete<{ Params: Params }>(path, { schema }, async (request, reply) => {
+    const target = await messageTarget(request);
+    await store.removeMessageLinkPreview(...target, (body) => !!previewLink(body));
+    return reply.code(204).send();
+  });
+
   app.get<{ Params: Params }>(path, { schema }, async (request, reply): Promise<{ preview: MessageLinkPreviewData | null }> => {
     reply.header("Cache-Control", "private, no-store");
-    const preview = await messagePreview(request);
+    const preview = await messagePreview(await messageTarget(request));
     if (!preview) return { preview: null };
     const { title, description, siteName, imageUrl, kind } = preview.page;
     return { preview: { url: preview.href, title, description, siteName, hasImage: !!imageUrl, kind } };
   });
 
   app.get<{ Params: Params }>(path + "/image", { schema }, async (request, reply) => {
-    const preview = await messagePreview(request);
+    reply.header("Cache-Control", "private, no-store");
+    const target = await messageTarget(request);
+    const preview = await messagePreview(target);
     const url = preview?.page.imageUrl && parsePreviewUrl(preview.page.imageUrl);
     const image = url && await load(images, url, fetchLinkImage);
-    reply.header("Cache-Control", "private, no-store");
-    if (!image) return reply.code(404).send();
+    if (!image || await store.messagePreviewBody(...target) === null) return reply.code(404).send();
     return reply.type(image.contentType).send(Buffer.from(image.bytes));
   });
 }

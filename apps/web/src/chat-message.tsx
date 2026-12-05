@@ -14,6 +14,7 @@ import { SlackMessage } from "./slack-message";
 import { useTimeFormatters } from "./time-format";
 
 export type SaveMessageEdit = (messageId: string, edit: EditMessageInput) => Promise<ChatMessage>;
+export type RemoveLinkPreview = (messageId: string, editVersion: number) => Promise<void>;
 export type OpenMemberProfile = (person: ChatAuthor, opener: HTMLElement) => void;
 
 export function messageAnchor(scope: "channel" | "thread", id: string) {
@@ -27,10 +28,11 @@ export function canChangeMessage(message: ChatMessage, userId: string) {
 }
 
 export function Message({ message, ownId, publicOrigin, attachmentChannelId, anchor, continuation, threadOpen,
-  controls, onSaveEdit, onOpenChannel, onOpenProfile, onSessionExpired, children }: {
+  controls, onSaveEdit, onRemoveLinkPreview, onOpenChannel, onOpenProfile, onSessionExpired, children }: {
   message: ChatMessage; ownId: string; publicOrigin: string; attachmentChannelId?: string;
   continuation?: boolean; threadOpen?: boolean;
   anchor?: string; controls?: (onEdit?: () => void) => ReactNode; onSaveEdit?: SaveMessageEdit; children?: ReactNode;
+  onRemoveLinkPreview?: RemoveLinkPreview;
   onOpenChannel?: (id: string) => void;
   onOpenProfile: OpenMemberProfile;
   onSessionExpired: () => void;
@@ -106,9 +108,11 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
         {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments}
           getUrl={(id, preview) => attachmentUrl(attachmentChannelId, id, preview)} />}
         {attachmentChannelId && !editing && !integration && !agent && !system && !message.slack && !message.handoff
-          && !message.author.workspaceName && !message.author.guest && content.body &&
+          && !message.author.workspaceName && !message.author.guest && !message.linkPreviewRemoved && !content.linkPreviewRemoved && content.body &&
           <MessageLinkPreview channelId={attachmentChannelId} messageId={message.id} body={content.body}
-            editVersion={content.editVersion ?? 0} onSessionExpired={onSessionExpired} />}
+            editVersion={content.editVersion ?? 0} onSessionExpired={onSessionExpired}
+            onRemove={onRemoveLinkPreview && canChangeMessage(message, ownId)
+              ? () => onRemoveLinkPreview(message.id, content.editVersion ?? 0) : undefined} />}
         {children}
       </div>
     </article>

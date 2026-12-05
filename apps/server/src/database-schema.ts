@@ -51,6 +51,7 @@ type MessageRow = {
   deleted_at: Generated<Date | null>;
   pinned_at: Generated<Date | null>;
   edit_version: Generated<number>;
+  link_preview_removed: Generated<boolean>;
   original_body_digest: Generated<string | null>;
   original_reference_digest: Generated<string | null>;
   sequence: Sequence;
