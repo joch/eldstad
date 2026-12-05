@@ -1405,7 +1405,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
   }
 
-  function composer(parent: string | null, label: string, placeholder: string, replyTo?: ChatMessage) {
+  function composer(parent: string | null, label: string, placeholder: string) {
     const channelId = channel?.id;
     if (!channelId) return null;
     if (archived) return <p className="channel-posting-notice">This channel is archived.</p>;
@@ -1462,7 +1462,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         context={`Asking ${personalAgentName} privately in ${conversationName}`} focus onCancel={closePrompt}
         onAsk={async (question, key) => { await personalAgent.ask(question, key, origin); closePrompt(); }}
         onSessionExpired={onSignOut} />
-      : <Composer label={label} placeholder={placeholder} draft={draft} typing={typing} replyTo={replyTo}
+      : <Composer label={label} placeholder={placeholder} draft={draft} typing={typing}
         reply={parent !== null} allowAttachments={allowAttachments} onSend={() => {
           if (feedback) setPersonalDraftFeedback(undefined);
           void send(scope, parent);
@@ -1780,7 +1780,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               channelId={selectedLocalId} threadId={parentMessage.id}
               latestReply={localThread ? `${localThread.summary.replyCount}:${localThread.summary.latest ?? ""}` : parentMessage.id}
               onSessionExpired={onSignOut} />}
-            {composer(parentMessage.id, "Reply to thread", "Reply to thread", parentMessage)}
+            {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
           </section>
         </ResizableColumn>
       )}
