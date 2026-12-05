@@ -136,7 +136,11 @@ If the app fails to start, check its logs for an incomplete configuration, misma
 
 ### Control who can join
 
-New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People & access → People**, owners and admins can create a one-use invitation tied to an email address.
+New and upgraded workspaces start in **Invite only** mode. In **Settings → Workspace → People & access → People**, owners and admins can create a one-use invitation tied to an email address. Choose **Create invite link** to share it yourself or **Send invite email** when delivery is available. You can copy the link even if email delivery fails.
+
+Invitation email uses the instance’s [SMTP settings](#reset-a-password) when configured. Local SMTP allows up to 20 invites per workspace and 3 per recipient in 24 hours, including failed attempts. Workspaces without SMTP can send invitations through their existing [Eldstad Dash connection](docs/native-push-relay.md) after the Dash operator opts the instance in. Dash receives the invited address, the one-time token and its expiry, and the invite ID. If configured SMTP fails, the invitation stays available to copy and no request goes to Dash.
+
+Set `ELDSTAD_WORKSPACE_INVITE_EMAIL_TRANSPORT=dash` and recreate the app to use Dash for workspace invitations even with local SMTP configured. Dash still requires an active connection and operator approval. If Dash is unavailable, you can copy and share the invitation link. Password recovery, signup verification, and guest verification continue to use local SMTP. Set the value to `auto` or leave it unset to use the default behavior.
 
 Shareable invite links, **Open sign-up**, and **Approved email domains** all require email verification. Enable [email delivery](#reset-a-password) with password sign-in allowed, [Google sign-in](#enable-google-sign-in), or [company sign-in](#enable-company-sign-in-oidc). Each shareable link has its own expiry and maximum successful joins. The defaults are 7 days and 10 joins. Copy the link when you create it.
 

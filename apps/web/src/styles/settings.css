@@ -102,10 +102,11 @@
 .people-section-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .people-section-header h3 { font-size: 15px; }
 .people-section-header .members-notice { margin-top: 4px; }
+.workspace-invite-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .people-invite-editor { padding: 12px; border: 1px solid var(--divider); border-radius: 6px; background: var(--panel); }
 @media (max-width: 460px) {
   .people-invite-editor .members-input-row { grid-template-columns: minmax(0, 1fr); }
-  .people-invite-editor .members-input-row button { justify-self: end; }
+  .workspace-invite-actions { justify-content: flex-end; }
 }
 .workspace-people .members-row { flex-wrap: wrap; }
 :is(.members-dialog-header, .members-issued) p { overflow-wrap: anywhere; }

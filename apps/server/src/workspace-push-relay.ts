@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import { sql } from "kysely";
 import { DatabaseError } from "pg";
-import type { ChatNativePushPreview, NativePushRelayStatus, WorkspacePushRelayClaim } from "@eldstad/protocol";
+import type { ChatNativePushPreview, NativePushRelayStatus, WorkspaceInviteEmailDelivery, WorkspacePushRelayClaim } from "@eldstad/protocol";
 import type { Database } from "./database-schema.js";
 import { isLoopback } from "./public-origin.js";
 import { RequestError } from "./request-error.js";
@@ -19,6 +19,7 @@ type RelayOutcome = "done" | "gone" | "retry";
 
 const officialRelayOrigin = "https://dash.eldstad.cloud";
 const relayTimeoutMs = 5_000;
+const invitationEmailPath = "/workspace-invitation-email";
 const relayDown = () => new RequestError(503, "The Eldstad push relay could not be reached. Try again shortly.");
 const invalidPairing = () => new RequestError(409, "This notification pairing expired. Start again from Eldstad Alerts.");
 const secretPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -103,6 +104,47 @@ export class WorkspacePushRelay {
 
   private enrollment(db: Database, workspaceId: string) {
     return db.selectFrom("workspace_push_relays").selectAll().where("workspace_id", "=", workspaceId);
+  }
+
+  private connectedEnrollment(db: Database, workspaceId: string) {
+    return this.enrollment(db, workspaceId).where("state", "=", "connected")
+      .where("workspace_origin", "=", this.workspaceOrigin).where("relay_origin", "=", this.relayOrigin ?? "");
+  }
+
+  private async invitationEmailAllowed(row: Enrollment) {
+    const response = await this.request(row, "GET", invitationEmailPath);
+    if ([403, 404].includes(response.status)) {
+      await response.body?.cancel().catch(() => {});
+      return false;
+    }
+    return (await this.body(response)).available === true;
+  }
+
+  async invitationEmailAvailable(workspaceId: string): Promise<boolean> {
+    if (!this.configured) return false;
+    const row = await this.connectedEnrollment(this.db, workspaceId).executeTakeFirst();
+    return Boolean(row && await this.invitationEmailAllowed(row).catch(() => false));
+  }
+
+  async sendInvitationEmail(workspaceId: string, input: { inviteId: string; email: string; token: string; expiresAt: string }):
+    Promise<WorkspaceInviteEmailDelivery> {
+    if (!this.configured) return "unavailable";
+    try {
+      return await this.db.transaction().execute(async (transaction) => {
+        // Coordinate with local disconnect while the relay authorizes the send.
+        const row = await this.connectedEnrollment(transaction, workspaceId).forShare().executeTakeFirst();
+        // Check the gate before transmitting the recipient or link. Dash checks it again on POST.
+        if (!row || !await this.invitationEmailAllowed(row)) return "unavailable";
+        const response = await this.request(row, "POST", invitationEmailPath, input);
+        if (response.ok && (await this.body(response)).outcome === "sent") return "sent";
+        await response.body?.cancel().catch(() => {});
+        if ([403, 404].includes(response.status)) return "unavailable";
+        if (response.status === 429) return "limited";
+        return "failed";
+      });
+    } catch {
+      return "failed";
+    }
   }
 
   private async deleteBindings(db: Database, instanceId: string) {

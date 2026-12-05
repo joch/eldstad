@@ -39,6 +39,11 @@ jobs:
           --health-interval 2s
           --health-timeout 2s
           --health-retries 15
+      mailpit:
+        image: axllent/mailpit:v1.27
+        ports:
+          - 1025/tcp
+          - 8025/tcp
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,6 +78,8 @@ jobs:
         run: |
           docker exec "$TEST_POSTGRES_CONTAINER" createdb -U eldstad native_push_http
           docker exec "$TEST_POSTGRES_CONTAINER" createdb -U eldstad channel_push
+          docker exec "$TEST_POSTGRES_CONTAINER" createdb -U eldstad smtp_invites
+          docker exec "$TEST_POSTGRES_CONTAINER" createdb -U eldstad dash_invites
           pnpm test:integration
         env:
           TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
@@ -80,6 +87,10 @@ jobs:
           ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/built_in_agents
           ELDSTAD_NATIVE_PUSH_TEST_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/native_push_http
           ELDSTAD_CHANNEL_PUSH_TEST_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/channel_push
+          ELDSTAD_INVITE_EMAIL_TEST_SMTP_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/smtp_invites
+          ELDSTAD_INVITE_EMAIL_TEST_DASH_DATABASE_URL: postgres://eldstad:eldstad@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/dash_invites
+          ELDSTAD_INVITE_EMAIL_TEST_SMTP_URL: smtp://127.0.0.1:${{ job.services.mailpit.ports['1025'] }}
+          ELDSTAD_INVITE_EMAIL_TEST_INBOX_URL: http://127.0.0.1:${{ job.services.mailpit.ports['8025'] }}
       - name: Show demo logs on failure
         if: failure()
         run: docker compose logs --no-color

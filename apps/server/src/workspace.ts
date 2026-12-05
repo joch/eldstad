@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { communityLinkLimit, communityPolicyTextLimit, maxWorkspaceInviteDays, maxWorkspaceInviteJoins, maxWorkspaceSignupDomains } from "@eldstad/protocol";
-import type { ChatUser, CommunityPolicyKind, UpdateWorkspaceSettingsInput, WorkspaceCommunityJoinSettings, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
+import type { ChatUser, CommunityPolicyKind, UpdateWorkspaceSettingsInput, WorkspaceCommunityJoinSettings, WorkspaceInviteInput, WorkspaceInviteResponse, WorkspaceRole, WorkspaceSignupMode } from "@eldstad/protocol";
 import { hashPassword } from "better-auth/crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { maxRasterImageBytes, rasterImageContentType, rawImageContentType, sendRasterImage } from "./raster-image.js";
@@ -10,6 +10,8 @@ import { registerWorkspaceRoleRoutes } from "./workspace-roles.js";
 import { signInMethods, type SignInCapabilities, type SignInMethods } from "./sign-in-methods.js";
 import { normalizeSignupDomain } from "./signup-domains.js";
 import type { SignupChallenge } from "./signup-challenge.js";
+import type { createWorkspaceInvitationMailer } from "./password-reset-mail.js";
+import type { WorkspacePushRelay } from "./workspace-push-relay.js";
 
 type JoinInput = { token: string; name: string; email: string; password: string };
 type SetupInput = JoinInput & { workspaceName: string };
@@ -57,6 +59,8 @@ export function registerWorkspaceRoutes(
   signInCapabilities: SignInCapabilities,
   queuePasswordResetEmail?: (email: string) => void,
   queueSignupEmail?: (email: string, inviteToken?: string) => void,
+  smtpInvite?: ReturnType<typeof createWorkspaceInvitationMailer>,
+  dash?: WorkspacePushRelay,
 ) {
   const setupDigest = config.setupToken && digest(config.setupToken);
 
@@ -317,12 +321,27 @@ export function registerWorkspaceRoutes(
     await store.revokeWorkspaceInviteLink(user.id, request.params.inviteId.toLowerCase());
     return reply.code(204).send();
   });
-  app.post<{ Body: { email: string } }>("/api/workspace/invites", {
-    schema: { body: object({ email }) },
+  app.get("/api/workspace/invite-email", async (request, reply) => {
+    const workspaceId = await store.workspaceInviteScope((await requirePrivateUser(request)).id);
+    const available = Boolean(smtpInvite || await dash?.invitationEmailAvailable(workspaceId));
+    return reply.header("Cache-Control", "no-store").send({ available });
+  });
+
+  app.post<{ Body: WorkspaceInviteInput }>("/api/workspace/invites", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["email"],
+      properties: { email, sendEmail: { type: "boolean" } } } },
   }, async (request, reply) => {
     const user = await requirePrivateUser(request);
-    const { invite, token } = await store.createWorkspaceInvite(user.id, request.body.email.toLowerCase());
-    return reply.code(201).send({ invite, url: `${config.origin}/join#${token}` });
+    const { email, sendEmail } = request.body;
+    const { invite, token, workspaceId, smtpReserved } = await store.createWorkspaceInvite(user.id, email, Boolean(sendEmail && smtpInvite));
+    const result: WorkspaceInviteResponse = { invite, url: `${config.origin}/join#${token}` };
+    if (sendEmail) {
+      if (smtpInvite) result.emailDelivery = smtpReserved ? await smtpInvite(invite.email, result.url) : "limited";
+      else result.emailDelivery = await dash?.sendInvitationEmail(workspaceId, {
+        inviteId: invite.id, email: invite.email, token, expiresAt: invite.expiresAt,
+      }) ?? "unavailable";
+    }
+    return reply.code(201).header("Cache-Control", "no-store").send(result);
   });
 
   app.delete<{ Params: { inviteId: string } }>("/api/workspace/invites/:inviteId", {

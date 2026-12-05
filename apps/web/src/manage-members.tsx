@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
-import type { ChatChannel, WorkspaceInvite, WorkspaceMember, WorkspaceRole, WorkspaceSummary } from "@eldstad/protocol";
+import type { ChatChannel, WorkspaceInvite, WorkspaceInviteEmailDelivery, WorkspaceInviteResponse, WorkspaceMember, WorkspaceRole, WorkspaceSummary } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { WorkspaceGuestAccess } from "./guest-invites";
 import { OptionPicker } from "./search-channel-picker";
@@ -14,10 +14,17 @@ type MemberChange =
   | { kind: "revoke"; member: WorkspaceMember }
   | { kind: "role"; member: WorkspaceMember; role: WorkspaceRole };
 type Change =
-  | { kind: "invite"; email: string }
+  | { kind: "invite"; email: string; sendEmail: boolean }
   | { kind: "cancel"; invite: WorkspaceInvite }
   | { kind: "assignment"; member: WorkspaceMember; roleId: string; assigned: boolean }
   | MemberChange;
+
+const inviteEmailStatus: Record<WorkspaceInviteEmailDelivery, string> = {
+  sent: "Invitation email sent.",
+  unavailable: "Email delivery is unavailable. You can still copy and share the invite link.",
+  limited: "The invitation email limit has been reached. You can still copy and share the invite link.",
+  failed: "Could not confirm email delivery. You can still copy and share the invite link.",
+};
 
 const roleLabels = { owner: "Owner", admin: "Admin", member: "Member" } as const;
 const workspaceRoleOptions = (["owner", "admin", "member"] as const).map((id) => ({ id, label: roleLabels[id] }));
@@ -54,11 +61,12 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
   const [loadError, setLoadError] = useState("");
   const [email, setEmail] = useState("");
   const [editingInvite, setEditingInvite] = useState(false);
+  const [inviteEmailAvailable, setInviteEmailAvailable] = useState(false);
   const [error, setError] = useState("");
   const [accessPending, setAccessPending] = useState(false);
   const [joiningPending, setJoiningPending] = useState(false);
   const [guestPending, setGuestPending] = useState(false);
-  const [issued, setIssued] = useState<{ invite: WorkspaceInvite; url: string }>();
+  const [issued, setIssued] = useState<WorkspaceInviteResponse>();
   const [notice, setNotice] = useState("");
   const [confirmation, setConfirmation] = useState<MemberChange>();
   const [rolesFor, setRolesFor] = useState<string>();
@@ -108,7 +116,13 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
   }, [rolesFor]);
 
   useEffect(() => {
-    if (editingInvite) emailField.current?.focus();
+    if (!editingInvite) return;
+    emailField.current?.focus();
+    const controller = new AbortController();
+    api.workspaceInviteEmail(controller.signal).then(({ available }) => {
+      if (!controller.signal.aborted) setInviteEmailAvailable(available);
+    }).catch(() => {});
+    return () => controller.abort();
   }, [editingInvite]);
 
   function showConfirmation(trigger: HTMLButtonElement, change: MemberChange) {
@@ -157,7 +171,7 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
     try {
       switch (change.kind) {
         case "invite": {
-          const invitation = await api.createWorkspaceInvite(change.email, signal);
+          const invitation = await api.createWorkspaceInvite({ email: change.email, ...(change.sendEmail && { sendEmail: true }) }, signal);
           if (signal.aborted) return;
           setIssued(invitation);
           setData({ ...data, invites: [...data.invites.filter((invite) => invite.email !== invitation.invite.email), invitation.invite] });
@@ -216,7 +230,8 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
 
   function inviteMember(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (email.trim() && !confirmation) void changeAccess({ kind: "invite", email: email.trim() });
+    const sendEmail = event.nativeEvent instanceof SubmitEvent && event.nativeEvent.submitter?.getAttribute("value") === "email";
+    if (email.trim() && !confirmation) void changeAccess({ kind: "invite", email: email.trim(), sendEmail });
   }
 
   async function copyInvite(url: string) {
@@ -249,20 +264,25 @@ export function WorkspacePeople({ workspace, channels, active, roleCatalog, onCh
               <button type="button" ref={emailTrigger} className="secondary" disabled={pending || Boolean(confirmation || rolesFor)}
                 aria-expanded={editingInvite} aria-controls={editingInvite ? `${id}-invite-form` : undefined} onClick={() => {
                   if (editingInvite) closeInviteEditor();
-                  else { setError(""); setEditingInvite(true); }
-                }}>Invite by email</button>
+                  else { setError(""); setInviteEmailAvailable(false); setEditingInvite(true); }
+                }}>Invite someone</button>
             </header>
             {editingInvite && <form id={`${id}-invite-form`} className="members-form people-invite-editor" onSubmit={inviteMember}>
               <label htmlFor={`${id}-invite-email`}>Email address</label>
               <div className="members-input-row">
                 <input id={`${id}-invite-email`} ref={emailField} type="email" value={email} maxLength={254} required
                   readOnly={pending} onChange={(event) => setEmail(event.currentTarget.value)} />
-                <button className="primary" disabled={pending || Boolean(confirmation || rolesFor) || !email.trim()}>Create invite</button>
+                <div className="workspace-invite-actions">
+                  <button className="primary" disabled={pending || Boolean(confirmation || rolesFor) || !email.trim()}>Create invite link</button>
+                  {inviteEmailAvailable && <button className="secondary" value="email"
+                    disabled={pending || Boolean(confirmation || rolesFor) || !email.trim()}>Send invite email</button>}
+                </div>
               </div>
             </form>}
             {!confirmation && !rolesFor && error && <p role="alert" className="form-error">{error}</p>}
             {issued && <section className="members-issued" aria-label="New invitation">
-              <p>Share this one-time link with <strong>{issued.invite.email}</strong>.</p>
+              <p>One-time invite link for <strong>{issued.invite.email}</strong>.</p>
+              {issued.emailDelivery && <p role="status">{inviteEmailStatus[issued.emailDelivery]}</p>}
               <label htmlFor={`${id}-invite-link`}>Invite link</label>
               <div className="members-input-row">
                 <input id={`${id}-invite-link`} ref={inviteField} readOnly value={issued.url} type="url" autoComplete="off" spellCheck={false} />

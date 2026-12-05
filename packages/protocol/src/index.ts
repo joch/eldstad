@@ -105,6 +105,19 @@ export interface WorkspaceInvite {
   expiresAt: string;
 }
 
+export type WorkspaceInviteEmailDelivery = "sent" | "unavailable" | "limited" | "failed";
+
+export interface WorkspaceInviteInput {
+  email: string;
+  sendEmail?: boolean;
+}
+
+export interface WorkspaceInviteResponse {
+  invite: WorkspaceInvite;
+  url: string;
+  emailDelivery?: WorkspaceInviteEmailDelivery;
+}
+
 export const moderationReasonLimit = 1000;
 export const moderationResolutionActions = ["dismiss", "resolve", "hide_message", "revoke_member", "hide_message_and_revoke_member"] as const;
 export type ModerationResolutionAction = typeof moderationResolutionActions[number];

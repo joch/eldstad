@@ -1028,8 +1028,12 @@ export class ChatStore {
     });
   }
 
-  async createWorkspaceInvite(userId: string, email: string): Promise<{ invite: WorkspaceInvite; token: string }> {
-    return signupStore.createWorkspaceInvite(this.db, userId, email);
+  async workspaceInviteScope(userId: string): Promise<string> {
+    return (await workspaceForRole(this.db, userId, "admin")).id;
+  }
+
+  async createWorkspaceInvite(userId: string, email: string, reserveSmtp: boolean) {
+    return signupStore.createWorkspaceInvite(this.db, userId, email, reserveSmtp);
   }
 
   async cancelWorkspaceInvite(userId: string, inviteId: string): Promise<void> {

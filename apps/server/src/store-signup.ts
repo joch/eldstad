@@ -24,6 +24,8 @@ export const guestInvitePattern = /^eld_guest_[A-Za-z0-9_-]{43}$/;
 export const guestVerificationPattern = /^eld_guest_verify_[A-Za-z0-9_-]{43}$/;
 
 const WORKSPACE_SIGNUP_ISSUANCE_LIMIT = 100;
+const workspaceSmtpInviteLimit = 20;
+const recipientSmtpInviteLimit = 3;
 
 export function workspaceInviteOf(row: InviteRecord): WorkspaceInvite {
   return { id: row.id, email: row.email, createdAt: row.created_at.toISOString(), expiresAt: row.expires_at.toISOString() };
@@ -326,7 +328,7 @@ export async function createWorkspaceAccount(database: Database, input: Workspac
   return id;
 }
 
-export async function createWorkspaceInvite(database: Database, userId: string, email: string): Promise<{ invite: WorkspaceInvite; token: string }> {
+export async function createWorkspaceInvite(database: Database, userId: string, email: string, reserveSmtp: boolean) {
   const normalizedEmail = email.toLowerCase();
   return database.transaction().execute(async (transaction) => {
     const { id: workspaceId } = await workspaceForRole(transaction, userId, "admin", { lock: true });
@@ -336,11 +338,22 @@ export async function createWorkspaceInvite(database: Database, userId: string, 
       .where("workspace_id", "=", workspaceId).where("email", "=", normalizedEmail).where("secret_digest", "is not", null)
       .where("expires_at", ">", sql<Date>`clock_timestamp()`).executeTakeFirst();
     if (openInvite) throw new RequestError(409, "There is already a pending invitation for this email.");
+    let smtpReserved = false;
+    if (reserveSmtp) {
+      // Invitation creation already holds the workspace lock, so concurrent requests share these limits.
+      const attempts = await transaction.selectFrom("workspace_invites").select("email")
+        .where("workspace_id", "=", workspaceId)
+        .where("smtp_attempted_at", ">", sql<Date>`clock_timestamp() - interval '24 hours'`)
+        .limit(workspaceSmtpInviteLimit).execute();
+      smtpReserved = attempts.length < workspaceSmtpInviteLimit
+        && attempts.filter((attempt) => attempt.email === normalizedEmail).length < recipientSmtpInviteLimit;
+    }
     const token = `eld_inv_${randomBytes(32).toString("base64url")}`;
-    const invite = await transaction.insertInto("workspace_invites")
-      .values({ workspace_id: workspaceId, email: normalizedEmail, secret_digest: digestSecret(token), created_by: userId })
-      .returning(["id", "email", "created_at", "expires_at"]).executeTakeFirstOrThrow();
-    return { invite: workspaceInviteOf(invite), token };
+    const invite = await transaction.insertInto("workspace_invites").values({
+      workspace_id: workspaceId, email: normalizedEmail, secret_digest: digestSecret(token), created_by: userId,
+      ...(smtpReserved && { smtp_attempted_at: sql<Date>`clock_timestamp()` }),
+    }).returning(["id", "email", "created_at", "expires_at"]).executeTakeFirstOrThrow();
+    return { invite: workspaceInviteOf(invite), token, workspaceId, smtpReserved };
   });
 }
 
