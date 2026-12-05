@@ -77,8 +77,4 @@
   .thread-header > :is(.mobile-only, .search-back) { flex: none; }
   .thread-header .section-title { flex: 1; }
   .thread-header .section-title p { display: none; }
-  .composer-reply-context-content > span { -webkit-line-clamp: 1; }
-  :is(.composer, .guest-composer):has(.composer-reply-context) textarea {
-    max-height: max(44px, calc(var(--chat-viewport-height, 100dvh) * .2));
-  }
 }
