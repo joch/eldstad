@@ -18,6 +18,7 @@ final class PushLaunchRouting {
     }
 
     func receive(_ response: UNNotificationResponse) {
+        if WorkspacePushRelay.shared.receiveVerification(response.notification) { return }
         let request = response.notification.request.identifier
         let action = response.actionIdentifier
         if lastResponse?.request == request, lastResponse?.action == action { return }
@@ -82,6 +83,10 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         DispatchQueue.main.async {
+            if WorkspacePushRelay.shared.receiveVerification(notification) {
+                completionHandler([])
+                return
+            }
             guard let router = PushLaunchRouting.shared.router else {
                 completionHandler([])
                 return

@@ -252,23 +252,33 @@ final class WorkspaceBrowserController: UIViewController {
                 let message: String
                 if blocked {
                     message = "Notifications for \(name) are blocked in system settings."
+                } else if preferences.requiresVerification {
+                    message = "Keep Eldstad open while you verify this device again for \(name)."
                 } else if enabled {
                     message = preferences.previewsEnabled ? "Message previews are on for \(name)."
                         : "Notifications for \(name) are on for this device."
                 } else if preferences.usesRelay {
-                    message = "Receive mention alerts for \(name) through the Eldstad relay and Apple."
+                    message = "Receive mention alerts for \(name) through the Eldstad relay and Apple. Keep Eldstad open while it verifies this device."
                 } else {
                     message = "Receive a push notification when someone mentions you in \(name)."
                 }
                 let alert = UIAlertController(title: "Workspace notifications", message: message, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
                 if blocked { self.addOpenSettingsAction(to: alert) }
-                if enabled && (preferences.previewsEnabled || (preferences.previewsAvailable && !blocked)) {
+                if enabled && !preferences.requiresVerification &&
+                    (preferences.previewsEnabled || (preferences.previewsAvailable && !blocked)) {
                     let showPreviews = !preferences.previewsEnabled
                     alert.addAction(UIAlertAction(title: showPreviews ? "Show message previews" : "Hide message previews", style: .default) { [weak self] _ in
                         self?.updateNotifications(for: workspace, message: showPreviews ? "Message previews are on for this workspace."
                                                   : "Message previews are off for this workspace.") { subscription in
                             try await subscription.setPreviewsEnabled(showPreviews)
+                        }
+                    })
+                }
+                if preferences.requiresVerification && !blocked {
+                    alert.addAction(UIAlertAction(title: "Verify again", style: .default) { [weak self] _ in
+                        self?.updateNotifications(for: workspace, message: "Notifications are on for this workspace.") { subscription in
+                            try await subscription.setEnabled(true)
                         }
                     })
                 }
