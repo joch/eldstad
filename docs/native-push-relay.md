@@ -20,7 +20,7 @@ Keep your workspace session secret stable when restoring the same instance becau
 3. To include a short excerpt, sender, and channel in mention alerts, choose **Show message previews** in **Alerts**. Previews are optional and encrypted for the receiving device. Your system notification settings control when a preview appears on a locked device.
 4. To check delivery, put Eldstad in the background and have a second account mention you. Tap the alert to check that Eldstad opens the matching workspace and message or thread. Use **Alerts** to turn notifications off for this workspace on this device.
 
-On Mac TestFlight build 1.0 (8), enabling message previews can fail while Alerts are on. Dash still sends the generic mention alert.
+On Mac TestFlight build 1.0 (8), enabling message previews can fail while Alerts are on. Dash still sends the generic mention alert. Use a newer signed build with the preview signing fix to test message previews.
 
 ## Daily allowance
 
