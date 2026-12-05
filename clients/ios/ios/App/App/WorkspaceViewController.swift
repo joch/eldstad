@@ -19,6 +19,36 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         }
         """
 
+    // Older servers treat the keyboard-shortened iPad viewport as a landscape phone in both CSS and React.
+    private static let legacyTabletLayoutScript = #"""
+        (() => {
+            const landscapePhone = "(pointer: coarse) and (orientation: landscape) and (max-height: 480px)";
+            const compactWidth = "(max-width: 680px)";
+            const legacyPhoneLayout = `${compactWidth}, ${landscapePhone}`;
+            const matchMedia = window.matchMedia.bind(window);
+            window.matchMedia = query => matchMedia(query === legacyPhoneLayout ? compactWidth : query);
+
+            const legacyLandscape = /^(?:\(pointer:coarse\)and\(orientation:landscape\)|\(orientation:landscape\)and\(pointer:coarse\))and(?:\(max-height:480px\)|\(height<=480px\))$/;
+            function updateLayoutStyles(sheet) {
+                if (!sheet?.href) return;
+                const url = new URL(sheet.href);
+                if (url.origin !== location.origin || !/^\/assets\/index-[^/]+\.css$/.test(url.pathname)) return;
+                for (const rule of sheet.cssRules) {
+                    if (!(rule instanceof CSSMediaRule)) continue;
+                    const queries = rule.media.mediaText.split(",");
+                    const remaining = queries.filter(query => !legacyLandscape.test(query.replace(/\s/g, "")));
+                    if (remaining.length !== queries.length) rule.media.mediaText = remaining.join(",") || "not all";
+                }
+            }
+            document.addEventListener("load", event => {
+                if (event.target instanceof HTMLLinkElement) updateLayoutStyles(event.target.sheet);
+            }, true);
+            document.addEventListener("DOMContentLoaded", () => {
+                for (const sheet of document.styleSheets) updateLayoutStyles(sheet);
+            }, { once: true });
+        })();
+        """#
+
     private static let macWorkspaceStyles = """
         /* Paint up to the Mac window chrome while retaining the headers' safe-area spacing. */
         .rail-column > .rail, .thread-column > .thread {
@@ -66,6 +96,12 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             workspaceStyles = Self.macWorkspaceStyles
         } else if UIDevice.current.userInterfaceIdiom == .phone {
             workspaceStyles = Self.phoneWorkspaceStyles
+        } else if UIDevice.current.userInterfaceIdiom == .pad {
+            workspaceStyles = nil
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: Self.legacyTabletLayoutScript, injectionTime: .atDocumentStart,
+                forMainFrameOnly: true, in: .page
+            ))
         } else {
             workspaceStyles = nil
         }
