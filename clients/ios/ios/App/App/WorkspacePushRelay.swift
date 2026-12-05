@@ -1,5 +1,7 @@
 import Foundation
 import Security
+import UIKit
+@preconcurrency import UserNotifications
 
 @MainActor
 final class WorkspacePushRelay {
@@ -9,6 +11,7 @@ final class WorkspacePushRelay {
         let registrationId: UUID
         let revokeToken: String
         let receivedAt: Date
+        let verified: Bool?
     }
 
     private struct Receipt: Decodable {
@@ -34,6 +37,8 @@ final class WorkspacePushRelay {
     private var activating: Set<UUID> = []
     private var removedWorkspaces: Set<UUID> = []
     private var draining = false
+    private var waitingForVerification = false
+    private var receivedChallenges: [UUID: String] = [:]
 
     private init() {
         #if DEBUG
@@ -55,20 +60,126 @@ final class WorkspacePushRelay {
         session = URLSession(configuration: configuration, delegate: NoRelayRedirects(), delegateQueue: nil)
     }
 
-    func redeem(ticket: String, token: String, workspaceID: UUID) async throws -> Registration {
+    func redeem(ticket: String, token: String, workspaceID: UUID, userInitiated: Bool) async throws -> Registration {
         guard !removedWorkspaces.contains(workspaceID) else { throw WorkspacePushError.signedOut }
-        var request = URLRequest(url: endpoint.appending(path: "/v1/pairings/redeem"))
+        let fields = [
+            "ticket": ticket, "token": token, "workspaceId": workspaceID.uuidString.lowercased(),
+        ]
+        if let prior = try read().active[workspaceID], prior.verified == true {
+            var renewal = fields
+            renewal["previousRegistrationId"] = prior.registrationId.uuidString.lowercased()
+            let (status, data) = try await post("/v1/pairings/renew-verified", fields: renewal, bearer: prior.revokeToken)
+            if status != 409 {
+                return try saveReceipt(status: status, data: data, workspaceID: workspaceID, verified: true)
+            }
+            // Dash preserves the unconsumed ticket when the previous registration is ineligible.
+            guard userInitiated else { throw WorkspacePushError.verificationRequired }
+        }
+        if !userInitiated {
+            let (status, data) = try await post("/v1/pairings/redeem", fields: fields)
+            if status == 409 { throw WorkspacePushError.verificationRequired }
+            return try saveReceipt(status: status, data: data, workspaceID: workspaceID, verified: false)
+        }
+
+        guard !waitingForVerification else { throw WorkspacePushError.busy }
+        waitingForVerification = true
+        defer {
+            waitingForVerification = false
+            receivedChallenges.removeAll()
+        }
+        let (status, data) = try await post("/v1/pairings/redeem-verified", fields: fields)
+        let registration = try saveReceipt(status: status, data: data, workspaceID: workspaceID, verified: true)
+        do {
+            try await verify(registration, workspaceID: workspaceID)
+            return registration
+        } catch {
+            try? finish(registration, for: workspaceID, activated: false)
+            throw error
+        }
+    }
+
+    // The APNs alert can arrive before the redeem response. Keep only a small in-memory buffer
+    // during the one explicit verification in progress.
+    func receiveVerification(_ notification: UNNotification) -> Bool {
+        guard let challenge = VerificationChallenge(notification) else { return false }
+        if waitingForVerification, receivedChallenges.count < 8 {
+            receivedChallenges[challenge.registrationID] = challenge.proof
+        }
+        return true
+    }
+
+    private struct VerificationChallenge {
+        let registrationID: UUID
+        let proof: String
+
+        init?(_ notification: UNNotification) {
+            guard let fields = notification.request.content.userInfo["eldstadVerification"] as? [String: String],
+                  let registrationID = fields["registrationId"].flatMap(UUID.init(uuidString:)),
+                  let proof = fields["proof"],
+                  proof.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil else { return nil }
+            self.registrationID = registrationID
+            self.proof = proof
+        }
+    }
+
+    private func verify(_ registration: Registration, workspaceID: UUID) async throws {
+        let center = UNUserNotificationCenter.current()
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(25)
+        while clock.now < deadline {
+            try Task.checkCancellation()
+            guard !removedWorkspaces.contains(workspaceID) else { throw WorkspacePushError.signedOut }
+            guard UIApplication.shared.applicationState != .background else { throw WorkspacePushError.verificationRequired }
+            let delivered = await center.deliveredNotifications().first {
+                VerificationChallenge($0)?.registrationID == registration.registrationId
+            }
+            if let proof = receivedChallenges[registration.registrationId] ?? delivered.flatMap(VerificationChallenge.init)?.proof {
+                try await acknowledge(proof, registration: registration, workspaceID: workspaceID)
+                if let delivered {
+                    center.removeDeliveredNotifications(withIdentifiers: [delivered.request.identifier])
+                }
+                return
+            }
+            try await Task.sleep(for: .milliseconds(700))
+        }
+        throw WorkspacePushError.verificationRequired
+    }
+
+    private func acknowledge(_ proof: String, registration: Registration, workspaceID: UUID) async throws {
+        let path = "/v1/registrations/\(registration.registrationId.uuidString.lowercased())/verify"
+        for attempt in 0..<2 {
+            try Task.checkCancellation()
+            guard !removedWorkspaces.contains(workspaceID) else { throw WorkspacePushError.signedOut }
+            guard UIApplication.shared.applicationState != .background else { throw WorkspacePushError.verificationRequired }
+            do {
+                let (status, _) = try await post(path, fields: ["proof": proof], bearer: registration.revokeToken)
+                guard status == 204 else { throw WorkspacePushError.verificationRequired }
+                return
+            } catch let error as URLError where attempt == 0 &&
+                [.timedOut, .networkConnectionLost].contains(error.code) {
+                // Dash can safely acknowledge the same proof again if its first response was lost.
+                continue
+            }
+        }
+    }
+
+    private func post(_ path: String, fields: [String: String], bearer: String? = nil) async throws -> (Int, Data) {
+        var request = URLRequest(url: endpoint.appending(path: path))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode([
-            "ticket": ticket, "token": token, "workspaceId": workspaceID.uuidString.lowercased(),
-        ])
+        if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = try JSONEncoder().encode(fields)
         let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw WorkspacePushError.connection }
+        return (status, data)
+    }
+
+    private func saveReceipt(status: Int, data: Data, workspaceID: UUID, verified: Bool) throws -> Registration {
+        guard status == 200, let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
               receipt.revokeToken.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil
         else { throw WorkspacePushError.connection }
-        let registration = Registration(registrationId: receipt.registrationId, revokeToken: receipt.revokeToken, receivedAt: Date())
+        let registration = Registration(registrationId: receipt.registrationId, revokeToken: receipt.revokeToken,
+                                        receivedAt: Date(), verified: verified)
         // Keep the new receipt revocable even if the app stops between redeeming and activation.
         var store = try read()
         store.revocations[registration.registrationId] = registration

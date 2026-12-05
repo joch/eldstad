@@ -13,8 +13,11 @@ sequenceDiagram
     App->>Workspace: Turn on Alerts while signed in
     Workspace->>Relay: Request a short-lived pairing ticket
     Workspace-->>App: Pairing ticket
-    App->>Relay: Redeem ticket with device token
+    App->>Relay: Start verification with ticket and device token
+    Relay->>Apple: Send a one-time verification alert
     Relay-->>App: Pending registration receipt
+    Apple-->>App: Deliver the verification proof
+    App->>Relay: Acknowledge the proof using the device receipt
     App->>Workspace: Confirm receipt in the same session
     Workspace->>Relay: Activate that registration
     Workspace->>Relay: Opaque reference and optional encrypted preview
@@ -49,8 +52,10 @@ Before switching from the beta's direct APNs delivery, verify registration, rece
 ## Device opt-in
 
 - In the official app, the user turns on **Alerts** for the selected workspace. Show that Eldstad’s relay and Apple will deliver notifications, then request system permission if needed. The authenticated workspace asks the relay to mint a single-use ticket for this attempt. The ticket expires within minutes. The workspace ties it to the current account, session, and installation.
-- The native app redeems the ticket at the fixed first-party relay endpoint with the APNs device token and an opaque ID for the saved workspace on this device. The relay returns an opaque registration receipt and a separate capability that can only revoke that registration. The app keeps the capability in the Keychain and the relay stores its hash. The workspace receives only the receipt.
-- The relay holds the registration as pending until the workspace validates the receipt for the exact pairing attempt and saves the local account and session binding. The activation call authenticates the instance, checks the original attempt and receipt together, and is safe to retry. Check the app’s workspace and session again before completion. Abandoned pending records expire without becoming eligible for sends.
+- The native app redeems the ticket at the fixed first-party relay endpoint with the APNs device token and an opaque ID for the saved workspace on this device. The relay returns an opaque registration receipt and a device-only capability. The app keeps the capability in the Keychain and the relay stores its hash. The workspace receives only the receipt.
+- The relay sends a generic, rate-limited APNs verification alert. The proof travels inside that alert. The app acknowledges it directly to Dash while open. It can receive the proof through the foreground handler or recover the matching alert from Notification Center. If verification times out, the user turns on Alerts again.
+- The relay holds the registration as pending until the device proves receipt and the workspace validates the exact pairing attempt and saves the local account and session binding. Workspace activation authenticates the instance and is safe to retry. Renewal can reuse proof for the same verified device token, instance, and saved workspace using its current receipt and device capability. A changed token requires another explicit opt-in.
+- Previously approved beta instances can continue using legacy delivery while Dash permits it. Public self-service requires enforcing verification and testing opt-in on signed builds. Abandoned pending records expire without becoming eligible for sends.
 
 ## Delivery and notification taps
 

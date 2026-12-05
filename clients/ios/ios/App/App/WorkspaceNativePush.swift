@@ -3,7 +3,7 @@ import UserNotifications
 import WebKit
 
 enum WorkspacePushError: LocalizedError {
-    case unavailable, signedOut, permission, registration, connection, busy, previewStorage
+    case unavailable, signedOut, permission, registration, connection, busy, previewStorage, verificationRequired
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +14,7 @@ enum WorkspacePushError: LocalizedError {
         case .connection: return "Could not update notifications. Check your connection and try again."
         case .busy: return "Notifications are updating. Try again in a moment."
         case .previewStorage: return "Couldn’t update message previews on this device."
+        case .verificationRequired: return "Keep Eldstad open and turn on Alerts again to verify this device."
         }
     }
 }
@@ -97,6 +98,7 @@ final class WorkspacePushSubscription {
         let previewsAvailable: Bool
         let previewsEnabled: Bool
         let usesRelay: Bool
+        let requiresVerification: Bool
     }
 
     private struct Settings {
@@ -116,6 +118,7 @@ final class WorkspacePushSubscription {
     private var registeredToken: String?
     private var registeredAt: Date?
     private var sessionVersion = 0
+    private var needsVerification = false
 
     init(workspaceID: UUID, origin: WorkspaceOrigin, webView: WKWebView) {
         self.workspaceID = workspaceID
@@ -147,6 +150,7 @@ final class WorkspacePushSubscription {
     func sessionChanged() {
         sessionVersion += 1
         registeredToken = nil
+        needsVerification = false
     }
 
     static func relayPreviewKeyID(_ workspaceID: UUID) -> String {
@@ -171,7 +175,7 @@ final class WorkspacePushSubscription {
         guard enabled || settings.available else { throw WorkspacePushError.unavailable }
         return Alerts(enabled: enabled, previewsAvailable: settings.available && settings.previews,
                       previewsEnabled: enabled && NotificationPreviewKey.publicKey(for: previewKeyID(usesRelay: usesRelay)) != nil,
-                      usesRelay: usesRelay)
+                      usesRelay: usesRelay, requiresVerification: enabled && usesRelay && needsVerification)
     }
 
     func setEnabled(_ enabled: Bool) async throws {
@@ -187,13 +191,15 @@ final class WorkspacePushSubscription {
             if preferredAccount != settings.account || Self.usesRelay(for: workspaceID) != settings.usesRelay {
                 try Self.removePreviewKeys(for: workspaceID, origin: origin)
             }
-            try await bind(settings, token: token, previewKey: nil, version: version)
+            let previewKey = NotificationPreviewKey.publicKey(for: previewKeyID(usesRelay: settings.usesRelay))
+            try await bind(settings, token: token, previewKey: previewKey, version: version, userInitiated: true)
             guard version == sessionVersion else { throw WorkspacePushError.signedOut }
             if !settings.usesRelay { try WorkspacePushRelay.shared.revoke(workspaceID) }
             UserDefaults.standard.set(settings.account, forKey: Self.preferenceKey(workspaceID))
             UserDefaults.standard.set(settings.usesRelay, forKey: Self.relayPreferencePrefix + workspaceID.uuidString)
             registeredToken = token
             registeredAt = Date()
+            needsVerification = false
         } else {
             try Self.removePreviewKeys(for: workspaceID, origin: origin)
             registeredToken = nil
@@ -205,6 +211,7 @@ final class WorkspacePushSubscription {
                 try await Self.unsubscribe(in: webView, origin: origin)
             }
             Self.forget(workspaceID)
+            needsVerification = false
         }
     }
 
@@ -303,7 +310,7 @@ final class WorkspacePushSubscription {
                         previews: answer["previews"] as? Bool == true, usesRelay: answer["transport"] as? String == "relay")
     }
 
-    private func bind(_ settings: Settings, token: String, previewKey: String?, version: Int) async throws {
+    private func bind(_ settings: Settings, token: String, previewKey: String?, version: Int, userInitiated: Bool = false) async throws {
         var binding = ["installationId": WorkspacePushDevice.shared.installationID, "accountId": settings.account]
         if !settings.usesRelay {
             binding["token"] = token
@@ -317,7 +324,13 @@ final class WorkspacePushSubscription {
         guard let ticket = answer["ticket"] as? String,
               ticket.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil else { throw WorkspacePushError.connection }
         let relay = WorkspacePushRelay.shared
-        let registration = try await relay.redeem(ticket: ticket, token: token, workspaceID: workspaceID)
+        let registration: WorkspacePushRelay.Registration
+        do {
+            registration = try await relay.redeem(ticket: ticket, token: token, workspaceID: workspaceID, userInitiated: userInitiated)
+        } catch WorkspacePushError.verificationRequired {
+            if version == sessionVersion { needsVerification = true }
+            throw WorkspacePushError.verificationRequired
+        }
         do {
             guard version == sessionVersion else { throw WorkspacePushError.signedOut }
             binding["ticket"] = ticket
@@ -334,6 +347,7 @@ final class WorkspacePushSubscription {
             }
             guard version == sessionVersion else { throw WorkspacePushError.signedOut }
             try relay.finish(registration, for: workspaceID, activated: true)
+            needsVerification = false
         } catch {
             try? relay.finish(registration, for: workspaceID, activated: false)
             throw error
