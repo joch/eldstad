@@ -102,6 +102,24 @@ function createAccountMailer<Request>(
   };
 }
 
+export function createWorkspaceInvitationMailer(config: MailConfig, warn: () => void) {
+  const transporter = nodemailer.createTransport(config.transport);
+  return async (email: string, url: string) => {
+    try {
+      await transporter.sendMail({
+        from: { name: "Eldstad", address: config.from },
+        to: { name: "", address: email },
+        subject: "You’re invited to join an Eldstad workspace",
+        text: `Open this one-time link to join the Eldstad workspace. It expires in 48 hours.\n\n${url}\n\nIf you weren’t expecting this invitation, you can ignore this email.`,
+      });
+      return "sent" as const;
+    } catch {
+      warn();
+      return "failed" as const;
+    }
+  };
+}
+
 export function createPasswordResetMailer(store: ChatStore, config: MailConfig, warn: () => void) {
   const queue = createAccountMailer<void>(config, warn, async (email) => {
     const token = await store.issuePasswordReset(email, "email");

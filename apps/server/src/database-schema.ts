@@ -237,6 +237,7 @@ export interface Tables {
     accepted_at: Date | null;
     accepted_by: string | null;
     cancelled_at: Date | null;
+    smtp_attempted_at: Generated<Date | null>;
   };
   workspace_invite_links: {
     id: Generated<string>;

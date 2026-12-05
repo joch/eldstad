@@ -44,7 +44,7 @@ import { registerLinkPreviews } from "./link-previews.js";
 import { messageReferenceSchema } from "./message-reference-schema.js";
 import { registerModerationRoutes } from "./moderation.js";
 import { registerNativePushRoutes } from "./native-push.js";
-import { createGuestSignupMailer, createPasswordResetMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
+import { createGuestSignupMailer, createPasswordResetMailer, createWorkspaceInvitationMailer, createWorkspaceSignupMailer, readPasswordResetMailConfig } from "./password-reset-mail.js";
 import { bindPasswordProof, confirmTwoFactorSetupPath, passwordAttempt, passwordProofField, passwordTwoFactor,
   registerPasswordTwoFactor, verifyRecoveryCodePath, verifyTotpPath, type PasswordAttempt } from "./password-two-factor.js";
 import { personalAgentContext, readPersonalAgentProvider, registerPersonalAgentRoutes, requirePersonalAgentProvider,
@@ -240,6 +240,8 @@ async function serve(config: Config): Promise<void> {
     () => app.log.warn("Could not send workspace verification email."));
   const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send guest verification email."));
+  const invitationMailer = !config.demo && config.passwordResetMail
+    ? createWorkspaceInvitationMailer(config.passwordResetMail, () => app.log.warn("Could not send workspace invitation email.")) : undefined;
   const streams = createChannelEventStreams({ instanceLimit: config.maxLiveStreams });
   const emitTyping = createChatTyping(streams.publishTyping);
   const agentEvents = createAgentEvents(store);
@@ -536,7 +538,8 @@ async function serve(config: Config): Promise<void> {
   registerPushRoutes(app, store, config.push, requireUser);
   registerNativePushRoutes(app, store, Boolean(config.nativePush), requireBrowserSession, pushRelay);
   registerSearchRoutes(app, store, requireUser);
-  registerWorkspaceRoutes(app, store, config, requireUser, signInCapabilities, passwordResetMailer?.enqueue, signupMailer?.enqueue);
+  registerWorkspaceRoutes(app, store, config, requireUser, signInCapabilities,
+    passwordResetMailer?.enqueue, signupMailer?.enqueue, invitationMailer, pushRelay);
   if (!config.demo) {
     registerModerationRoutes(app, store, requireUser);
     registerGuestInviteRoutes(app, store, config.origin, requireUser, signInCapabilities, guestMailer?.enqueue);

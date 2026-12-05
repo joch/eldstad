@@ -33,6 +33,8 @@ ELDSTAD_BUILT_IN_AGENT_TEST_DATABASE_URL=postgres://eldstad:eldstad@127.0.0.1:55
 
 CI skips cases that require extra fixtures. These cover the non-demo workspace, direct messages, legacy and admin-approved federation, guest access and onboarding, Google and company sign-in, passkeys and two-factor authentication, password reset, signup, member profiles, role mentions, push, and shared-channel draft access. The matching files in `tests/` declare their environment variables. Use a separate disposable database for each suite that requires one. Use a local SMTP inbox such as Mailpit for signup, guest onboarding, and recovery email tests. The guest access suite also needs a configured email verification method to create its test invitation.
 
+The workspace invitation email suite runs with local PostgreSQL, a Dash fixture, and Mailpit. To run it separately, set `ELDSTAD_INVITE_EMAIL_TEST_SMTP_DATABASE_URL` and `ELDSTAD_INVITE_EMAIL_TEST_DASH_DATABASE_URL` to different empty PostgreSQL databases, and point `ELDSTAD_INVITE_EMAIL_TEST_SMTP_URL` and `ELDSTAD_INVITE_EMAIL_TEST_INBOX_URL` at a fresh Mailpit server. Use `127.0.0.1` with explicit ports for each fixture and run `node --test tests/workspace-invitation-email.integration.test.mjs` after building.
+
 ## Repository layout
 
 - `apps/server` serves the API and web app, runs workers, and owns PostgreSQL migrations.
