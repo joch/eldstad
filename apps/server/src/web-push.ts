@@ -162,25 +162,28 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
   if (!job) return false;
   const delivery = await store.authorizedPush(job);
   const subscription = delivery?.subscription;
+  const nativeKind = delivery?.kind === "mention" || delivery?.kind === "channel" ? delivery.kind : undefined;
   let outcome: PushOutcome = "done";
   if (delivery && subscription && "relayInstanceId" in subscription) {
-    if (relay && delivery.kind === "mention" && job.message_id) {
-      const preview = subscription.preview && encryptNativePushPreview(subscription.preview, subscription.workspaceId, job.id, "relay");
+    if (relay && nativeKind && job.message_id) {
+      const preview = nativeKind === "mention" && subscription.preview
+        && encryptNativePushPreview(subscription.preview, subscription.workspaceId, job.id, "relay");
       try {
         outcome = await relay.deliver(subscription.relayInstanceId, {
           registrationId: subscription.registrationId, eventId: job.id, reference: job.id,
-          expiresAt: subscription.expiresAt.toISOString(), ...(preview && { preview }),
+          expiresAt: subscription.expiresAt.toISOString(), ...(nativeKind === "channel" && { kind: nativeKind }),
+          ...(preview && { preview }),
         }, signal);
       } catch {
         outcome = "retry";
       }
     }
   } else if (delivery && subscription && "token" in subscription) {
-    if (nativeTransport && delivery.kind === "mention" && job.message_id) {
+    if (nativeTransport && nativeKind && job.message_id) {
       const path = `/messages/${job.message_id}`;
-      const preview = subscription.preview && encryptNativePushPreview(subscription.preview, origin, path);
+      const preview = nativeKind === "mention" && subscription.preview && encryptNativePushPreview(subscription.preview, origin, path);
       const payload = JSON.stringify({
-        aps: { alert: { title: "Eldstad", body: pushBodies.mention }, sound: "default", ...(preview && { "mutable-content": 1 }) },
+        aps: { alert: { title: "Eldstad", body: pushBodies[nativeKind] }, sound: "default", ...(preview && { "mutable-content": 1 }) },
         origin,
         path,
         ...(preview && { preview }),

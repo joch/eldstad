@@ -115,9 +115,11 @@ Check `/healthz` and `/version` over public HTTPS and verify that a signed-in us
 
 Versioned images show their installed version in **Settings → About Eldstad**. Opening that panel checks the version of the public `stable` image on GHCR. Eldstad caches the result and sends no workspace data. When a newer version is available, use the release and deploy steps above to install it.
 
-## Native mention notifications for the Apple app
+## Native notifications for the Apple app
 
 To use the Eldstad-hosted push relay with the official app, follow [Dash enrollment for self-hosted workspaces](native-push-relay.md#instance-onboarding).
+
+When releasing native **All messages** support, deploy the Dash relay update before upgrading workspaces that use it. Earlier relays do not accept the channel alert kind. Existing workspace versions can continue sending mention alerts through the updated relay.
 
 Enable native push on a workspace you operate and trust with the APNs key for `cloud.eldstad.app`. Use a production key scoped to that app. Mount the `.p8` file read-only and set these variables in the server container's environment. With Docker Compose, use a workspace-specific override for the mount and variables.
 

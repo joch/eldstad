@@ -317,7 +317,7 @@ export class WorkspacePushRelay {
   }
 
   async deliver(instanceId: string, input: { registrationId: string; eventId: string; reference: string; expiresAt: string;
-    preview?: ChatNativePushPreview }, signal: AbortSignal): Promise<RelayOutcome> {
+    kind?: "channel"; preview?: ChatNativePushPreview }, signal: AbortSignal): Promise<RelayOutcome> {
     const row = await this.db.selectFrom("workspace_push_relays").selectAll().where("instance_id", "=", instanceId)
       .where("state", "=", "connected").where("relay_origin", "=", this.relayOrigin ?? "")
       .where("workspace_origin", "=", this.workspaceOrigin).executeTakeFirst();

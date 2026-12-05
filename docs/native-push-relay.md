@@ -1,6 +1,6 @@
 # Native push for self-hosted Eldstad
 
-The official Eldstad app can receive mention alerts from a self-hosted workspace on iPhone, iPad, and Mac. Your workspace decides who should receive an alert. Eldstad Dash manages the Apple Push Notification service (APNs) credentials and forwards alerts to devices that have opted in to that workspace.
+The official Eldstad app can receive mention alerts from a self-hosted workspace on iPhone, iPad, and Mac. Choose **All messages** in a channel to also receive alerts for its new posts and replies, including incoming webhooks. Eldstad Dash manages the Apple Push Notification service (APNs) credentials and forwards alerts to devices that have opted in to that workspace.
 
 ## Connect your workspace
 
@@ -44,7 +44,7 @@ sequenceDiagram
     App->>Relay: Acknowledge the proof using the device receipt
     App->>Workspace: Confirm receipt in the same session
     Workspace->>Relay: Activate that registration
-    Workspace->>Relay: Opaque reference and optional encrypted preview
+    Workspace->>Relay: Alert kind, opaque reference, and optional encrypted mention preview
     Relay->>Apple: Generic alert with optional ciphertext
     Apple-->>App: Deliver notification
     App->>Workspace: Resolve the reference after a tap
@@ -63,9 +63,9 @@ The workspace checks the active owner session before it requests enrollment from
 ## Delivery and notification taps
 
 - The [workspace push queue](../apps/server/src/store-push.ts) checks that the session and recipient are still eligible before each attempt. Its relay request contains the registration handle, an event ID, a short expiry, and an opaque notification reference.
-- The relay authorizes every send against the instance credential and its active registration. It builds the APNs payload with a generic mention alert, saved-workspace ID, and opaque reference. The relay controls the bundle ID, Apple environment, urgency, and payload size. A workspace can alert only the devices paired with it.
+- The relay authorizes every send against the instance credential and its active registration. It builds the APNs payload with a generic mention or channel alert, saved-workspace ID, and opaque reference. The relay controls the bundle ID, Apple environment, urgency, and payload size. A workspace can alert only the devices paired with it.
 - The workspace stores the opaque reference with its target message and intended recipient for a short retention window, initially seven days. The app opens the matching saved workspace and resolves the reference through its authenticated session. The workspace rechecks current access and returns an internal message or thread destination. A deleted message, expired link, changed account, or unreachable workspace falls back to opening that workspace with an explanation.
-- When a user opts in to message previews, the workspace [encrypts the preview using the device’s public key](../apps/server/src/native-push-preview.ts). The relay envelope binds the text to the saved workspace and notification reference. The relay forwards the ciphertext and the notification service extension decrypts it on-device. Generic alerts remain usable if decryption fails or previews are turned off.
+- When a user opts in to mention previews, the workspace [encrypts the preview using the device’s public key](../apps/server/src/native-push-preview.ts). The relay envelope binds the text to the saved workspace and notification reference. The relay forwards the ciphertext and the notification service extension decrypts it on-device. Ordinary channel alerts always use generic text. Generic alerts remain usable if decryption fails or previews are turned off.
 
 ## Privacy, reliability, and abuse limits
 

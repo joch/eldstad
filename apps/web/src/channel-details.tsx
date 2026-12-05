@@ -156,7 +156,7 @@ const notificationModes = [
 ] as const satisfies readonly { id: ChannelPushMode; label: string }[];
 const notificationHints: Record<ChannelPushMode, string> = {
   default: "Mentions, plus replies in followed threads if you’ve enabled those alerts.",
-  all: "Push notifications for new posts and replies.",
+  all: "Push notifications for new posts and replies, including webhook posts.",
   mentions: "Push notifications when someone mentions you or one of your roles.",
   muted: "Push is off for this channel. Activity and unread badges stay on.",
 };
