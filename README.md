@@ -88,6 +88,10 @@ In **General**, workspace owners can rename the workspace, upload a logo, select
 
 In **Roles**, owners and admins can create a custom role such as Engineering, choose its `@engineering` handle, and assign workspace members. They can also edit a teammate’s custom roles in **People**. Custom roles choose the audience for a mention. Owner, Admin, and Member govern workspace permissions.
 
+### Enable notifications in the official Apple app
+
+Connect your workspace to Eldstad Dash to let members receive mention alerts in the official iPhone, iPad, and Mac apps. Owners verify their email and connect the workspace in Dash. Members turn on **Alerts** on each device. [Set up native push](docs/native-push-relay.md)
+
 ### Enable Web Push
 
 Push is optional and off until you configure it on the server. Serve the workspace over HTTPS at its configured `ELDSTAD_PUBLIC_ORIGIN`. If you restrict outbound traffic, allow the app to reach `web.push.apple.com`, `updates.push.services.mozilla.com`, and `fcm.googleapis.com` over HTTPS for the browsers you support.
