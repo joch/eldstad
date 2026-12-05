@@ -150,10 +150,13 @@ test("one incoming webhook accepts Slack messages and Discord embeds with a shar
   await deliver(incoming, slackBody, { key, status: 409, result: "idempotency_conflict" });
   await deliver(incoming, slackBody);
 
-  const posts = (await json("/api/chat", { cookie: member })).messages.filter((message) => message.author.id === issued.webhook.id);
+  const { channel, messages } = await json("/api/chat", { cookie: member });
+  const posts = messages.filter((message) => message.author.id === issued.webhook.id);
   assert.equal(posts.length, 3);
   const post = posts.find((message) => message.id === first.id);
   assert.ok(post);
+  const previewPath = `/api/chat/channels/${channel.id}/messages/${post.id}/link-preview/0`;
+  assert.equal((await request(previewPath, { method: "DELETE", cookie: owner })).status, 404);
   assert.deepEqual(post.author, { id: issued.webhook.id, name, kind: "integration" });
   assert.equal(post.body, `Firing ${suffix}`);
   assert.equal(first.content, post.body);

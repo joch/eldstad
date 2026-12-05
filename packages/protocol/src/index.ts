@@ -832,6 +832,7 @@ export interface ChatMessage {
   createdAt: string;
   editedAt?: string;
   editVersion?: number;
+  linkPreviewRemoved?: true;
   deleted?: true;
   pinnedAt?: string;
   sequence: number;

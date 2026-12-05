@@ -4,7 +4,7 @@ import type { ChatMessage, FederationPending } from "@eldstad/protocol";
 import { messageForError } from "./api";
 import { ChatIcon } from "./chat-icons";
 import { Message, messageAnchor } from "./chat-message";
-import type { OpenMemberProfile, SaveMessageEdit } from "./chat-message";
+import type { OpenMemberProfile, RemoveLinkPreview, SaveMessageEdit } from "./chat-message";
 import type { ChatRoute } from "./chat-navigation";
 import type { TimelinePosition } from "./conversation-cache";
 import { continuesMessageGroup } from "./conversation-timeline";
@@ -94,7 +94,7 @@ function QueuedMessage({ entry, offline, orphanedReply, onRetry }: {
 
 export function Timeline({
   scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
-  onSaveEdit, onOpenChannel, onOpenProfile, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
+  onSaveEdit, onRemoveLinkPreview, onOpenChannel, onOpenProfile, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
   threadParent, activeThreadId, history, replyCount, position, onPositionChange,
 }: {
   scope: "channel" | "thread";
@@ -119,6 +119,7 @@ export function Timeline({
   renderActions?: (message: ChatMessage) => ReactNode;
   renderControls?: (message: ChatMessage, onEdit?: () => void) => ReactNode;
   onSaveEdit?: SaveMessageEdit;
+  onRemoveLinkPreview?: RemoveLinkPreview;
   onOpenChannel?: (id: string) => void;
   onOpenProfile: OpenMemberProfile;
   onSessionExpired: () => void;
@@ -368,7 +369,8 @@ export function Timeline({
                 </div>
               )}
               <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
-                controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit} onOpenChannel={onOpenChannel}
+                controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit}
+                onRemoveLinkPreview={onRemoveLinkPreview} onOpenChannel={onOpenChannel}
                 onOpenProfile={onOpenProfile} onSessionExpired={onSessionExpired} continuation={continuation} threadOpen={threadOpen}>
                 {renderActions?.(message)}
               </Message>

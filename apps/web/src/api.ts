@@ -601,6 +601,9 @@ export const api = {
     request<{ messages: ChatMessage[] }>(inChannel("/api/chat/pins", channelId), { signal }),
   messageLinkPreview: (channelId: string, messageId: string, editVersion: number, signal: AbortSignal) =>
     request<{ preview: MessageLinkPreviewData | null }>(messageLinkPreviewPath(channelId, messageId, editVersion), { signal }),
+  removeMessageLinkPreview: async (channelId: string, messageId: string, editVersion: number): Promise<void> => {
+    await requestResponse(messageLinkPreviewPath(channelId, messageId, editVersion), { method: "DELETE" });
+  },
   send: (channelId: string, input: SendMessageInput) => post<{ message: ChatMessage }>(inChannel("/api/chat/messages", channelId), input),
   editMessage: (channelId: string, messageId: string, input: EditMessageInput) =>
     request<{ message: ChatMessage }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}`, {

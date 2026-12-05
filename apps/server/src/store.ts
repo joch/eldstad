@@ -2667,16 +2667,39 @@ export class ChatStore {
     });
   }
 
-  async messagePreviewBody(userId: string, channelId: string, messageId: string, editVersion: number): Promise<string> {
+  private previewableMessage(database: Database, messageId: string) {
+    return database.selectFrom("messages").select(["body", "edit_version", "link_preview_removed"]).where("id", "=", messageId)
+      .where("deleted_at", "is", null).where("author_id", "is not", null).where("agent_id", "is", null)
+      .where("slack_content", "is", null).where("is_handoff", "=", false).where("is_guest", "=", false);
+  }
+
+  async messagePreviewBody(userId: string, channelId: string, messageId: string, editVersion: number): Promise<string | null> {
     const channels = this.visibleChannels(this.db, userId).clearSelect().select("channel.id")
       .where("channel.id", "=", channelId);
-    const message = await this.db.selectFrom("messages").select("body")
-      .where("channel_id", "in", channels).where("id", "=", messageId).where("edit_version", "=", editVersion)
-      .where("deleted_at", "is", null).where("author_id", "is not", null).where("agent_id", "is", null)
-      .where("slack_content", "is", null).where("is_handoff", "=", false).where("is_guest", "=", false)
-      .executeTakeFirst();
+    const message = await this.previewableMessage(this.db, messageId)
+      .where("channel_id", "in", channels).where("edit_version", "=", editVersion).executeTakeFirst();
     if (!message) throw unavailable();
-    return message.body;
+    return message.link_preview_removed ? null : message.body;
+  }
+
+  async removeMessageLinkPreview(userId: string, selectedChannelId: string, messageId: string, editVersion: number,
+    hasPreviewLink: (body: string) => boolean): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const { channel_id: channelId } = await this.lockMemberChannel(transaction, userId, selectedChannelId);
+      const message = await this.previewableMessage(transaction, messageId)
+        .where("channel_id", "=", channelId).where("author_id", "=", userId).executeTakeFirst();
+      if (!message) throw unavailable();
+      if (message.edit_version !== editVersion) throw new RequestError(409, "This message has changed.");
+      if (message.link_preview_removed) return;
+      if (!hasPreviewLink(message.body)) throw unavailable();
+
+      await transaction.updateTable("messages").set({ link_preview_removed: true })
+        .where("channel_id", "=", channelId).where("id", "=", messageId).execute();
+      const sequence = await this.nextSequence(transaction, channelId);
+      await transaction.insertInto("channel_events").values({
+        channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
+      }).execute();
+    });
   }
 
   async snapshot(user: ChatUser, channelId?: string): Promise<ChatSnapshot> {

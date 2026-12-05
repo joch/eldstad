@@ -10,6 +10,7 @@ export type MessageRecord = {
   edited_at: Date | null;
   deleted_at: Date | null;
   edit_version: number;
+  link_preview_removed: boolean;
   sequence: string;
   thread_id: string | null;
   slack_content: SlackMessageContent | null;
@@ -59,6 +60,7 @@ export function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: Chat
     body: row.body,
     createdAt: row.created_at.toISOString(),
     ...(row.edited_at && { editedAt: row.edited_at.toISOString(), editVersion: row.edit_version }),
+    ...(row.link_preview_removed && !row.deleted_at && { linkPreviewRemoved: true as const }),
     ...(row.deleted_at && { deleted: true as const }),
     sequence: cursorOf(row.sequence),
     threadId: row.thread_id,
