@@ -25,9 +25,11 @@ Follow a thread alongside its channel on desktop. The screenshots use Northstar,
 
 ## Try the local demo
 
-Clone the repository with an account that has access. With Docker and Compose installed, run this from the repository root.
+With Docker and the Compose plugin installed, clone the public repository and start the demo. You can clone it without a GitHub account.
 
 ```sh
+git clone https://github.com/joch/eldstad.git
+cd eldstad
 ELDSTAD_POSTGRES_IMAGE=postgres:19-alpine docker compose up --build --wait
 ```
 
@@ -43,7 +45,7 @@ Stop the demo with `docker compose down`. The database volume retains messages a
 
 ## Run a workspace
 
-Install Docker with the Compose plugin and clone the repository using a GitHub account with access. The workspace gets its own PostgreSQL and uploads volumes.
+Install Docker with the Compose plugin and clone the public Eldstad repository. The workspace gets its own PostgreSQL and uploads volumes.
 
 ```sh
 git clone https://github.com/joch/eldstad.git
