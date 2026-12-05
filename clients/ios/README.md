@@ -25,6 +25,8 @@ For a two-server test, start two disposable demos on different host ports using 
 
 The official bundle ID is `cloud.eldstad.app`. To sign an official build, select the Eldstad Apple Developer team in Xcode. The dedicated Mac build keeps this ID and the existing notification service extension, and uses macOS distribution profiles and entitlements. Upload the Mac archive to the macOS platform of the existing App Store Connect record for internal TestFlight.
 
+Before uploading, verify that `EldstadNotificationPreviewKeychainGroup` in the built app and notification service extension’s `Info.plist` is the same fully qualified group and appears in both signed `keychain-access-groups` entitlements. Use `plutil` to read the built plists and `codesign -d --entitlements :-` to inspect each bundle. The official Eldstad team ID matches its App ID prefix.
+
 Before a Mac release, verify migration from the iPad app on Apple silicon, including saved workspaces and sign-in state. In the signed Mac build, verify a real mention, an opted-in message preview, and opening the matching thread with the app both running and quit.
 
 The client supports same-origin sign-in, such as a workspace password. Google and company SSO need a browser sign-in handoff back to the app.
