@@ -92,6 +92,10 @@ function getConfig() {
   const host = process.env.HOST ?? "127.0.0.1";
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("PORT must be between 0 and 65535.");
+  const invitationEmailTransport = process.env.ELDSTAD_WORKSPACE_INVITE_EMAIL_TRANSPORT || "auto";
+  if (invitationEmailTransport !== "auto" && invitationEmailTransport !== "dash") {
+    throw new Error("ELDSTAD_WORKSPACE_INVITE_EMAIL_TRANSPORT must be auto or dash.");
+  }
   return {
     connection: DATABASE_URL, secret: BETTER_AUTH_SECRET, origin: base.origin, assets: APP_ASSET_DIR,
     revision: process.env.ELDSTAD_REVISION || null,
@@ -103,6 +107,7 @@ function getConfig() {
     federationPeers: parseFederationPeers(process.env.ELDSTAD_FEDERATION_PEERS, isLoopback(base.hostname)),
     federationTrust: readFederationTrust(process.env.ELDSTAD_FEDERATION_TRUST, base.origin),
     passwordResetMail: demo ? undefined : readPasswordResetMailConfig(process.env, base),
+    invitationEmailTransport,
     google: demo ? undefined : readGoogleConfig(process.env),
     signupChallenge: demo ? undefined : readSignupChallenge(process.env, hostname),
     passkeys: !demo && (hostname === "localhost" || (base.protocol === "https:" && isIP(hostname) === 0)) ? hostname : undefined,
@@ -240,7 +245,7 @@ async function serve(config: Config): Promise<void> {
     () => app.log.warn("Could not send workspace verification email."));
   const guestMailer = config.passwordResetMail && createGuestSignupMailer(store, config.passwordResetMail,
     () => app.log.warn("Could not send guest verification email."));
-  const invitationMailer = !config.demo && config.passwordResetMail
+  const invitationMailer = config.invitationEmailTransport === "auto" && config.passwordResetMail
     ? createWorkspaceInvitationMailer(config.passwordResetMail, () => app.log.warn("Could not send workspace invitation email.")) : undefined;
   const streams = createChannelEventStreams({ instanceLimit: config.maxLiveStreams });
   const emitTyping = createChatTyping(streams.publishTyping);

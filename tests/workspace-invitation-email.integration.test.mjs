@@ -203,8 +203,20 @@ test("workspace invitation delivery through Dash is admin-only and never posts d
   skip: !dashDatabase && "Set ELDSTAD_INVITE_EMAIL_TEST_DASH_DATABASE_URL.", timeout: 30_000,
 }, async (t) => {
   const dash = await startDashFixture(t);
-  const workspace = await startWorkspace(t, dashDatabase, { ELDSTAD_PUSH_RELAY_URL: dash.origin });
+  let smtpConnections = 0;
+  const smtp = createSocket((client) => {
+    smtpConnections++;
+    client.end("554 Test SMTP delivery rejected\r\n");
+  });
+  const smtpPort = await listen(smtp);
+  t.after(() => new Promise((resolve) => smtp.close(resolve)));
+  const workspace = await startWorkspace(t, dashDatabase, { ELDSTAD_PUSH_RELAY_URL: dash.origin,
+    ELDSTAD_WORKSPACE_INVITE_EMAIL_TRANSPORT: "dash",
+    ELDSTAD_SMTP_URL: `smtp://127.0.0.1:${smtpPort}`, ELDSTAD_EMAIL_FROM: "invites@example.test" });
   const { invite, json, join, ownerCookie, request, signIn } = workspace;
+  const { passwordResetByEmail, emailSignup, openSignup } = await json("/api/session");
+  assert.deepEqual({ passwordResetByEmail, emailSignup, openSignup },
+    { passwordResetByEmail: true, emailSignup: true, openSignup: false });
   await request(availabilityPath, undefined, 401);
   assert.deepEqual(await json(availabilityPath, { cookie: ownerCookie }), { available: false });
   await connectDash(workspace, dash);
@@ -235,5 +247,11 @@ test("workspace invitation delivery through Dash is admin-only and never posts d
   dash.state.allowed = true;
   await request(relayPath, { method: "DELETE", cookie: ownerCookie }, 204);
   assert.equal((await invite("disconnected@example.test", adminCookie, true)).emailDelivery, "unavailable");
+  assert.equal(dash.state.deliveries.length, 2);
+  assert.equal(smtpConnections, 0, "The Dash override never falls back to local SMTP for invitations");
+
+  await request("/api/workspace/password-reset/request", { method: "POST", body: { email: owner.email } }, 202);
+  for (let attempt = 0; attempt < 30 && smtpConnections === 0; attempt++) await wait(100);
+  assert.equal(smtpConnections, 1, "Password recovery still uses local SMTP with the Dash invitation override");
   assert.equal(dash.state.deliveries.length, 2);
 });
