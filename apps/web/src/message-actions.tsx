@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ChatAuthor, ChatPerson, MessageReaction, MessageReactionEmoji, MessageReactionPeople, SetReactionInput, WorkspaceEmoji } from "@eldstad/protocol";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
@@ -7,7 +6,7 @@ import { messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { WorkspaceEmojiImage, workspaceEmojiLabel } from "./workspace-emoji-image";
-import { reactionEmojiLabel } from "./message-reaction-picker";
+import { MessageReactionPicker, reactionEmojiLabel, type MessageReactionOptions } from "./message-reaction-picker";
 import "./message-reactions.css";
 
 type ReactToMessage = (input: SetReactionInput) => void;
@@ -153,40 +152,53 @@ export function MessageControls({ url, unreadDisabled, pinned, pinDisabled, save
   onViewReactions?: (opener: HTMLElement) => void;
   onReport?: (opener: HTMLElement) => void;
   onAskAgent?: () => void;
-  reactionPicker?: ReactNode;
+  reactionPicker?: MessageReactionOptions;
   reply?: { id: string; expanded: boolean; onOpen: () => void };
 }) {
   const menuTrigger = useRef<HTMLElement>(null);
-  return <div className="message-controls">
-    {reactionPicker}
-    {reply && <button type="button" id={reply.id} className="message-action" aria-label="Reply in thread"
-      title="Reply in thread" aria-expanded={reply.expanded} aria-controls={reply.expanded ? "thread-view" : undefined}
-      onClick={reply.onOpen}><ChatIcon name="reply" /></button>}
-    <ActionMenu kind="message" openerRef={menuTrigger}>{(close) => <>
-      {onEdit && <button type="button" onClick={() => { close(); onEdit(); }}><ChatIcon name="edit" /> Edit message</button>}
-      {onAskAgent && <button type="button" onClick={() => { close(); onAskAgent(); }}><ChatIcon name="sparkles" /> Ask Agent</button>}
-      <CopyLinkAction url={url} target="message" />
-      {onToggleSave && <button type="button" disabled={saveDisabled} onClick={() => { close(); onToggleSave(); }}>
-        <ChatIcon name="bookmark" /> {saved ? "Remove from Saved" : "Save for later"}
-      </button>}
-      {onViewReactions && <button type="button" aria-haspopup="dialog" onClick={() => {
-        close();
-        if (menuTrigger.current) onViewReactions(menuTrigger.current);
-      }}><ChatIcon name="people" /> View reactions</button>}
-      {onTogglePin && <button type="button" disabled={pinDisabled} onClick={() => { close(); onTogglePin(); }}>
-        <ChatIcon name="pin" /> {pinned ? "Unpin from channel" : "Pin to channel"}
-      </button>}
-      {onMarkUnread && <button type="button" disabled={unreadDisabled} onClick={() => { close(); onMarkUnread(); }}><ChatIcon name="unread" /> Mark unread</button>}
-      {onReport && <button type="button" aria-haspopup="dialog" onClick={() => {
-        close();
-        if (menuTrigger.current) onReport(menuTrigger.current);
-      }}><ChatIcon name="info" /> Report message</button>}
-      {onDelete && <button type="button" className="delete-message-action" aria-haspopup="dialog"
-        onClick={() => { close(); onDelete(); }}>
-        <ChatIcon name="trash" /> Delete message
-      </button>}
-    </>}</ActionMenu>
-  </div>;
+  function renderControls(open = false, openPicker?: (opener: HTMLElement) => void) {
+    return <div className="message-controls">
+      {openPicker && <button type="button" className="message-action reaction-picker-trigger" aria-label="Add reaction" title="Add reaction"
+        aria-haspopup="dialog" aria-expanded={open} aria-disabled={reactionPicker?.disabled}
+        onClick={({ currentTarget }) => openPicker(currentTarget)}><ChatIcon name="smile" /></button>}
+      {reply && <button type="button" id={reply.id} className="message-action" aria-label="Reply in thread"
+        title="Reply in thread" aria-expanded={reply.expanded} aria-controls={reply.expanded ? "thread-view" : undefined}
+        onClick={reply.onOpen}><ChatIcon name="reply" /></button>}
+      <ActionMenu kind="message" openerRef={menuTrigger}>{(close) => <>
+        {openPicker && <button type="button" className="message-reaction-menu-item" aria-haspopup="dialog" disabled={reactionPicker?.disabled}
+          onClick={() => {
+            close();
+            if (menuTrigger.current) openPicker(menuTrigger.current);
+          }}><ChatIcon name="smile" /> Add reaction</button>}
+        {onEdit && <button type="button" onClick={() => { close(); onEdit(); }}><ChatIcon name="edit" /> Edit message</button>}
+        {onAskAgent && <button type="button" onClick={() => { close(); onAskAgent(); }}><ChatIcon name="sparkles" /> Ask Agent</button>}
+        <CopyLinkAction url={url} target="message" />
+        {onToggleSave && <button type="button" disabled={saveDisabled} onClick={() => { close(); onToggleSave(); }}>
+          <ChatIcon name="bookmark" /> {saved ? "Remove from Saved" : "Save for later"}
+        </button>}
+        {onViewReactions && <button type="button" aria-haspopup="dialog" onClick={() => {
+          close();
+          if (menuTrigger.current) onViewReactions(menuTrigger.current);
+        }}><ChatIcon name="people" /> View reactions</button>}
+        {onTogglePin && <button type="button" disabled={pinDisabled} onClick={() => { close(); onTogglePin(); }}>
+          <ChatIcon name="pin" /> {pinned ? "Unpin from channel" : "Pin to channel"}
+        </button>}
+        {onMarkUnread && <button type="button" disabled={unreadDisabled} onClick={() => { close(); onMarkUnread(); }}><ChatIcon name="unread" /> Mark unread</button>}
+        {onReport && <button type="button" aria-haspopup="dialog" onClick={() => {
+          close();
+          if (menuTrigger.current) onReport(menuTrigger.current);
+        }}><ChatIcon name="info" /> Report message</button>}
+        {onDelete && <button type="button" className="delete-message-action" aria-haspopup="dialog"
+          onClick={() => { close(); onDelete(); }}>
+          <ChatIcon name="trash" /> Delete message
+        </button>}
+      </>}</ActionMenu>
+    </div>;
+  }
+
+  return reactionPicker
+    ? <MessageReactionPicker {...reactionPicker}>{renderControls}</MessageReactionPicker>
+    : renderControls();
 }
 
 export function MessageReactionsDialog({ opener, loadPeople, onClose, onOpenProfile }: {

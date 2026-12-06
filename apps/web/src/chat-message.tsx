@@ -88,23 +88,25 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
           {avatar}
         </button>}
       <div className="message-content">
-        <div className={compact ? "message-byline sr-only" : "message-byline"}>
-          {compact || integration || system ? <strong>{message.author.name}</strong>
-            : <button type="button" className="profile-name-trigger" aria-haspopup="dialog"
-              onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}><strong>{message.author.name}</strong></button>}
-          {integration && <span className="integration-label">Webhook</span>}
-          {agent && <span className="integration-label agent-label">Agent</span>}
-          <GuestAuthorLabels author={message.author} />
-          {content.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
-          <time dateTime={message.createdAt}>{sentTime}</time>
-          {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
-            Edited<span className="sr-only"> {editedLabel}</span>
-          </time>}
+        <div className="message-header">
+          <div className={compact ? "message-byline sr-only" : "message-byline"}>
+            {compact || integration || system ? <strong>{message.author.name}</strong>
+              : <button type="button" className="profile-name-trigger" aria-haspopup="dialog"
+                onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}><strong>{message.author.name}</strong></button>}
+            {integration && <span className="integration-label">Webhook</span>}
+            {agent && <span className="integration-label agent-label">Agent</span>}
+            <GuestAuthorLabels author={message.author} />
+            {content.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
+            <time dateTime={message.createdAt}>{sentTime}</time>
+            {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
+              Edited<span className="sr-only"> {editedLabel}</span>
+            </time>}
+          </div>
+          {controls?.(canEdit && !editing ? () => setEditing(true) : undefined)}
         </div>
         {message.pinnedAt && <p className="message-pin-label"><ChatIcon name="pin" /> Pinned</p>}
         {agent && owner && <p className="agent-owner">{owner.name}’s agent</p>}
         <div className="message-body">
-          {controls?.(canEdit && !editing ? () => setEditing(true) : undefined)}
           {body ?? attachments}
           {compact && editedLabel && <time className="message-edited continuation-edited" dateTime={content.editedAt}
             title={`Edited ${editedLabel}`} aria-hidden="true">Edited</time>}

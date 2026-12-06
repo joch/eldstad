@@ -40,7 +40,6 @@ import { MemberProfileCard } from "./member-profile-card";
 import { ModerationReportDialog } from "./moderation";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, MessageReactionsDialog, ReactionList } from "./message-actions";
-import { MessageReactionPicker } from "./message-reaction-picker";
 import { MobileNavigation } from "./mobile-navigation";
 import type { MobileTab } from "./mobile-navigation";
 import { PersonalAgentComposer, PersonalAgentPage, PersonalAgentPreview } from "./personal-agent";
@@ -1414,7 +1413,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
   }
 
-  function composer(parent: string | null, label: string, placeholder: string) {
+  function composer(parent: string | null, label: string, placeholder: string, describedBy: string) {
     const channelId = channel?.id;
     if (!channelId) return null;
     if (archived) return <p className="channel-posting-notice">This channel is archived.</p>;
@@ -1471,7 +1470,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         context={`Asking ${personalAgentName} privately in ${conversationName}`} focus onCancel={closePrompt}
         onAsk={async (question, key) => { await personalAgent.ask(question, key, origin); closePrompt(); }}
         onSessionExpired={onSignOut} />
-      : <Composer label={label} placeholder={placeholder} draft={draft} typing={typing}
+      : <Composer label={label} describedBy={describedBy} placeholder={placeholder} draft={draft} typing={typing}
         reply={parent !== null} allowAttachments={allowAttachments} onSend={() => {
           if (feedback) setPersonalDraftFeedback(undefined);
           void send(scope, parent);
@@ -1614,9 +1613,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const reply = !inThread && !archived && !message.deleted && !messageThreadDetails(message).hasThread
       ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id, onOpen: () => openThread(message.id) }
       : undefined;
-    const reactionPicker = selectedLocalId && !archived && !message.deleted ? <MessageReactionPicker
-      reactions={message.reactions ?? []} disabled={actionsInFlight.includes("react:" + message.id)}
-      canUseCustomEmoji={!demo && !user.guest} onReaction={(input) => reactTo(message, input)} /> : undefined;
+    const reactionPicker = selectedLocalId && !archived && !message.deleted ? {
+      reactions: message.reactions ?? [],
+      disabled: actionsInFlight.includes("react:" + message.id),
+      canUseCustomEmoji: !demo && !user.guest,
+      onReaction: (input: SetReactionInput) => reactTo(message, input),
+    } : undefined;
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} unreadDisabled={actionsInFlight.includes(scope)}
       pinned={Boolean(message.pinnedAt)} pinDisabled={actionsInFlight.includes(pinKey)} onTogglePin={onTogglePin}
       saved={saved} saveDisabled={actionsInFlight.includes("save:" + message.id)}
@@ -1643,10 +1645,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       }}>
       {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>}
       <main className="channel" ref={sidebarSwipeRef}>
-        <header className={direct ? "section-header" : "section-header room-header"}>
+        <header className="section-header room-header">
           {renderDestinationBack(!parentMessage)}
           <div className="section-title">
-            <h1 className={direct || privateChannel || sharedLink || sharedWith ? "conversation-title" : undefined} title={direct ? undefined : channel.name}
+            <h1 id="channel-title" className="conversation-title" title={channel.name}
               tabIndex={-1} ref={conversationHeading}>
               {groupParticipants ? <GroupAvatar /> : direct ? <Avatar name={channel.name} avatarId={directAvatarId} />
                 : sharedLink || sharedWith ? <span className="federated-mark" title="Shared channel"><ChatIcon name="link" />
@@ -1655,7 +1657,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 <span className="sr-only">Private channel </span>
               </> : <span className="hash"># </span>}
               {groupParticipants ? <span className="group-conversation-name" title={channel.name}>{channel.name}</span>
-                : direct ? channel.name : <span className="channel-title-name">{channel.name}</span>}
+                : <span className="channel-title-name">{channel.name}</span>}
             </h1>
             {groupParticipants && <GroupParticipants key={channel.id} participants={groupParticipants} ownId={user.id}
               onAddPeople={communityMember ? undefined : (recipients, opener) => openSearch(opener, recipients)} />}
@@ -1759,18 +1761,18 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               </button>}
             </div>;
           }} />
-        {offlineSharedThreadId ? composer(offlineSharedThreadId, "Reply to thread", "Reply to thread")
+        {offlineSharedThreadId ? composer(offlineSharedThreadId, "Reply to thread", "Reply to thread", "channel-title")
           : composer(null, groupParticipants ? "Message group" : direct ? `Message ${channel.name}` : "Message to channel",
-            groupParticipants ? "Message group" : `Message ${conversationName}`)}
+            "Write a message", "channel-title")}
       </main>
       {parentMessage && (
         <ResizableColumn pane="thread">
           <section className="thread" id="thread-view" aria-labelledby="thread-title" ref={sidebarSwipeRef}>
             <header className="section-header thread-header">
               <div className="thread-back-row">
-                {fromSearch ? renderSearchBack() : renderScreenBack() ?? <button type="button" className="text-button mobile-only" ref={backButton}
-                  onClick={closeThread}>
-                  ← Back to {groupParticipants ? "conversation" : conversationName}
+                {fromSearch ? renderSearchBack() : renderScreenBack() ?? <button type="button" className="text-button mobile-only thread-back" ref={backButton}
+                  aria-label={`Back to ${groupParticipants ? "conversation" : conversationName}`} onClick={closeThread}>
+                  <ChatIcon name="chevronLeft" /> Back
                 </button>}
                 <span className="thread-connection-slot">
                   {reconnectNotice === "connecting" && <span>Connecting…</span>}
@@ -1778,7 +1780,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               </div>
               <div className="section-title">
                 <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>
-                <p>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>
+                <p id="thread-location" title={conversationName}>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>
               </div>
               <div className="thread-tools">
                 {renderSearchButton("thread")}
@@ -1821,7 +1823,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               channelId={selectedLocalId} threadId={parentMessage.id}
               latestReply={localThread ? `${localThread.summary.replyCount}:${localThread.summary.latest ?? ""}` : parentMessage.id}
               onSessionExpired={onSignOut} />}
-            {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
+            {composer(parentMessage.id, "Reply to thread", "Reply to thread", "thread-location")}
           </section>
         </ResizableColumn>
       )}

@@ -1,6 +1,6 @@
 @media (max-width: 900px) {
   .workspace { --default-sidebar-width: clamp(160px, 20.5vw, 184px); }
-  .workspace.has-thread { grid-template-columns: var(--sidebar-width, var(--default-sidebar-width)) minmax(0, 1fr) var(--thread-width, minmax(238px, 33vw)); }
+  .workspace { --default-thread-width: max(238px, 33vw); }
   .rail { --rail-gutter: 9px; }
 }
 
@@ -46,7 +46,6 @@
   @container (min-width: 6rem) {
     .thread-connection-slot > span { display: inline; }
   }
-  .thread-header .section-title p { display: none; }
   .mobile-only { display: inline-grid; }
   .connection.mobile-only { display: flex; }
   .desktop-only { display: none; }
@@ -77,13 +76,13 @@
   .sign-in input { font-size: 16px; }
   .account-name, .rail .channel-entry { min-height: 44px; }
   .rail-header .rail-search, .rail .channel-nav-heading .add-channel { min-width: 44px; min-height: 44px; }
+  .section-header .icon-button, .profile-avatar-trigger { min-width: 44px; min-height: 44px; }
+  .profile-avatar-trigger { justify-self: center; }
+  .text-button.direct-participants-button { min-height: 44px; }
   :is(.message-action, .reaction-chip, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button, .queued-message-status .text-button) { min-height: 44px; min-width: 44px; }
   :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
   .message-editor :is(textarea, .reference-preview) { font-size: 16px; }
   .message-editor-actions button { min-height: 44px; }
-  /* Bring the outer icons inward without changing the tap targets. */
-  .message-controls > .message-action:first-child > .chat-icon { margin-inline-start: 8px; }
-  .message-controls > .message-menu:not(:first-child) > .message-action > .chat-icon { margin-inline-end: 8px; }
   .reaction-chip::before { inset-block: 6px; }
   .reaction-list { row-gap: 0; margin-block: 0 -7px; }
   .message-thread-details { row-gap: 3px; }

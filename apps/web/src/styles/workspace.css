@@ -14,10 +14,7 @@
   --conversation-gutter: clamp(16px, 2.4vw, 36px);
   --composer-bottom: max(8px, calc(20px - var(--workspace-bottom-inset)));
   --default-sidebar-width: clamp(184px, 20vw, 248px);
-  --navigation-surface: color-mix(in srgb, var(--rail) 24%, light-dark(#f7f7f6, #171718));
-  --navigation-divider: light-dark(#e2dfdc, #323234);
-  --navigation-hover: color-mix(in srgb, var(--ink) 6%, var(--navigation-surface));
-  --navigation-selected: light-dark(#e9e7e4, #303033);
+  --default-thread-width: clamp(253px, 32vw, 520px);
   display: grid;
   grid-template-columns: var(--sidebar-width, var(--default-sidebar-width)) minmax(0, 1fr);
   height: 100vh;
@@ -26,7 +23,13 @@
   overflow: hidden;
 }
 
-.workspace.has-thread { grid-template-columns: var(--sidebar-width, var(--default-sidebar-width)) minmax(0, 1fr) var(--thread-width, clamp(253px, 32vw, 520px)); }
+.workspace.has-thread {
+  --open-thread-min: 238px;
+  --channel-pane-min: 250px;
+  --resolved-sidebar-width: min(var(--sidebar-width, var(--default-sidebar-width)), calc(100% - var(--channel-pane-min) - var(--open-thread-min)));
+  --resolved-thread-width: min(var(--thread-width, var(--default-thread-width)), calc(100% - var(--resolved-sidebar-width) - var(--channel-pane-min)));
+  grid-template-columns: var(--resolved-sidebar-width) minmax(0, 1fr) var(--resolved-thread-width);
+}
 
 :is(.rail-column, .thread-column) { position: relative; display: flex; min-width: 0; min-height: 0; }
 .column-resizer {
@@ -215,12 +218,18 @@
 .account-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-name .chat-icon { flex: none; margin-inline-start: auto; color: var(--quiet); }
 
-.channel, .thread, .activity { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.channel, .thread, .activity {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--conversation-surface);
+}
 .thread {
   --conversation-gutter: clamp(14px, 1.6vw, 24px);
   flex: 1;
   border-inline-start: 1px solid var(--divider);
-  background: color-mix(in srgb, var(--panel) 45%, var(--paper));
+  background: color-mix(in srgb, var(--navigation-surface) 40%, var(--conversation-surface));
 }
 .thread-agent-runs {
   flex: 0 1 auto;
@@ -254,12 +263,12 @@
   flex: none;
   min-height: 70px;
   padding: 10px var(--conversation-gutter, clamp(16px, 2.4vw, 36px));
-  border-block-end: 1px solid var(--divider);
+  border-block-end: 1px solid var(--navigation-divider);
 }
 
 .section-title { min-width: 0; overflow-wrap: anywhere; }
 .section-header h1 { font-size: 23px; font-weight: 700; line-height: 1.15; letter-spacing: -.035em; }
-.section-header h1 :is(.hash, .federated-mark, .private-lock) { color: var(--accent); }
+.section-header h1 :is(.hash, .federated-mark, .private-lock) { color: var(--quiet); }
 .conversation-title { display: flex; align-items: center; gap: 9px; }
 .conversation-title .avatar { width: 29px; height: 29px; font-size: 13px; }
 .group-conversation-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -269,7 +278,21 @@
 .channel .section-header { flex-wrap: wrap; row-gap: 5px; }
 .channel .section-title { flex: 1 1 auto; }
 .channel .room-header .section-title { flex-basis: 0; }
-.room-header :is(h1, .section-title > p, .channel-title-name) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-header .section-title > p, .thread-header .section-title > p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.room-header .conversation-title :is(.hash, .private-lock, .federated-mark) { flex: none; }
+.room-header :is(.channel-title-name, .group-conversation-name) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.thread-header .thread-back { align-items: center; gap: 4px; }
 .thread-header { justify-content: space-between; }
 .thread-back-row { display: contents; }
 .thread-connection-slot { display: none; }
