@@ -31,6 +31,9 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>EldstadNotificationPreviewKeychainGroup</key>
 	<string>$(DEVELOPMENT_TEAM).cloud.eldstad.app.notification-previews</string>
+	<!-- TLS and notification preview encryption use Apple system APIs. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
