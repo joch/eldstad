@@ -118,7 +118,22 @@
 .message-body { display: flow-root; margin-block-start: 2px; line-height: 1.55; }
 .message-body > :is(.message-text, .message-attachments, .slack-message, .handoff-card) { margin-block-start: 0; }
 .message-body > .message-text { line-height: inherit; }
-.message-body > .message-editor { clear: both; }
+.message-body > :is(.message-editor, .message-attachments, .handoff-card) { clear: both; }
+/* A visible byline can share its row with the toolbar when the body starts with a preview. */
+.message:not([data-continuation]) > .message-content:has(
+  > .message-body > :is(.message-attachments, .handoff-card),
+  > .message-body > .slack-message > .slack-card:first-child
+) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 7px;
+  align-items: start;
+
+  > .message-byline { grid-area: 1 / 1; }
+  > .message-body { display: contents; }
+  > .message-body > .message-controls { grid-area: 1 / 2; margin-inline-start: 0; }
+  > :not(.message-byline, .message-body), > .message-body > :not(.message-controls) { grid-column: 1 / -1; }
+}
 .message-byline { display: flex; min-width: 0; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
 .profile-avatar-trigger, .profile-name-trigger {
   min-width: 0;
@@ -378,10 +393,12 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 .handoff-prompt .text-button:hover { background: var(--heat-wash); }
 .handoff-prompt textarea { width: 100%; min-width: 0; padding: 6px 8px; resize: vertical; border: 1px solid var(--control-border); border-radius: 6px; background: var(--paper); }
 
-.slack-message { display: grid; gap: 6px; margin-top: 4px; white-space: pre-wrap; }
+.slack-message { margin-top: 4px; white-space: pre-wrap; }
+.slack-message > * + * { margin-block-start: 6px; }
 .slack-message a { color: var(--accent); }
 .slack-message code { padding: 1px 3px; border-radius: 3px; background: var(--heat-wash); }
 .slack-card {
+  clear: both;
   display: grid;
   gap: 8px;
   min-width: 0;
@@ -486,5 +503,4 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 .attachment-download > .chat-icon { flex: none; color: var(--quiet); }
 .attachment-download-details { display: grid; flex: 1; min-width: 0; font-size: 13px; }
 .attachment-download-details strong, .draft-attachment-details strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.message-body > .message-attachments .attachment-download-details strong { white-space: normal; }
 .attachment-size { color: var(--quiet); font-size: 11px; }
