@@ -11,29 +11,19 @@
       <div class="top-bar-content"><span class="brand-mark" aria-hidden="true"></span>Eldstad</div>
     </header>
     <main>
-      <div class="page-heading">
-        <h1>Workspaces</h1>
-        <a class="jump-link" href="#workspace-address">Add workspace <span aria-hidden="true">↓</span></a>
-      </div>
+      <h1 class="page-heading">Workspaces</h1>
       <div class="workspace-layout">
-        <section class="saved-panel" aria-label="Saved workspaces">
-          <div class="empty-state" id="empty-state">
-            <div class="empty-mark" aria-hidden="true"></div>
-            <div>
-              <h2>No workspaces yet</h2>
-              <p>Add the address of an Eldstad server to get started.</p>
-            </div>
-          </div>
+        <section class="saved-panel" id="saved-workspaces" aria-label="Saved workspaces" hidden>
           <ul class="workspace-list" aria-label="Workspace list" id="workspace-list" hidden></ul>
           <p class="error-message" role="alert" id="list-error"></p>
         </section>
         <section class="add-panel" aria-labelledby="add-heading">
           <h2 id="add-heading">Add a workspace</h2>
-          <p class="add-intro">Use the same address you use in your browser.</p>
           <form id="add-workspace" novalidate>
             <div class="field">
               <label for="workspace-address">Workspace address</label>
-              <input id="workspace-address" name="address" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="chat.example.com" required aria-describedby="form-error">
+              <input id="workspace-address" name="address" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="chat.example.com" required aria-describedby="workspace-address-hint form-error">
+              <p class="field-hint" id="workspace-address-hint">Use the HTTPS address you use to open Eldstad in your browser.</p>
             </div>
             <p class="error-message" role="alert" id="form-error"></p>
             <button type="submit" class="primary-button" id="add-button">Add workspace</button>

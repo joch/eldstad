@@ -130,6 +130,51 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 let reportedLogo;
                 const tabObserver = new ResizeObserver(scheduleReport);
 
+                const switcherStyles = document.createElement("style");
+                switcherStyles.textContent = `
+                    .section-title:has(> .eldstad-native-workspace-switcher) {
+                        display: flex;
+                        align-items: center;
+                    }
+                    .section-title:has(> .eldstad-native-workspace-switcher) > h1 {
+                        min-width: 0;
+                    }
+                    .eldstad-native-workspace-switcher {
+                        display: grid;
+                        place-items: center start;
+                        flex: 0 0 44px;
+                        width: 44px;
+                        height: 44px;
+                        padding: 0 8px;
+                        border: 0;
+                        border-radius: 8px;
+                        color: var(--quiet, currentColor);
+                        background: transparent;
+                    }
+                    .eldstad-native-workspace-switcher:hover {
+                        color: var(--ink, currentColor);
+                        background: var(--navigation-hover, var(--panel, transparent));
+                    }
+                    .eldstad-native-workspace-switcher span {
+                        width: 8px;
+                        height: 8px;
+                        border: solid currentColor;
+                        border-width: 0 1.5px 1.5px 0;
+                        transform: translateY(-2px) rotate(45deg);
+                    }
+                    .eldstad-native-workspace-switcher[aria-expanded="true"] span {
+                        transform: translateY(2px) rotate(-135deg);
+                    }
+                `;
+                document.head.append(switcherStyles);
+                const titleToggle = document.createElement("button");
+                titleToggle.type = "button";
+                titleToggle.className = "eldstad-native-workspace-switcher";
+                titleToggle.setAttribute("aria-label", "Switch workspace");
+                const titleArrow = document.createElement("span");
+                titleArrow.setAttribute("aria-hidden", "true");
+                titleToggle.append(titleArrow);
+
                 // Keep a full-size tap target around the small handle above the tabs.
                 const railToggle = document.createElement("button");
                 railToggle.type = "button";
@@ -169,14 +214,19 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 }
 
                 function syncRailToggle(list, tabBarHeight, account) {
+                    const header = list?.querySelector(".mobile-list-header");
+                    const title = header?.querySelector(".section-title > h1");
+                    if (title && titleToggle.previousElementSibling !== title) title.after(titleToggle);
+                    if (!title) titleToggle.remove();
+                    titleToggle.setAttribute("aria-expanded", String(railExpanded));
+
                     if (!list && !account) {
                         railTargets = [];
                         railToggle.remove();
                         return;
                     }
-                    const header = list?.querySelector(".mobile-list-header");
                     railTargets = [
-                        railToggle, header?.querySelector("h1"),
+                        railToggle, title ? titleToggle : null, header?.querySelector("h1"),
                         header?.querySelector(":scope > :is(.brand-mark, .workspace-logo-image)")
                     ].filter(Boolean);
                     if (account) {
