@@ -91,13 +91,15 @@ If you need to roll back before reopening the workspace, run `eldstad_workspace 
 
 ## Release and deploy an image
 
-Push a version tag in the form `vMAJOR.MINOR.PATCH` to release a commit from `main`. After CI passes on the tagged commit, the workflow builds and smoke-tests the Linux amd64 and arm64 images, then publishes the verified index to GHCR under the version tag. The highest published version also advances `stable`. GitHub release notes appear after the image is available and include its tag and digest.
+Push a version tag in the form `vMAJOR.MINOR.PATCH` to release a commit from `main`. After CI passes on the tagged commit, the workflow builds and smoke-tests the Linux amd64 and arm64 images, then publishes the verified index to GHCR under the version tag. The highest published version also advances `stable`. By default, GitHub release notes appear after the image is available and include its tag and digest.
 
 ```sh
 git fetch origin main
 git tag -a v0.1.0 origin/main -m "Eldstad v0.1.0"
 git push origin refs/tags/v0.1.0
 ```
+
+For an image-only rollout, append the Git trailer `Release-Notes: skip` to the annotated tag message. The workflow still verifies and publishes the versioned image and skips creating a GitHub Release for that tag.
 
 Use a new version for each release. If publishing fails, rerun the workflow for the existing tag. To retry with updated release tooling from `main`, run `gh workflow run ci.yml --ref main -f version=v0.1.0` with the failed version. The workflow tests and builds that exact tagged commit. Check the GHCR package visibility after its first publish.
 
