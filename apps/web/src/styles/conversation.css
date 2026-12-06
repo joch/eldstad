@@ -72,6 +72,22 @@
 .conversation-timeline .message[data-thread-open]:is(:hover, :focus-visible) { background: var(--navigation-selected); }
 .message[data-continuation] .message-content { grid-column: 2; }
 .message[data-continuation] .message-body { margin-block-start: 0; }
+.message[data-continuation] .message-content:has(> .message-body > .message-text):not(:has(> .message-pin-label, .message-code-block)) {
+  display: flow-root;
+
+  & > .message-header {
+    float: inline-end;
+    margin-inline-start: 4px;
+  }
+  & > .message-body { padding-block-start: 2px; }
+
+  /* Only the opening lines wrap around the actions. Keep media and details below them. */
+  & > :not(.message-header, .message-body) { clear: both; }
+
+  @media (max-width: 680px), (pointer: coarse) {
+    & > .message-body { padding-block-start: 10px; }
+  }
+}
 .message-continuation-time {
   align-self: start;
   justify-self: end;
