@@ -1603,13 +1603,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const replyTrigger = direct && onReply && channel && !replyCount(message.id)
       && !draftDestinations.has(draftScope(sharedLink ? "shared" : "local", channel.id, message.id))
       ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id } : undefined;
-    return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} reactions={message.reactions ?? []}
-      disabled={actionsInFlight.includes("react:" + message.id)} unreadDisabled={actionsInFlight.includes(scope)}
+    return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} unreadDisabled={actionsInFlight.includes(scope)}
       pinned={Boolean(message.pinnedAt)} pinDisabled={actionsInFlight.includes(pinKey)} onTogglePin={onTogglePin}
       saved={saved} saveDisabled={actionsInFlight.includes("save:" + message.id)}
       onToggleSave={selectedLocalId && !message.deleted ? () => void setMessageSaved(selectedLocalId, message.id, !saved) : undefined}
-      canUseCustomEmoji={!demo && !user.guest}
-      onReaction={selectedLocalId && !archived ? (input) => reactTo(message, input) : undefined}
       onViewReactions={selectedLocalId && message.reactions?.length ? (opener) => {
         setReactionTarget({ channelId: selectedLocalId, messageId: message.id, opener, visit: route });
       } : undefined}
@@ -1620,6 +1617,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   function renderReactions(message: ChatMessage) {
     if (message.deleted) return null;
     return <ReactionList reactions={message.reactions ?? []} disabled={archived || actionsInFlight.includes("react:" + message.id)}
+      canAddReaction={Boolean(selectedLocalId) && !archived} canUseCustomEmoji={!demo && !user.guest}
       loadPeople={selectedLocalId ? (signal) => loadReactionPeople(selectedLocalId, message.id, signal) : undefined}
       onReaction={(input) => reactTo(message, input)} />;
   }

@@ -19,8 +19,8 @@ export function MessageReactionPicker({ disabled, reactions, canUseCustomEmoji, 
     ? entry.emoji === choice.emoji : entry.customEmoji?.id === choice.customEmojiId));
 
   return <>
-    <button type="button" className="message-action" ref={trigger} aria-label="Add reaction" title="Add reaction"
-      aria-haspopup="dialog" aria-disabled={disabled} onClick={() => {
+    <button type="button" className="message-action reaction-picker-trigger" ref={trigger} aria-label="Add reaction" title="Add reaction"
+      aria-haspopup="dialog" aria-expanded={open} aria-disabled={disabled} onClick={() => {
         if (disabled) return;
         trigger.current?.focus({ preventScroll: true });
         setOpen(true);
