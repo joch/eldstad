@@ -80,7 +80,7 @@
   .profile-avatar-trigger { justify-self: center; }
   .text-button.direct-participants-button { min-height: 44px; }
   :is(.message-action, .reaction-chip, .message-menu-items button, .follow-thread, .thread-trigger, .unread-line .text-button, .queued-message-status .text-button) { min-height: 44px; min-width: 44px; }
-  :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
+  :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry, .composer-row .send) { min-height: 44px; min-width: 44px; }
   .message-editor :is(textarea, .reference-preview) { font-size: 16px; }
   .message-editor-actions button { min-height: 44px; }
   .reaction-chip::before { inset-block: 6px; }
