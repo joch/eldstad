@@ -64,6 +64,21 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
     </article>;
   }
 
+  const body = editing && canEdit ? <MessageEditor body={content.body} references={content.references} channelId={attachmentChannelId}
+    version={content.editVersion ?? 0} onSessionExpired={onSessionExpired}
+    allowEmpty={Boolean(message.attachments?.length)} onCancel={closeEditor}
+    onSave={async (edit) => {
+      setSaved(await onSaveEdit(message.id, edit));
+      closeEditor();
+    }} />
+    : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
+    : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
+    : system ? <div className="message-text"><div className="message-copy">{content.body}</div></div>
+    : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel}
+      markdown={agent} formatting={!integration} /> : null;
+  const attachments = attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments}
+    getUrl={(id, preview) => attachmentUrl(attachmentChannelId, id, preview)} />;
+
   return (
     <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined} ref={article}
       data-continuation={compact || undefined} data-thread-open={threadOpen || undefined}>
@@ -73,40 +88,28 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
           {avatar}
         </button>}
       <div className="message-content">
-        <div className="message-header">
-          <div className={compact ? "message-byline sr-only" : "message-byline"}>
-            {compact || integration || system ? <strong>{message.author.name}</strong>
-              : <button type="button" className="profile-name-trigger" aria-haspopup="dialog"
-                onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}><strong>{message.author.name}</strong></button>}
-            {integration && <span className="integration-label">Webhook</span>}
-            {agent && <span className="integration-label agent-label">Agent</span>}
-            <GuestAuthorLabels author={message.author} />
-            {content.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
-            <time dateTime={message.createdAt}>{sentTime}</time>
-            {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
-              Edited<span className="sr-only"> {editedLabel}</span>
-            </time>}
-          </div>
-          {controls?.(canEdit && !editing ? () => setEditing(true) : undefined)}
+        <div className={compact ? "message-byline sr-only" : "message-byline"}>
+          {compact || integration || system ? <strong>{message.author.name}</strong>
+            : <button type="button" className="profile-name-trigger" aria-haspopup="dialog"
+              onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}><strong>{message.author.name}</strong></button>}
+          {integration && <span className="integration-label">Webhook</span>}
+          {agent && <span className="integration-label agent-label">Agent</span>}
+          <GuestAuthorLabels author={message.author} />
+          {content.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
+          <time dateTime={message.createdAt}>{sentTime}</time>
+          {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
+            Edited<span className="sr-only"> {editedLabel}</span>
+          </time>}
         </div>
         {message.pinnedAt && <p className="message-pin-label"><ChatIcon name="pin" /> Pinned</p>}
         {agent && owner && <p className="agent-owner">{owner.name}’s agent</p>}
-        {editing && canEdit ? <MessageEditor body={content.body} references={content.references} channelId={attachmentChannelId}
-          version={content.editVersion ?? 0} onSessionExpired={onSessionExpired}
-          allowEmpty={Boolean(message.attachments?.length)} onCancel={closeEditor}
-          onSave={async (edit) => {
-            setSaved(await onSaveEdit(message.id, edit));
-            closeEditor();
-          }} />
-          : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
-          : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
-          : system ? <div className="message-text"><div className="message-copy">{content.body}</div></div>
-          : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel}
-            markdown={agent} formatting={!integration} /> : null}
-        {compact && editedLabel && <time className="message-edited continuation-edited" dateTime={content.editedAt}
-          title={`Edited ${editedLabel}`} aria-hidden="true">Edited</time>}
-        {attachmentChannelId && message.attachments && <MessageAttachments attachments={message.attachments}
-          getUrl={(id, preview) => attachmentUrl(attachmentChannelId, id, preview)} />}
+        <div className="message-body">
+          {controls?.(canEdit && !editing ? () => setEditing(true) : undefined)}
+          {body ?? attachments}
+          {compact && editedLabel && <time className="message-edited continuation-edited" dateTime={content.editedAt}
+            title={`Edited ${editedLabel}`} aria-hidden="true">Edited</time>}
+        </div>
+        {body && attachments}
         {attachmentChannelId && !editing && !integration && !agent && !system && !message.slack && !message.handoff
           && !message.author.workspaceName && !message.author.guest && !message.linkPreviewRemoved && !content.linkPreviewRemoved && content.body &&
           <MessageLinkPreview channelId={attachmentChannelId} messageId={message.id} body={content.body}
