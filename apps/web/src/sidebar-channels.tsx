@@ -44,7 +44,7 @@ export function SidebarChannels({
       ref={selected ? activeChannel : undefined} onClick={() => selectChannel(channel.id)}>
       <span className="channel-entry-mark" title={channel.sharedWith ? `Shared with ${channel.sharedWith}` : undefined}>
         {channel.sharedWith ? <ChatIcon name="link" />
-          : channel.visibility === "private" ? <span aria-hidden="true" className="private-lock" /> : <span aria-hidden="true" className="hash">#</span>}
+          : channel.visibility === "private" ? <ChatIcon name="lock" /> : <ChatIcon name="conversation" />}
       </span>
       <span className="channel-label" title={channel.name}>{channel.name}</span>
       {draftConversations.has(draftScope("local", channel.id)) && <DraftMarker />}
@@ -88,7 +88,8 @@ export function SidebarChannels({
             && <button type="button" className="text-button add-channel" aria-label="Organize channels" title="Organize channels"
             aria-haspopup="dialog" onClick={(event) => openSettings({ section: "channels" }, event.currentTarget)}><ChatIcon name="settings" /></button>}
           {directory?.canCreateChannel && <button type="button" className="text-button add-channel" aria-label="Create channel"
-            aria-haspopup="dialog" onClick={(event) => openSettings({ section: "channels", channelView: { kind: "create" } }, event.currentTarget)}>+</button>}
+            title="Create channel" aria-haspopup="dialog"
+            onClick={(event) => openSettings({ section: "channels", channelView: { kind: "create" } }, event.currentTarget)}><ChatIcon name="plus" /></button>}
         </div>
       </div>
       {channels.filter(({ id }) => !grouped.has(channelGroupKey("channel", id))).map((channel) => localRow(channel))}
@@ -99,7 +100,7 @@ export function SidebarChannels({
       <div className="channel-nav-heading">
         <h2>Shared channels</h2>
         {canJoinShared && <button type="button" className="text-button add-channel" aria-label="Join a shared channel"
-          title="Join a shared channel" aria-haspopup="dialog" ref={joinButton} onClick={openJoin}>+</button>}
+          title="Join a shared channel" aria-haspopup="dialog" ref={joinButton} onClick={openJoin}><ChatIcon name="plus" /></button>}
       </div>
       {ungroupedShared.map(sharedRow)}
     </nav>}
