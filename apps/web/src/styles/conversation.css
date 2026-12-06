@@ -402,6 +402,7 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 }
 
 .text-button:hover:not(:disabled), .thread-trigger:hover, .thread-trigger[aria-expanded="true"] { background: var(--selected); }
+.thread-trigger[data-start-thread]:not(:hover, :focus-visible) { color: var(--quiet); }
 
 .thread-trigger {
   display: inline-flex;

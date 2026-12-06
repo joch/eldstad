@@ -1731,6 +1731,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               {renderReactions(message)}
               {supportCase && <SupportCaseStatus supportCase={supportCase} />}
               {(hasThread || startThread) && <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
+                data-start-thread={startThread || undefined} aria-label={startThread ? "Reply in thread" : undefined}
+                title={startThread ? "Reply in thread" : undefined}
                 aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
                 aria-expanded={parentMessage?.id === message.id}
                 onClick={() => threadDraft ? resumeDraft(threadDraft, { fromConversation: true }) : openThread(message.id)}>
@@ -1742,7 +1744,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 </span>}
                 {startThread && <ChatIcon name="reply" />}
                 <span>{count ? `${count} ${count === 1 ? "reply" : "replies"}`
-                  : threadDraft ? "Resume draft" : startThread ? "Reply in thread" : "Open thread"}</span>
+                  : threadDraft ? "Resume draft" : startThread ? "Reply" : "Open thread"}</span>
                 {threadDraft && count > 0 && <DraftMarker />}
                 {people.length > 0 && <span className="sr-only">From {people.map(({ name }) => name).join(", ")}</span>}
                 {unread > 0 && <span className="new-count">{unread} new</span>}
