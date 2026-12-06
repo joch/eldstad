@@ -19,14 +19,28 @@
   .section-header h1 { font-size: 20px; }
   .channel .section-header { flex-wrap: nowrap; }
   .thread-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding-block: 3px 9px; }
-  .thread-header > :is(.mobile-only, .search-back) {
+  .thread-back-row { display: flex; grid-column: 1 / -1; align-items: center; }
+  .thread-back-row > :is(.mobile-only, .search-back) {
     display: inline-flex;
-    grid-column: 1 / -1;
     align-items: center;
-    justify-self: start;
+    min-width: 0;
     min-height: 44px;
     padding-inline: 0;
     text-align: start;
+  }
+  .thread-connection-slot {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    container-type: inline-size;
+    color: var(--quiet);
+    font-size: 12px;
+    text-align: end;
+    pointer-events: none;
+  }
+  .thread-connection-slot > span { display: none; white-space: nowrap; }
+  @container (min-width: 6rem) {
+    .thread-connection-slot > span { display: inline; }
   }
   .thread-header .section-title p { display: none; }
   .mobile-only { display: inline-grid; }
@@ -67,6 +81,24 @@
   .message-continuation-time { display: none; }
 }
 
+@media (max-width: 680px) and (pointer: coarse),
+  (pointer: coarse) and (orientation: landscape) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
+  /* Put the first reply's actions alongside its text, just as on its continuations. */
+  .thread .timeline > .message:not([data-continuation]):has(+ .message[data-continuation]):has(> .message-content > .message-text) {
+    padding-block-end: 3px;
+
+    > .message-content { display: flow-root; }
+    .message-header { display: contents; }
+    .message-controls {
+      float: right;
+      float: inline-end;
+      margin: -1px 0 0;
+      margin-inline-start: 7px;
+    }
+    .message-text { margin-block-start: 0; }
+  }
+}
+
 @media (max-width: 380px) {
   .section-header { gap: 2px; }
 }
@@ -74,7 +106,9 @@
 @media (orientation: landscape) and (min-width: 500px) and (max-height: 360px),
   (orientation: landscape) and (pointer: coarse) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
   .thread-header { display: flex; min-height: 52px; gap: 8px; padding-block: 4px; }
-  .thread-header > :is(.mobile-only, .search-back) { flex: none; }
+  .thread-back-row { display: contents; }
+  .thread-back-row > :is(.mobile-only, .search-back) { flex: none; }
+  .thread-connection-slot { display: none; }
   .thread-header .section-title { flex: 1; }
   .thread-header .section-title p { display: none; }
 }

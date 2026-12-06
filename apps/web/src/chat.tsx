@@ -44,6 +44,7 @@ import type { MobileTab } from "./mobile-navigation";
 import { PersonalAgentComposer, PersonalAgentPage, PersonalAgentPreview } from "./personal-agent";
 import { defaultPersonalAgentName, sameAgentOrigin, usePersonalAgent } from "./personal-agent-data";
 import { useRecentConversations } from "./recent-conversations";
+import { useReconnectNotice } from "./reconnect-notice";
 import { ResizableColumn } from "./resizable-column";
 import { SavedMessages } from "./saved-messages";
 import { Search } from "./search";
@@ -156,6 +157,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const localThread = local.targetStatus === "ready" ? retainedThread : undefined;
   const messages = sharedLink ? shared.snapshot?.messages : local.snapshot?.page.messages;
   const status = sharedLink ? shared.status : local.status;
+  const peerOffline = shared.snapshot?.offline;
+  const reconnectNotice = useReconnectNotice(status === "offline" && !peerOffline ? channel?.id : undefined);
   const workflowChannel = !demo && !communityMode && !sharedLink && !direct && localChannel && !localChannel.archivedAt && !localChannel.sharedWith
     ? localChannel : undefined;
   const support = useChannelSupportCases(workflowChannel, local.snapshot?.cursor, onSignOut);
@@ -1373,8 +1376,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const channelUrl = new URL(chatPath({ kind: sharedLink ? "shared" : "channels", id: channel.id }), publicOrigin).href;
   const conversationName = direct ? channel.name : "#" + channel.name;
   const privateChannel = !direct && !sharedLink && channel.visibility === "private";
-  const offlineNotice = shared.snapshot?.offline
-    ? "The other workspace is unreachable. New messages will be queued." : "Connection lost. Reconnecting…";
+  const offlineNotice = peerOffline ? "The other workspace is unreachable. New messages will be queued."
+    : reconnectNotice === "offline" ? "Offline. Check your internet connection."
+    : reconnectNotice === "reconnecting" ? "Connection lost. Reconnecting…" : undefined;
 
   function timelineHistory(scope: "channel" | "thread") {
     if (sharedLink) return;
@@ -1672,7 +1676,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         </header>
         <ChannelActionRibbon key={channel.id} actions={workflowActions.filter(({ placement }) => placement === "header")} disabled={status !== "online"}
           onSelect={(action, opener) => openWorkflowDialog({ kind: "start", workflowId: action.id }, opener)} />
-        {status === "offline" && <div className="connection" role="status"><span>{offlineNotice}</span>
+        {offlineNotice && <div className="connection"><span aria-hidden="true">{offlineNotice}</span>
           <button type="button" className="text-button" onClick={refresh}>Retry</button>
           {offlineSharedThreadId && <button type="button" className="text-button" onClick={closeThread}>Back to channel</button>}
         </div>}
@@ -1748,10 +1752,15 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <ResizableColumn pane="thread">
           <section className="thread" id="thread-view" aria-labelledby="thread-title" ref={sidebarSwipeRef}>
             <header className="section-header thread-header">
-              {fromSearch ? renderSearchBack() : renderScreenBack() ?? <button type="button" className="text-button mobile-only" ref={backButton}
-                onClick={closeThread}>
-                ← Back to {groupParticipants ? "conversation" : conversationName}
-              </button>}
+              <div className="thread-back-row">
+                {fromSearch ? renderSearchBack() : renderScreenBack() ?? <button type="button" className="text-button mobile-only" ref={backButton}
+                  onClick={closeThread}>
+                  ← Back to {groupParticipants ? "conversation" : conversationName}
+                </button>}
+                <span className="thread-connection-slot">
+                  {reconnectNotice === "connecting" && <span>Connecting…</span>}
+                </span>
+              </div>
               <div className="section-title">
                 <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>
                 <p>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>
@@ -1770,7 +1779,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 <button type="button" className="icon-button desktop-only" aria-label="Close thread" onClick={closeThread}><ChatIcon name="close" /></button>
               </div>
             </header>
-            {status === "offline" && <div className="connection mobile-only" role="status">{offlineNotice}</div>}
+            {offlineNotice && <div className="connection mobile-only" aria-hidden="true">{offlineNotice}</div>}
             {actionError && <p className="connection mobile-only" role="alert">{actionError}</p>}
             {threadSupportCase && <SupportCaseCard key={`support-case-${parentMessage.id}`} supportCase={threadSupportCase}
               canManage={Boolean(status === "online" && (threadSupportCase.canManage ?? support.data?.canManage))}
@@ -1853,6 +1862,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             (opener?.isConnected ? opener : threadHeading.current ?? conversationHeading.current)?.focus({ preventScroll: true });
           });
         }} />}
+      <div className="sr-only" role="status">{offlineNotice}</div>
       <div className="sr-only" role="status">{actionNotice}</div>
     </div>
   );

@@ -260,6 +260,8 @@
 .channel .room-header .section-title { flex-basis: 0; }
 .room-header :is(h1, .section-title > p, .channel-title-name) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-header { justify-content: space-between; }
+.thread-back-row { display: contents; }
+.thread-connection-slot { display: none; }
 .thread-tools { display: flex; align-items: center; flex: none; gap: 4px; }
 .follow-thread {
   display: inline-flex;
