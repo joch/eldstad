@@ -288,12 +288,9 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
   font-size: 12px;
 }
 .reaction-list { display: flex; flex-wrap: wrap; gap: 4px; clear: both; margin-block-start: 5px; }
-.reaction-list:empty { display: none; }
-.reaction-list > :is(.reaction-chip, .reaction-picker-trigger) { flex: none; }
-.reaction-picker-trigger { position: relative; isolation: isolate; inline-size: 35px; }
-.reaction-picker-trigger:not([aria-disabled="true"]):is(:hover, :focus-visible) { background: transparent; color: var(--accent); }
 .reaction-chip {
   position: relative;
+  flex: none;
   isolation: isolate;
   display: inline-flex;
   align-items: center;
@@ -308,7 +305,7 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.reaction-chip::before, .reaction-picker-trigger::before {
+.reaction-chip::before {
   position: absolute;
   z-index: -1;
   inset: 1px;
@@ -318,8 +315,7 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
   content: "";
   pointer-events: none;
 }
-.reaction-chip:hover:not([aria-pressed="true"], :disabled)::before,
-.reaction-picker-trigger:not([aria-disabled="true"]):is(:hover, :focus-visible)::before { border-color: var(--hair); background: var(--hover); }
+.reaction-chip:hover:not([aria-pressed="true"], :disabled)::before { border-color: var(--hair); background: var(--hover); }
 .reaction-chip[aria-pressed="true"] { color: var(--accent); }
 .reaction-chip[aria-pressed="true"]::before {
   border-color: color-mix(in srgb, var(--accent) 33%, var(--selected));
@@ -406,7 +402,6 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 }
 
 .text-button:hover:not(:disabled), .thread-trigger:hover, .thread-trigger[aria-expanded="true"] { background: var(--selected); }
-.thread-trigger[data-start-thread]:not(:hover, :focus-visible) { color: var(--quiet); }
 
 .thread-trigger {
   display: inline-flex;
@@ -419,7 +414,6 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 }
 
 .message-thread-details { display: flex; align-items: center; flex-wrap: wrap; gap: 0 7px; clear: both; margin-block-start: 4px; }
-.message-thread-details:empty { display: none; }
 .message-thread-details :is(.reaction-list, .thread-trigger) { margin-block: 0; }
 .message-thread-details > .reaction-list { flex: none; max-inline-size: 100%; }
 .thread-reply-people { display: inline-flex; align-items: center; gap: 2px; }

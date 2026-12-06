@@ -40,6 +40,7 @@ import { MemberProfileCard } from "./member-profile-card";
 import { ModerationReportDialog } from "./moderation";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, MessageReactionsDialog, ReactionList } from "./message-actions";
+import { MessageReactionPicker } from "./message-reaction-picker";
 import { MobileNavigation } from "./mobile-navigation";
 import type { MobileTab } from "./mobile-navigation";
 import { PersonalAgentComposer, PersonalAgentPage, PersonalAgentPreview } from "./personal-agent";
@@ -1567,6 +1568,15 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     openLink({ kind: "personal-agent" }, undefined, { agentContext: origin });
   }
 
+  function messageThreadDetails(message: ChatMessage) {
+    const count = replyCount(message.id);
+    const supportCase = !message.deleted ? supportCases.get(message.id) : undefined;
+    const threadDraft = channel && draftDestinations.get(draftScope(sharedLink ? "shared" : "local", channel.id, message.id));
+    const queuedReplies = sharedTimelines?.pendingReplies.get(message.id);
+    const hasThread = count > 0 || Boolean(supportCase || threadDraft || (!archived && queuedReplies?.length));
+    return { count, supportCase, threadDraft, queuedReplies, hasThread };
+  }
+
   function renderMessageControls(message: ChatMessage, onEdit?: () => void, inThread = false) {
     const permalink = sharedLink
       ? chatPath({ kind: "shared", id: sharedLink.id, threadId: message.threadId ?? undefined, messageId: message.id })
@@ -1585,7 +1595,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       setActionNotice("");
       setDeleteTarget({ messageId: message.id, threadId: message.threadId, channelId: selectedLocalId, opener });
     } : undefined;
-    const onReply = inThread || archived ? undefined : () => openThread(message.id);
     const onReport = !demo && selectedLocalId && !message.deleted && message.author.id !== user.id
       && !message.author.workspaceName && (!message.author.kind || message.author.kind === "person") ? (opener: HTMLElement) => {
         setReportTarget({ target: { kind: "message", channelId: selectedLocalId, messageId: message.id }, opener, visit: route });
@@ -1600,9 +1609,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         notice: pinned ? "Message pinned." : "Message unpinned.",
       });
     } : undefined;
-    const replyTrigger = direct && onReply && channel && !replyCount(message.id)
-      && !draftDestinations.has(draftScope(sharedLink ? "shared" : "local", channel.id, message.id))
-      ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id } : undefined;
+    const reply = !inThread && !archived && !message.deleted && !messageThreadDetails(message).hasThread
+      ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id, onOpen: () => openThread(message.id) }
+      : undefined;
+    const reactionPicker = selectedLocalId && !archived && !message.deleted ? <MessageReactionPicker
+      reactions={message.reactions ?? []} disabled={actionsInFlight.includes("react:" + message.id)}
+      canUseCustomEmoji={!demo && !user.guest} onReaction={(input) => reactTo(message, input)} /> : undefined;
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} unreadDisabled={actionsInFlight.includes(scope)}
       pinned={Boolean(message.pinnedAt)} pinDisabled={actionsInFlight.includes(pinKey)} onTogglePin={onTogglePin}
       saved={saved} saveDisabled={actionsInFlight.includes("save:" + message.id)}
@@ -1610,14 +1622,13 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       onViewReactions={selectedLocalId && message.reactions?.length ? (opener) => {
         setReactionTarget({ channelId: selectedLocalId, messageId: message.id, opener, visit: route });
       } : undefined}
-      onMarkUnread={markUnread} onReply={onReply} replyTrigger={replyTrigger} onEdit={onEdit} onDelete={onDelete}
+      onMarkUnread={markUnread} reactionPicker={reactionPicker} reply={reply} onEdit={onEdit} onDelete={onDelete}
       onReport={onReport} onAskAgent={onAskAgent} />;
   }
 
   function renderReactions(message: ChatMessage) {
-    if (message.deleted) return null;
-    return <ReactionList reactions={message.reactions ?? []} disabled={archived || actionsInFlight.includes("react:" + message.id)}
-      canAddReaction={Boolean(selectedLocalId) && !archived} canUseCustomEmoji={!demo && !user.guest}
+    if (message.deleted || !message.reactions?.length) return null;
+    return <ReactionList reactions={message.reactions} disabled={archived || actionsInFlight.includes("react:" + message.id)}
       loadPeople={selectedLocalId ? (signal) => loadReactionPeople(selectedLocalId, message.id, signal) : undefined}
       onReaction={(input) => reactTo(message, input)} />;
   }
@@ -1709,28 +1720,23 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           onRemoveLinkPreview={selectedLocalId && !archived ? removeLinkPreview : undefined} onOpenChannel={selectChannel}
           renderActions={(message) => {
             const entries = sharedTimelines?.replies.get(message.id) ?? [];
-            const queuedReplies = sharedTimelines?.pendingReplies.get(message.id);
+            const { count, supportCase, threadDraft, queuedReplies, hasThread } = messageThreadDetails(message);
+            const reactions = renderReactions(message);
+            if (!hasThread && !reactions) return null;
             const deliveryIssue = parentMessage?.id !== message.id
               && queuedReplies?.some((entry) => entry.status === "rejected" || entry.delayed || shared.snapshot?.offline);
             const summary = threadSummary(message.id);
-            const supportCase = !message.deleted ? supportCases.get(message.id) : undefined;
             const unread = sharedLink ? 0 : summary?.unreadCount ?? 0;
-            const count = replyCount(message.id);
-            const threadDraft = draftDestinations.get(draftScope(sharedLink ? "shared" : "local", channel.id, message.id));
             const { people, latest } = summary ?? threadReplyPreview(entries);
             const lastReply = latest && new Date(latest);
             const lastReplyTimestamp = lastReply && dateTime.format(lastReply);
             const lastReplyDay = lastReply ? relativeCalendarDay(lastReply.toDateString(), calendarDays) : undefined;
             const lastReplyLabel = lastReply && lastReplyDay !== undefined
               ? `${relativeDate(lastReplyDay)}, ${time.format(lastReply)}` : lastReplyTimestamp;
-            const hasThread = count > 0 || Boolean(supportCase || threadDraft || (!archived && queuedReplies?.length));
-            const startThread = !hasThread && !direct && !archived && !message.deleted;
             return <div className="message-thread-details">
-              {renderReactions(message)}
+              {reactions}
               {supportCase && <SupportCaseStatus supportCase={supportCase} />}
-              {(hasThread || startThread) && <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
-                data-start-thread={startThread || undefined} aria-label={startThread ? "Reply in thread" : undefined}
-                title={startThread ? "Reply in thread" : undefined}
+              {hasThread && <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
                 aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
                 aria-expanded={parentMessage?.id === message.id}
                 onClick={() => threadDraft ? resumeDraft(threadDraft, { fromConversation: true }) : openThread(message.id)}>
@@ -1740,15 +1746,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                       own={(author.owner?.id ?? author.id) === user.id && !author.workspaceName} kind={author.kind} />
                   </span>)}
                 </span>}
-                {startThread && <ChatIcon name="reply" />}
                 <span>{count ? `${count} ${count === 1 ? "reply" : "replies"}`
-                  : threadDraft ? "Resume draft" : startThread ? "Reply" : "Open thread"}</span>
+                  : threadDraft ? "Resume draft" : "Open thread"}</span>
                 {threadDraft && count > 0 && <DraftMarker />}
                 {people.length > 0 && <span className="sr-only">From {people.map(({ name }) => name).join(", ")}</span>}
                 {unread > 0 && <span className="new-count">{unread} new</span>}
                 {deliveryIssue && <span className="new-count thread-delivery-warning">Delivery issue</span>}
                 {lastReplyLabel ? <time className="thread-reply-time" dateTime={latest} title={lastReplyTimestamp}>Last reply {lastReplyLabel}</time>
-                  : !startThread && <span aria-hidden="true">›</span>}
+                  : <span aria-hidden="true">›</span>}
               </button>}
             </div>;
           }} />
