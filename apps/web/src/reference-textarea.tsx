@@ -6,14 +6,16 @@ import { api, ApiError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { ComposerFormatMenu, ComposerLinkDialog } from "./composer-format";
+import { EmojiPickerDialog, type EmojiChoice } from "./emoji-picker-dialog";
 import { emojiTokenAt, suggestEmoji, type EmojiOption } from "./emoji-shortcodes";
 import { isCodeAtEnd } from "./message-code";
-import { formatText, type MessageFormat, type TextSelection } from "./message-format";
+import { formatText, replaceDraftSelection, type MessageFormat, type TextSelection } from "./message-format";
 import { useEmojiShortcodes } from "./use-emoji-shortcodes";
 
 type Caret = TextSelection;
-type FormattedText = NonNullable<ReturnType<typeof formatText>>;
-type FormattingEdit = { before: { text: string; references: MessageReference[] }; after: FormattedText };
+type DraftSelection = { selection: Caret; text: string };
+type DraftEdit = ReturnType<typeof replaceDraftSelection>;
+type UndoableEdit = { before: { text: string; references: MessageReference[] }; after: DraftEdit };
 type ReferenceToken = { kind: "user" | "channel"; start: number; end: number; query: string };
 type ReferenceOption = (ChatPerson & { kind: "user" | "channel" | "agent" })
   | (NonNullable<MessageReferenceChoices["roles"]>[number] & { kind: "role" })
@@ -101,15 +103,17 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   const preview = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const restoreCaret = useRef<Caret | undefined>(undefined);
-  const pendingFormat = useRef<FormattedText | undefined>(undefined);
-  const formatHistory = useRef<FormattingEdit[]>([]);
+  const pendingEdit = useRef<DraftEdit | undefined>(undefined);
+  const editHistory = useRef<UndoableEdit[]>([]);
+  const hasSelection = useRef(false);
   const id = useId();
   const [caret, setCaret] = useState<Caret>();
   const [composing, setComposing] = useState(false);
   const [dismissed, setDismissed] = useState<string>();
   const [highlight, setHighlight] = useState<{ key: string; index: number }>();
   const [choices, setChoices] = useState<{ channelId: string; values?: MessageReferenceChoices }>();
-  const [linkSelection, setLinkSelection] = useState<{ selection: Caret; text: string }>();
+  const [linkSelection, setLinkSelection] = useState<DraftSelection>();
+  const [emojiSelection, setEmojiSelection] = useState<DraftSelection>();
   const hasReferenceRoom = references.length < messageReferenceLimit;
   const canSuggestReferences = Boolean(channelId && hasReferenceRoom || personalAgent);
   const shortcodes = useEmojiShortcodes(enableEmojiShortcodes && Boolean(caret) && !readOnly);
@@ -213,6 +217,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   }, [active, showList, tokenKey]);
 
   function updateCaret(element: HTMLTextAreaElement) {
+    hasSelection.current = true;
     const { selectionStart: start, selectionEnd: end } = element;
     setCaret((previous) => previous?.start === start && previous.end === end ? previous : { start, end });
   }
@@ -245,25 +250,41 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
     onChange(next, kept);
   }
 
-  function applyFormat(result: FormattedText) {
+  function applyEdit(result: DraftEdit) {
     const element = field.current;
     restoreCaret.current = result.selection;
     setDismissed(tokenKey);
     if (references.length || result.references.length) {
-      formatHistory.current = [{ before: { text, references }, after: result }, ...formatHistory.current.slice(0, 15)];
+      editHistory.current = [{ before: { text, references }, after: result }, ...editHistory.current.slice(0, 15)];
     }
+    element?.focus({ preventScroll: true });
     // Native insertion participates in undo on browsers that support it.
-    if (element && document.queryCommandSupported("insertText")) {
-      element.focus();
-      if (document.activeElement === element) {
-        pendingFormat.current = result;
-        element.setSelectionRange(result.edit.start, result.edit.end);
-        document.execCommand("insertText", false, result.edit.insertion);
-        if (!pendingFormat.current) return;
-        pendingFormat.current = undefined;
-      }
+    if (element && document.activeElement === element && document.queryCommandSupported("insertText")) {
+      pendingEdit.current = result;
+      element.setSelectionRange(result.edit.start, result.edit.end);
+      document.execCommand("insertText", false, result.edit.insertion);
+      if (!pendingEdit.current) return;
+      pendingEdit.current = undefined;
     }
     onChange(result.text, result.references);
+  }
+
+  function openEmojiPicker(trigger: HTMLButtonElement) {
+    const input = field.current;
+    if (!input || readOnly || composing) return;
+    const selection = hasSelection.current ? { start: input.selectionStart, end: input.selectionEnd }
+      : { start: text.length, end: text.length };
+    trigger.focus({ preventScroll: true });
+    setEmojiSelection({ selection, text });
+  }
+
+  function insertEmoji(choice: EmojiChoice) {
+    setEmojiSelection(undefined);
+    if (!emojiSelection || readOnly || composing || !("emoji" in choice)) return;
+    // A synced draft can change while the picker is open. Keep the new text intact.
+    const selection = text === emojiSelection.text ? emojiSelection.selection : { start: text.length, end: text.length };
+    const result = replaceDraftSelection(text, selection, references, choice.emoji);
+    if (result.text.length <= maxLength) applyEdit(result);
   }
 
   function formatSelection(format: MessageFormat) {
@@ -276,7 +297,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       return;
     }
     const result = formatText(text, selection, references, format);
-    if (result && result.text.length <= maxLength) applyFormat(result);
+    if (result && result.text.length <= maxLength) applyEdit(result);
     else element.focus();
   }
 
@@ -324,18 +345,18 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       onBlur={onBlur}
       onChange={(event) => {
         const next = event.currentTarget.value;
-        const formatted = pendingFormat.current;
-        if (formatted?.text === next) {
-          pendingFormat.current = undefined;
-          onChange(next, formatted.references);
+        const edit = pendingEdit.current;
+        if (edit?.text === next) {
+          pendingEdit.current = undefined;
+          onChange(next, edit.references);
           return;
         }
         updateCaret(event.currentTarget);
         setDismissed(undefined);
         const inputType = (event.nativeEvent as InputEvent).inputType;
-        const restored = inputType === "historyUndo" ? formatHistory.current.find(({ before, after }) =>
+        const restored = inputType === "historyUndo" ? editHistory.current.find(({ before, after }) =>
           after.text === text && before.text === next)?.before.references
-          : inputType === "historyRedo" ? formatHistory.current.find(({ before, after }) =>
+          : inputType === "historyRedo" ? editHistory.current.find(({ before, after }) =>
             before.text === text && after.text === next)?.after.references : undefined;
         onTextInput?.(next);
         onChange(next, restored ?? carryMessageReferences(text, next, references));
@@ -371,7 +392,12 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
 
   return enableFormatting ? <div className="formatted-reference">
     {textarea}
+    <button type="button" className="composer-emoji-trigger" title="Insert emoji" aria-label="Insert emoji"
+      aria-haspopup="dialog" aria-expanded={Boolean(emojiSelection)} disabled={readOnly || composing}
+      onClick={(event) => openEmojiPicker(event.currentTarget)}><ChatIcon name="smile" /></button>
     <ComposerFormatMenu disabled={readOnly || composing} onFormat={formatSelection} />
+    {emojiSelection && <EmojiPickerDialog title="Insert emoji" closeLabel="Close emoji picker"
+      onClose={() => setEmojiSelection(undefined)} onSelect={insertEmoji} />}
     {linkSelection && <ComposerLinkDialog selected={linkSelection.text.slice(linkSelection.selection.start, linkSelection.selection.end)}
       onInsert={(label, href, closeDialog) => {
         if (readOnly || text !== linkSelection.text) return "The draft changed. Reopen this dialog to add the link.";
@@ -379,7 +405,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
         if (!result || result.text.length > maxLength) return "This link doesn’t fit in the message.";
         closeDialog();
         setLinkSelection(undefined);
-        applyFormat(result);
+        applyEdit(result);
       }} onClose={() => {
         setLinkSelection(undefined);
         requestAnimationFrame(() => field.current?.focus());

@@ -1,7 +1,7 @@
 .formatted-reference { display: flex; align-items: flex-end; gap: 4px; flex: 1; min-width: 0; }
 .formatted-reference .reference-field { flex: 1; }
 .message-editor .formatted-reference { align-items: flex-start; }
-.composer-format-trigger {
+:is(.composer-format-trigger, .composer-emoji-trigger) {
   display: inline-grid;
   place-items: center;
   flex: none;
@@ -12,12 +12,15 @@
   border-radius: 6px;
   background: transparent;
   color: var(--quiet);
+}
+.composer-format-trigger {
   font-size: 14px;
   font-weight: 650;
   letter-spacing: -.06em;
 }
-.composer-format-trigger:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
-.composer-format-trigger:has(+ .composer-format-menu:popover-open) { background: var(--selected); color: var(--accent); }
+:is(.composer-format-trigger, .composer-emoji-trigger):hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.composer-format-trigger:has(+ .composer-format-menu:popover-open),
+.composer-emoji-trigger[aria-expanded="true"] { background: var(--selected); color: var(--accent); }
 .composer-format-menu {
   position: fixed;
   inset: auto;
@@ -77,7 +80,13 @@
 .message-copy .message-link { color: var(--accent); overflow-wrap: anywhere; text-underline-offset: 2px; }
 
 @media (max-width: 680px), (pointer: coarse) {
-  .composer-format-trigger { width: 44px; }
-  :is(.composer-format-trigger, .composer-format-menu button, .composer-link-actions button) { min-height: 44px; }
+  :is(.composer-format-trigger, .composer-emoji-trigger) { width: 44px; }
+  :is(.composer-format-trigger, .composer-emoji-trigger, .composer-format-menu button, .composer-link-actions button) { min-height: 44px; }
 }
 @media (pointer: coarse) { .composer-format-menu button kbd { display: none; } }
+
+@media (pointer: coarse) and ((max-device-width: 480px) or (max-device-height: 480px)) {
+  @media (max-width: 680px), (orientation: landscape) and (max-height: 480px) {
+    .formatted-reference:has(.reference-field textarea:focus) > .composer-emoji-trigger:not([aria-expanded="true"]) { display: none; }
+  }
+}

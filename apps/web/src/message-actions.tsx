@@ -69,8 +69,9 @@ function ReactionPreview({ id, anchor, people, onEnter, onLeave }: {
     anchor.closest("dialog[open]") ?? document.body);
 }
 
-export function ReactionList({ reactions, disabled, onReaction, loadPeople }: {
-  reactions: MessageReaction[]; disabled: boolean; onReaction: ReactToMessage; loadPeople?: LoadReactionPeople;
+export function ReactionList({ reactions, disabled, canAddReaction, canUseCustomEmoji, onReaction, loadPeople }: {
+  reactions: MessageReaction[]; disabled: boolean; canAddReaction: boolean; canUseCustomEmoji: boolean;
+  onReaction: ReactToMessage; loadPeople?: LoadReactionPeople;
 }) {
   const previewId = useId();
   const [hovered, setHovered] = useState<ReactionAnchor>();
@@ -120,7 +121,7 @@ export function ReactionList({ reactions, disabled, onReaction, loadPeople }: {
     leaveTimer.current = window.setTimeout(() => setHovered(undefined), 140);
   }
 
-  if (!reactions.length) return null;
+  if (!reactions.length && !canAddReaction) return null;
   return <div className="reaction-list" role="group" aria-label="Reactions">
     {reactions.map(({ emoji, count, reacted, customEmoji }) => <button key={emoji} type="button" className="reaction-chip"
       aria-label={reactionLabel({ emoji, customEmoji }, count)} aria-describedby={previewOpen && anchor?.emoji === emoji ? previewId : undefined}
@@ -138,14 +139,16 @@ export function ReactionList({ reactions, disabled, onReaction, loadPeople }: {
       onClick={() => onReaction(customEmoji ? { customEmojiId: customEmoji.id, reacted: !reacted } : { emoji, reacted: !reacted })}>
       <ReactionGlyph emoji={emoji} customEmoji={customEmoji} /><span>{count}</span>
     </button>)}
+    {canAddReaction && <MessageReactionPicker disabled={disabled} reactions={reactions}
+      canUseCustomEmoji={canUseCustomEmoji} onReaction={onReaction} />}
     {previewOpen && people && anchor && <ReactionPreview id={previewId} anchor={anchor.element} people={people}
       onEnter={() => window.clearTimeout(leaveTimer.current)} onLeave={finishHover} />}
   </div>;
 }
 
-export function MessageControls({ url, reactions, canUseCustomEmoji, disabled, unreadDisabled, pinned, pinDisabled, saved, saveDisabled,
-  onReaction, onMarkUnread, onTogglePin, onToggleSave, onReply, replyTrigger, onEdit, onDelete, onReport, onViewReactions, onAskAgent }: {
-  url: string; reactions: MessageReaction[]; canUseCustomEmoji: boolean; disabled: boolean; unreadDisabled: boolean; onReaction?: ReactToMessage;
+export function MessageControls({ url, unreadDisabled, pinned, pinDisabled, saved, saveDisabled,
+  onMarkUnread, onTogglePin, onToggleSave, onReply, replyTrigger, onEdit, onDelete, onReport, onViewReactions, onAskAgent }: {
+  url: string; unreadDisabled: boolean;
   pinned?: boolean; pinDisabled?: boolean; onTogglePin?: () => void;
   saved?: boolean; saveDisabled?: boolean; onToggleSave?: () => void;
   onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void; onDelete?: () => void;
@@ -156,8 +159,6 @@ export function MessageControls({ url, reactions, canUseCustomEmoji, disabled, u
 }) {
   const menuTrigger = useRef<HTMLElement>(null);
   return <div className="message-controls">
-    {onReaction && <MessageReactionPicker disabled={disabled} reactions={reactions}
-      canUseCustomEmoji={canUseCustomEmoji} onReaction={onReaction} />}
     {onReply && replyTrigger && <button type="button" id={replyTrigger.id} className="message-action" aria-label="Reply in thread"
       title="Reply in thread" aria-expanded={replyTrigger.expanded} aria-controls={replyTrigger.expanded ? "thread-view" : undefined}
       onClick={onReply}><ChatIcon name="reply" /></button>}
@@ -169,7 +170,7 @@ export function MessageControls({ url, reactions, canUseCustomEmoji, disabled, u
       {onToggleSave && <button type="button" disabled={saveDisabled} onClick={() => { close(); onToggleSave(); }}>
         <ChatIcon name="bookmark" /> {saved ? "Remove from Saved" : "Save for later"}
       </button>}
-      {onViewReactions && Boolean(reactions.length) && <button type="button" aria-haspopup="dialog" onClick={() => {
+      {onViewReactions && <button type="button" aria-haspopup="dialog" onClick={() => {
         close();
         if (menuTrigger.current) onViewReactions(menuTrigger.current);
       }}><ChatIcon name="people" /> View reactions</button>}

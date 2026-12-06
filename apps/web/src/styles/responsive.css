@@ -76,8 +76,9 @@
   :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
   .message-editor :is(textarea, .reference-preview) { font-size: 16px; }
   .message-editor-actions button { min-height: 44px; }
-  .reaction-chip::before { inset-block: 9px; }
+  :is(.reaction-chip, .reaction-picker-trigger)::before { inset-block: 9px; }
   .reaction-list { margin-block: 0 -7px; }
+  .reaction-list:has(> .reaction-picker-trigger) { margin-block-end: 0; }
   .message-continuation-time { display: none; }
 }
 

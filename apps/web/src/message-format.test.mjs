@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseCodeBlocks, parseInlineCode } from "./message-code.ts";
-import { formatText, inlineFormatSpans, unescapeLinkLabel } from "./message-format.ts";
+import { formatText, inlineFormatSpans, replaceDraftSelection, unescapeLinkLabel } from "./message-format.ts";
 
 test("formatting selected text preserves the identity and offsets of mentions", () => {
   const text = "Hi @Nora and #releases";
@@ -38,4 +38,24 @@ test("code formatting leaves a valid span or fenced block and removes mentions w
   assert.deepEqual(inlineFormatSpans(literal, 0, literal.length, [], [{ start: 1, end: literal.length - 1 }]), [
     { kind: "text", start: 0, end: literal.length },
   ]);
+});
+
+test("replacing a draft selection with emoji keeps reference offsets and untouched formatting", () => {
+  const draft = "**Hi** @Nora #general";
+  const user = { kind: "user", id: "nora", start: 7, end: 12 };
+  const channel = { kind: "channel", id: "general", start: 13, end: 21 };
+  const emoji = "👩🏽‍💻";
+  const insertion = replaceDraftSelection(draft, { start: 0, end: 0 }, [user, channel], emoji);
+  assert.equal(insertion.text, emoji + draft);
+  assert.deepEqual(insertion.selection, { start: emoji.length, end: emoji.length });
+  assert.deepEqual(insertion.references, [
+    { ...user, start: 7 + emoji.length, end: 12 + emoji.length },
+    { ...channel, start: 13 + emoji.length, end: 21 + emoji.length },
+  ]);
+
+  const replacement = replaceDraftSelection(draft, { start: 7, end: 12 }, [user, channel], "😆");
+  assert.equal(replacement.text, "**Hi** 😆 #general");
+  assert.deepEqual(replacement.edit, { start: 7, end: 12, insertion: "😆" });
+  assert.deepEqual(replacement.selection, { start: 9, end: 9 });
+  assert.deepEqual(replacement.references, [{ ...channel, start: 10, end: 18 }]);
 });
