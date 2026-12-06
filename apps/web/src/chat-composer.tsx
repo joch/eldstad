@@ -13,9 +13,10 @@ export function DraftMarker() {
   return <span className="conversation-draft-marker"><ChatIcon name="edit" /> Draft</span>;
 }
 
-export function Composer({ label, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
+export function Composer({ label, describedBy, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
   onSessionExpired, personalAgent, focusAtEnd, draftNotice, conflict, onResolveDraft, typing, reply = false }: {
   label: string;
+  describedBy?: string;
   placeholder: string;
   draft: Draft;
   allowAttachments: boolean;
@@ -76,8 +77,8 @@ export function Composer({ label, placeholder, draft, allowAttachments, channelI
         <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
           onRemove={onRemove} onRetry={onRetry} />
         <div className="composer-row">
-          {allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
-          <ReferenceTextarea label={label} placeholder={placeholder} text={draft.text} references={draft.references}
+          <ReferenceTextarea label={label} describedBy={describedBy} placeholder={placeholder} text={draft.text} references={draft.references}
+            leadingTools={allowAttachments && <AttachmentPicker disabled={locked} onSelect={onAdd} />}
             channelId={channelId} readOnly={locked} onChange={onChange} onSessionExpired={onSessionExpired} allowAgentMentions
             onTextInput={(text) => publisher.current?.input(text)} onBlur={() => publisher.current?.stop()}
             personalAgent={personalAgent} focusAtEnd={focusAtEnd} enableFormatting enableEmojiShortcodes onSubmit={() => form.current?.requestSubmit()} />

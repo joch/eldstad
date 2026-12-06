@@ -417,8 +417,8 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-color: var(--control-border) transparent;
-  border-inline-end: 1px solid var(--divider);
-  background: var(--rail);
+  border-inline-end: 1px solid var(--navigation-divider);
+  background: var(--navigation-surface);
 }
 .settings-tabs[data-orientation="vertical"] {
   display: flex;
@@ -452,8 +452,8 @@
   text-align: start;
 }
 .settings-tabs button .chat-icon { flex: none; width: 16px; height: 16px; color: var(--quiet); }
-.settings-tabs button:hover:not([aria-disabled="true"], [aria-selected="true"]) { background: var(--hover); }
-.settings-tabs button[aria-selected="true"] { background: var(--selected); color: var(--accent); font-weight: 650; }
+.settings-tabs button:hover:not([aria-disabled="true"], [aria-selected="true"]) { background: var(--navigation-hover); }
+.settings-tabs button[aria-selected="true"] { background: var(--navigation-selected); font-weight: 650; }
 .settings-tabs button[aria-selected="true"] .chat-icon { color: currentColor; }
 .settings-tabs button[aria-disabled="true"] { cursor: default; }
 .settings-tabs button:focus-visible { outline-offset: 0; }

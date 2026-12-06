@@ -2,6 +2,12 @@
   color-scheme: light dark;
   --paper: light-dark(#faf9f7, #1f1e22);
   --rail: var(--theme-rail);
+  --navigation-surface: color-mix(in srgb, var(--rail) 24%, light-dark(#f7f7f6, #171718));
+  --navigation-divider: light-dark(#e2dfdc, #323234);
+  --navigation-hover: color-mix(in srgb, var(--ink) 6%, var(--navigation-surface));
+  --navigation-selected: light-dark(#e9e7e4, #303033);
+  --conversation-surface: light-dark(#fcfbf9, #202021);
+  --composer-surface: light-dark(#fff, #29292b);
   --panel: light-dark(#f0eeea, #29282d);
   --surface: light-dark(#fff, #27262b);
   --ink: light-dark(#242321, #f1efeb);

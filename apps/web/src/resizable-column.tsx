@@ -35,7 +35,10 @@ function storeWidth(storageKey: string, width: number) {
 function maximumWidth(pane: Column, workspace: HTMLElement, sidebar?: HTMLElement | null) {
   const { min, max } = columns[pane];
   const width = workspace.clientWidth;
-  if (pane === "sidebar") return Math.max(min, Math.min(max, Math.floor(width / 3)));
+  if (pane === "sidebar") {
+    const available = workspace.classList.contains("has-thread") ? width - MIN_CHANNEL_WIDTH - columns.thread.min : width;
+    return Math.max(min, Math.min(max, Math.floor(width / 3), available));
+  }
   const remaining = width - (sidebar?.offsetWidth ?? 0) - MIN_CHANNEL_WIDTH;
   return Math.max(min, Math.min(max, Math.floor(width / 2), remaining));
 }

@@ -129,12 +129,12 @@ final class WorkspaceRailView: UIView {
                                      action: @escaping () -> Void) -> UIButton {
         let symbol = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
         let imageView = UIImageView(image: symbol?.withRenderingMode(.alwaysTemplate))
-        imageView.tintColor = WorkspaceRailColor.accent
+        imageView.tintColor = WorkspaceRailColor.quiet
 
         let label = UILabel()
         label.text = title
         label.font = captionFont
-        label.textColor = WorkspaceRailColor.accent
+        label.textColor = WorkspaceRailColor.quiet
         label.textAlignment = .center
 
         let content = UIStackView(arrangedSubviews: [imageView, label])
@@ -267,7 +267,7 @@ private final class WorkspaceRailButton: UIButton {
         caption.lineBreakMode = .byTruncatingTail
 
         selectionMark.translatesAutoresizingMaskIntoConstraints = false
-        selectionMark.backgroundColor = WorkspaceRailColor.accent
+        selectionMark.backgroundColor = WorkspaceRailColor.ink
         selectionMark.layer.cornerRadius = 1.5
         selectionMark.isUserInteractionEnabled = false
         selectionMark.isAccessibilityElement = false
@@ -332,20 +332,20 @@ private final class WorkspaceRailButton: UIButton {
 
     private func updateSelectionAppearance() {
         selectionMark.isHidden = !isSelected
-        monogram.backgroundColor = isSelected ? WorkspaceRailColor.tint : WorkspaceRailColor.neutral
-        monogram.textColor = logoView.image == nil ? (isSelected ? WorkspaceRailColor.accent : WorkspaceRailColor.quiet) : .clear
-        caption.textColor = isSelected ? WorkspaceRailColor.accent : WorkspaceRailColor.quiet
+        monogram.backgroundColor = isSelected ? WorkspaceRailColor.selected : WorkspaceRailColor.neutral
+        monogram.textColor = logoView.image == nil ? (isSelected ? WorkspaceRailColor.ink : WorkspaceRailColor.quiet) : .clear
+        caption.textColor = isSelected ? WorkspaceRailColor.ink : WorkspaceRailColor.quiet
         accessibilityTraits = isSelected ? [.button, .selected] : [.button]
     }
 }
 
 private enum WorkspaceRailColor {
-    static let paper = color(light: 0xfaf9f7, dark: 0x1f1e22)
-    static let divider = color(light: 0xe6e2dc, dark: 0x444149)
-    static let neutral = color(light: 0xf0eeea, dark: 0x35333a)
+    static let paper = color(light: 0xf6f5f3, dark: 0x1a1a1b)
+    static let divider = color(light: 0xe2dfdc, dark: 0x323234)
+    static let neutral = color(light: 0xefeeec, dark: 0x232326)
+    static let selected = color(light: 0xe9e7e4, dark: 0x303033)
     static let quiet = color(light: 0x615d57, dark: 0xb8b4bf)
-    static let accent = color(light: 0x954c38, dark: 0xeaa991)
-    static let tint = color(light: 0xf2e4dd, dark: 0x49342d)
+    static let ink = color(light: 0x242321, dark: 0xf1efeb)
 
     private static func color(light: UInt32, dark: UInt32) -> UIColor {
         UIColor { traits in

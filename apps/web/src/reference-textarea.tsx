@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { carryMessageReferences, messageReferenceLimit } from "@eldstad/protocol";
 import type { ChatPerson, MessageReference, MessageReferenceChoices } from "@eldstad/protocol";
 import { api, ApiError } from "./api";
@@ -79,8 +79,10 @@ function referenceOptionGroups(choices: MessageReferenceChoices | undefined, tok
 
 export function ReferenceTextarea({ label, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
   onChange, onTextInput, onBlur, onSubmit, onSessionExpired, allowAgentMentions = false, personalAgent, focusAtEnd = false,
-  enableFormatting = false, enableEmojiShortcodes = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
+  enableFormatting = false, enableEmojiShortcodes = false, rows = 1, maxLength = MAX_DRAFT_LENGTH, leadingTools, describedBy }: {
   label: string;
+  describedBy?: string;
+  leadingTools?: ReactNode;
   placeholder?: string;
   text: string;
   references?: MessageReference[];
@@ -337,7 +339,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   }}>
     {showPreview && <div className="reference-preview" ref={preview} aria-hidden="true">{previewText(text, references)}</div>}
     <textarea ref={field} className={showPreview ? "has-reference-preview" : undefined}
-      aria-label={label} rows={rows} value={text} placeholder={placeholder} maxLength={maxLength}
+      aria-label={label} aria-describedby={describedBy} rows={rows} value={text} placeholder={placeholder} maxLength={maxLength}
       readOnly={readOnly} aria-autocomplete={channelId || personalAgent || enableEmojiShortcodes ? "list" : undefined}
       aria-controls={showList ? id : undefined}
       aria-activedescendant={showList ? id + "-" + active : undefined}
@@ -392,6 +394,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
 
   return enableFormatting ? <div className="formatted-reference">
     {textarea}
+    {leadingTools}
     <button type="button" className="composer-emoji-trigger" title="Insert emoji" aria-label="Insert emoji"
       aria-haspopup="dialog" aria-expanded={Boolean(emojiSelection)} disabled={readOnly || composing}
       onClick={(event) => openEmojiPicker(event.currentTarget)}><ChatIcon name="smile" /></button>

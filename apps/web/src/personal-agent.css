@@ -12,6 +12,25 @@
 }
 .personal-agent-private .chat-icon { width: 14px; height: 14px; }
 
+.personal-agent-unavailable {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 12px;
+  min-height: 0;
+  width: min(440px, calc(100% - 2 * var(--conversation-gutter, 16px)));
+  margin: clamp(16px, 4dvh, 36px) auto 16px;
+  padding: clamp(16px, 4vw, 24px);
+  overflow: auto;
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+}
+
+.personal-agent-unavailable h2 { font-size: 19px; line-height: 1.25; letter-spacing: -.02em; }
+.personal-agent-unavailable :is(p, ol) { color: var(--quiet); font-size: 14px; }
+.personal-agent-unavailable ol { display: grid; gap: 5px; margin: 0; padding-inline-start: 1.3em; }
+.personal-agent-unavailable .primary { min-height: 44px; margin-top: 2px; }
+
 .personal-agent-setup {
   width: min(100%, 440px);
   margin: 14px auto 20px;

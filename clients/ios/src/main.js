@@ -14,7 +14,7 @@ const formError = document.querySelector("#form-error");
 const listError = document.querySelector("#list-error");
 const status = document.querySelector("#status");
 const workspaceList = document.querySelector("#workspace-list");
-const emptyState = document.querySelector("#empty-state");
+const savedWorkspaces = document.querySelector("#saved-workspaces");
 const itemTemplate = document.querySelector("#workspace-item");
 const renameDialog = document.querySelector("#rename-dialog");
 const renameForm = document.querySelector("#rename-workspace");
@@ -41,7 +41,7 @@ try {
 }
 
 function renderWorkspaces() {
-  emptyState.hidden = workspaces.length > 0 || !canSave;
+  savedWorkspaces.hidden = workspaces.length === 0 && canSave;
   workspaceList.hidden = workspaces.length === 0;
 
   const items = workspaces.map((workspace) => {

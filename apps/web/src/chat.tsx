@@ -40,7 +40,6 @@ import { MemberProfileCard } from "./member-profile-card";
 import { ModerationReportDialog } from "./moderation";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
 import { DeleteMessageDialog, MessageControls, MessageReactionsDialog, ReactionList } from "./message-actions";
-import { MessageReactionPicker } from "./message-reaction-picker";
 import { MobileNavigation } from "./mobile-navigation";
 import type { MobileTab } from "./mobile-navigation";
 import { PersonalAgentComposer, PersonalAgentPage, PersonalAgentPreview } from "./personal-agent";
@@ -791,7 +790,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     setAccountPanel(undefined);
     setSecurityError(undefined);
     setSsoResult(undefined);
-    requestAnimationFrame(() => (opener?.isConnected ? opener : accountButton.current)?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      const fallback = personalAgentLink ? agentHeading.current : accountButton.current;
+      (opener?.isConnected ? opener : fallback)?.focus({ preventScroll: true });
+    });
   }
 
   async function signOut() {
@@ -1077,49 +1079,51 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const label = openReportCount ? `Moderation, ${openReportCount} open ${openReportCount === 1 ? "report" : "reports"}` : "Moderation";
     return <button type="button" className="channel-entry" aria-label={label} aria-haspopup="dialog" ref={moderationButton}
       onClick={(event) => openSettings({ section: "moderation" }, event.currentTarget)}>
-      <span className="channel-entry-mark"><ChatIcon name="inbox" /></span><span>Moderation</span>
+      <span className="channel-entry-mark"><ChatIcon name="inbox" /></span><span className="channel-label">Moderation</span>
       {openReportCount > 0 && <span className="activity-badge" aria-hidden="true">{openReportCount}</span>}
     </button>;
   }
 
   function renderRail(unreadChannel?: boolean) {
     const workspaceName = workspace?.name ?? "Eldstad";
+    const searchShortcut = /Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K";
     return (
       <aside className="rail" id="channel-list" aria-label="Channel list">
         <div className="rail-header">
           <WorkspaceLogo logoId={workspace?.logoId} />
           <h2 className="rail-workspace-name" title={workspaceName}>{workspaceName}</h2>
+          <button type="button" className="icon-button rail-search" aria-haspopup="dialog" aria-label="Search"
+            title={`Search (${searchShortcut})`} ref={railSearch}
+            aria-keyshortcuts="Meta+K Control+K" onClick={(event) => openSearch(event.currentTarget)}>
+            <ChatIcon name="search" />
+          </button>
         </div>
         <div className="rail-scroll">
-          <div className="rail-tools">
-            <button type="button" className="channel-entry rail-search" aria-haspopup="dialog" aria-label="Search" ref={railSearch}
-              aria-keyshortcuts="Meta+K Control+K" onClick={(event) => openSearch(event.currentTarget)}>
-              <ChatIcon name="search" /><span className="channel-label">Search</span>
-              <kbd className="search-shortcut" aria-hidden="true">{/Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K"}</kbd>
-            </button>
+          <nav className="channel-nav" aria-label="Workspace shortcuts">
             <button type="button" className="channel-entry" aria-current={activityOpen ? "page" : undefined}
               aria-label={unreadActivityCount ? "Activity, " + activityBadgeLabel : "Activity"} ref={activityOpen ? activeChannel : undefined}
               onClick={selectActivity}>
-              <ChatIcon name="inbox" /><span>Activity</span>
+              <span className="channel-entry-mark"><ChatIcon name="inbox" /></span><span className="channel-label">Activity</span>
               {unreadActivityCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadActivityCount}</span>}
             </button>
             <button type="button" className="channel-entry" aria-current={savedOpen ? "page" : undefined}
               ref={savedOpen ? activeChannel : undefined} onClick={selectSaved}>
-              <ChatIcon name="bookmark" /><span>Saved</span>
+              <span className="channel-entry-mark"><ChatIcon name="bookmark" /></span><span className="channel-label">Saved</span>
             </button>
             {renderModerationShortcut()}
             {!communityMode && <button type="button" className="channel-entry" aria-current={personalAgentLink ? "page" : undefined}
               ref={personalAgentLink ? activeChannel : undefined} onClick={() => selectPersonalAgent()}>
-              <ChatIcon name="sparkles" /><span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
+              <span className="channel-entry-mark"><ChatIcon name="sparkles" /></span>
+              <span className="channel-label" title={personalAgentName}>{personalAgentName}</span>
             </button>}
-          </div>
+          </nav>
           {renderChannelSections(unreadChannel)}
           {directory?.directMessages && <nav aria-labelledby="rail-messages-title" className="channel-nav">
             <div className="channel-nav-heading">
               <h2 id="rail-messages-title">Messages</h2>
               {!communityMember && <button type="button" className="text-button add-channel" aria-label="New direct message"
                 title="New direct message" aria-haspopup="dialog" ref={directMessageButton}
-                onClick={(event) => openSearch(event.currentTarget, [])}>+</button>}
+                onClick={(event) => openSearch(event.currentTarget, [])}><ChatIcon name="plus" /></button>}
             </div>
             {sidebarError && <p className="form-error" role="alert">{sidebarError}</p>}
             {renderDirectMessages()}
@@ -1239,7 +1243,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }
 
   if (mobileHome || directsOpen) {
-    return <div className="workspace mobile-overview">
+    return <div className={mobileHome ? "workspace mobile-overview mobile-home" : "workspace mobile-overview"}>
       {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>}
       <main className="mobile-list" aria-labelledby="mobile-list-title">
         <header className="section-header mobile-list-header">
@@ -1283,7 +1287,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return (
       <div className={`workspace${activityOpen ? " mobile-overview" : ""}`}>
         {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>}
-        {personalAgentLink ? <PersonalAgentPage agent={personalAgent} user={user} focusRun={personalAgentLink.runId}
+        {personalAgentLink ? <PersonalAgentPage agent={personalAgent} user={user} focusRun={personalAgentLink.runId} demo={demo}
+          onOpenProviderSettings={workspace?.role === "owner" && workspace.canManageMembers && !workspace.communityMode
+            ? (opener) => openSettings({ section: "ai-providers" }, opener) : undefined}
           sidebar={renderDestinationBack()} headingRef={agentHeading} search={renderSearchButton()} sidebarSwipeRef={sidebarSwipeRef}
           originLink={personalAgentOriginLink} onStarted={resumeAgentSetup} onSessionExpired={onSignOut}
           taskChannels={directory?.channels ?? []} onOpenRun={selectPersonalAgent} onSaveThreadDraft={saveAgentThreadDraft}
@@ -1412,7 +1418,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     }
   }
 
-  function composer(parent: string | null, label: string, placeholder: string) {
+  function composer(parent: string | null, label: string, placeholder: string, describedBy: string) {
     const channelId = channel?.id;
     if (!channelId) return null;
     if (archived) return <p className="channel-posting-notice">This channel is archived.</p>;
@@ -1469,7 +1475,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         context={`Asking ${personalAgentName} privately in ${conversationName}`} focus onCancel={closePrompt}
         onAsk={async (question, key) => { await personalAgent.ask(question, key, origin); closePrompt(); }}
         onSessionExpired={onSignOut} />
-      : <Composer label={label} placeholder={placeholder} draft={draft} typing={typing}
+      : <Composer label={label} describedBy={describedBy} placeholder={placeholder} draft={draft} typing={typing}
         reply={parent !== null} allowAttachments={allowAttachments} onSend={() => {
           if (feedback) setPersonalDraftFeedback(undefined);
           void send(scope, parent);
@@ -1612,9 +1618,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const reply = !inThread && !archived && !message.deleted && !messageThreadDetails(message).hasThread
       ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id, onOpen: () => openThread(message.id) }
       : undefined;
-    const reactionPicker = selectedLocalId && !archived && !message.deleted ? <MessageReactionPicker
-      reactions={message.reactions ?? []} disabled={actionsInFlight.includes("react:" + message.id)}
-      canUseCustomEmoji={!demo && !user.guest} onReaction={(input) => reactTo(message, input)} /> : undefined;
+    const reactionPicker = selectedLocalId && !archived && !message.deleted ? {
+      reactions: message.reactions ?? [],
+      disabled: actionsInFlight.includes("react:" + message.id),
+      canUseCustomEmoji: !demo && !user.guest,
+      onReaction: (input: SetReactionInput) => reactTo(message, input),
+    } : undefined;
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} unreadDisabled={actionsInFlight.includes(scope)}
       pinned={Boolean(message.pinnedAt)} pinDisabled={actionsInFlight.includes(pinKey)} onTogglePin={onTogglePin}
       saved={saved} saveDisabled={actionsInFlight.includes("save:" + message.id)}
@@ -1641,10 +1650,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       }}>
       {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>}
       <main className="channel" ref={sidebarSwipeRef}>
-        <header className={direct ? "section-header" : "section-header room-header"}>
+        <header className="section-header room-header">
           {renderDestinationBack(!parentMessage)}
           <div className="section-title">
-            <h1 className={direct || privateChannel || sharedLink || sharedWith ? "conversation-title" : undefined} title={direct ? undefined : channel.name}
+            <h1 id="channel-title" className="conversation-title" title={channel.name}
               tabIndex={-1} ref={conversationHeading}>
               {groupParticipants ? <GroupAvatar /> : direct ? <Avatar name={channel.name} avatarId={directAvatarId} />
                 : sharedLink || sharedWith ? <span className="federated-mark" title="Shared channel"><ChatIcon name="link" />
@@ -1653,7 +1662,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 <span className="sr-only">Private channel </span>
               </> : <span className="hash"># </span>}
               {groupParticipants ? <span className="group-conversation-name" title={channel.name}>{channel.name}</span>
-                : direct ? channel.name : <span className="channel-title-name">{channel.name}</span>}
+                : <span className="channel-title-name">{channel.name}</span>}
             </h1>
             {groupParticipants && <GroupParticipants key={channel.id} participants={groupParticipants} ownId={user.id}
               onAddPeople={communityMember ? undefined : (recipients, opener) => openSearch(opener, recipients)} />}
@@ -1757,18 +1766,18 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               </button>}
             </div>;
           }} />
-        {offlineSharedThreadId ? composer(offlineSharedThreadId, "Reply to thread", "Reply to thread")
+        {offlineSharedThreadId ? composer(offlineSharedThreadId, "Reply to thread", "Reply to thread", "channel-title")
           : composer(null, groupParticipants ? "Message group" : direct ? `Message ${channel.name}` : "Message to channel",
-            groupParticipants ? "Message group" : `Message ${conversationName}`)}
+            "Write a message", "channel-title")}
       </main>
       {parentMessage && (
         <ResizableColumn pane="thread">
           <section className="thread" id="thread-view" aria-labelledby="thread-title" ref={sidebarSwipeRef}>
             <header className="section-header thread-header">
               <div className="thread-back-row">
-                {fromSearch ? renderSearchBack() : renderScreenBack() ?? <button type="button" className="text-button mobile-only" ref={backButton}
-                  onClick={closeThread}>
-                  ← Back to {groupParticipants ? "conversation" : conversationName}
+                {fromSearch ? renderSearchBack() : renderScreenBack() ?? <button type="button" className="text-button mobile-only thread-back" ref={backButton}
+                  aria-label={`Back to ${groupParticipants ? "conversation" : conversationName}`} onClick={closeThread}>
+                  <ChatIcon name="chevronLeft" /> Back
                 </button>}
                 <span className="thread-connection-slot">
                   {reconnectNotice === "connecting" && <span>Connecting…</span>}
@@ -1776,7 +1785,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               </div>
               <div className="section-title">
                 <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>
-                <p>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>
+                <p id="thread-location" title={conversationName}>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>
               </div>
               <div className="thread-tools">
                 {renderSearchButton("thread")}
@@ -1819,7 +1828,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               channelId={selectedLocalId} threadId={parentMessage.id}
               latestReply={localThread ? `${localThread.summary.replyCount}:${localThread.summary.latest ?? ""}` : parentMessage.id}
               onSessionExpired={onSignOut} />}
-            {composer(parentMessage.id, "Reply to thread", "Reply to thread")}
+            {composer(parentMessage.id, "Reply to thread", "Reply to thread", "thread-location")}
           </section>
         </ResizableColumn>
       )}
