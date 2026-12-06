@@ -72,10 +72,8 @@
   background: var(--selected);
 }
 .conversation-timeline .message[data-thread-open]:is(:hover, :focus-visible) { background: var(--selected); }
-.message[data-continuation] .message-content { grid-column: 2; display: flow-root; }
-.message[data-continuation] .message-header { display: contents; }
-.message[data-continuation] .message-controls { float: right; float: inline-end; margin: -1px 0 0; margin-inline-start: 7px; }
-.message[data-continuation] .message-text { margin-block-start: 0; }
+.message[data-continuation] .message-content { grid-column: 2; }
+.message[data-continuation] .message-body { margin-block-start: 0; }
 .message-continuation-time {
   align-self: start;
   justify-self: end;
@@ -117,7 +115,10 @@
 .avatar.avatar-agent { border-radius: 50%; }
 .avatar.avatar-agent.avatar-own { background: var(--heat-wash); color: var(--accent); }
 .message-content { min-width: 0; overflow-wrap: anywhere; }
-.message-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 5px; }
+.message-body { display: flow-root; margin-block-start: 2px; line-height: 1.55; }
+.message-body > :is(.message-text, .message-attachments, .slack-message, .handoff-card) { margin-block-start: 0; }
+.message-body > .message-text { line-height: inherit; }
+.message-body > .message-editor { clear: both; }
 .message-byline { display: flex; min-width: 0; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
 .profile-avatar-trigger, .profile-name-trigger {
   min-width: 0;
@@ -204,7 +205,19 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 .message-editor-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .message-editor-actions button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
 
-.message-controls { display: flex; align-items: start; flex: none; margin-block: -3px -4px; }
+.message-controls {
+  display: flex;
+  align-items: start;
+  float: right;
+  float: inline-end;
+  margin-inline-start: 7px;
+}
+/* Center the icons on the first content line while the buttons keep their full hit area. */
+.message-controls .message-action {
+  grid-template-rows: 1lh;
+  align-content: start;
+  line-height: inherit;
+}
 .message-action {
   display: grid;
   place-items: center;
@@ -473,4 +486,5 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 .attachment-download > .chat-icon { flex: none; color: var(--quiet); }
 .attachment-download-details { display: grid; flex: 1; min-width: 0; font-size: 13px; }
 .attachment-download-details strong, .draft-attachment-details strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message-body > .message-attachments .attachment-download-details strong { white-space: normal; }
 .attachment-size { color: var(--quiet); font-size: 11px; }

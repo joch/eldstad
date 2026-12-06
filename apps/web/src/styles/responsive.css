@@ -87,20 +87,7 @@
 
 @media (max-width: 680px) and (pointer: coarse),
   (pointer: coarse) and (orientation: landscape) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
-  /* Put the first message's actions alongside its text when the author continues below. */
-  .timeline > .message:not([data-continuation]):has(+ .message[data-continuation]):has(> .message-content > .message-text) {
-    padding-block-end: 3px;
-
-    > .message-content { display: flow-root; }
-    .message-header { display: contents; }
-    .message-controls {
-      float: right;
-      float: inline-end;
-      margin: -1px 0 0;
-      margin-inline-start: 7px;
-    }
-    .message-text { margin-block-start: 0; }
-  }
+  .timeline > .message:has(+ .message[data-continuation]) { padding-block-end: 3px; }
 }
 
 @media (max-width: 380px) {
