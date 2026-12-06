@@ -1,5 +1,5 @@
-import { useSyncExternalStore } from "react";
-import { createTimeFormatters, parseTimeFormat } from "./clock-format";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { createTimeFormatters, localCalendarDays, parseTimeFormat } from "./clock-format";
 import type { TimeFormat } from "./clock-format";
 
 const storageKey = "eldstad.time-format";
@@ -58,4 +58,30 @@ export function useTimeFormat() {
 
 export function useTimeFormatters() {
   return useSyncExternalStore(subscribe, () => formatters);
+}
+
+export function useLocalCalendarDays() {
+  const [days, setDays] = useState(() => localCalendarDays(new Date()));
+  useEffect(() => {
+    let timer: number;
+    function update() {
+      const now = new Date();
+      const next = localCalendarDays(now);
+      setDays((current) => current.today === next.today && current.yesterday === next.yesterday ? current : next);
+      const midnight = new Date(now);
+      midnight.setHours(24, 0, 0, 0);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(update, midnight.getTime() - now.getTime());
+    }
+
+    update();
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+  return days;
 }

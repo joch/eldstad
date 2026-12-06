@@ -6,31 +6,32 @@ import { api, ApiError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { ComposerFormatMenu, ComposerLinkDialog } from "./composer-format";
+import { emojiTokenAt, suggestEmoji, type EmojiOption } from "./emoji-shortcodes";
 import { isCodeAtEnd } from "./message-code";
 import { formatText, type MessageFormat, type TextSelection } from "./message-format";
+import { useEmojiShortcodes } from "./use-emoji-shortcodes";
 
 type Caret = TextSelection;
 type FormattedText = NonNullable<ReturnType<typeof formatText>>;
 type FormattingEdit = { before: { text: string; references: MessageReference[] }; after: FormattedText };
-type Token = { kind: "user" | "channel"; start: number; end: number; query: string };
+type ReferenceToken = { kind: "user" | "channel"; start: number; end: number; query: string };
 type ReferenceOption = (ChatPerson & { kind: "user" | "channel" | "agent" })
   | (NonNullable<MessageReferenceChoices["roles"]>[number] & { kind: "role" })
   | { kind: "personal-agent"; id: "personal"; name: string };
-type OptionGroup = { label: string; options: ReferenceOption[] };
+type Option = ReferenceOption | EmojiOption;
+type OptionGroup = { label: string; options: Option[] };
 const MAX_DRAFT_LENGTH = 4000;
 const EMPTY_REFERENCES: MessageReference[] = [];
 const QUERY = /(^|[\s([{])(\*{0,3})([@#])([\p{L}\p{M}\p{N}_-]*)$/u;
 const TOKEN_SUFFIX = /^[\p{L}\p{M}\p{N}_-]*/u;
 
-function tokenAt(text: string, caret: Caret | undefined, references: MessageReference[]): Token | undefined {
-  if (!caret || caret.start !== caret.end) return;
-  const before = text.slice(0, caret.start);
+function referenceTokenAt(text: string, caret: number): ReferenceToken | undefined {
+  const before = text.slice(0, caret);
   const match = QUERY.exec(before);
   if (!match || isCodeAtEnd(before)) return;
   const [, boundary, emphasis, indicator, query] = match;
   const start = match.index + boundary.length + emphasis.length;
-  const end = caret.start + (TOKEN_SUFFIX.exec(text.slice(caret.start))?.[0].length ?? 0);
-  if (references.some((reference) => reference.start < end && reference.end > start)) return;
+  const end = caret + (TOKEN_SUFFIX.exec(text.slice(caret))?.[0].length ?? 0);
   return { kind: indicator === "@" ? "user" : "channel", start, end, query };
 }
 
@@ -44,7 +45,7 @@ function previewText(text: string, references: MessageReference[]) {
   return <>{chips}{text.slice(offset)}{text.endsWith("\n") && "\u200b"}</>;
 }
 
-function optionGroups(choices: MessageReferenceChoices | undefined, token: Token, allowAgentMentions: boolean,
+function referenceOptionGroups(choices: MessageReferenceChoices | undefined, token: ReferenceToken, allowAgentMentions: boolean,
   personalName: string | undefined): OptionGroup[] {
   const term = token.query.toLocaleLowerCase();
   const matches = (name: string) => name.toLocaleLowerCase().includes(term);
@@ -76,7 +77,7 @@ function optionGroups(choices: MessageReferenceChoices | undefined, token: Token
 
 export function ReferenceTextarea({ label, placeholder, text, references = EMPTY_REFERENCES, channelId, readOnly,
   onChange, onTextInput, onBlur, onSubmit, onSessionExpired, allowAgentMentions = false, personalAgent, focusAtEnd = false,
-  enableFormatting = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
+  enableFormatting = false, enableEmojiShortcodes = false, rows = 1, maxLength = MAX_DRAFT_LENGTH }: {
   label: string;
   placeholder?: string;
   text: string;
@@ -92,6 +93,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   personalAgent?: { name: string; onSelect: () => void };
   focusAtEnd?: boolean | object;
   enableFormatting?: boolean;
+  enableEmojiShortcodes?: boolean;
   rows?: number;
   maxLength?: number;
 }) {
@@ -109,14 +111,27 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   const [choices, setChoices] = useState<{ channelId: string; values?: MessageReferenceChoices }>();
   const [linkSelection, setLinkSelection] = useState<{ selection: Caret; text: string }>();
   const hasReferenceRoom = references.length < messageReferenceLimit;
-  const token = (channelId && hasReferenceRoom || personalAgent) && !readOnly && !composing
-    ? tokenAt(text, caret, references) : undefined;
+  const canSuggestReferences = Boolean(channelId && hasReferenceRoom || personalAgent);
+  const shortcodes = useEmojiShortcodes(enableEmojiShortcodes && Boolean(caret) && !readOnly);
+  const position = caret && !readOnly && !composing && caret.start === caret.end ? caret.start : undefined;
+  const candidate = position === undefined ? undefined
+    : (canSuggestReferences ? referenceTokenAt(text, position) : undefined)
+      ?? (enableEmojiShortcodes ? emojiTokenAt(text, position) : undefined);
+  const token = candidate && !references.some(({ start, end }) => start < candidate.end && end > candidate.start)
+    ? candidate : undefined;
   const tokenKey = token && String(token.start) + ":" + token.kind + ":" + token.query;
   const opened = Boolean(tokenKey && tokenKey !== dismissed);
-  const waitingForChoices = Boolean(channelId && hasReferenceRoom && choices?.channelId !== channelId);
-  const groups = opened && token
-    ? optionGroups(hasReferenceRoom && choices?.channelId === channelId ? choices?.values : undefined, token,
-      allowAgentMentions, personalAgent?.name) : [];
+  const requestReferenceChoices = Boolean(opened && token?.kind !== "emoji" && channelId && hasReferenceRoom);
+  const waitingForChoices = requestReferenceChoices && choices?.channelId !== channelId;
+  let groups: OptionGroup[] = [];
+  if (opened && token) {
+    if (token.kind === "emoji") {
+      if (shortcodes) groups = [{ label: "Emoji", options: suggestEmoji(shortcodes, token.query) }];
+    } else {
+      groups = referenceOptionGroups(hasReferenceRoom && choices?.channelId === channelId ? choices?.values : undefined,
+        token, allowAgentMentions, personalAgent?.name);
+    }
+  }
   const options = groups.flatMap(({ options }) => options);
   const active = Math.min(Math.max(0, options.length - 1), highlight?.key === tokenKey ? highlight?.index ?? 0 : 0);
   const showList = opened && options.length > 0;
@@ -165,7 +180,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
   }, []);
 
   useEffect(() => {
-    if (!opened || !channelId || !hasReferenceRoom) return;
+    if (!requestReferenceChoices || !channelId) return;
     const controller = new AbortController();
     void api.messageReferenceChoices(channelId, controller.signal).then((values) => {
       if (!controller.signal.aborted) setChoices({ channelId, values });
@@ -175,20 +190,26 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       else setChoices({ channelId });
     });
     return () => controller.abort();
-  }, [opened, channelId, hasReferenceRoom, onSessionExpired]);
+  }, [requestReferenceChoices, channelId, onSessionExpired]);
 
   useLayoutEffect(() => {
     const selection = restoreCaret.current;
     const element = field.current;
     if (!selection || !element) return;
     restoreCaret.current = undefined;
-    element.focus();
+    element.focus({ preventScroll: true });
     element.setSelectionRange(selection.start, selection.end);
     updateCaret(element);
   }, [text, references]);
 
   useEffect(() => {
-    if (showList) list.current?.querySelectorAll('[role="option"]').item(active)?.scrollIntoView({ block: "nearest" });
+    const popup = list.current;
+    const option = showList && popup?.querySelectorAll('[role="option"]').item(active);
+    if (!popup || !option) return;
+    const bounds = popup.getBoundingClientRect();
+    const row = option.getBoundingClientRect();
+    if (row.top < bounds.top) popup.scrollTop += row.top - bounds.top;
+    else if (row.bottom > bounds.bottom) popup.scrollTop += row.bottom - bounds.bottom;
   }, [active, showList, tokenKey]);
 
   function updateCaret(element: HTMLTextAreaElement) {
@@ -196,7 +217,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
     setCaret((previous) => previous?.start === start && previous.end === end ? previous : { start, end });
   }
 
-  function choose(choice: ReferenceOption) {
+  function choose(choice: Option) {
     if (!token) return;
     if (choice.kind === "personal-agent") {
       if (!personalAgent) return;
@@ -206,17 +227,22 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       personalAgent.onSelect();
       return;
     }
-    const referenceText = choice.kind === "channel" ? `#${choice.name}` : `@${choice.kind === "role" ? choice.handle : choice.name}`;
+    const replacement = choice.kind === "emoji" ? choice.glyph
+      : choice.kind === "channel" ? `#${choice.name}` : `@${choice.kind === "role" ? choice.handle : choice.name}`;
     const suffix = text.slice(token.end);
     const space = /^[\s.,!?;:)\]}*]/u.test(suffix) ? "" : " ";
-    const next = text.slice(0, token.start) + referenceText + space + suffix;
+    const next = text.slice(0, token.start) + replacement + space + suffix;
     if (next.length > maxLength) return;
-    const reference = { kind: choice.kind, id: choice.id, start: token.start, end: token.start + referenceText.length };
-    const kept = carryMessageReferences(text, next, references);
-    const offset = reference.end + space.length;
+    const end = token.start + replacement.length;
+    const offset = end + space.length;
     restoreCaret.current = { start: offset, end: offset };
     setDismissed(tokenKey);
-    onChange(next, [...kept, reference].sort((left, right) => left.start - right.start));
+    const kept = carryMessageReferences(text, next, references);
+    if (choice.kind !== "emoji") {
+      kept.push({ kind: choice.kind, id: choice.id, start: token.start, end });
+      kept.sort((left, right) => left.start - right.start);
+    }
+    onChange(next, kept);
   }
 
   function applyFormat(result: FormattedText) {
@@ -291,7 +317,8 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
     {showPreview && <div className="reference-preview" ref={preview} aria-hidden="true">{previewText(text, references)}</div>}
     <textarea ref={field} className={showPreview ? "has-reference-preview" : undefined}
       aria-label={label} rows={rows} value={text} placeholder={placeholder} maxLength={maxLength}
-      readOnly={readOnly} aria-autocomplete={channelId || personalAgent ? "list" : undefined} aria-controls={showList ? id : undefined}
+      readOnly={readOnly} aria-autocomplete={channelId || personalAgent || enableEmojiShortcodes ? "list" : undefined}
+      aria-controls={showList ? id : undefined}
       aria-activedescendant={showList ? id + "-" + active : undefined}
       onFocus={(event) => updateCaret(event.currentTarget)} onSelect={(event) => updateCaret(event.currentTarget)}
       onBlur={onBlur}
@@ -320,7 +347,7 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
       onScroll={syncPreview}
       onKeyDown={handleKeys} />
     {showList && <div className="reference-options" ref={list} id={id} role="listbox"
-      aria-label={token?.kind === "user" ? "Mentions" : "Channels to link"}>
+      aria-label={token?.kind === "emoji" ? "Emoji suggestions" : token?.kind === "user" ? "Mentions" : "Channels to link"}>
       {groups.filter(({ options }) => options.length).map((group) => <div key={group.label} role="group" aria-label={group.label}>
         {token?.kind === "user" && <div className="reference-group-label" aria-hidden="true">{group.label}</div>}
         {group.options.map((choice) => {
@@ -330,7 +357,8 @@ export function ReferenceTextarea({ label, placeholder, text, references = EMPTY
             {choice.kind === "user" ? <Avatar name={choice.name} avatarId={choice.avatarId} />
               : choice.kind === "role" ? <ChatIcon name="people" />
               : choice.kind === "agent" ? <ChatIcon name="agent" />
-              : choice.kind === "personal-agent" ? <ChatIcon name="sparkles" /> : <span aria-hidden="true">#</span>}
+              : choice.kind === "personal-agent" ? <ChatIcon name="sparkles" />
+              : <span aria-hidden="true">{choice.kind === "emoji" ? choice.glyph : "#"}</span>}
             <span className="reference-option-name">{choice.name}
               {choice.kind === "role" && <small>@{choice.handle} · {choice.memberCount} {choice.memberCount === 1 ? "member" : "members"}</small>}
               {choice.kind === "personal-agent" && <small>Only you</small>}

@@ -29,6 +29,7 @@ import { useChatViewport } from "./chat-viewport";
 import { chatPath, currentRoute, linkedConversation, openModerationEvent, useChannelLinkResolution } from "./chat-navigation";
 import type { ChatHistoryState, ChatLink, ChatRoute } from "./chat-navigation";
 import { Timeline, splitConversationMessages } from "./chat-timeline";
+import { relativeCalendarDay } from "./clock-format";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
 import { draftScope, parseDraftScope } from "./composer-draft-storage";
 import { threadReplyPreview } from "./conversation-timeline";
@@ -55,7 +56,7 @@ import { SidebarChannels } from "./sidebar-channels";
 import { DismissibleDirectMessage, useCollapsedChannelGroups } from "./sidebar-organization";
 import { phoneLayoutQuery, useSidebarSwipe } from "./sidebar-swipe";
 import { ThreadAgentRuns } from "./thread-agent-runs";
-import { useTimeFormatters } from "./time-format";
+import { useLocalCalendarDays, useTimeFormatters } from "./time-format";
 import { WorkspaceLogo } from "./workspace-logo";
 import { MessagePreviewCacheContext } from "./message-link-preview";
 import type { ModerationReportInput } from "@eldstad/protocol";
@@ -75,7 +76,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   demo: boolean; companySsoResult?: CompanySsoResult;
   onSignInOptionsChanged: (session: BrowserSession) => void;
 }) {
-  const { time, dateTime, date } = useTimeFormatters();
+  const { time, dateTime, date, relativeDate } = useTimeFormatters();
+  const calendarDays = useLocalCalendarDays();
   useChatViewport();
   const [workspaceLive] = useState(createWorkspaceLive);
   const [cache] = useState(() => createConversationCache(user.id));
@@ -1598,7 +1600,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         notice: pinned ? "Message pinned." : "Message unpinned.",
       });
     } : undefined;
-    const replyTrigger = onReply && channel && !replyCount(message.id) && !sharedTimelines?.pendingReplies.get(message.id)?.length
+    const replyTrigger = direct && onReply && channel && !replyCount(message.id)
       && !draftDestinations.has(draftScope(sharedLink ? "shared" : "local", channel.id, message.id))
       ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id } : undefined;
     return <MessageControls key={message.id} url={new URL(permalink, publicOrigin).href} reactions={message.reactions ?? []}
@@ -1694,7 +1696,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         {unavailableLink && (status !== "offline" || !sharedLink) && <div className="connection"><p role="alert">{messageLink?.kind === "handoffs" ? "This handoff is unavailable." : "This conversation link is unavailable."}</p>
           <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
         <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
-          activeThreadId={parentMessage?.id}
+          activeThreadId={parentMessage?.id} calendarDays={calendarDays}
           position={local.position} onPositionChange={selectedLocalId && !localTarget && local.snapshot?.page.after === undefined ? saveChannelPosition : undefined}
           onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
           autoRead={autoRead && !parentMessage && local.snapshot?.page.after === undefined} readPosition={channelReadThrough} readVisit={route} offline={status === "offline"}
@@ -1719,12 +1721,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             const threadDraft = draftDestinations.get(draftScope(sharedLink ? "shared" : "local", channel.id, message.id));
             const { people, latest } = summary ?? threadReplyPreview(entries);
             const lastReply = latest && new Date(latest);
-            const lastReplyLabel = lastReply && (lastReply.toDateString() === new Date().toDateString()
-              ? time.format(lastReply) : dateTime.format(lastReply));
+            const lastReplyTimestamp = lastReply && dateTime.format(lastReply);
+            const lastReplyDay = lastReply ? relativeCalendarDay(lastReply.toDateString(), calendarDays) : undefined;
+            const lastReplyLabel = lastReply && lastReplyDay !== undefined
+              ? `${relativeDate(lastReplyDay)}, ${time.format(lastReply)}` : lastReplyTimestamp;
+            const hasThread = count > 0 || Boolean(supportCase || threadDraft || (!archived && queuedReplies?.length));
+            const startThread = !hasThread && !direct && !archived && !message.deleted;
             return <div className="message-thread-details">
               {renderReactions(message)}
               {supportCase && <SupportCaseStatus supportCase={supportCase} />}
-              {(count > 0 || supportCase || threadDraft || (!archived && queuedReplies?.length)) ? <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
+              {(hasThread || startThread) && <button type="button" id={`thread-trigger-${message.id}`} className="thread-trigger"
                 aria-controls={parentMessage?.id === message.id ? "thread-view" : undefined}
                 aria-expanded={parentMessage?.id === message.id}
                 onClick={() => threadDraft ? resumeDraft(threadDraft, { fromConversation: true }) : openThread(message.id)}>
@@ -1734,14 +1740,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                       own={(author.owner?.id ?? author.id) === user.id && !author.workspaceName} kind={author.kind} />
                   </span>)}
                 </span>}
-                <span>{count ? `${count} ${count === 1 ? "reply" : "replies"}` : threadDraft ? "Resume draft" : "Open thread"}</span>
+                {startThread && <ChatIcon name="reply" />}
+                <span>{count ? `${count} ${count === 1 ? "reply" : "replies"}`
+                  : threadDraft ? "Resume draft" : startThread ? "Reply in thread" : "Open thread"}</span>
                 {threadDraft && count > 0 && <DraftMarker />}
                 {people.length > 0 && <span className="sr-only">From {people.map(({ name }) => name).join(", ")}</span>}
                 {unread > 0 && <span className="new-count">{unread} new</span>}
                 {deliveryIssue && <span className="new-count thread-delivery-warning">Delivery issue</span>}
-                {lastReplyLabel ? <time className="thread-reply-time" dateTime={latest}>Last reply {lastReplyLabel}</time>
-                  : <span aria-hidden="true">›</span>}
-              </button> : null}
+                {lastReplyLabel ? <time className="thread-reply-time" dateTime={latest} title={lastReplyTimestamp}>Last reply {lastReplyLabel}</time>
+                  : !startThread && <span aria-hidden="true">›</span>}
+              </button>}
             </div>;
           }} />
         {offlineSharedThreadId ? composer(offlineSharedThreadId, "Reply to thread", "Reply to thread")
@@ -1794,7 +1802,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 {renderReactions(parentMessage)}</Message>}
               onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
               autoRead={autoRead && localThread?.page.after === undefined} readPosition={threadReadThrough} readVisit={route} offline={status === "offline"}
-              history={timelineHistory("thread")} replyCount={replyCount(parentMessage.id)}
+              history={timelineHistory("thread")} replyCount={replyCount(parentMessage.id)} calendarDays={calendarDays}
               pending={sharedTimelines?.pendingReplies.get(parentMessage.id)} sharedOffline={shared.snapshot?.offline}
               onRetryDelivery={sharedLink ? retrySharedDelivery : undefined}
               firstUnread={firstUnread(activeReplies, threadReadThrough)?.id} markingRead={actionsInFlight.includes("read:" + parentMessage.id)}
