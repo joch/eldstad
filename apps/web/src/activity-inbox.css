@@ -79,7 +79,7 @@
   box-shadow: inset 2px 0 var(--accent);
 }
 
-@media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+@media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
   .activity-feed-section, .activity-feed-row, .activity-feed-empty { padding-inline: 6px; }
   .workspace .activity-back.mobile-only {
     display: inline-flex;

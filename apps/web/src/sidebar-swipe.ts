@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 
-export const phoneLayoutQuery = "(max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px)";
+// A software keyboard can make a native iPad web view shorter without changing the device size.
+export const phoneLayoutQuery = "(max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px))";
 
 type Point = { clientX: number; clientY: number };
 type SwipeStart = Point & { identifier: number; claimed: boolean };

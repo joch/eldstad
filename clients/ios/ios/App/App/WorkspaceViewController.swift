@@ -12,6 +12,43 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     var onWorkspaceEntered: (() -> Void)?
     var onRelayNotificationUnavailable: (() -> Void)?
 
+    private static let phoneWorkspaceStyles = """
+        /* Keep the home-indicator inset without stacking extra space below the tabs. */
+        .workspace.mobile-overview > .mobile-navigation {
+            padding-bottom: max(6px, var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+        }
+        """
+
+    // Older servers treat the keyboard-shortened iPad viewport as a landscape phone in both CSS and React.
+    private static let legacyTabletLayoutScript = #"""
+        (() => {
+            const landscapePhone = "(pointer: coarse) and (orientation: landscape) and (max-height: 480px)";
+            const compactWidth = "(max-width: 680px)";
+            const legacyPhoneLayout = `${compactWidth}, ${landscapePhone}`;
+            const matchMedia = window.matchMedia.bind(window);
+            window.matchMedia = query => matchMedia(query === legacyPhoneLayout ? compactWidth : query);
+
+            const legacyLandscape = /^(?:\(pointer:coarse\)and\(orientation:landscape\)|\(orientation:landscape\)and\(pointer:coarse\))and(?:\(max-height:480px\)|\(height<=480px\))$/;
+            function updateLayoutStyles(sheet) {
+                if (!sheet?.href) return;
+                const url = new URL(sheet.href);
+                if (url.origin !== location.origin || !/^\/assets\/index-[^/]+\.css$/.test(url.pathname)) return;
+                for (const rule of sheet.cssRules) {
+                    if (!(rule instanceof CSSMediaRule)) continue;
+                    const queries = rule.media.mediaText.split(",");
+                    const remaining = queries.filter(query => !legacyLandscape.test(query.replace(/\s/g, "")));
+                    if (remaining.length !== queries.length) rule.media.mediaText = remaining.join(",") || "not all";
+                }
+            }
+            document.addEventListener("load", event => {
+                if (event.target instanceof HTMLLinkElement) updateLayoutStyles(event.target.sheet);
+            }, true);
+            document.addEventListener("DOMContentLoaded", () => {
+                for (const sheet of document.styleSheets) updateLayoutStyles(sheet);
+            }, { once: true });
+        })();
+        """#
+
     private static let macWorkspaceStyles = """
         /* Paint up to the Mac window chrome while retaining the headers' safe-area spacing. */
         .rail-column > .rail, .thread-column > .thread {
@@ -54,12 +91,26 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         // The server WebView has no Capacitor bridge. Observe layout and the signed-in label in an isolated world.
+        let workspaceStyles: String?
         if ProcessInfo.processInfo.isEldstadRunningOnMac {
+            workspaceStyles = Self.macWorkspaceStyles
+        } else if UIDevice.current.userInterfaceIdiom == .phone {
+            workspaceStyles = Self.phoneWorkspaceStyles
+        } else if UIDevice.current.userInterfaceIdiom == .pad {
+            workspaceStyles = nil
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: Self.legacyTabletLayoutScript, injectionTime: .atDocumentStart,
+                forMainFrameOnly: true, in: .page
+            ))
+        } else {
+            workspaceStyles = nil
+        }
+        if let workspaceStyles {
             configuration.userContentController.addUserScript(WKUserScript(
                 source: """
-                    const macStyles = document.createElement("style");
-                    macStyles.textContent = `\(Self.macWorkspaceStyles)`;
-                    document.head.append(macStyles);
+                    const style = document.createElement("style");
+                    style.textContent = `\(workspaceStyles)`;
+                    document.head.append(style);
                     """,
                 injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
             ))
@@ -276,10 +327,12 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         webView.scrollView.panGestureRecognizer.require(toFail: backGesture)
         view.backgroundColor = .systemBackground
         view.addSubview(webView)
-        // Resize the phone's web view for a docked keyboard while keeping the resting view edge to edge.
+        // Keep the web view's top fixed while UIKit makes room for a docked keyboard or input assistant.
         let keyboard = view.keyboardLayoutGuide
         keyboard.usesBottomSafeArea = false
-        let bottom = traitCollection.userInterfaceIdiom == .phone ? keyboard.topAnchor : view.bottomAnchor
+        let idiom = traitCollection.userInterfaceIdiom
+        let followsKeyboard = idiom == .phone || (idiom == .pad && !ProcessInfo.processInfo.isEldstadRunningOnMac)
+        let bottom = followsKeyboard ? keyboard.topAnchor : view.bottomAnchor
         NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: view.topAnchor),
             webView.bottomAnchor.constraint(equalTo: bottom),

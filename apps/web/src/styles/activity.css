@@ -29,7 +29,7 @@
   gap: 24px;
 }
 
-@media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
+@media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
   .activity { --activity-gutter: 14px; }
   :is(.activity-inbox, .saved-messages) { padding-block-start: 16px; }
 }
