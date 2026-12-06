@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ChatAuthor, ChatPerson, MessageReaction, MessageReactionEmoji, MessageReactionPeople, SetReactionInput, WorkspaceEmoji } from "@eldstad/protocol";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
@@ -6,7 +7,7 @@ import { messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { WorkspaceEmojiImage, workspaceEmojiLabel } from "./workspace-emoji-image";
-import { MessageReactionPicker, reactionEmojiLabel } from "./message-reaction-picker";
+import { reactionEmojiLabel } from "./message-reaction-picker";
 import "./message-reactions.css";
 
 type ReactToMessage = (input: SetReactionInput) => void;
@@ -69,8 +70,8 @@ function ReactionPreview({ id, anchor, people, onEnter, onLeave }: {
     anchor.closest("dialog[open]") ?? document.body);
 }
 
-export function ReactionList({ reactions, disabled, canAddReaction, canUseCustomEmoji, onReaction, loadPeople }: {
-  reactions: MessageReaction[]; disabled: boolean; canAddReaction: boolean; canUseCustomEmoji: boolean;
+export function ReactionList({ reactions, disabled, onReaction, loadPeople }: {
+  reactions: MessageReaction[]; disabled: boolean;
   onReaction: ReactToMessage; loadPeople?: LoadReactionPeople;
 }) {
   const previewId = useId();
@@ -121,7 +122,6 @@ export function ReactionList({ reactions, disabled, canAddReaction, canUseCustom
     leaveTimer.current = window.setTimeout(() => setHovered(undefined), 140);
   }
 
-  if (!reactions.length && !canAddReaction) return null;
   return <div className="reaction-list" role="group" aria-label="Reactions">
     {reactions.map(({ emoji, count, reacted, customEmoji }) => <button key={emoji} type="button" className="reaction-chip"
       aria-label={reactionLabel({ emoji, customEmoji }, count)} aria-describedby={previewOpen && anchor?.emoji === emoji ? previewId : undefined}
@@ -139,32 +139,31 @@ export function ReactionList({ reactions, disabled, canAddReaction, canUseCustom
       onClick={() => onReaction(customEmoji ? { customEmojiId: customEmoji.id, reacted: !reacted } : { emoji, reacted: !reacted })}>
       <ReactionGlyph emoji={emoji} customEmoji={customEmoji} /><span>{count}</span>
     </button>)}
-    {canAddReaction && <MessageReactionPicker disabled={disabled} reactions={reactions}
-      canUseCustomEmoji={canUseCustomEmoji} onReaction={onReaction} />}
     {previewOpen && people && anchor && <ReactionPreview id={previewId} anchor={anchor.element} people={people}
       onEnter={() => window.clearTimeout(leaveTimer.current)} onLeave={finishHover} />}
   </div>;
 }
 
 export function MessageControls({ url, unreadDisabled, pinned, pinDisabled, saved, saveDisabled,
-  onMarkUnread, onTogglePin, onToggleSave, onReply, replyTrigger, onEdit, onDelete, onReport, onViewReactions, onAskAgent }: {
+  onMarkUnread, onTogglePin, onToggleSave, reactionPicker, reply, onEdit, onDelete, onReport, onViewReactions, onAskAgent }: {
   url: string; unreadDisabled: boolean;
   pinned?: boolean; pinDisabled?: boolean; onTogglePin?: () => void;
   saved?: boolean; saveDisabled?: boolean; onToggleSave?: () => void;
-  onMarkUnread?: () => void; onReply?: () => void; onEdit?: () => void; onDelete?: () => void;
+  onMarkUnread?: () => void; onEdit?: () => void; onDelete?: () => void;
   onViewReactions?: (opener: HTMLElement) => void;
   onReport?: (opener: HTMLElement) => void;
   onAskAgent?: () => void;
-  replyTrigger?: { id: string; expanded: boolean };
+  reactionPicker?: ReactNode;
+  reply?: { id: string; expanded: boolean; onOpen: () => void };
 }) {
   const menuTrigger = useRef<HTMLElement>(null);
   return <div className="message-controls">
-    {onReply && replyTrigger && <button type="button" id={replyTrigger.id} className="message-action" aria-label="Reply in thread"
-      title="Reply in thread" aria-expanded={replyTrigger.expanded} aria-controls={replyTrigger.expanded ? "thread-view" : undefined}
-      onClick={onReply}><ChatIcon name="reply" /></button>}
+    {reactionPicker}
+    {reply && <button type="button" id={reply.id} className="message-action" aria-label="Reply in thread"
+      title="Reply in thread" aria-expanded={reply.expanded} aria-controls={reply.expanded ? "thread-view" : undefined}
+      onClick={reply.onOpen}><ChatIcon name="reply" /></button>}
     <ActionMenu kind="message" openerRef={menuTrigger}>{(close) => <>
       {onEdit && <button type="button" onClick={() => { close(); onEdit(); }}><ChatIcon name="edit" /> Edit message</button>}
-      {onReply && !replyTrigger && <button type="button" onClick={() => { close(); onReply(); }}><ChatIcon name="reply" /> Reply in thread</button>}
       {onAskAgent && <button type="button" onClick={() => { close(); onAskAgent(); }}><ChatIcon name="sparkles" /> Ask Agent</button>}
       <CopyLinkAction url={url} target="message" />
       {onToggleSave && <button type="button" disabled={saveDisabled} onClick={() => { close(); onToggleSave(); }}>
