@@ -23,7 +23,7 @@
   flex-direction: column;
   height: 100dvh;
   min-width: 0;
-  background: var(--paper);
+  background: var(--conversation-surface);
 }
 
 .guest-workspace-header, .guest-channel-header {
@@ -35,7 +35,7 @@
   border-bottom: 1px solid var(--divider);
 }
 
-.guest-workspace-header { background: var(--rail); }
+.guest-workspace-header { border-color: var(--navigation-divider); background: var(--navigation-surface); }
 .guest-workspace-header .brand-mark { width: 27px; height: 27px; border-radius: 8px; }
 .guest-workspace-header .brand-mark::before { width: 10px; height: 13px; }
 
@@ -84,8 +84,8 @@
 
 .guest-channel-actions :is(a[aria-current], button[aria-expanded="true"]) {
   border-color: transparent;
-  color: var(--accent);
-  background: var(--selected);
+  color: var(--ink);
+  background: var(--navigation-selected);
 }
 .guest-unread-count {
   min-inline-size: 1.25em;
@@ -139,7 +139,7 @@
 
 .guest-composer {
   padding: 12px var(--guest-content-gutter);
-  background: var(--paper);
+  background: var(--conversation-surface);
 }
 
 .guest-search-form, .guest-subheading, .guest-status {
@@ -157,7 +157,7 @@
   padding: 5px;
   border: 1px solid var(--control-border);
   border-radius: 10px;
-  background: var(--surface);
+  background: var(--composer-surface);
 }
 .guest-composer-row:focus-within { border-color: var(--focus); }
 

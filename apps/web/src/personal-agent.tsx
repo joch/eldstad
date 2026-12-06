@@ -279,9 +279,12 @@ function AgentExchange({ run, user, name, originLink, onOpenTask, onDecision, on
 }
 
 export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, search, sidebarSwipeRef, originLink,
-  taskChannels, onOpenRun, onStarted, onSessionExpired, onSaveThreadDraft, agentContext, onClearAgentContext }: {
+  taskChannels, onOpenRun, onStarted, onSessionExpired, onSaveThreadDraft, agentContext, onClearAgentContext, demo,
+  onOpenProviderSettings }: {
   agent: AgentData;
   user: ChatUser;
+  demo: boolean;
+  onOpenProviderSettings?: (opener: HTMLButtonElement) => void;
   focusRun?: string;
   sidebar: ReactNode;
   headingRef: RefObject<HTMLHeadingElement | null>;
@@ -409,9 +412,18 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
       onSaved={() => { setSaved("MCP connections saved."); closeConnections(); }} />}
     {failed && <div className="connection"><p role="alert">Could not load your agent.</p>
       <button type="button" className="text-button" onClick={agent.refresh}>Try again</button></div>}
-    {data && !data.available && <div className="connection">
-      <p>A workspace owner can set the personal agent’s model in Settings → Workspace → AI &amp; agents → AI providers.</p>
-    </div>}
+    {data && !data.available && <section className="personal-agent-unavailable" aria-labelledby="personal-agent-availability">
+      <h2 id="personal-agent-availability">{onOpenProviderSettings ? "Set up the personal agent" : "Personal agent unavailable"}</h2>
+      {onOpenProviderSettings ? <>
+        <ol>
+          <li>If no provider is configured, add its API key on the server and restart Eldstad.</li>
+          <li>Choose a provider and save a personal agent model in AI providers.</li>
+        </ol>
+        <button type="button" className="primary" aria-haspopup="dialog"
+          onClick={(event) => onOpenProviderSettings(event.currentTarget)}>Open AI providers</button>
+      </> : <p>{demo ? "The personal agent isn’t set up in this demo."
+        : "Ask a workspace owner to set up a provider and choose a model for your personal agent."}</p>}
+    </section>}
     {!data && !failed && <p className="timeline empty" role="status">Opening your agent…</p>}
     {renaming && data?.agent ? <div className="timeline">
       <AgentNameForm current={data.agent.name} onCancel={finishRename} onSave={async (name) => {

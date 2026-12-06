@@ -790,7 +790,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     setAccountPanel(undefined);
     setSecurityError(undefined);
     setSsoResult(undefined);
-    requestAnimationFrame(() => (opener?.isConnected ? opener : accountButton.current)?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      const fallback = personalAgentLink ? agentHeading.current : accountButton.current;
+      (opener?.isConnected ? opener : fallback)?.focus({ preventScroll: true });
+    });
   }
 
   async function signOut() {
@@ -1284,7 +1287,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return (
       <div className={`workspace${activityOpen ? " mobile-overview" : ""}`}>
         {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>}
-        {personalAgentLink ? <PersonalAgentPage agent={personalAgent} user={user} focusRun={personalAgentLink.runId}
+        {personalAgentLink ? <PersonalAgentPage agent={personalAgent} user={user} focusRun={personalAgentLink.runId} demo={demo}
+          onOpenProviderSettings={workspace?.role === "owner" && workspace.canManageMembers && !workspace.communityMode
+            ? (opener) => openSettings({ section: "ai-providers" }, opener) : undefined}
           sidebar={renderDestinationBack()} headingRef={agentHeading} search={renderSearchButton()} sidebarSwipeRef={sidebarSwipeRef}
           originLink={personalAgentOriginLink} onStarted={resumeAgentSetup} onSessionExpired={onSignOut}
           taskChannels={directory?.channels ?? []} onOpenRun={selectPersonalAgent} onSaveThreadDraft={saveAgentThreadDraft}
