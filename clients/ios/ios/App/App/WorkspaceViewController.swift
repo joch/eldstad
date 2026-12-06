@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import OSLog
 
 enum WorkspaceSurface: String {
     case loading, unavailable, desktop, workspace, list, detail
@@ -65,6 +66,16 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     private static let attachmentPath =
         #"^/api/(?:chat/channels/[0-9a-f-]{36}/attachments|guest/files)/[0-9a-f-]{36}$"#
 
+    private enum ContentRecovery {
+        case idle
+        case waiting(URL)
+        case reloading(URL)
+        case recovered(TimeInterval)
+        case failed
+    }
+
+    private static let recoveryLog = Logger(subsystem: "cloud.eldstad.app", category: "WorkspaceRecovery")
+
     private let origin: WorkspaceOrigin
     private let destination: URL
     private let webView: WKWebView
@@ -75,7 +86,12 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     private var workspaceName: String?
     private var tabBarHeight: CGFloat?
     private(set) var signedIn = false
-    private var contentProcessTerminated = false
+    private var contentRecovery = ContentRecovery.idle
+    private var lastWorkspaceURL: URL
+    private var urlObservation: NSKeyValueObservation?
+    private var recoveryNavigation: WKNavigation?
+    private var recoveryDocumentCommitted = false
+    private var recoveryTimeout: Task<Void, Never>?
     private var pendingRelayReference: UUID?
     private var resolvingRelayReference: UUID?
     private var activeDownload: (task: WKDownload, file: WorkspaceDownloadFile?)?
@@ -85,6 +101,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         self.origin = origin
         let relayReference = WorkspaceOrigin.relayReference(destination.path)
         self.destination = relayReference == nil ? destination : origin.url
+        self.lastWorkspaceURL = self.destination
         self.pendingRelayReference = relayReference
         self.compactRailExpanded = compactRailExpanded
 
@@ -293,10 +310,10 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 function reportWorkspace() {
                     pending = false;
                     // Legacy workspaces and sign-in screens still need a way back to the picker.
+                    const signedIn = Boolean(document.querySelector("#root :is(.workspace, .guest-workspace)"));
+                    const ready = signedIn || Boolean(document.querySelector("#root .gate :is(input, button, [role=alert])"));
                     const fallback = () => {
-                        if (document.querySelector(
-                            "#root :is(.workspace, .guest-workspace), #root .gate :is(input, button, [role=alert])"
-                        )) return "unavailable";
+                        if (ready) return "unavailable";
                         const opening = document.querySelector("#root .gate [role=status]");
                         return timedOut && !opening ? "unavailable" : "loading";
                     };
@@ -324,7 +341,8 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                     }
                     const message = {
                         surface,
-                        signedIn: Boolean(document.querySelector("#root :is(.workspace, .guest-workspace)")),
+                        signedIn,
+                        ready,
                         name: root.dataset.eldstadWorkspaceName ?? null,
                         tabBarHeight: expandedList ? tabBarHeight : null
                     };
@@ -367,6 +385,10 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     override func viewDidLoad() {
         super.viewDidLoad()
         webView.navigationDelegate = self
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] webView, _ in
+            guard let self, let url = webView.url, self.origin.contains(url) else { return }
+            self.lastWorkspaceURL = url
+        }
         webView.uiDelegate = self
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -405,7 +427,13 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        contentProcessTerminated = false
+        switch contentRecovery {
+        case .waiting, .reloading, .failed:
+            // Recovery owns the loading UI. A delayed callback must not hide Retry or Workspaces.
+            return
+        case .idle, .recovered:
+            break
+        }
         pushSubscription.sessionChanged()
         signedIn = false
         updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
@@ -416,19 +444,92 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         applyWideRail()
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if let recoveryNavigation, navigation === recoveryNavigation { recoveryDocumentCommitted = true }
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        contentProcessTerminated = true
+        Self.recoveryLog.notice("Workspace web content process terminated")
         pushSubscription.sessionChanged()
         signedIn = false
+
+        switch contentRecovery {
+        case .idle:
+            contentRecovery = .waiting(lastWorkspaceURL)
+        case let .recovered(at) where ProcessInfo.processInfo.systemUptime - at >= 30:
+            // Successful navigation alone cannot reset the retry budget if rendering keeps failing.
+            contentRecovery = .waiting(lastWorkspaceURL)
+        case .recovered:
+            showRecoveryFailure(at: lastWorkspaceURL)
+            return
+        case let .reloading(url):
+            showRecoveryFailure(at: url)
+            return
+        case .waiting, .failed:
+            return
+        }
+
+        if parent == nil {
+            updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
+        } else {
+            recoverWaitingWorkspace()
+        }
+    }
+
+    private func recoverWaitingWorkspace() {
+        guard parent != nil, case let .waiting(url) = contentRecovery else { return }
+        reloadWorkspace(at: url)
+    }
+
+    private func reloadWorkspace(at url: URL) {
+        recoveryTimeout?.cancel()
+        recoveryDocumentCommitted = false
+        contentRecovery = .reloading(url)
+        var loading = UIContentUnavailableConfiguration.loading()
+        loading.text = "Reopening workspace…"
+        contentUnavailableConfiguration = loading
         updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
-        if parent != nil { webView.reload() }
+
+        Self.recoveryLog.notice("Reloading workspace after web content termination")
+        let reload = webView.url == url ? webView.reload() : nil
+        recoveryNavigation = reload ?? webView.load(URLRequest(url: url))
+        guard recoveryNavigation != nil else {
+            showRecoveryFailure(at: url)
+            return
+        }
+
+        recoveryTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled else { return }
+            self?.showRecoveryFailure(at: url)
+        }
+    }
+
+    private func showRecoveryFailure(at url: URL) {
+        recoveryTimeout?.cancel()
+        recoveryTimeout = nil
+        contentRecovery = .failed
+        recoveryNavigation = nil
+        recoveryDocumentCommitted = false
+        webView.stopLoading()
+        Self.recoveryLog.notice("Workspace recovery requires a manual retry")
+
+        var failure = UIContentUnavailableConfiguration.empty()
+        failure.text = "Couldn’t reopen workspace"
+        failure.button = .bordered()
+        failure.button.title = "Retry"
+        failure.buttonProperties.primaryAction = UIAction { [weak self] _ in
+            self?.reloadWorkspace(at: url)
+        }
+        contentUnavailableConfiguration = failure
+        updateWorkspaceState(.unavailable, name: nil, tabBarHeight: nil)
     }
 
     func resume(compactRailExpanded: Bool) {
         onWorkspaceState?(surface, workspaceName, tabBarHeight)
         if signedIn { onWorkspaceEntered?() }
         setCompactRailExpanded(compactRailExpanded)
-        if contentProcessTerminated { webView.reload() }
+        recoverWaitingWorkspace()
         resolveRelayNotification()
     }
 
@@ -439,6 +540,13 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             return
         }
         pendingRelayReference = nil
+        switch contentRecovery {
+        case .waiting, .reloading, .failed:
+            reloadWorkspace(at: destination)
+            return
+        case .idle, .recovered:
+            break
+        }
         guard signedIn, let currentURL = webView.url, origin.contains(currentURL) else {
             webView.load(URLRequest(url: destination))
             return
@@ -448,7 +556,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             "history.pushState(null, '', path); window.dispatchEvent(new PopStateEvent('popstate'));",
             arguments: ["path": destination.path], in: nil, in: .defaultClient,
             completionHandler: { [weak self] result in
-                guard case .failure = result, let self, self.webView.url == currentURL else { return }
+                guard case .failure = result, let self, self.signedIn, self.webView.url == currentURL else { return }
                 self.webView.load(URLRequest(url: destination))
             }
         )
@@ -509,6 +617,20 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         }
         guard let value = state["surface"] as? String,
               let surface = WorkspaceSurface(rawValue: value) else { return }
+        switch contentRecovery {
+        case .waiting, .failed:
+            return
+        case .reloading:
+            guard recoveryDocumentCommitted, state["ready"] as? Bool == true else { return }
+            recoveryTimeout?.cancel()
+            recoveryTimeout = nil
+            recoveryNavigation = nil
+            contentRecovery = .recovered(ProcessInfo.processInfo.systemUptime)
+            contentUnavailableConfiguration = nil
+            Self.recoveryLog.notice("Workspace became available after recovery")
+        case .idle, .recovered:
+            break
+        }
         let nextSignedIn = state["signedIn"] as? Bool == true
         if nextSignedIn != signedIn {
             pushSubscription.sessionChanged()
@@ -723,8 +845,24 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         present(alert, animated: true)
     }
 
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if let recoveryNavigation, navigation === recoveryNavigation, case let .reloading(url) = contentRecovery {
+            showRecoveryFailure(at: url)
+        }
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if (error as NSError).code == NSURLErrorCancelled { return }
+        let cause = error as NSError
+        if cause.domain == NSURLErrorDomain && cause.code == NSURLErrorCancelled { return }
+        switch contentRecovery {
+        case let .reloading(url):
+            if let recoveryNavigation, navigation === recoveryNavigation { showRecoveryFailure(at: url) }
+            return
+        case .waiting, .failed:
+            return
+        case .idle, .recovered:
+            break
+        }
         updateWorkspaceState(.unavailable, name: nil, tabBarHeight: nil)
         let alert = UIAlertController(
             title: "Couldn’t open workspace", message: "Check your connection and try again.", preferredStyle: .alert
