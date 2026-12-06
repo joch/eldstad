@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { continuesMessageGroup, threadReplyPreview } from "./conversation-timeline.ts";
+import { continuesMessageGroup, observeTimelineViewport, threadReplyPreview } from "./conversation-timeline.ts";
 
 const timestamp = (hour, minute) => new Date(2026, 10, 26, hour, minute).toISOString();
 const person = (id, extra = {}) => ({ id, name: id, ...extra });
@@ -40,4 +40,68 @@ test("uses the latest nondeleted reply and up to three distinct visible authors"
     message(nora, timestamp(10, 3)), message(nora, timestamp(10, 4)), deleted];
   assert.deepEqual(threadReplyPreview(replies), { people: [nora, peer, kim], latest: timestamp(10, 4) });
   assert.deepEqual(threadReplyPreview([deleted]), { people: [], latest: undefined });
+});
+
+function timelineViewport(t, distanceFromEnd) {
+  const timeline = Object.assign(new EventTarget(), { clientHeight: 600, scrollHeight: 1800 });
+  let scrollTop = 1200 - distanceFromEnd;
+  Object.defineProperty(timeline, "scrollTop", {
+    get: () => scrollTop,
+    set: (top) => { scrollTop = Math.min(top, timeline.scrollHeight - timeline.clientHeight); },
+  });
+  let notifyResize;
+  const previousObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { notifyResize = callback; }
+    observe(element) { assert.equal(element, timeline); }
+    disconnect() { notifyResize = undefined; }
+  };
+  t.after(() => {
+    if (previousObserver) globalThis.ResizeObserver = previousObserver;
+    else delete globalThis.ResizeObserver;
+  });
+  const changed = t.mock.fn();
+  const stop = observeTimelineViewport(timeline, changed);
+  t.after(stop);
+  return {
+    timeline, changed,
+    resize(height, scrollBeforeResize = false) {
+      timeline.clientHeight = height;
+      if (scrollBeforeResize) timeline.dispatchEvent(new Event("scroll"));
+      notifyResize();
+    },
+  };
+}
+
+test("keeps the end visible as keyboard and composer reduce the timeline height", (t) => {
+  const { timeline, changed, resize } = timelineViewport(t, 1);
+  resize(350, true);
+  assert.equal(timeline.scrollTop, timeline.scrollHeight - timeline.clientHeight);
+  assert.equal(changed.mock.callCount(), 1);
+  resize(290);
+  assert.equal(timeline.scrollTop, timeline.scrollHeight - timeline.clientHeight);
+  assert.equal(changed.mock.callCount(), 2);
+});
+
+test("preserves a reader's scroll position even just above the latest message", (t) => {
+  const { timeline, resize } = timelineViewport(t, 0);
+  timeline.scrollTop -= 35;
+  timeline.dispatchEvent(new Event("scroll"));
+  resize(350);
+  assert.equal(timeline.scrollTop, 1165);
+  timeline.scrollTop = timeline.scrollHeight - timeline.clientHeight;
+  timeline.dispatchEvent(new Event("scroll"));
+  resize(290);
+  assert.equal(timeline.scrollTop, timeline.scrollHeight - timeline.clientHeight);
+});
+
+test("does not scroll on the initial observation or while the timeline is hidden", (t) => {
+  const { timeline, resize } = timelineViewport(t, 0);
+  timeline.scrollTop = 500;
+  resize(600);
+  assert.equal(timeline.scrollTop, 500);
+  timeline.dispatchEvent(new Event("scroll"));
+  resize(0, true);
+  resize(350);
+  assert.equal(timeline.scrollTop, 500);
 });

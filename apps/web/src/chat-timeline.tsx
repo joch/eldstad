@@ -7,7 +7,7 @@ import { Message, messageAnchor } from "./chat-message";
 import type { OpenMemberProfile, RemoveLinkPreview, SaveMessageEdit } from "./chat-message";
 import type { ChatRoute } from "./chat-navigation";
 import type { TimelinePosition } from "./conversation-cache";
-import { continuesMessageGroup } from "./conversation-timeline";
+import { continuesMessageGroup, distanceFromTimelineEnd, observeTimelineViewport } from "./conversation-timeline";
 import "./conversation-timeline.css";
 import { MessageText } from "./message-text";
 import { useTimeFormatters } from "./time-format";
@@ -142,7 +142,7 @@ export function Timeline({
   const readProgress = useRef({ visit: readVisit, position: readPosition, heldUnread: false, attempted: undefined as number | undefined });
 
   const updateJump = useCallback((element: HTMLDivElement) => {
-    const visible = element.clientHeight > 0 && element.scrollHeight - element.clientHeight - element.scrollTop > 120;
+    const visible = element.clientHeight > 0 && distanceFromTimelineEnd(element) > 120;
     if (!visible && element.clientHeight > 0 && document.activeElement === jumpButton.current) {
       element.focus({ preventScroll: true });
     }
@@ -177,7 +177,7 @@ export function Timeline({
       element.scrollTop = element.scrollHeight;
     }
     positioned.current = true;
-    stickToEnd.current = element.scrollHeight - element.clientHeight - element.scrollTop < 64;
+    stickToEnd.current = distanceFromTimelineEnd(element) < 64;
   }, [lastMessage, scope]);
 
   useLayoutEffect(() => {
@@ -187,7 +187,7 @@ export function Timeline({
     const save = () => {
       timer = undefined;
       if (!element.clientHeight) return;
-      if (element.scrollHeight - element.clientHeight - element.scrollTop < 64) return onPositionChange(undefined);
+      if (distanceFromTimelineEnd(element) < 64) return onPositionChange(undefined);
       const top = element.getBoundingClientRect().top;
       const anchor = Array.from(element.children).find((child) => child.tagName === "ARTICLE" && child.id && child.getBoundingClientRect().bottom > top);
       if (anchor) onPositionChange({ anchorId: anchor.id, offset: Math.round(anchor.getBoundingClientRect().top - top) });
@@ -241,15 +241,16 @@ export function Timeline({
   useLayoutEffect(() => {
     const element = list.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => updateJump(element));
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeTimelineViewport(element, () => {
+      if (element.clientHeight) stickToEnd.current = distanceFromTimelineEnd(element) < 64;
+      updateJump(element);
+    });
   }, [updateJump]);
 
   const checkReadPosition = useEffectEvent((element: HTMLDivElement) => {
     const progress = readProgress.current;
     if (!element.clientHeight || document.visibilityState !== "visible" || !document.hasFocus() || document.querySelector("dialog:modal")) return;
-    if (element.scrollHeight - element.clientHeight - element.scrollTop > 2) {
+    if (distanceFromTimelineEnd(element) > 2) {
       if (!markingRead) progress.attempted = undefined;
       return;
     }
@@ -326,7 +327,12 @@ export function Timeline({
   return (
     <div className="conversation-timeline">
       {(showJump || history?.newer) && <button type="button" className="timeline-jump" ref={jumpButton}
-        disabled={history?.busy} onClick={jumpToLatest}>
+        disabled={history?.busy}
+        onMouseDown={(event) => {
+          // A pointer press should keep the composer's selection and software keyboard.
+          if (event.button === 0 && document.activeElement?.matches(".composer textarea")) event.preventDefault();
+        }}
+        onClick={jumpToLatest}>
         <ChatIcon name="chevronDown" /> Jump to latest
       </button>}
       <div className="timeline" ref={list} role="log" tabIndex={-1} aria-label={scope === "channel" ? "Channel messages" : "Thread replies"}
@@ -334,10 +340,6 @@ export function Timeline({
         onLoad={({ currentTarget, target }) => {
           if (!(target instanceof HTMLImageElement)) return;
           if (stickToEnd.current) currentTarget.scrollTop = currentTarget.scrollHeight;
-          updateJump(currentTarget);
-        }}
-        onScroll={({ currentTarget }) => {
-          stickToEnd.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 64;
           updateJump(currentTarget);
         }}>
         {threadParent && <>

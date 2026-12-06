@@ -31,3 +31,35 @@ export function threadReplyPreview(replies: ChatMessage[]) {
   }
   return { people, latest };
 }
+
+export function distanceFromTimelineEnd(element: HTMLElement) {
+  return element.scrollHeight - element.clientHeight - element.scrollTop;
+}
+
+export function observeTimelineViewport(element: HTMLElement, onChange: () => void) {
+  let height = element.clientHeight;
+  let atEnd = height > 0 && distanceFromTimelineEnd(element) <= 2;
+
+  function onScroll() {
+    // Layout can dispatch a scroll event before ResizeObserver delivers the new height.
+    if (!height || element.clientHeight !== height) return;
+    atEnd = distanceFromTimelineEnd(element) <= 2;
+    onChange();
+  }
+
+  const observer = new ResizeObserver(() => {
+    const nextHeight = element.clientHeight;
+    if (nextHeight && nextHeight !== height) {
+      if (atEnd) element.scrollTop = element.scrollHeight;
+      atEnd = distanceFromTimelineEnd(element) <= 2;
+    }
+    height = nextHeight;
+    onChange();
+  });
+  observer.observe(element);
+  element.addEventListener("scroll", onScroll, { passive: true });
+  return () => {
+    observer.disconnect();
+    element.removeEventListener("scroll", onScroll);
+  };
+}
