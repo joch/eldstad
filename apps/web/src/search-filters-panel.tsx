@@ -1,16 +1,61 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { ChatIcon } from "./chat-icons";
 import { normalizeSearchText } from "./search-destinations";
 import { emptySearchFilters, searchDateOptions } from "./search-filters";
-import type { SearchDate, SearchFilters } from "./search-filters";
+import type { SearchFilters } from "./search-filters";
 
 export type SearchFilterChoice = { id: string; label: string };
-type FilterField = "channelId" | "authorId" | "date";
-const fields = [
-  { key: "channelId", label: "In", icon: "conversation" },
-  { key: "authorId", label: "From", icon: "people" },
-  { key: "date", label: "Date", icon: "calendar" },
+export const searchFilterFields = [
+  { key: "channelId", label: "Conversation", icon: "conversation", unavailable: "Unavailable conversation" },
+  { key: "authorId", label: "Author", icon: "people", unavailable: "Selected author" },
+  { key: "date", label: "Date", icon: "calendar", unavailable: "Selected date" },
 ] as const;
+export type SearchFilterField = typeof searchFilterFields[number]["key"];
+
+export function withSearchFilter(filters: SearchFilters, field: SearchFilterField, id: string): SearchFilters {
+  if (field === "date") {
+    const date = searchDateOptions.find((option) => option.id === id)?.id ?? "";
+    return { ...filters, date };
+  }
+  return { ...filters, [field]: id };
+}
+
+export function SearchFilterOptions({ field, choices, value, onChoose, children }: {
+  field: SearchFilterField;
+  choices: readonly SearchFilterChoice[];
+  value: string;
+  onChoose: (id: string) => void;
+  children?: ReactNode;
+}) {
+  const [query, setQuery] = useState("");
+  const options = useRef<HTMLDivElement>(null);
+  const optionsId = useId();
+  const term = normalizeSearchText(query);
+  const visibleChoices = choices.filter(({ label }) => normalizeSearchText(label).includes(term));
+  const fieldLabel = searchFilterFields.find(({ key }) => key === field)?.label;
+  const searchLabel = field === "channelId" ? "Find a conversation" : "Find an author";
+
+  useLayoutEffect(() => {
+    (options.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')
+      ?? options.current?.querySelector<HTMLButtonElement>("button"))?.focus();
+  }, []);
+
+  return <>
+    {choices.length > 8 && <div className="search-choice-controls"><div className="search-input-row">
+      <ChatIcon name="search" />
+      <input type="search" aria-label={searchLabel} placeholder={searchLabel} aria-controls={optionsId}
+        value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
+    </div></div>}
+    <div className="search-filter-options" id={optionsId} ref={options} role="group" aria-label={fieldLabel}>
+      {visibleChoices.map(({ id, label }) =>
+        <button type="button" key={id} className="search-filter-option" aria-pressed={id === value}
+          onClick={() => onChoose(id)}>{label}{id === value && <ChatIcon name="check" />}</button>)}
+      {!visibleChoices.length && <p className="search-status" role="status">No matching options.</p>}
+      {children}
+    </div>
+  </>;
+}
 
 export function SearchFiltersPanel({ titleId, pending, channelChoices, authorChoices, resultCount, onChange, onBack, onApply }: {
   titleId: string;
@@ -22,34 +67,23 @@ export function SearchFiltersPanel({ titleId, pending, channelChoices, authorCho
   onBack: () => void;
   onApply: () => void;
 }) {
-  const [field, setField] = useState<FilterField>();
-  const [query, setQuery] = useState("");
-  const focusField = useRef<FilterField>(undefined);
+  const [field, setField] = useState<SearchFilterField>();
+  const focusField = useRef<SearchFilterField>(undefined);
   const panel = useRef<HTMLDivElement>(null);
-  const optionsId = useId();
   const choices = { channelId: channelChoices, authorId: authorChoices, date: searchDateOptions };
-  const selectedField = fields.find(({ key }) => key === field);
+  const selectedField = searchFilterFields.find(({ key }) => key === field);
 
   useLayoutEffect(() => {
-    const selector = field ? 'button[aria-pressed="true"]' : `button[data-filter-field="${focusField.current ?? "channelId"}"]`;
-    (panel.current?.querySelector<HTMLElement>(selector)
-      ?? panel.current?.querySelector<HTMLElement>("button"))?.focus({ preventScroll: !field });
+    if (field) return;
+    const selector = `button[data-filter-field="${focusField.current ?? "channelId"}"]`;
+    panel.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
   }, [field]);
 
   function backToFields() {
     focusField.current = field;
     setField(undefined);
-    setQuery("");
   }
 
-  function choose(id: string) {
-    if (!field) return;
-    if (field === "date") onChange({ ...pending, date: id as SearchDate });
-    else onChange({ ...pending, [field]: id });
-    backToFields();
-  }
-
-  const visibleOptions = field && choices[field].filter(({ label }) => normalizeSearchText(label).includes(normalizeSearchText(query)));
   return <div className="search-filters-panel" ref={panel} onKeyDown={(event) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
     event.stopPropagation();
@@ -64,22 +98,13 @@ export function SearchFiltersPanel({ titleId, pending, channelChoices, authorCho
       {!field && <button type="button" className="text-button search-filter-reset"
         onClick={() => onChange(emptySearchFilters)}>Reset</button>}
     </header>
-    {field ? <>
-      {choices[field].length > 8 && <div className="search-choice-controls"><div className="search-input-row">
-        <ChatIcon name="search" />
-        <input type="search" aria-label={field === "channelId" ? "Find a conversation" : "Find an author"}
-          placeholder={field === "channelId" ? "Find a conversation" : "Find an author"} aria-controls={optionsId}
-          value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
-      </div></div>}
-      <div className="search-filter-options" id={optionsId} aria-label={selectedField?.label}>
-        {visibleOptions && visibleOptions.map(({ id, label }) =>
-          <button type="button" key={id} className="search-filter-option" aria-pressed={id === pending[field]}
-            onClick={() => choose(id)}>{label}{id === pending[field] && <ChatIcon name="check" />}</button>)}
-        {visibleOptions && !visibleOptions.length && <p className="search-status">No matching options.</p>}
-      </div>
-    </> : <>
+    {field ? <SearchFilterOptions field={field} choices={choices[field]} value={pending[field]}
+      onChoose={(id) => {
+        onChange(withSearchFilter(pending, field, id));
+        backToFields();
+      }} /> : <>
       <div className="search-filter-fields">
-        {fields.map(({ key, label, icon }) =>
+        {searchFilterFields.map(({ key, label, icon }) =>
           <button type="button" key={key} data-filter-field={key} className="search-filter-field" onClick={() => setField(key)}>
             <ChatIcon name={icon} /><span>{label}</span>
             <span className="search-filter-value">{choices[key].find(({ id }) => id === pending[key])?.label ?? "Unavailable"}</span>

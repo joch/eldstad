@@ -5,7 +5,8 @@ import type { ChatChannel, ChatPerson, ChatSearchResponse, ChatSearchResult, Cha
 import { api, ApiError, messageForError } from "./api";
 import { Avatar } from "./avatar";
 import { ChatIcon, GroupAvatar } from "./chat-icons";
-import { SearchFiltersPanel } from "./search-filters-panel";
+import { SearchFilterOptions, SearchFiltersPanel, searchFilterFields, withSearchFilter } from "./search-filters-panel";
+import type { SearchFilterField } from "./search-filters-panel";
 import { emptySearchFilters, searchDateOptions, searchRequestFilters } from "./search-filters";
 import type { SearchFilters } from "./search-filters";
 import { destinationKey, findDestinations, normalizeSearchText } from "./search-destinations";
@@ -48,12 +49,17 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
   const input = useRef<HTMLInputElement>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
   const filtersButton = useRef<HTMLButtonElement>(null);
+  const filterBar = useRef<HTMLDivElement>(null);
+  const quickFilterButtons = useRef<Partial<Record<SearchFilterField, HTMLButtonElement | null>>>({});
+  const filterScroll = useRef<number | null>(null);
+  const scrollBeforeAdvanced = useRef(0);
   const pendingOpen = useRef<AbortController>(null);
   const continueSearch = useRef(restore);
   const returnToFiltersButton = useRef(false);
   const [text, setText] = useState(restore?.text ?? "");
   const [filters, setFilters] = useState(() => restore?.filters
     ?? (initialChannelId ? { ...emptySearchFilters, channelId: initialChannelId } : emptySearchFilters));
+  const [quickFilter, setQuickFilter] = useState<SearchFilterField>();
   const [pendingFilters, setPendingFilters] = useState<SearchFilters>();
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<SearchState>();
@@ -72,23 +78,19 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
     ...channels.map(({ id, name, direct }) => ({ id, label: direct ? name : "#" + name }))];
   const authorChoices = [{ id: "", label: "Anyone" }, { id: viewer.id, label: viewer.name + " (you)" },
     ...people.filter(({ id }) => id !== viewer.id).map(({ id, name }) => ({ id, label: name }))];
-  const filterLabels = [
-    filters.channelId && (channelChoices.find(({ id }) => id === filters.channelId)?.label ?? "Unavailable conversation"),
-    filters.authorId && (authorChoices.find(({ id }) => id === filters.authorId)?.label ?? "Selected author"),
-    filters.date && searchDateOptions.find(({ id }) => id === filters.date)?.label,
-    filters.hasFile && "Has file",
-  ].filter(Boolean);
+  const filterChoices = { channelId: channelChoices, authorId: authorChoices, date: searchDateOptions };
+  const hasFilters = Boolean(filters.channelId || filters.authorId || filters.date || filters.hasFile);
   const requestSelection = pendingFilters ?? filters;
   const requestFilters = useMemo(() => searchRequestFilters(requestSelection), [requestSelection]);
   const shouldSearch = !directMode && (query.length >= 2 || (!query && Object.keys(requestFilters).length > 0));
   const key = JSON.stringify([query, requestFilters, [...visibleIds].sort(), revision]);
   const current = state?.key === key ? state : undefined;
   const messages = current?.response?.results.filter((result) => visibleIds.has(result.channelId)) ?? [];
-  const groups: SearchGroup[] = filterLabels.length ? [] : findDestinations(directMode ? [] : targets, people, recentKeys, directMode ? "@" + query.replace(/^@/, "") : query)
+  const groups: SearchGroup[] = hasFilters ? [] : findDestinations(directMode ? [] : targets, people, recentKeys, directMode ? "@" + query.replace(/^@/, "") : query)
     .map(({ label, entries }) => ({
     label: directMode ? "Teammates" : label, entries: entries.map((destination) => ({ key: destinationKey(destination), destination })),
   }));
-  if (!directMode && !filterLabels.length && onOpenDraft && drafts.length) {
+  if (!directMode && !hasFilters && onOpenDraft && drafts.length) {
     const term = normalizeSearchText(query);
     const matches = term ? drafts.filter(({ label, text: body }) =>
       normalizeSearchText(label).includes(term) || normalizeSearchText(body).includes(term)) : drafts;
@@ -134,6 +136,12 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
       if (focus && document.activeElement === scrollArea.current) focus.focus({ preventScroll: true });
       return;
     }
+    if (filterScroll.current !== null) {
+      if (pendingFilters || (shouldSearch && !current?.response)) return;
+      if (scrollArea.current) scrollArea.current.scrollTop = filterScroll.current;
+      filterScroll.current = null;
+      return;
+    }
     if (!selectedKey || !activeId || pendingFilters) return;
     const option = document.getElementById(activeId);
     if (option && scrollArea.current?.contains(option)) option.scrollIntoView({ block: "nearest" });
@@ -145,6 +153,15 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
       filtersButton.current?.focus({ preventScroll: true });
     }
   }, [pendingFilters]);
+
+  useEffect(() => {
+    if (!quickFilter) return;
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Node && !filterBar.current?.contains(event.target)) setQuickFilter(undefined);
+    }
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [quickFilter]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -243,7 +260,8 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
     if (event.key === "Escape") {
       event.stopPropagation();
       event.preventDefault();
-      onClose();
+      if (quickFilter) closeQuickFilter();
+      else onClose();
       return;
     }
     const inInput = event.target === input.current;
@@ -268,20 +286,44 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
 
   function resetSelection() {
     continueSearch.current = undefined;
+    filterScroll.current = null;
     setSelectedKey(undefined);
     setOpenError("");
     if (scrollArea.current) scrollArea.current.scrollTop = 0;
   }
 
+  function closeQuickFilter() {
+    if (quickFilter) quickFilterButtons.current[quickFilter]?.focus({ preventScroll: true });
+    setQuickFilter(undefined);
+  }
+
+  function applyQuickFilter(field: SearchFilterField, value: string) {
+    if (filters[field] === value) return;
+    continueSearch.current = undefined;
+    filterScroll.current = scrollArea.current?.scrollTop ?? 0;
+    setOpenError("");
+    setFilters(withSearchFilter(filters, field, value));
+  }
+
   function closeFilters(apply = false) {
+    continueSearch.current = undefined;
+    filterScroll.current = scrollBeforeAdvanced.current;
     if (apply && pendingFilters) {
-      if (JSON.stringify(pendingFilters) !== JSON.stringify(filters)) {
-        setFilters(pendingFilters);
-        resetSelection();
-      }
+      setOpenError("");
+      setFilters(pendingFilters);
     }
     returnToFiltersButton.current = true;
     setPendingFilters(undefined);
+  }
+
+  function renderPeopleError() {
+    return <div className="search-error">
+      <p role="alert">{peopleError}</p>
+      <button type="button" className="text-button" onClick={() => {
+        setPeopleError("");
+        setPeopleAttempt((previous) => previous + 1);
+      }}>Try again</button>
+    </div>;
   }
 
   const resultCount = current?.response && !current.response.hasMore
@@ -290,7 +332,12 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
   return (
     <dialog className="search-dialog" ref={dialog} aria-labelledby={id + (pendingFilters ? "-filters-title" : "-title")}
       data-filter-panel={Boolean(pendingFilters) || undefined}
-      onCancel={(event) => { event.preventDefault(); if (pendingFilters) closeFilters(); else onClose(); }}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (pendingFilters) closeFilters();
+        else if (quickFilter) closeQuickFilter();
+        else onClose();
+      }}
       onKeyDown={handleKeys}
       onClick={(event) => { if (event.target === event.currentTarget) { if (pendingFilters) closeFilters(); else onClose(); } }}>
       <div className="search-controls" hidden={Boolean(pendingFilters)}>
@@ -320,15 +367,56 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
             </button>
           </li>)}
         </ul>}
-        {!directMode && <div className="search-filter-bar">
-          <button type="button" className="text-button search-filter-trigger" ref={filtersButton}
-            aria-label={filterLabels.length ? `Filters, ${filterLabels.length} active` : "Filters"}
-            data-active={Boolean(filterLabels.length) || undefined}
-            onClick={() => { input.current?.blur(); setPendingFilters(filters); }}>
-            <ChatIcon name="filter" /> Filters
-            {filterLabels.length > 0 && <span className="search-filter-count" aria-hidden="true">{filterLabels.length}</span>}
-          </button>
-          <p className="search-filter-summary">{filterLabels.join(" · ") || channelChoices[0].label}</p>
+        {!directMode && <div className="search-filter-bar" ref={filterBar} onBlur={(event) => {
+          const next = event.relatedTarget;
+          if (next && next !== dialog.current && !event.currentTarget.contains(next)) setQuickFilter(undefined);
+        }}>
+          <div className="search-filter-chips">
+            {searchFilterFields.map(({ key, label, unavailable }) => {
+              const active = filters[key];
+              const value = active ? filterChoices[key].find(({ id }) => id === active)?.label ?? unavailable : "";
+              return <div key={key} className="search-filter-chip" data-active={Boolean(active) || undefined}>
+                <button type="button" className="search-filter-chip-trigger"
+                  ref={(button) => { quickFilterButtons.current[key] = button; }} title={value || undefined}
+                  aria-label={value ? `${label}: ${value}` : label}
+                  aria-description={key === "channelId" && !value ? channelChoices[0].label : undefined}
+                  aria-expanded={quickFilter === key} aria-controls={quickFilter === key ? id + "-quick-filter" : undefined}
+                  onClick={() => {
+                    input.current?.blur();
+                    if (quickFilter === key) closeQuickFilter();
+                    else setQuickFilter(key);
+                  }}>
+                  <span>{value || label}</span><ChatIcon name="chevronDown" />
+                </button>
+                {active && <button type="button" className="search-filter-chip-clear"
+                  aria-label={`Clear ${label.toLowerCase()} filter`} onClick={() => {
+                    quickFilterButtons.current[key]?.focus({ preventScroll: true });
+                    setQuickFilter(undefined);
+                    applyQuickFilter(key, "");
+                  }}><ChatIcon name="close" /></button>}
+              </div>;
+            })}
+            <button type="button" className="icon-button search-filter-trigger" ref={filtersButton}
+              aria-label={filters.hasFile ? "More filters, Has file active" : "More filters"} title="More filters"
+              data-active={filters.hasFile || undefined} onClick={() => {
+                scrollBeforeAdvanced.current = scrollArea.current?.scrollTop ?? 0;
+                input.current?.blur();
+                setQuickFilter(undefined);
+                setPendingFilters(filters);
+              }}>
+              <ChatIcon name="filter" />
+              {filters.hasFile && <span>Has file</span>}
+            </button>
+          </div>
+          {quickFilter && <div className="search-quick-filter" id={id + "-quick-filter"}>
+            <SearchFilterOptions key={quickFilter} field={quickFilter} choices={filterChoices[quickFilter]}
+              value={filters[quickFilter]} onChoose={(value) => {
+                applyQuickFilter(quickFilter, value);
+                closeQuickFilter();
+              }}>
+              {quickFilter === "authorId" && peopleError && renderPeopleError()}
+            </SearchFilterOptions>
+          </div>}
         </div>}
       </div>
       {pendingFilters && <SearchFiltersPanel titleId={id + "-filters-title"} pending={pendingFilters}
@@ -357,19 +445,13 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
           <p role="alert">{current.error}</p>
           <button type="button" className="text-button" onClick={() => setRevision((previous) => previous + 1)}>Try again</button>
         </div> : !current ? <p className="search-status" role="status">Searching messages and files…</p>
-          : !messages.length ? <p className="search-status" role="status">{filterLabels.length
+          : !messages.length ? <p className="search-status" role="status">{hasFilters
             ? "No matches. Try changing a filter." : "No matching messages or files."}</p>
           : current.response?.hasMore && <p className="search-status" role="status">Narrow the search to see more message matches.</p>)}
         {!options.length && !shouldSearch && !peopleError && <p className="search-status" role="status">
           {directMode ? "No matching teammates." : query ? "Keep typing to search messages and files." : "No recent conversations yet."}
         </p>}
-        {peopleError && (directMode || query && !query.startsWith("#")) && <div className="search-error">
-          <p role="alert">{peopleError}</p>
-          <button type="button" className="text-button" onClick={() => {
-            setPeopleError("");
-            setPeopleAttempt((previous) => previous + 1);
-          }}>Try again</button>
-        </div>}
+        {peopleError && quickFilter !== "authorId" && (directMode || query && !query.startsWith("#")) && renderPeopleError()}
         {opening && <p className="sr-only" role="status">Opening conversation…</p>}
         {openError && <p className="search-error" role="alert">{openError}</p>}
       </div>
