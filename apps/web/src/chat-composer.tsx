@@ -80,7 +80,7 @@ export function Composer({ label, placeholder, draft, allowAttachments, channelI
           <ReferenceTextarea label={label} placeholder={placeholder} text={draft.text} references={draft.references}
             channelId={channelId} readOnly={locked} onChange={onChange} onSessionExpired={onSessionExpired} allowAgentMentions
             onTextInput={(text) => publisher.current?.input(text)} onBlur={() => publisher.current?.stop()}
-            personalAgent={personalAgent} focusAtEnd={focusAtEnd} enableFormatting onSubmit={() => form.current?.requestSubmit()} />
+            personalAgent={personalAgent} focusAtEnd={focusAtEnd} enableFormatting enableEmojiShortcodes onSubmit={() => form.current?.requestSubmit()} />
           <button type="submit" className="send" disabled={!ready}
             aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
             {draft.sending ? "…" : draft.attempt ? "Retry" : <ChatIcon name="arrowUp" />}

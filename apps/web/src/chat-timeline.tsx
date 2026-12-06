@@ -6,6 +6,8 @@ import { ChatIcon } from "./chat-icons";
 import { Message, messageAnchor } from "./chat-message";
 import type { OpenMemberProfile, RemoveLinkPreview, SaveMessageEdit } from "./chat-message";
 import type { ChatRoute } from "./chat-navigation";
+import { relativeCalendarDay } from "./clock-format";
+import type { localCalendarDays } from "./clock-format";
 import type { TimelinePosition } from "./conversation-cache";
 import { continuesMessageGroup, distanceFromTimelineEnd, observeTimelineViewport } from "./conversation-timeline";
 import "./conversation-timeline.css";
@@ -95,7 +97,7 @@ function QueuedMessage({ entry, offline, orphanedReply, onRetry }: {
 export function Timeline({
   scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
   onSaveEdit, onRemoveLinkPreview, onOpenChannel, onOpenProfile, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
-  threadParent, activeThreadId, history, replyCount, position, onPositionChange,
+  threadParent, activeThreadId, history, replyCount, position, onPositionChange, calendarDays,
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
@@ -108,6 +110,7 @@ export function Timeline({
   autoRead: boolean;
   readPosition: number;
   readVisit: ChatRoute;
+  calendarDays: ReturnType<typeof localCalendarDays>;
   offline: boolean;
   emptyLabel: string;
   threadParent?: ReactNode;
@@ -128,7 +131,7 @@ export function Timeline({
   onRetryDelivery?: (id: string, signal: AbortSignal) => Promise<void>;
 }) {
   const list = useRef<HTMLDivElement>(null);
-  const { date: formatDate } = useTimeFormatters();
+  const { date: formatDate, relativeDate } = useTimeFormatters();
   const jumpButton = useRef<HTMLButtonElement>(null);
   const [showJump, setShowJump] = useState(false);
   const lastMessage = pending.at(-1)?.idempotencyKey ?? messages.at(-1)?.id;
@@ -355,8 +358,10 @@ export function Timeline({
         {messages.map((message, index) => {
           const date = new Date(message.createdAt);
           const previous = messages[index - 1];
-          const newDay = scope === "channel" && date.toDateString() !== (previous && new Date(previous.createdAt).toDateString());
-          const dayLabel = newDay ? date.toDateString() === new Date().toDateString() ? "Today" : formatDate.format(date) : undefined;
+          const day = date.toDateString();
+          const newDay = scope === "channel" && day !== (previous && new Date(previous.createdAt).toDateString());
+          const relativeDay = newDay ? relativeCalendarDay(day, calendarDays) : undefined;
+          const dayLabel = newDay ? relativeDay === undefined ? formatDate.format(date) : relativeDate(relativeDay) : undefined;
           const unread = message.id === firstUnread;
           const threadOpen = message.id === activeThreadId;
           const continuation = !unread && !threadOpen && previous?.id !== activeThreadId && continuesMessageGroup(previous, message);

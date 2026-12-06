@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTimeFormatters, parseTimeFormat } from "./clock-format.ts";
+import { createTimeFormatters, localCalendarDays, parseTimeFormat, relativeCalendarDay } from "./clock-format.ts";
 
 test("system follows the browser locale and unknown stored values fall back to it", () => {
   assert.equal(parseTimeFormat(null), "system");
@@ -33,4 +33,34 @@ test("changing the hour cycle keeps the time zone and calendar date", () => {
   assert.match(stockholm.date.format(nearMidnight), /28 Nov/);
   assert.equal(utc.time.format(nearMidnight), "23:05");
   assert.match(utc.date.format(nearMidnight), /27 Nov/);
+});
+
+test("recognizes today and yesterday by the viewer's calendar around midnight and DST", (t) => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = "Europe/Stockholm";
+  t.after(() => {
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  });
+  const label = (value, now) => relativeCalendarDay(new Date(value).toDateString(), localCalendarDays(new Date(now)));
+
+  const spring = "2026-03-29T22:30:00Z";
+  assert.equal(label("2026-03-29T22:05:00Z", spring), 0);
+  assert.equal(label("2026-03-29T21:59:00Z", spring), -1);
+  assert.equal(label("2026-03-28T22:40:00Z", spring), undefined);
+
+  const fall = "2026-10-25T23:15:00Z";
+  assert.equal(label("2026-10-24T22:05:00Z", fall), -1);
+  assert.equal(label("2026-10-24T21:59:00Z", fall), undefined);
+  assert.equal(label("2026-12-31T22:59:00Z", "2026-12-31T23:05:00Z"), -1);
+  assert.equal(label("2027-01-01T23:00:00Z", "2026-12-31T23:05:00Z"), undefined);
+});
+
+test("today and yesterday follow the browser locale", () => {
+  const english = createTimeFormatters("system", "en-GB", "Europe/Stockholm");
+  const swedish = createTimeFormatters("system", "sv-SE", "Europe/Stockholm");
+  assert.equal(english.relativeDate(0), "Today");
+  assert.equal(english.relativeDate(-1), "Yesterday");
+  assert.equal(swedish.relativeDate(0), "I dag");
+  assert.equal(swedish.relativeDate(-1), "I går");
 });
