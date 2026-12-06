@@ -5,10 +5,20 @@ import { createEmojiShortcodes, emojiTokenAt, replaceEmojiShortcodes, suggestEmo
 
 const shortcodes = createEmojiShortcodes(catalog);
 
-test("standard emoji shortcodes come from the reaction catalog and include the laugh alias", () => {
-  assert.deepEqual(suggestEmoji(shortcodes, "LAU")[0], { kind: "emoji", id: "laugh", name: ":laugh:", glyph: "😆" });
-  assert.equal(replaceEmojiShortcodes("(:laugh:) :laughing::smile: :+1: :LAUGH: :not_an_emoji:", shortcodes),
-    "(😆) 😆😄 👍 😆 :not_an_emoji:");
+test("every shortcode in the default reaction catalog resolves to its emoji", () => {
+  for (const { emoji, shortcodes: aliases = [] } of catalog) {
+    for (const name of aliases) {
+      assert.equal(replaceEmojiShortcodes(`:${name}:`, shortcodes), emoji, name);
+    }
+  }
+});
+
+test("emoji suggestions and rendering use the default aliases", () => {
+  assert.deepEqual(suggestEmoji(shortcodes, "LAU"), [
+    { kind: "emoji", id: "laughing", name: ":laughing:", glyph: "😆" },
+  ]);
+  assert.equal(replaceEmojiShortcodes("(:laughing:) :smile: :+1: :LAUGHING: :laugh: :not_an_emoji:", shortcodes),
+    "(😆) 😄 👍 😆 :laugh: :not_an_emoji:");
   assert.deepEqual(suggestEmoji(shortcodes, "not_an_emoji"), []);
 });
 

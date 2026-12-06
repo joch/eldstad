@@ -16,8 +16,6 @@ export function createEmojiShortcodes(catalog: readonly CatalogEmoji[]): EmojiSh
       if (!aliases.has(key)) aliases.set(key, emoji);
     }
   }
-  const laughing = aliases.get("laughing");
-  if (laughing && !aliases.has("laugh")) aliases.set("laugh", laughing);
   return new Map([...aliases].sort(([left], [right]) => left.localeCompare(right, "en")));
 }
 
