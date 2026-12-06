@@ -204,7 +204,7 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 .message-editor-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .message-editor-actions button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
 
-.message-controls { display: flex; align-items: start; flex: none; gap: 2px; margin-block: -3px -4px; }
+.message-controls { display: flex; align-items: start; flex: none; margin-block: -3px -4px; }
 .message-action {
   display: grid;
   place-items: center;
@@ -287,7 +287,8 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
   background: var(--panel);
   font-size: 12px;
 }
-.reaction-list { display: flex; flex-wrap: wrap; gap: 4px; clear: both; margin-block-start: 5px; }
+.message-controls .message-action:focus-visible, .reaction-chip:focus-visible { outline-offset: -2px; }
+.reaction-list { display: flex; flex-wrap: wrap; gap: 2px 4px; clear: both; margin-block-start: 5px; }
 .reaction-chip {
   position: relative;
   flex: none;

@@ -76,8 +76,12 @@
   :is(.attachment-toggle, .attachment-menu button, .attachment-remove, .attachment-retry) { min-height: 44px; min-width: 44px; }
   .message-editor :is(textarea, .reference-preview) { font-size: 16px; }
   .message-editor-actions button { min-height: 44px; }
-  .reaction-chip::before { inset-block: 9px; }
-  .reaction-list { margin-block: 0 -7px; }
+  /* Bring the outer icons inward without changing the tap targets. */
+  .message-controls > .message-action:first-child > .chat-icon { margin-inline-start: 8px; }
+  .message-controls > .message-menu:not(:first-child) > .message-action > .chat-icon { margin-inline-end: 8px; }
+  .reaction-chip::before { inset-block: 6px; }
+  .reaction-list { row-gap: 0; margin-block: 0 -7px; }
+  .message-thread-details { row-gap: 3px; }
   .message-continuation-time { display: none; }
 }
 
