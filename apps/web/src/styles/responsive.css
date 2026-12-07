@@ -68,11 +68,6 @@
   .message-continuation-time { display: none; }
 }
 
-@media (max-width: 680px) and (pointer: coarse),
-  (pointer: coarse) and (orientation: landscape) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
-  .timeline > .message:has(+ .message[data-continuation]) { padding-block-end: 3px; }
-}
-
 @media (max-width: 380px) {
   .section-header { gap: 2px; }
   .thread-tools:has(.channel-menu) .follow-thread { justify-content: center; }
