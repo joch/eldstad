@@ -309,6 +309,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const agentRunAnchor = focusedRun && `personal-agent-run-${focusedRun.id}`;
   const activityAnchor = route.fromActivity && (focusId || agentRunAnchor);
   const fromSearch = route.fromSearch !== undefined && searchVisits.current.has(route.fromSearch);
+  const screenBackLabel = route.fromSaved ? "Saved" : route.fromActivity ? "Activity" : undefined;
   const centeredAnchor = (fromSearch || route.fromSaved) && focusId;
   const acknowledgedId = mentionToAcknowledge ?? handoffToAcknowledge ?? scheduledToAcknowledge;
   const acknowledgeTarget = scheduledToAcknowledge ? agentRunAnchor : focusId;
@@ -980,11 +981,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }
 
   function renderScreenBack(focusable = true) {
-    const label = route.fromSaved ? "Saved" : route.fromActivity ? "Activity" : undefined;
-    if (!label) return null;
-    return <button type="button" className="text-button mobile-only activity-back" aria-label={`Back to ${label}`}
+    if (!screenBackLabel) return null;
+    return <button type="button" className="text-button mobile-only activity-back" aria-label={`Back to ${screenBackLabel}`}
       ref={focusable ? backButton : undefined} onClick={backToPreviousPage}>
-      <ChatIcon name="chevronLeft" /> {label}
+      <ChatIcon name="chevronLeft" /> {screenBackLabel}
     </button>;
   }
 
@@ -1384,6 +1384,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const channelDetail = direct ? "" : [channel.description, sharingLabel].filter(Boolean).join(" · ");
   const channelUrl = new URL(chatPath({ kind: sharedLink ? "shared" : "channels", id: channel.id }), publicOrigin).href;
   const conversationName = direct ? channel.name : "#" + channel.name;
+  const threadBackScreen = fromSearch ? "Search" : screenBackLabel;
   const privateChannel = !direct && !sharedLink && channel.visibility === "private";
   const offlineNotice = peerOffline ? "The other workspace is unreachable. New messages will be queued."
     : reconnectNotice === "offline" ? "Offline. Check your internet connection."
@@ -1774,15 +1775,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         <ResizableColumn pane="thread">
           <section className="thread" id="thread-view" aria-labelledby="thread-title" ref={sidebarSwipeRef}>
             <header className="section-header thread-header">
-              <div className="thread-back-row">
-                {fromSearch ? renderSearchBack() : renderScreenBack() ?? <button type="button" className="text-button mobile-only thread-back" ref={backButton}
-                  aria-label={`Back to ${groupParticipants ? "conversation" : conversationName}`} onClick={closeThread}>
-                  <ChatIcon name="chevronLeft" /> Back
-                </button>}
-                <span className="thread-connection-slot">
-                  {reconnectNotice === "connecting" && <span>Connecting…</span>}
-                </span>
-              </div>
+              {phoneLayout ? <button type="button" className="icon-button mobile-only mobile-list-back"
+                aria-label={`Back to ${threadBackScreen ?? (groupParticipants ? "conversation" : conversationName)}`}
+                aria-haspopup={fromSearch ? "dialog" : undefined} ref={backButton}
+                onClick={threadBackScreen ? backToPreviousPage : closeThread}>
+                <ChatIcon name="chevronLeft" />
+              </button> : fromSearch && renderSearchBack()}
               <div className="section-title">
                 <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>
                 <p id="thread-location" title={conversationName}>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>
@@ -1790,9 +1788,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               <div className="thread-tools">
                 {renderSearchButton("thread")}
                 {selectedLocalId && !archived && <button type="button" className="follow-thread" aria-pressed={followed}
+                  aria-label={followed ? "Following" : "Follow"}
                   disabled={actionsInFlight.includes("follow:" + parentMessage.id)} onClick={() => void runChatAction("follow:" + parentMessage.id,
                     () => api.followThread(parentMessage.id, !followed), { error: "Could not update this thread. Try again.", activity: true })}>
-                  <ChatIcon name="bell" /> {followed ? "Following" : "Follow"}
+                  <ChatIcon name="bell" /> <span>{followed ? "Following" : "Follow"}</span>
                 </button>}
                 {canAskAgent && <ActionMenu key={parentMessage.id} kind="thread">{(close) =>
                   <button type="button" onClick={() => { close(); askAgent(parentMessage.id); }}>
@@ -1801,6 +1800,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 <button type="button" className="icon-button desktop-only" aria-label="Close thread" onClick={closeThread}><ChatIcon name="close" /></button>
               </div>
             </header>
+            {reconnectNotice === "connecting" && <div className="connection mobile-only thread-connecting">Connecting…</div>}
             {offlineNotice && <div className="connection mobile-only" aria-hidden="true">{offlineNotice}</div>}
             {actionError && <p className="connection mobile-only" role="alert">{actionError}</p>}
             {threadSupportCase && <SupportCaseCard key={`support-case-${parentMessage.id}`} supportCase={threadSupportCase}

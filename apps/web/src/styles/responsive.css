@@ -22,30 +22,9 @@
   .section-header { min-height: 64px; gap: 5px; }
   .section-header h1 { font-size: 20px; }
   .channel .section-header { flex-wrap: nowrap; }
-  .thread-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding-block: 3px 9px; }
-  .thread-back-row { display: flex; grid-column: 1 / -1; align-items: center; }
-  .thread-back-row > :is(.mobile-only, .search-back) {
-    display: inline-flex;
-    align-items: center;
-    min-width: 0;
-    min-height: 44px;
-    padding-inline: 0;
-    text-align: start;
-  }
-  .thread-connection-slot {
-    display: block;
-    flex: 1;
-    min-width: 0;
-    container-type: inline-size;
-    color: var(--quiet);
-    font-size: 12px;
-    text-align: end;
-    pointer-events: none;
-  }
-  .thread-connection-slot > span { display: none; white-space: nowrap; }
-  @container (min-width: 6rem) {
-    .thread-connection-slot > span { display: inline; }
-  }
+  .thread-header .section-title { flex: 1; }
+  .thread-header h2 { font-size: 20px; font-weight: 700; line-height: 1.15; letter-spacing: -.035em; }
+  .thread-header .section-title > p { margin-block-start: 2px; }
   .mobile-only { display: inline-grid; }
   .connection.mobile-only { display: flex; }
   .desktop-only { display: none; }
@@ -96,14 +75,12 @@
 
 @media (max-width: 380px) {
   .section-header { gap: 2px; }
+  .thread-tools:has(.channel-menu) .follow-thread { justify-content: center; }
+  .thread-tools:has(.channel-menu) .follow-thread > span { display: none; }
 }
 
 @media (orientation: landscape) and (min-width: 500px) and (max-height: 360px),
   (orientation: landscape) and (pointer: coarse) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
-  .thread-header { display: flex; min-height: 52px; gap: 8px; padding-block: 4px; }
-  .thread-back-row { display: contents; }
-  .thread-back-row > :is(.mobile-only, .search-back) { flex: none; }
-  .thread-connection-slot { display: none; }
-  .thread-header .section-title { flex: 1; }
-  .thread-header .section-title p { display: none; }
+  .thread-header { min-height: 52px; gap: 8px; padding-block: 4px; }
+  .connection.thread-connecting, .thread-header .section-title > p { display: none; }
 }

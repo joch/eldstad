@@ -292,10 +292,7 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.thread-header .thread-back { align-items: center; gap: 4px; }
 .thread-header { justify-content: space-between; }
-.thread-back-row { display: contents; }
-.thread-connection-slot { display: none; }
 .thread-tools { display: flex; align-items: center; flex: none; gap: 4px; }
 .follow-thread {
   display: inline-flex;
