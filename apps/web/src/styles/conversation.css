@@ -61,7 +61,10 @@
   scroll-margin-block: 16px;
 }
 .conversation-timeline .timeline > .message { margin-block-end: 7px; }
-.conversation-timeline .timeline > .message:has(+ .message[data-continuation]) { margin-block-end: 0; }
+.conversation-timeline .timeline > .message:has(+ .message[data-continuation]) {
+  margin-block-end: 0;
+  padding-block-end: 3px;
+}
 .conversation-timeline .message[data-continuation] { padding-block: 3px; }
 
 @media (hover: hover) and (pointer: fine) {
@@ -72,32 +75,47 @@
 .conversation-timeline .message[data-thread-open]:is(:hover, :focus-visible) { background: var(--navigation-selected); }
 .message[data-continuation] .message-content { grid-column: 2; }
 .message[data-continuation] .message-body { margin-block-start: 0; }
-.message[data-continuation] .message-content:has(> .message-body > .message-text):not(:has(> .message-pin-label, .message-code-block)) {
+.message-content:has(> .message-body > .message-text):not(:has(> .message-pin-label, > .agent-owner, .message-code-block, .agent-markdown)) {
   display: flow-root;
 
-  & > .message-header {
+  & > .message-header { display: contents; }
+  & > .message-header > .message-byline:not(.sr-only) {
+    min-block-size: 32px;
+    align-content: center;
+  }
+  & > .message-header > .message-controls {
     float: inline-end;
     margin-inline-start: 4px;
   }
-  & > .message-body { padding-block-start: 2px; }
+  & > .message-header:has(> .message-controls) + .message-body {
+    margin-block-start: 0;
+    padding-block-start: 2px;
+  }
 
-  /* Only the opening lines wrap around the actions. Keep media and details below them. */
+  /* Wrap the opening lines around the actions and keep media and follow-ups full width. */
   & > :not(.message-header, .message-body) { clear: both; }
 
   @media (max-width: 680px), (pointer: coarse) {
-    & > .message-body { padding-block-start: 10px; }
+    & > .message-header > .message-byline:not(.sr-only) {
+      min-block-size: 36px;
+      padding-block-start: 6px;
+    }
+    & > .message-header:has(> .message-controls) + .message-body { padding-block-start: 10px; }
   }
 }
 .message-continuation-time {
-  align-self: start;
-  justify-self: end;
-  max-width: 100%;
-  padding-block-start: 7px;
+  position: absolute;
+  grid-column: 1 / 2;
+  inset-block-start: 5px;
+  inset-inline-end: 0;
+  max-inline-size: calc(32px + var(--conversation-gutter, 16px));
+  overflow: hidden;
   color: var(--quiet);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   text-align: end;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   opacity: 0;
 }
 .message:is(:hover, :focus-within) .message-continuation-time { opacity: 1; }
