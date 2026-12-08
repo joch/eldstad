@@ -1,6 +1,6 @@
 import type {
   AgentApprovalDraftEdits, AgentOAuthScope, AgentScope, AiProviderKind, BuiltInAgentListenEvent,
-  BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelPushMode,
+  BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelKind, ChannelPushMode,
   ChannelAgentScheduleInput, ChannelAgentWorkflowInput, ChannelPostingPolicy, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
   ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, ScheduledChannelAgentPageReadReason, ScheduledChannelAgentRun, ScheduledChannelAgentRunEvent,
   ScheduledChannelAgentRunErrorCode, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
@@ -46,6 +46,7 @@ type MessageRow = {
   is_handoff: Generated<boolean>;
   is_guest: Generated<boolean>;
   body: string;
+  forum_title: Generated<string | null>;
   created_at: Generated<Date>;
   edited_at: Generated<Date | null>;
   deleted_at: Generated<Date | null>;
@@ -278,6 +279,7 @@ export interface Tables {
     name: string;
     description: Generated<string>;
     visibility: Generated<ChannelVisibility>;
+    kind: Generated<ChannelKind>;
     posting_policy: Generated<ChannelPostingPolicy>;
     event_sequence: Generated<string>;
     archived_at: Generated<Date | null>;

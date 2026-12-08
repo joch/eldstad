@@ -199,6 +199,9 @@ export interface WorkspaceJoining {
 }
 
 export type ChannelVisibility = "workspace" | "private";
+export const channelKinds = ["chat", "forum"] as const;
+export type ChannelKind = typeof channelKinds[number];
+export const forumPostTitleMaxLength = 120;
 export const channelPostingPolicies = ["everyone", "moderators"] as const;
 export type ChannelPostingPolicy = typeof channelPostingPolicies[number];
 
@@ -206,6 +209,7 @@ export interface CreateChannelInput {
   name: string;
   description?: string;
   visibility: ChannelVisibility;
+  kind?: ChannelKind;
   groupId?: string;
 }
 
@@ -223,6 +227,7 @@ export interface ChatChannel {
   name: string;
   description: string;
   visibility: ChannelVisibility;
+  kind?: ChannelKind;
   postingPolicy: ChannelPostingPolicy;
   canPost: boolean;
   canManageSettings: boolean;
@@ -842,6 +847,7 @@ export interface ChatMessage {
   id: string;
   author: ChatAuthor;
   body: string;
+  title?: string;
   createdAt: string;
   editedAt?: string;
   editVersion?: number;
@@ -856,6 +862,19 @@ export interface ChatMessage {
   reactions?: MessageReaction[];
   attachments?: ChatAttachment[];
   references?: MessageReference[];
+}
+
+export interface ForumPost {
+  message: ChatMessage;
+  title: string;
+  lastActivityAt: string;
+  replyCount: number;
+  unread: boolean;
+}
+
+export interface ForumPostPage {
+  posts: ForumPost[];
+  nextCursor?: string;
 }
 
 export interface ChatSnapshot {
@@ -1147,6 +1166,7 @@ export interface PersonalAgentResponse {
 export interface SendMessageInput {
   idempotencyKey: string;
   body: string;
+  title?: string;
   threadId: string | null;
   attachmentIds?: string[];
   references?: MessageReference[];

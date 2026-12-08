@@ -1,7 +1,8 @@
-import { channelPostingPolicies, channelPushModes, maxDirectMessageRecipients, type ChannelPushPreferences, type ChannelSettingsInput, type ChatUser,
+import { channelKinds, channelPostingPolicies, channelPushModes, maxDirectMessageRecipients, type ChannelPushPreferences, type ChannelSettingsInput, type ChatUser,
   type ConversationLinkKind, type CreateChannelInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ChatReadLimiter } from "./chat-read-limiter.js";
+import { normalizeReactionEmoji } from "./reaction-emoji.js";
 import { RequestError, type ChatStore } from "./store.js";
 
 type ChannelParams = { id: string };
@@ -29,9 +30,15 @@ const createChannelSchema = {
   properties: {
     ...channelDetails,
     visibility: { type: "string", enum: ["workspace", "private"] },
+    kind: { type: "string", enum: channelKinds },
     groupId: uuid,
   },
 };
+const forumPostQuery = {
+  type: "object", additionalProperties: false,
+  properties: { before: { type: "string", pattern: "^[1-9][0-9]{0,15}$" }, reaction: { type: "string", minLength: 1, maxLength: 43 } },
+};
+const customReaction = /^custom:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const updateChannelSchema = {
   type: "object", additionalProperties: false, required: ["name", "description"],
   properties: { ...channelDetails, postingPolicy: { type: "string", enum: channelPostingPolicies } },
@@ -73,6 +80,15 @@ export function registerChannelRoutes(
     limitChatRead(reply.raw, async () => store.listChannels((await requireUser(request)).id)));
   app.get("/api/chat/channels/state", (request, reply) =>
     limitChatRead(reply.raw, async () => store.listChannelDirectoryState((await requireUser(request)).id)));
+  app.get<{ Params: ChannelParams; Querystring: { before?: string; reaction?: string } }>("/api/chat/channels/:id/forum-posts", {
+    schema: { params: channelParams, querystring: forumPostQuery },
+  }, (request, reply) => limitChatRead(reply.raw, async () => {
+    const user = await requireUser(request);
+    const { before, reaction } = request.query;
+    const emoji = reaction && (customReaction.test(reaction) ? reaction.toLowerCase() : normalizeReactionEmoji(reaction));
+    if (reaction && !emoji) throw new RequestError(400, "Choose a valid reaction emoji.");
+    return store.listForumPosts(user.id, request.params.id.toLowerCase(), { before, emoji });
+  }));
   app.post<{ Body: { name: string } }>("/api/chat/channel-groups", {
     schema: { body: groupNameSchema },
   }, async (request, reply) => {
@@ -120,9 +136,9 @@ export function registerChannelRoutes(
   });
   app.post<{ Body: CreateChannelInput }>("/api/chat/channels", { schema: { body: createChannelSchema } }, async (request, reply) => {
     const user = await requireUser(request);
-    const { visibility, groupId } = request.body;
+    const { visibility, kind, groupId } = request.body;
     const channel = await store.createChannel(user.id, {
-      ...normalizeChannelDetails(request.body), visibility, groupId: groupId?.toLowerCase(),
+      ...normalizeChannelDetails(request.body), visibility, kind, groupId: groupId?.toLowerCase(),
     });
     return reply.code(201).send({ channel });
   });

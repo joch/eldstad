@@ -6,6 +6,7 @@ import type { AttachmentRow, Database, MessageReferenceRow } from "./database-sc
 export type MessageRecord = {
   id: string;
   body: string;
+  forum_title?: string | null;
   created_at: Date;
   edited_at: Date | null;
   deleted_at: Date | null;
@@ -58,6 +59,7 @@ export function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: Chat
     id: row.id,
     author: row.is_guest ? { ...author, guest: true } : author,
     body: row.body,
+    ...(row.forum_title && !row.deleted_at && { title: row.forum_title }),
     createdAt: row.created_at.toISOString(),
     ...(row.edited_at && { editedAt: row.edited_at.toISOString(), editVersion: row.edit_version }),
     ...(row.link_preview_removed && !row.deleted_at && { linkPreviewRemoved: true as const }),

@@ -1,0 +1,51 @@
+.forum-posts { display: flex; flex: 1 1 auto; flex-direction: column; min-block-size: 0; }
+.forum-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px clamp(12px, 2.1vw, 24px);
+  border-block-end: 1px solid var(--divider);
+}
+.forum-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.forum-toolbar :is(.primary, .secondary) { min-block-size: 36px; }
+.forum-filters .secondary { display: inline-flex; align-items: center; justify-content: center; min-inline-size: 36px; padding: 4px 8px; }
+.forum-filters [aria-pressed="true"] { border-color: var(--accent); background: var(--selected); color: var(--ink); }
+.forum-scroll { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; }
+.forum-list { margin: 0; padding: 0; list-style: none; }
+.forum-row { border-block-end: 1px solid var(--divider); }
+.forum-row:hover, .forum-row[data-active] { background: var(--hover); }
+.forum-post {
+  display: block;
+  inline-size: 100%;
+  padding: 12px clamp(12px, 2.1vw, 24px);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+}
+.forum-post:focus-visible { outline-offset: -3px; }
+.forum-post-title { display: flex; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+.forum-post-title .unread-dot { flex: none; margin: 0; }
+.forum-post-meta { display: flex; flex-wrap: wrap; gap: 0 12px; margin-block-start: 2px; color: var(--quiet); font-size: 12px; }
+.forum-row .reaction-list { margin: -4px clamp(12px, 2.1vw, 24px) 9px; }
+.forum-status, .forum-more { margin: 12px clamp(12px, 2.1vw, 24px); color: var(--quiet); }
+.forum-composer-title { display: grid; gap: 4px; padding-block-end: 7px; color: var(--quiet); font-size: 13px; }
+.forum-composer-title input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--hair);
+  border-radius: 7px;
+  background: var(--composer-surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+}
+#forum-new-post .send { padding-inline: 10px; white-space: nowrap; }
+
+@media (pointer: coarse) {
+  .forum-toolbar :is(.primary, .secondary) { min-block-size: 44px; }
+  .forum-filters .secondary { min-inline-size: 44px; }
+}

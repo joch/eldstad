@@ -6,7 +6,7 @@ import type {
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChannelAgentSchedule,
   ChannelAgentWorkflowField, ChannelAgentWorkflowInput, ChannelAgentWorkflowRun, ChannelAgentWorkflowSnapshot, StartChannelAgentWorkflowInput,
-  ChannelPostingPolicy, ChannelSettingsInput,
+  ChannelKind, ChannelPostingPolicy, ChannelSettingsInput, ForumPostPage,
   ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflow, ChannelSupportWorkflowInput, ChannelSupportWorkflowSnapshot,
   CreateChannelSupportCaseInput,
   ChatChannelDelta, ChatHandoff, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatThreadHistory, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
@@ -44,6 +44,7 @@ import * as channelAgentSchedules from "./store-channel-agent-schedules.js";
 import { selectHistoryPage, type HistoryBounds } from "./store-chat-history.js";
 import { checkCommunityMessage, consumeCommunityPost, restrictsCommunityMember } from "./store-community.js";
 import * as communityJoinStore from "./store-community-join.js";
+import { forumPostPageSize, selectForumPosts } from "./store-forum-posts.js";
 import { setJoinAnnouncementChannel } from "./store-join-announcements.js";
 import {
   activityPreview, agentAuthor, attachmentOf, builtInAgentMessageOf, chatPerson, cursorOf, federatedAuthor, followedThreads,
@@ -133,6 +134,7 @@ type WorkspaceMemberRecord = Pick<WorkspaceMember, "id" | "name" | "email" | "ro
 type ProfileChange = { name: string } | { avatar: RasterImage | null };
 type ChannelRecord = {
   id: string; name: string; description: string; visibility: ChannelVisibility; role: "owner" | "member";
+  kind: ChannelKind;
   posting_policy: ChannelPostingPolicy;
   workspace_role: WorkspaceRole; community_mode: boolean; archived_at?: Date | null;
   shared_with?: string | null; is_direct?: boolean; direct_peer_id?: string | null; direct_peer_avatar_id?: string | null; direct_unread?: boolean;
@@ -249,7 +251,7 @@ function requireChannelPosting(canPost: boolean): void {
 }
 
 function supportsWorkflows(channel: ChannelWorkflowRoom): boolean {
-  return !channel.demo && !channel.community_mode && !channel.is_direct
+  return channel.kind === "chat" && !channel.demo && !channel.community_mode && !channel.is_direct
     && !channel.archived_at && !channel.shared_with && !channel.managed_federation;
 }
 
@@ -276,7 +278,7 @@ function requireWritableChannel({ archived_at }: { archived_at: Date | null }): 
 }
 
 function channelOf(channel: ChannelRecord): ChatChannel {
-  const { id, name, description, visibility, posting_policy, role, workspace_role, community_mode, archived_at, shared_with, managed_federation,
+  const { id, name, description, visibility, kind, posting_policy, role, workspace_role, community_mode, archived_at, shared_with, managed_federation,
     is_direct, direct_peer_id, direct_peer_avatar_id, direct_group_participants, direct_unread, room_unread,
     direct_sidebar_closed, direct_latest_body, direct_latest_created_at } = channel;
   const isOwner = ownsRoom({ role, is_direct });
@@ -289,13 +291,14 @@ function channelOf(channel: ChannelRecord): ChatChannel {
   const direct = direct_peer_id ? { peerId: direct_peer_id, ...sidebar, ...(direct_peer_avatar_id && { avatarId: direct_peer_avatar_id }) }
     : direct_group_participants ? { participants: direct_group_participants, ...sidebar } : undefined;
   return {
-    id, name, description, visibility,
+    id, name, description, visibility, kind,
     postingPolicy: posting_policy,
     canPost: !archived_at && canPostToChannel(channel),
     canManageSettings: isOwner,
-    canManageWebhooks: isOwner && !archived_at && !community_mode,
+    canManageWebhooks: isOwner && kind === "chat" && !archived_at && !community_mode,
     canManageMembers: isOwner && !archived_at && visibility === "private" && !managed_federation,
-    canShare: !community_mode && !is_direct && !archived_at && (workspace_role === "owner" || (workspace_role === "admin" && visibility === "private")),
+    canShare: kind === "chat" && !community_mode && !is_direct && !archived_at
+      && (workspace_role === "owner" || (workspace_role === "admin" && visibility === "private")),
     ...(archived_at && { archivedAt: archived_at.toISOString() }),
     ...(shared_with && { sharedWith: shared_with }),
     ...(room_unread !== undefined && !archived_at && { unread: room_unread }),
@@ -1179,7 +1182,7 @@ export class ChatStore {
         ]).as("direct_group"), (join) => join.onTrue())
       .leftJoin("channel_shares as share", (join) => join.onRef("share.channel_id", "=", "channel.id")
         .on("share.revoked_at", "is", null).on("share.peer_id", "is not", null))
-      .select(["channel.id", "channel.description", "channel.visibility", "channel.posting_policy", "channel.event_sequence", "channel.archived_at", "direct_peer.id as direct_peer_id",
+      .select(["channel.id", "channel.description", "channel.visibility", "channel.kind", "channel.posting_policy", "channel.event_sequence", "channel.archived_at", "direct_peer.id as direct_peer_id",
         "channel.direct_group_ids", "direct_peer_avatar.id as direct_peer_avatar_id", "direct_group.participants as direct_group_participants",
         "workspace.id as workspace_id", "workspace.name as workspace_name", "workspace.demo", "workspace.default_channel_id",
         "workspace_logo.id as workspace_logo_id",
@@ -1649,7 +1652,7 @@ export class ChatStore {
       if (groupId) await this.requireGroupManager(transaction, userId, workspace, groupId);
       const channel = await transaction.insertInto("channels").values({ workspace_id: workspace.id, ...input, group_id: groupId ?? null })
         .onConflict((conflict) => conflict.columns(["workspace_id", "name"]).doNothing())
-        .returning(["id", "name", "description", "visibility", "posting_policy"]).executeTakeFirst();
+        .returning(["id", "name", "description", "visibility", "kind", "posting_policy"]).executeTakeFirst();
       if (!channel) throw new RequestError(409, "That channel name is already in use.");
       await transaction.insertInto("channel_members").values({ channel_id: channel.id, user_id: userId, role: "owner" }).execute();
       if (channel.visibility === "workspace") {
@@ -1844,6 +1847,7 @@ export class ChatStore {
       if (workspace.community_mode) throw new RequestError(403, "Guest invitations are unavailable in this community.");
       const channel = await this.lockGuestManager(transaction, userId, channelId);
       requireWritableChannel(channel);
+      if (channel.kind === "forum") throw new RequestError(422, "Guest invitations are unavailable in forum channels.");
       await this.ensureGuestChannelUnshared(transaction, channelId);
       if (await transaction.selectFrom("user").select("id").where("email", "=", email).executeTakeFirst()) {
         throw new RequestError(409, "This email already has an Eldstad account.");
@@ -1968,6 +1972,7 @@ export class ChatStore {
     return this.db.transaction().execute(async (transaction) => {
       const channel = await this.lockShareOwner(transaction, userId, channelId);
       if (channel.community_mode) throw new RequestError(403, "Federation is unavailable in this community.");
+      if (channel.kind === "forum") throw new RequestError(422, "Sharing is unavailable in forum channels.");
       if (await this.hasManagedShare(transaction, channelId)) throw new RequestError(409, "This channel already has a federation proposal or share.");
       if (await transaction.selectFrom("guest_channel_access").select("user_id").where("channel_id", "=", channelId)
         .where("revoked_at", "is", null).executeTakeFirst()
@@ -2738,6 +2743,23 @@ export class ChatStore {
     });
   }
 
+  async listForumPosts(userId: string, channelId: string, options: { before?: string; emoji?: string }): Promise<ForumPostPage> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
+      const channel = await this.memberChannel(database, userId, channelId);
+      if (channel.kind !== "forum") throw unavailable();
+      const rows = await selectForumPosts(database, channel.id, userId, options).execute();
+      const page = rows.slice(0, forumPostPageSize);
+      const messages = await this.projectChatMessages(database, channel, userId, page);
+      return {
+        posts: page.map((row, index) => ({
+          title: row.forum_title, message: messages[index]!, lastActivityAt: row.activity_at.toISOString(),
+          replyCount: row.reply_count, unread: row.unread,
+        })),
+        ...(rows.length > forumPostPageSize && { nextCursor: page.at(-1)!.activity_sequence }),
+      };
+    });
+  }
+
   private async projectChatMessageDetails(database: Database, channel: Pick<ChannelRecord, "id" | "is_direct" | "shared_with">,
     rows: AttributedMessage[], wholeChannel = false) {
     if (!rows.length) return [];
@@ -2792,7 +2814,8 @@ export class ChatStore {
       const { rows, ...page } = await selectHistoryPage(database, channel.id, null, { ...bounds, around: root?.sequence });
       const messages = await this.projectChatMessages(database, channel, user.id, rows);
       const threads = await this.threadSummaries.read(database, channel.id, user.id, rows.map(({ id }) => id));
-      const parent = root && (target?.kind === "threads" || anchor?.thread_id) ? rows.find(({ id }) => id === root.id) : undefined;
+      const parent = root && (target?.kind === "threads" || anchor?.thread_id || channel.kind === "forum")
+        ? rows.find(({ id }) => id === root.id) : undefined;
       const thread = parent && await this.readThreadHistory(database, user.id, channel, parent,
         { around: anchor?.thread_id ? anchor.sequence : undefined });
       return { ...await this.historyState(database, user, channel), page: { ...page, messages }, threads, thread };
@@ -3140,7 +3163,7 @@ export class ChatStore {
   }
 
   private async lockChannel(database: Database, channelId: string) {
-    const channel = await database.selectFrom("channels").select(["archived_at", "workspace_id", "posting_policy"])
+    const channel = await database.selectFrom("channels").select(["archived_at", "workspace_id", "posting_policy", "kind"])
       .where("id", "=", channelId).forUpdate().executeTakeFirst();
     if (!channel) throw unavailable();
     return channel;
@@ -3159,7 +3182,7 @@ export class ChatStore {
     if (!membership) throw channelId === undefined ? new RequestError(403, "You do not have access to this channel.") : unavailable();
     if (!allowArchived) requireWritableChannel(locked);
     return { ...membership, role: channel.is_direct ? "member" as const : membership.role, isDirect: channel.is_direct,
-      directPeerId: channel.direct_peer_id, directGroupIds: channel.direct_group_ids, workspaceId: channel.workspace_id,
+      directPeerId: channel.direct_peer_id, directGroupIds: channel.direct_group_ids, workspaceId: channel.workspace_id, kind: locked.kind,
       canPost: canPostToChannel({ ...locked, role: membership.role, workspace_role: membership.workspaceRole }) };
   }
 
@@ -3412,9 +3435,15 @@ export class ChatStore {
     const references = checkedReferenceRanges(input.body, input.references ?? []);
     const referenceDigest = references.length ? createHash("sha256").update(JSON.stringify(references)).digest("hex") : null;
     return this.db.transaction().execute(async (transaction) => {
-      const { channel_id: channelId, directPeerId, directGroupIds, isDirect, workspaceId, community_mode,
+      const { channel_id: channelId, directPeerId, directGroupIds, isDirect, workspaceId, kind, community_mode,
         community_channel_agents_enabled, workspaceRole, canPost } =
         await this.lockMemberChannel(transaction, user.id, selectedChannelId);
+      const title = input.title ?? null;
+      if (kind === "forum" && input.threadId === null) {
+        if (!title || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title)) throw new RequestError(400, "Enter a single-line post title.");
+      } else if (title !== null) {
+        throw new RequestError(400, "Only new forum posts can have a title.");
+      }
       const existing = await transaction.selectFrom("messages").selectAll().select(steeredAgent)
         .where("channel_id", "=", channelId).where("author_id", "=", user.id)
         .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
@@ -3426,7 +3455,7 @@ export class ChatStore {
         const sameBody = existing.original_body_digest === null
           ? existing.body === input.body
           : existing.original_body_digest === digestMessageBody(input.body);
-        if (!sameBody || existing.thread_id !== input.threadId || existing.original_reference_digest !== referenceDigest
+        if (!sameBody || existing.thread_id !== input.threadId || existing.forum_title !== title || existing.original_reference_digest !== referenceDigest
           || !isDeepStrictEqual(attachments.map(({ id }) => id), attachmentIds)) {
           throw new RequestError(409, "This send ID is already associated with another message.");
         }
@@ -3466,6 +3495,7 @@ export class ChatStore {
         channel_id: channelId,
         author_id: user.id,
         body: input.body,
+        forum_title: title,
         original_reference_digest: referenceDigest,
         idempotency_key: input.idempotencyKey,
         thread_id: input.threadId,
@@ -3601,7 +3631,7 @@ export class ChatStore {
 
   private async removeMessageContents(transaction: Database, channelId: string, messageId: string): Promise<void> {
     await transaction.updateTable("messages").set({
-      body: "", slack_content: null, deleted_at: sql<Date>`clock_timestamp()`, pinned_at: null,
+      body: "", forum_title: null, slack_content: null, deleted_at: sql<Date>`clock_timestamp()`, pinned_at: null,
       edited_at: null, edit_version: 0, original_body_digest: null, original_reference_digest: null,
     }).where("channel_id", "=", channelId).where("id", "=", messageId).execute();
     await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
@@ -3808,6 +3838,7 @@ export class ChatStore {
     await this.lockMemberChannel(database, userId, channelId, { roomOnly: true });
     const room = await this.memberChannel(database, userId, channelId);
     if (room.community_mode) throw new RequestError(403, "Agent workflows are unavailable in this community.");
+    if (room.kind === "forum") throw new RequestError(422, `${label} are unavailable in forum channels.`);
     if (!supportsWorkflows(room)) throw new RequestError(409, `${label} require an active, unshared channel.`);
     return room;
   }
@@ -5384,6 +5415,7 @@ export class ChatStore {
       const membership = await this.lockMemberChannel(transaction, userId, channelId);
       this.requireOwner(membership.role);
       if (membership.community_mode) throw new RequestError(403, "Webhooks are unavailable in this community.");
+      if (membership.kind === "forum") throw new RequestError(422, "Webhooks are unavailable in forum channels.");
       const secret = randomBytes(32).toString("base64url");
       const row = await transaction.insertInto("channel_webhooks")
         .values({ channel_id: membership.channel_id, name, secret_digest: digestSecret(secret) })

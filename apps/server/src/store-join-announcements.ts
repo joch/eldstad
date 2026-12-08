@@ -9,6 +9,7 @@ import { nextChannelSequence, recordMessageCreated } from "./store-messages.js";
 export function joinAnnouncementChannels(database: Database, workspaceId: string) {
   return database.selectFrom("channels as channel").select(["channel.id", "channel.name"])
     .where("channel.workspace_id", "=", workspaceId).where("channel.visibility", "=", "workspace")
+    .where("channel.kind", "=", "chat")
     .where("channel.archived_at", "is", null).where(isRoomChannel)
     .where((eb) => eb.not(eb.exists(eb.selectFrom("channel_shares as share").select("share.id")
       .whereRef("share.channel_id", "=", "channel.id").where("share.revoked_at", "is", null).where("share.peer_id", "is not", null))));

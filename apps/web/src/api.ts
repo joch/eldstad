@@ -5,7 +5,7 @@ import type {
   AgentChannelSelection, AgentOAuthConsentDecision, AgentOAuthConsentResponse, AgentOAuthGrant, CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteInput, WorkspaceInviteLink, WorkspaceInviteResponse, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices, PersonalAgentModelSettings } from "@eldstad/protocol";
-import type { UpdateChatPushPreferences, UpdateWorkspaceSettingsInput } from "@eldstad/protocol";
+import type { ForumPostPage, UpdateChatPushPreferences, UpdateWorkspaceSettingsInput } from "@eldstad/protocol";
 import type { ComposerDraftContent, MemberProfile, PersonalAgentOrigin, PersonalAgentResponse, PersonalAgentRun, PersonalAgentTask, PersonalAgentWritingDraft,
   PersonalAgentTaskActivity, MessageLinkPreviewData, MessageReactionPeople, ModerationReport, ModerationReportInput, ModerationResolutionInput,
   ModerationReportReview, ModerationReportsResponse, PersonalAgentTaskInput, ProfileDetails, ReleaseUpdateStatus, SavedMessage, SyncedComposerDraft } from "@eldstad/protocol";
@@ -524,6 +524,13 @@ export const api = {
   },
   createChannel: (input: CreateChannelInput, signal: AbortSignal) =>
     post<{ channel: ChatChannel }>("/api/chat/channels", input, signal),
+  forumPosts: (channelId: string, reaction: string | undefined, before: string | undefined, signal: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (reaction) params.set("reaction", reaction);
+    if (before) params.set("before", before);
+    const query = params.size ? `?${params}` : "";
+    return request<ForumPostPage>(`${channelPath(channelId)}/forum-posts${query}`, { signal });
+  },
   updateChannel: (channelId: string, input: ChannelSettingsInput, signal: AbortSignal) =>
     request<{ channel: ChatChannel }>(channelPath(channelId), {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,

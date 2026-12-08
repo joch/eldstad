@@ -31,11 +31,12 @@ import type { ChatHistoryState, ChatLink, ChatRoute } from "./chat-navigation";
 import { Timeline, splitConversationMessages } from "./chat-timeline";
 import { relativeCalendarDay } from "./clock-format";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
-import { draftScope, parseDraftScope } from "./composer-draft-storage";
+import { draftScope } from "./composer-draft-storage";
 import { threadReplyPreview } from "./conversation-timeline";
 import { ConversationTyping } from "./conversation-typing";
 import { GroupParticipants } from "./direct-participants";
 import { useDraftDestinations } from "./draft-destinations";
+import { ForumPosts } from "./forum-posts";
 import { MemberProfileCard } from "./member-profile-card";
 import { ModerationReportDialog } from "./moderation";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
@@ -144,6 +145,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     ...shared.snapshot.channel, visibility: "private" as const, canManageSettings: false,
     canManageWebhooks: false, canManageMembers: false, canShare: false,
   } : updatedChannel ?? localChannel;
+  const forumChannel = !sharedLink && localChannel?.kind === "forum";
   const canPost = channel?.canPost !== false;
   const postingRole = localChannel?.postingPolicy === "moderators" ? workspace?.role : undefined;
   const snapshotRole = local.snapshot?.workspace.role;
@@ -161,7 +163,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const status = sharedLink ? shared.status : local.status;
   const peerOffline = shared.snapshot?.offline;
   const reconnectNotice = useReconnectNotice(status === "offline" && !peerOffline ? channel?.id : undefined);
-  const workflowChannel = !demo && !communityMode && !sharedLink && !direct && localChannel && !localChannel.archivedAt && !localChannel.sharedWith
+  const workflowChannel = !demo && !communityMode && !sharedLink && !direct && !forumChannel && localChannel && !localChannel.archivedAt && !localChannel.sharedWith
     ? localChannel : undefined;
   const support = useChannelSupportCases(workflowChannel, local.snapshot?.cursor, onSignOut);
   const workflows = useChannelAgentWorkflows(workflowChannel, onSignOut);
@@ -227,6 +229,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const workspaceName = workspace?.name;
   const { drafts, getDraft, updateDraft, clearDraft, addAttachments, removeAttachment, retryAttachment,
     resolveDraft, syncState, acceptAgentThreadDraft } = useComposerDrafts(onSignOut, user.id);
+  const [forumComposerChannel, setForumComposerChannel] = useState<string>();
   const { destinations: draftDestinations, unlistedDirectMessages } = useDraftDestinations(
     drafts, directory, sharedChannels, directsOpen || (searchOpen && searchRecipients === undefined), onSignOut);
   const draftConversations = new Set([...draftDestinations.values()].map(({ kind, channelId }) => draftScope(kind, channelId)));
@@ -291,7 +294,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (!canOpenDetails) setDetailsRoute(undefined);
   }, [canOpenDetails]);
   const anchorMessages = localTarget ? local.targetMessage ? [local.targetMessage] : undefined : messages;
-  const { messageLink, linkedMessage, linkedSharedMessage, unavailableLink: missingLink, threadId } = linkedConversation(link, anchorMessages);
+  const { messageLink, linkedMessage, linkedSharedMessage, unavailableLink: missingLink, threadId } = linkedConversation(link, anchorMessages, forumChannel);
   const targetPending = local.targetStatus === "loading";
   const targetOffline = local.targetStatus === "offline";
   const unavailableLink = !targetPending && !targetOffline && missingLink;
@@ -452,7 +455,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     // Linked history can load while the channel directory still owns the loading screen.
     if (!directoryReady || searchRestore) return;
     if (route.resumeDraft && !unavailableLink && selectedChannelId
-      && draftScope(sharedLink ? "shared" : "local", selectedChannelId, threadId) === route.resumeDraft) return;
+      && draftScope(sharedLink ? "shared" : forumChannel && !threadId ? "forum" : "local", selectedChannelId, threadId) === route.resumeDraft) return;
     if (focusId) {
       const target = document.getElementById(focusId);
       target?.focus({ preventScroll: true });
@@ -642,7 +645,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       : threadId ? { kind: "threads" as const, id: threadId } : { kind: "channels" as const, id: channelId };
     focusConversation.current = undefined;
     setPersonalPrompt(undefined);
-    openLink(next, kind === "local" ? channelId : undefined, {
+    if (kind === "forum") setForumComposerChannel(channelId);
+    openLink(next, kind === "shared" ? undefined : channelId, {
       resumeDraft: key, fromSearch: phoneLayout && restore ? recordSearchVisit(restore) : undefined,
       fromConversation: phoneLayout && fromConversation,
     });
@@ -844,6 +848,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     if (!selectedChannelId || (parent === null && !canPost)) return;
     const draft = getDraft(scope);
     if (!canSendDraft(draft, Boolean(selectedLocalId && !local.snapshot?.channel.sharedWith)) || outgoing.current.has(scope)) return;
+    const newForumPost = forumChannel && parent === null;
+    const title = newForumPost ? draft.title?.trim() : undefined;
+    if (newForumPost && !title) return;
     const body = draft.text.trim();
     const leadingSpace = draft.text.length - draft.text.trimStart().length;
     const references = selectedLocalId ? draft.references?.map((reference) => ({
@@ -853,6 +860,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       idempotencyKey: crypto.randomUUID(),
       body,
       threadId: parent,
+      ...(title && { title }),
       ...(draft.attachments.length && { attachmentIds: draft.attachments.map(({ id }) => id) }),
       ...(references?.length && { references }),
     };
@@ -863,7 +871,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       if (sharedLink) await api.sendSharedMessage(selectedChannelId, attempt);
       else {
         const { message } = await api.send(selectedChannelId, attempt);
-        if (!parent && message.references?.some(({ kind }) => kind === "agent")
+        if (newForumPost) setForumComposerChannel((current) => current === selectedChannelId ? undefined : current);
+        if (!parent && (newForumPost || message.references?.some(({ kind }) => kind === "agent"))
           && window.location.pathname + window.location.search === originalLocation
           && !document.querySelector("dialog[open]")) {
           openLink({ kind: "threads", id: message.id }, selectedChannelId, { fromConversation: phoneLayout });
@@ -1386,6 +1395,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const conversationName = direct ? channel.name : "#" + channel.name;
   const threadBackScreen = fromSearch ? "Search" : screenBackLabel;
   const privateChannel = !direct && !sharedLink && channel.visibility === "private";
+  const forumDraft = forumChannel ? drafts[draftScope("forum", channel.id)] : undefined;
+  const forumComposerOpen = forumComposerChannel === channel.id && canPost && !archived;
   const offlineNotice = peerOffline ? "The other workspace is unreachable. New messages will be queued."
     : reconnectNotice === "offline" ? "Offline. Check your internet connection."
     : reconnectNotice === "reconnecting" ? "Connection lost. Reconnecting…" : undefined;
@@ -1423,7 +1434,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const channelId = channel?.id;
     if (!channelId) return null;
     if (archived) return <p className="channel-posting-notice">This channel is archived.</p>;
-    const typing = selectedLocalId && !sharedWith ? {
+    const newForumPost = forumChannel && parent === null;
+    const typing = selectedLocalId && !sharedWith && (!newForumPost || canPost) ? {
       channelId, threadId: parent, live: workspaceLive, ownId: user.id, canPublish: local.supportsTyping,
     } : undefined;
     if (parent === null && !canPost) return <Fragment key={channelId}>
@@ -1433,12 +1445,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       {typing && <div className="composer composer-with-typing"><ConversationTyping {...typing} /></div>}
     </Fragment>;
     const origin: PersonalAgentOrigin = { kind: sharedLink ? "shared" : "local", channelId, threadId: parent ?? undefined };
-    const scope = draftScope(origin.kind, channelId, parent);
+    const scope = draftScope(newForumPost ? "forum" : origin.kind, channelId, parent);
     const draft = drafts[scope] ?? EMPTY_DRAFT;
     const feedback = personalDraftFeedback?.scope === scope ? personalDraftFeedback : undefined;
-    const privateOpen = !communityMode && personalAgent.data?.available && sameAgentOrigin(personalPrompt, origin);
+    const privateOpen = !newForumPost && !communityMode && personalAgent.data?.available && sameAgentOrigin(personalPrompt, origin);
     const recentRun = [...(personalAgent.data?.runs ?? [])].reverse().find((run) => sameAgentOrigin(run.origin, origin));
-    const preview = !communityMode && recentRun && !usedAgentRuns.has(recentRun.id) ? recentRun : undefined;
+    const preview = !newForumPost && !communityMode && recentRun && !usedAgentRuns.has(recentRun.id) ? recentRun : undefined;
 
     function startPrompt() {
       setPersonalDraftFeedback(undefined);
@@ -1477,6 +1489,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         onAsk={async (question, key) => { await personalAgent.ask(question, key, origin); closePrompt(); }}
         onSessionExpired={onSignOut} />
       : <Composer label={label} describedBy={describedBy} placeholder={placeholder} draft={draft} typing={typing}
+        onPostTitleChange={newForumPost ? (title) => updateDraft(scope, (previous) => ({ ...previous, title, error: undefined })) : undefined}
         reply={parent !== null} allowAttachments={allowAttachments} onSend={() => {
           if (feedback) setPersonalDraftFeedback(undefined);
           void send(scope, parent);
@@ -1484,7 +1497,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
         channelId={selectedLocalId} onSessionExpired={onSignOut} draftNotice={feedback?.message} conflict={syncState(scope)?.conflict}
         onResolveDraft={(useOtherDevice) => resolveDraft(scope, useOtherDevice)}
         focusAtEnd={route.resumeDraft === scope ? route : Boolean(feedback?.message)}
-        personalAgent={!communityMode && personalAgent.data?.available ? { name: personalAgentName, onSelect: startPrompt } : undefined}
+        personalAgent={!newForumPost && !communityMode && personalAgent.data?.available ? { name: personalAgentName, onSelect: startPrompt } : undefined}
         onChange={(text, references) => {
           if (feedback) setPersonalDraftFeedback(undefined);
           updateDraft(scope, (previous) => ({ ...previous, text, references, error: undefined }));
@@ -1660,8 +1673,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 : sharedLink || sharedWith ? <span className="federated-mark" title="Shared channel"><ChatIcon name="link" />
                   <span className="sr-only">Shared channel </span></span> : privateChannel ? <>
                 <span className="private-lock" aria-hidden="true" title="Private channel" />
-                <span className="sr-only">Private channel </span>
-              </> : <span className="hash"># </span>}
+                <span className="sr-only">{forumChannel ? "Private forum " : "Private channel "}</span>
+              </> : forumChannel ? <span className="federated-mark" title="Forum"><ChatIcon name="messages" />
+                <span className="sr-only">Forum </span></span> : <span className="hash"># </span>}
               {groupParticipants ? <span className="group-conversation-name" title={channel.name}>{channel.name}</span>
                 : <span className="channel-title-name">{channel.name}</span>}
             </h1>
@@ -1714,7 +1728,15 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           <button type="button" className="text-button" onClick={local.refresh}>Try again</button></div>}
         {unavailableLink && (status !== "offline" || !sharedLink) && <div className="connection"><p role="alert">{messageLink?.kind === "handoffs" ? "This handoff is unavailable." : "This conversation link is unavailable."}</p>
           <button type="button" className="text-button" onClick={closeThread}>Back to channel</button></div>}
-        <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
+        {forumChannel ? <ForumPosts key={channel.id} channelId={channel.id} revision={local.snapshot?.cursor}
+          activePost={parentMessage?.id} archived={archived} canPost={canPost} composerOpen={forumComposerOpen}
+          hasDraft={Boolean(forumDraft && (forumDraft.title?.trim() || forumDraft.text.trim() || forumDraft.attachments.length || forumDraft.attempt))}
+          unreadThrough={autoRead && !parentMessage && unreadChannel && status !== "offline" && local.snapshot?.page.after === undefined
+            && !actionsInFlight.includes("read:" + channel.id)
+            ? roots.at(-1)?.sequence : undefined}
+          onToggleComposer={() => setForumComposerChannel(forumComposerOpen ? undefined : channel.id)} onOpen={openThread}
+          onRead={(through) => markRead(channel.id, null, through, true)} onSessionExpired={onSignOut} renderReactions={renderReactions} />
+        : <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
           activeThreadId={parentMessage?.id} calendarDays={calendarDays}
           position={local.position} onPositionChange={selectedLocalId && !localTarget && local.snapshot?.page.after === undefined ? saveChannelPosition : undefined}
           onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
@@ -1766,8 +1788,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                   : <span aria-hidden="true">›</span>}
               </button>}
             </div>;
-          }} />
-        {offlineSharedThreadId ? composer(offlineSharedThreadId, "Reply to thread", "Reply to thread", "channel-title")
+          }} />}
+        {forumChannel ? (forumComposerOpen || archived || !canPost) && composer(null, "Post body", "Write your post", "channel-title")
+          : offlineSharedThreadId ? composer(offlineSharedThreadId, "Reply to thread", "Reply to thread", "channel-title")
           : composer(null, groupParticipants ? "Message group" : direct ? `Message ${channel.name}` : "Message to channel",
             "Write a message", "channel-title")}
       </main>
@@ -1782,7 +1805,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 <ChatIcon name="chevronLeft" />
               </button> : fromSearch && renderSearchBack()}
               <div className="section-title">
-                <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>Thread</h2>
+                <h2 id="thread-title" tabIndex={-1} ref={threadHeading}>{parentMessage.title ?? "Thread"}</h2>
                 <p id="thread-location" title={conversationName}>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>
               </div>
               <div className="thread-tools">

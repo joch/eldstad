@@ -233,7 +233,7 @@ export class ManagedFederation {
       const { rows: [channel] } = await db.query<{ name: string; description: string }>(`select c.name, c.description from channels c
         join channel_members m on m.channel_id = c.id and m.user_id = $3
         where c.id = $1 and c.workspace_id = $2 and c.archived_at is null
-          and c.visibility = 'private' and c.direct_user_low is null and c.direct_group_ids is null for update of c`, [channelId, local.id, userId]);
+          and c.visibility = 'private' and c.kind = 'chat' and c.direct_user_low is null and c.direct_group_ids is null for update of c`, [channelId, local.id, userId]);
       if (!channel) throw unavailable();
       await db.query(`update federation_relationships set state = 'expired'
         where channel_id = $1 and state = 'pending' and expires_at <= clock_timestamp()`, [channelId]);

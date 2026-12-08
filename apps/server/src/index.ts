@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { passkey } from "@better-auth/passkey";
-import { attachmentMaxPerMessage, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
+import { attachmentMaxPerMessage, forumPostTitleMaxLength, type ChatUser, type MarkReadInput, type SendMessageInput } from "@eldstad/protocol";
 import fastifyStatic from "@fastify/static";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
@@ -175,6 +175,7 @@ const sendSchema = {
     type: "object", additionalProperties: false, required: ["idempotencyKey", "threadId", "body"],
     properties: {
       idempotencyKey: { type: "string", format: "uuid" }, threadId, body: { type: "string", maxLength: 8000 },
+      title: { type: "string", maxLength: forumPostTitleMaxLength },
       attachmentIds: {
         type: "array", maxItems: attachmentMaxPerMessage, uniqueItems: true, items: { type: "string", format: "uuid" },
       },
@@ -488,7 +489,7 @@ async function serve(config: Config): Promise<void> {
     }
     const message = await store.post(user, {
       body, idempotencyKey: request.body.idempotencyKey.toLowerCase(), threadId: request.body.threadId?.toLowerCase() ?? null, attachmentIds,
-      references: request.body.references,
+      references: request.body.references, title: request.body.title?.trim(),
     }, selectedChannel(request));
     return { message };
   });

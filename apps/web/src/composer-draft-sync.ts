@@ -4,7 +4,7 @@ import { api, ApiError } from "./api";
 import type { Draft } from "./composer-attachments";
 import { acknowledgeDraft, draftText, EMPTY_DRAFT_SYNC, reconcileDraft, sameDraftText } from "./composer-draft-sync-state";
 import type { DraftSyncState } from "./composer-draft-sync-state";
-import { parseDraftScope, parseSavedDraft } from "./composer-draft-storage";
+import { isSyncableDraftScope, parseSavedDraft } from "./composer-draft-storage";
 import { nextPollDelay, startPeriodicPoll } from "./periodic-poll";
 
 const POLL_INTERVAL = 12_000;
@@ -35,7 +35,7 @@ function restoreSyncStates(prefix: string, drafts: Record<string, Draft>) {
       const key = storage.key(index);
       if (!key?.startsWith(prefix)) continue;
       const scope = key.slice(prefix.length);
-      if (!parseDraftScope(scope)) continue;
+      if (!isSyncableDraftScope(scope)) continue;
       const state = readState(scope, storage.getItem(key));
       if (state) states.set(scope, state);
     }
@@ -43,6 +43,7 @@ function restoreSyncStates(prefix: string, drafts: Record<string, Draft>) {
     // Synchronization can still run while local storage is denied.
   }
   for (const [scope, draft] of Object.entries(drafts)) {
+    if (!isSyncableDraftScope(scope)) continue;
     const content = draftText(draft);
     if (content && !states.has(scope)) states.set(scope, { revision: 0, pending: content });
   }
@@ -77,6 +78,7 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
 
   function receiveDraft(remote: SyncedComposerDraft, sent?: DraftSyncState, openedFromAgent = false) {
     const { scope, content } = remote;
+    if (!isSyncableDraftScope(scope)) return false;
     const draft = getDraft(scope);
     const current = states.current.get(scope) ?? EMPTY_DRAFT_SYNC;
     const locked = draft.attempt || draft.sending;
@@ -156,7 +158,7 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
     function readOtherTab(event: StorageEvent) {
       if (!event.key?.startsWith(prefix)) return;
       const scope = event.key.slice(prefix.length);
-      if (!parseDraftScope(scope)) return;
+      if (!isSyncableDraftScope(scope)) return;
       try {
         if (event.storageArea !== window.localStorage) return;
         const next = readState(scope, window.localStorage.getItem(event.key));
@@ -194,7 +196,7 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
   function onDraftChange(scope: string, before: Draft, after: Draft) {
     const content = draftText(after);
     const previous = draftText(before);
-    if (sameDraftText(previous, content) || !parseDraftScope(scope)) return;
+    if (sameDraftText(previous, content) || !isSyncableDraftScope(scope)) return;
     const state = states.current.get(scope) ?? EMPTY_DRAFT_SYNC;
     if (state.conflict && sameDraftText(content, state.conflict.content)) store(scope, { revision: state.conflict.revision });
     else if (content === null && state.conflict) {
