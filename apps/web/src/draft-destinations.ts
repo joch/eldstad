@@ -15,8 +15,9 @@ export function useDraftDestinations(drafts: Readonly<Record<string, Draft>>, di
   const scoped: ScopedDraft[] = [];
   for (const [key, draft] of Object.entries(drafts).reverse()) {
     const scope = parseDraftScope(key);
-    if (scope && (draft.text.trim() || draft.attempt)) {
-      scoped.push({ ...scope, key, label: "", text: draft.text.trim() || "Attachment" });
+    const text = draft.title?.trim() || draft.text.trim();
+    if (scope && (text || draft.attempt)) {
+      scoped.push({ ...scope, key, label: "", text: text || "Attachment" });
     }
   }
   // The conversation directory deliberately omits DMs with no visible messages.

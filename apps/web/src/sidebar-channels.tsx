@@ -42,12 +42,14 @@ export function SidebarChannels({
     return <button type="button" className="channel-entry" key={channel.id} aria-current={selected ? "page" : undefined} data-conversation-id={channel.id}
       data-unread={unread || undefined}
       ref={selected ? activeChannel : undefined} onClick={() => selectChannel(channel.id)}>
-      <span className="channel-entry-mark" title={channel.sharedWith ? `Shared with ${channel.sharedWith}` : undefined}>
+      <span className="channel-entry-mark" title={channel.sharedWith ? `Shared with ${channel.sharedWith}` : channel.kind === "forum" ? "Forum" : undefined}>
         {channel.sharedWith ? <ChatIcon name="link" />
-          : channel.visibility === "private" ? <ChatIcon name="lock" /> : <ChatIcon name="conversation" />}
+          : channel.visibility === "private" ? <ChatIcon name="lock" />
+            : <ChatIcon name={channel.kind === "forum" ? "messages" : "conversation"} />}
       </span>
+      {channel.kind === "forum" && <span className="sr-only">Forum </span>}
       <span className="channel-label" title={channel.name}>{channel.name}</span>
-      {draftConversations.has(draftScope("local", channel.id)) && <DraftMarker />}
+      {draftConversations.has(draftScope(channel.kind === "forum" ? "forum" : "local", channel.id)) && <DraftMarker />}
       {unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
     </button>;
   }

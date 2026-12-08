@@ -111,7 +111,7 @@ export function useChannelLinkResolution(route: ChatRoute, onSignOut: () => void
   return { resolution: linkResolution?.route === route ? linkResolution : undefined, retry };
 }
 
-export function linkedConversation(link: ChatLink | null, messages?: ChatMessage[]) {
+export function linkedConversation(link: ChatLink | null, messages?: ChatMessage[], forumChannel = false) {
   const sharedLink = link?.kind === "shared" ? link : null;
   const messageLink = link && link.kind !== "channels" && link.kind !== "shared" && link.kind !== "activity" && link.kind !== "dms" && link.kind !== "saved"
     && link.kind !== "personal-agent" ? link : null;
@@ -122,8 +122,9 @@ export function linkedConversation(link: ChatLink | null, messages?: ChatMessage
     && message.threadId === (sharedLink.threadId ?? null));
   const unavailableLink = missingSharedThread || Boolean(sharedLink?.messageId && !linkedSharedMessage)
     || (messageLink && (!linkedMessage || (messageLink.kind === "threads" && linkedMessage.threadId !== null)));
+  const postLink = forumChannel && messageLink?.kind === "messages" && linkedMessage?.threadId === null;
   const threadId = unavailableLink ? null : sharedLink ? sharedLink.threadId ?? null
-    : messageLink?.kind === "threads" ? linkedMessage?.id ?? null : linkedMessage?.threadId ?? null;
+    : messageLink?.kind === "threads" || postLink ? linkedMessage?.id ?? null : linkedMessage?.threadId ?? null;
 
   return { messageLink, linkedMessage, linkedSharedMessage, unavailableLink, threadId };
 }

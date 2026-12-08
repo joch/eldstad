@@ -1,12 +1,14 @@
-import { useRef } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import type { ClipboardEvent, FormEvent } from "react";
-import type { MessageReference, SyncedComposerDraft } from "@eldstad/protocol";
+import { forumPostTitleMaxLength } from "@eldstad/protocol";
+import type { ForumTag, MessageReference, SyncedComposerDraft } from "@eldstad/protocol";
 import { AttachmentPicker, DraftAttachments } from "./attachments";
 import { ChatIcon } from "./chat-icons";
 import type { ChatRoute } from "./chat-navigation";
 import { canSendDraft } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
 import { ConversationTyping, useTypingPublisher, type ComposerTyping } from "./conversation-typing";
+import { ForumTagOptions } from "./forum-tags";
 import { ReferenceTextarea } from "./reference-textarea";
 
 export function DraftMarker() {
@@ -14,7 +16,7 @@ export function DraftMarker() {
 }
 
 export function Composer({ label, describedBy, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
-  onSessionExpired, personalAgent, focusAtEnd, draftNotice, conflict, onResolveDraft, typing, reply = false }: {
+  onSessionExpired, personalAgent, focusAtEnd, draftNotice, conflict, onResolveDraft, typing, onPostTitleChange, postTags, reply = false }: {
   label: string;
   describedBy?: string;
   placeholder: string;
@@ -33,15 +35,24 @@ export function Composer({ label, describedBy, placeholder, draft, allowAttachme
   conflict?: SyncedComposerDraft;
   onResolveDraft: (useOtherDevice: boolean) => void;
   typing?: ComposerTyping;
+  onPostTitleChange?: (title: string) => void;
+  postTags?: { available: ForumTag[]; onChange: (tagIds: string[]) => void };
   reply?: boolean;
 }) {
   const form = useRef<HTMLFormElement>(null);
+  const titleField = useRef<HTMLInputElement>(null);
+  const titleId = useId();
+  const forumPost = Boolean(onPostTitleChange);
   const publisher = useTypingPublisher(typing);
-  const sendLabel = reply ? "Send reply" : "Send message";
+  const sendLabel = forumPost ? "Publish post" : reply ? "Send reply" : "Send message";
   const locked = Boolean(draft.attempt || draft.sending);
-  const ready = canSendDraft(draft, allowAttachments);
+  const ready = canSendDraft(draft, allowAttachments) && (!forumPost || Boolean(draft.title?.trim()));
   const error = draft.error ?? draft.selectionError ??
     (!allowAttachments && draft.attachments.length && !draft.attempt ? "Attachments aren’t available in shared channels." : undefined);
+
+  useLayoutEffect(() => {
+    if (forumPost && !focusAtEnd) titleField.current?.focus({ preventScroll: true });
+  }, [forumPost, focusAtEnd]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -60,7 +71,8 @@ export function Composer({ label, describedBy, placeholder, draft, allowAttachme
   }
 
   return (
-    <form className={typing ? "composer composer-with-typing" : "composer"} ref={form} onSubmit={submit} onPaste={paste}>
+    <form id={forumPost ? "forum-new-post" : undefined} aria-label={forumPost ? "New forum post" : undefined}
+      className={typing ? "composer composer-with-typing" : "composer"} ref={form} onSubmit={submit} onPaste={paste}>
       {error && <p className="composer-error" role="alert">{error}</p>}
       {draftNotice && <p className="personal-agent-draft-status" role="status">{draftNotice}</p>}
       {conflict && !locked && <div className="composer-sync-conflict">
@@ -73,6 +85,12 @@ export function Composer({ label, describedBy, placeholder, draft, allowAttachme
           <button className="secondary" type="button" onClick={() => onResolveDraft(false)}>Keep this draft</button>
         </div>
       </div>}
+      {onPostTitleChange && <div className="forum-composer-title">
+        <label htmlFor={titleId}>Title</label>
+        <input ref={titleField} id={titleId} value={draft.title ?? ""} maxLength={forumPostTitleMaxLength} readOnly={locked}
+          required onChange={(event) => onPostTitleChange(event.currentTarget.value)} />
+      </div>}
+      {postTags && <ForumTagOptions tags={postTags.available} selected={draft.tagIds ?? []} disabled={locked} onChange={postTags.onChange} />}
       <div className="composer-box">
         <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
           onRemove={onRemove} onRetry={onRetry} />
@@ -84,7 +102,7 @@ export function Composer({ label, describedBy, placeholder, draft, allowAttachme
             personalAgent={personalAgent} focusAtEnd={focusAtEnd} enableFormatting enableEmojiShortcodes onSubmit={() => form.current?.requestSubmit()} />
           <button type="submit" className="send" disabled={!ready}
             aria-label={draft.sending ? "Sending…" : draft.attempt ? "Retry send" : sendLabel}>
-            {draft.sending ? "…" : draft.attempt ? "Retry" : <ChatIcon name="arrowUp" />}
+            {draft.sending ? "…" : draft.attempt ? "Retry" : forumPost ? "Publish" : <ChatIcon name="arrowUp" />}
           </button>
         </div>
       </div>

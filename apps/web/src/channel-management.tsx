@@ -191,6 +191,7 @@ export function CreateChannel({ channelGroups, onBack, onCreated, onPendingChang
   const lifetime = useRef<AbortController>(null);
   const sending = useRef(false);
   const [visibility, setVisibility] = useState<ChannelVisibility>("workspace");
+  const [kind, setKind] = useState<NonNullable<ChatChannel["kind"]>>("chat");
   const [groupId, setGroupId] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -221,6 +222,7 @@ export function CreateChannel({ channelGroups, onBack, onCreated, onPendingChang
       const { channel } = await api.createChannel({
         name: String(fields.get("name") ?? "").trim(),
         description: String(fields.get("description") ?? "").trim(),
+        kind,
         visibility,
         groupId: selectedGroupId || undefined,
       }, signal);
@@ -250,6 +252,11 @@ export function CreateChannel({ channelGroups, onBack, onCreated, onPendingChang
       <p className="input-hint" id="channel-name-hint">Use lowercase letters, numbers, or hyphens between words.</p>
       <label htmlFor="new-channel-description">Description</label>
       <textarea id="new-channel-description" name="description" rows={2} maxLength={240} readOnly={pending} />
+      <OptionPicker label="Channel type" value={kind} onChange={setKind} disabled={pending}
+        options={[{ id: "chat", label: "Chat" }, { id: "forum", label: "Forum" }]}
+        descriptionId="channel-type-hint" stacked />
+      <p className="input-hint" id="channel-type-hint">{kind === "forum"
+        ? "Browse titled posts and reply in their threads." : "Send messages in a conversation timeline."}</p>
       <OptionPicker label="Visibility" value={visibility} onChange={setVisibility} disabled={pending}
         options={[{ id: "workspace", label: "Workspace" }, { id: "private", label: "Private" }]}
         descriptionId="channel-visibility-hint" stacked />
@@ -381,7 +388,7 @@ function ManageChannelMembers({ channel, onSessionExpired, onPendingChange, acti
           </div>}
         </li>)}
       </ul> : <p role="status">Loading channel members…</p>}
-      {channel.visibility === "private" && <ManageGuestAccess key={channel.id} channelId={channel.id} channelName={channel.name}
+      {channel.visibility === "private" && channel.kind !== "forum" && <ManageGuestAccess key={channel.id} channelId={channel.id} channelName={channel.name}
         shared={Boolean(channel.sharedWith)} active={active} paused={communityMode} blocked={pending || Boolean(removeTarget)}
         onSessionExpired={onSessionExpired} onPendingChange={guestPendingChange} />}
     </div>

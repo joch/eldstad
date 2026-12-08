@@ -27,7 +27,7 @@ const revokedRunError = { code: "access_revoked", message: "The schedule or agen
 const maxRunEvents = 200;
 const maxRunHistory = 30;
 const maxPageTraceUrlLength = 2_000;
-const activeUnsharedChannel = sql<boolean>`channel.archived_at is null and ${isRoomChannel}
+const activeUnsharedChannel = sql<boolean>`channel.archived_at is null and channel.kind = 'chat' and ${isRoomChannel}
   and not exists (
     select 1 from channel_shares as share where share.channel_id = channel.id
       and share.revoked_at is null and share.peer_id is not null
