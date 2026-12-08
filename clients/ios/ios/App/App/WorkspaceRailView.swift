@@ -50,7 +50,11 @@ final class WorkspaceRailView: UIView {
     var onManage: (() -> Void)?
     var onNotifications: (() -> Void)?
 
-    private lazy var notifications = Self.footerButton(title: Self.usesPhoneControls ? nil : "Alerts",
+    private lazy var manage = Self.railActionButton(title: Self.usesPhoneControls ? nil : "Manage",
+        icon: "plus", accessibilityLabel: "Manage workspaces") { [weak self] in
+        self?.onManage?()
+    }
+    private lazy var notifications = Self.railActionButton(title: Self.usesPhoneControls ? nil : "Alerts",
         icon: "bell", accessibilityLabel: "Workspace notifications") { [weak self] in
         self?.onNotifications?()
     }
@@ -118,6 +122,8 @@ final class WorkspaceRailView: UIView {
             notifications.heightAnchor.constraint(equalToConstant: 44),
         ])
         if Self.usesPhoneControls {
+            stack.addArrangedSubview(manage)
+            manage.heightAnchor.constraint(equalToConstant: 44).isActive = true
             notifications.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7).isActive = true
             notificationBadge.translatesAutoresizingMaskIntoConstraints = false
             notificationBadge.backgroundColor = WorkspaceRailColor.accent
@@ -132,9 +138,6 @@ final class WorkspaceRailView: UIView {
                 notificationBadge.heightAnchor.constraint(equalTo: notificationBadge.widthAnchor),
             ])
         } else {
-            let manage = Self.footerButton(title: "Manage", icon: "plus", accessibilityLabel: "Manage workspaces") { [weak self] in
-                self?.onManage?()
-            }
             addSubview(manage)
             NSLayoutConstraint.activate([
                 notifications.bottomAnchor.constraint(equalTo: manage.topAnchor),
@@ -146,7 +149,7 @@ final class WorkspaceRailView: UIView {
         }
     }
 
-    private static func footerButton(title: String?, icon: String, accessibilityLabel: String,
+    private static func railActionButton(title: String?, icon: String, accessibilityLabel: String,
                                      action: @escaping () -> Void) -> UIButton {
         let symbol = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
         let imageView = UIImageView(image: symbol?.withRenderingMode(.alwaysTemplate))
@@ -206,15 +209,15 @@ final class WorkspaceRailView: UIView {
     func setWorkspaces(_ items: [Item], selectedID: UUID) {
         if self.items != items {
             self.items = items
-            stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            buttons.values.forEach { $0.removeFromSuperview() }
             buttons.removeAll(keepingCapacity: true)
             self.selectedID = nil
 
-            for item in items {
+            for (index, item) in items.enumerated() {
                 let button = WorkspaceRailButton(item: item, compact: compact)
                 button.setLogo(WorkspaceRailLogos.image(for: item.id))
                 button.addAction(UIAction { [weak self] _ in self?.onSelect?(item.id) }, for: .primaryActionTriggered)
-                stack.addArrangedSubview(button)
+                stack.insertArrangedSubview(button, at: index)
                 buttons[item.id] = button
             }
         }
@@ -240,25 +243,9 @@ final class WorkspaceRailView: UIView {
 
     func select(_ id: UUID) {
         guard selectedID != id, let button = buttons[id] else { return }
-        if let selectedID {
-            buttons[selectedID]?.isSelected = false
-            buttons[selectedID]?.setWorkspaceMenu(nil)
-        }
+        if let selectedID { buttons[selectedID]?.isSelected = false }
         selectedID = id
         button.isSelected = true
-        if Self.usesPhoneControls {
-            let choices = items.map { item in
-                UIAction(title: item.name, state: item.id == id ? .on : .off) { [weak self] _ in
-                    self?.onSelect?(item.id)
-                }
-            }
-            let manage = UIAction(title: "Manage workspaces") { [weak self] _ in
-                self?.onManage?()
-            }
-            button.setWorkspaceMenu(UIMenu(title: "Workspaces", children: [
-                UIMenu(options: .displayInline, children: choices), manage,
-            ]))
-        }
         shouldRevealSelection = true
         setNeedsLayout()
     }
@@ -281,9 +268,6 @@ final class WorkspaceRailView: UIView {
 }
 
 private final class WorkspaceRailButton: UIButton {
-    private let name: String
-    private let menuIndicator = UIImageView(image: UIImage(systemName: "chevron.down",
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: 8, weight: .semibold)))
     private let monogram = UILabel()
     private let logoView = UIImageView()
     private let caption = UILabel()
@@ -292,7 +276,6 @@ private final class WorkspaceRailButton: UIButton {
     private lazy var monogramWidth = monogram.widthAnchor.constraint(equalToConstant: 36)
 
     init(item: WorkspaceRailView.Item, compact: Bool) {
-        name = item.name
         super.init(frame: .zero)
         isPointerInteractionEnabled = true
         isAccessibilityElement = true
@@ -330,21 +313,6 @@ private final class WorkspaceRailButton: UIButton {
         labels.accessibilityElementsHidden = true
         addSubview(selectionMark)
         addSubview(labels)
-        if WorkspaceRailView.usesPhoneControls {
-            menuIndicator.translatesAutoresizingMaskIntoConstraints = false
-            menuIndicator.backgroundColor = WorkspaceRailColor.paper
-            menuIndicator.tintColor = WorkspaceRailColor.quiet
-            menuIndicator.contentMode = .center
-            menuIndicator.layer.cornerRadius = 7
-            menuIndicator.isHidden = true
-            addSubview(menuIndicator)
-            NSLayoutConstraint.activate([
-                menuIndicator.trailingAnchor.constraint(equalTo: monogram.trailingAnchor, constant: 4),
-                menuIndicator.bottomAnchor.constraint(equalTo: monogram.bottomAnchor, constant: 4),
-                menuIndicator.widthAnchor.constraint(equalToConstant: 14),
-                menuIndicator.heightAnchor.constraint(equalTo: menuIndicator.widthAnchor),
-            ])
-        }
 
         setCompact(compact)
         NSLayoutConstraint.activate([
@@ -379,14 +347,6 @@ private final class WorkspaceRailButton: UIButton {
         monogramWidth.constant = compact ? 40 : 36
         monogram.font = .systemFont(ofSize: compact ? 16 : 15, weight: .semibold)
         monogram.layer.cornerRadius = compact ? 12 : 10
-    }
-
-    func setWorkspaceMenu(_ workspaceMenu: UIMenu?) {
-        menu = workspaceMenu
-        showsMenuAsPrimaryAction = workspaceMenu != nil
-        menuIndicator.isHidden = workspaceMenu == nil
-        accessibilityLabel = workspaceMenu == nil ? "Switch to \(name)" : "\(name), workspace menu"
-        accessibilityIdentifier = workspaceMenu == nil ? nil : "workspace-menu"
     }
 
     override var isSelected: Bool {
