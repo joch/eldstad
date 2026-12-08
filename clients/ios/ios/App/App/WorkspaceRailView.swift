@@ -41,22 +41,16 @@ final class WorkspaceRailView: UIView {
     }
 
     static let width: CGFloat = 66
-    static var usesMobileActions: Bool {
-        let idiom = UIDevice.current.userInterfaceIdiom
-        return (idiom == .phone || idiom == .pad) && !ProcessInfo.processInfo.isEldstadRunningOnMac
-    }
     fileprivate static let captionFont = UIFont.systemFont(ofSize: 10, weight: .semibold)
 
     var onSelect: ((UUID) -> Void)?
     var onManage: (() -> Void)?
     var onNotifications: (() -> Void)?
 
-    private lazy var manage = Self.railActionButton(title: Self.usesMobileActions ? nil : "Manage",
-        icon: "plus", accessibilityLabel: "Manage workspaces") { [weak self] in
+    private lazy var manage = Self.railActionButton(icon: "plus", accessibilityLabel: "Manage workspaces") { [weak self] in
         self?.onManage?()
     }
-    private lazy var notifications = Self.railActionButton(title: Self.usesMobileActions ? nil : "Alerts",
-        icon: "bell", accessibilityLabel: "Workspace notifications") { [weak self] in
+    private lazy var notifications = Self.railActionButton(icon: "bell", accessibilityLabel: "Workspace notifications") { [weak self] in
         self?.onNotifications?()
     }
     private let notificationBadge = UIView()
@@ -122,69 +116,42 @@ final class WorkspaceRailView: UIView {
             notifications.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -6),
             notifications.heightAnchor.constraint(equalToConstant: 44),
         ])
-        if Self.usesMobileActions {
-            stack.addArrangedSubview(manage)
-            manage.heightAnchor.constraint(equalToConstant: 44).isActive = true
-            notifications.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7).isActive = true
-            notificationBadge.translatesAutoresizingMaskIntoConstraints = false
-            notificationBadge.backgroundColor = WorkspaceRailColor.accent
-            notificationBadge.layer.cornerRadius = 3
-            notificationBadge.isUserInteractionEnabled = false
-            notificationBadge.isHidden = true
-            notifications.addSubview(notificationBadge)
-            NSLayoutConstraint.activate([
-                notificationBadge.centerXAnchor.constraint(equalTo: notifications.centerXAnchor, constant: 9),
-                notificationBadge.centerYAnchor.constraint(equalTo: notifications.centerYAnchor, constant: -7),
-                notificationBadge.widthAnchor.constraint(equalToConstant: 6),
-                notificationBadge.heightAnchor.constraint(equalTo: notificationBadge.widthAnchor),
-            ])
-        } else {
-            addSubview(manage)
-            NSLayoutConstraint.activate([
-                notifications.bottomAnchor.constraint(equalTo: manage.topAnchor),
-                manage.leadingAnchor.constraint(equalTo: notifications.leadingAnchor),
-                manage.trailingAnchor.constraint(equalTo: notifications.trailingAnchor),
-                manage.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7),
-                manage.heightAnchor.constraint(equalToConstant: 44),
-            ])
-        }
+        stack.addArrangedSubview(manage)
+        manage.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        notifications.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7).isActive = true
+        notificationBadge.translatesAutoresizingMaskIntoConstraints = false
+        notificationBadge.backgroundColor = WorkspaceRailColor.accent
+        notificationBadge.layer.cornerRadius = 3
+        notificationBadge.isUserInteractionEnabled = false
+        notificationBadge.isHidden = true
+        notifications.addSubview(notificationBadge)
+        NSLayoutConstraint.activate([
+            notificationBadge.centerXAnchor.constraint(equalTo: notifications.centerXAnchor, constant: 9),
+            notificationBadge.centerYAnchor.constraint(equalTo: notifications.centerYAnchor, constant: -7),
+            notificationBadge.widthAnchor.constraint(equalToConstant: 6),
+            notificationBadge.heightAnchor.constraint(equalTo: notificationBadge.widthAnchor),
+        ])
     }
 
-    private static func railActionButton(title: String?, icon: String, accessibilityLabel: String,
-                                     action: @escaping () -> Void) -> UIButton {
+    private static func railActionButton(icon: String, accessibilityLabel: String,
+                                         action: @escaping () -> Void) -> UIButton {
         let symbol = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
         let imageView = UIImageView(image: symbol?.withRenderingMode(.alwaysTemplate))
         imageView.tintColor = WorkspaceRailColor.quiet
-
-        let content = UIStackView(arrangedSubviews: [imageView])
-        if let title {
-            let label = UILabel()
-            label.text = title
-            label.font = captionFont
-            label.textColor = WorkspaceRailColor.quiet
-            label.textAlignment = .center
-            content.addArrangedSubview(label)
-        }
-        content.axis = .vertical
-        content.alignment = .center
-        content.spacing = 3
-        content.isUserInteractionEnabled = false
-        content.accessibilityElementsHidden = true
-        content.translatesAutoresizingMaskIntoConstraints = false
+        imageView.isAccessibilityElement = false
+        imageView.translatesAutoresizingMaskIntoConstraints = false
 
         let button = UIButton(configuration: .plain(), primaryAction: UIAction { _ in action() })
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityLabel = accessibilityLabel
         button.isPointerInteractionEnabled = true
-        button.configurationUpdateHandler = { [weak content] button in
-            content?.alpha = button.isHighlighted ? 0.65 : 1
+        button.configurationUpdateHandler = { [weak imageView] button in
+            imageView?.alpha = button.isHighlighted ? 0.65 : 1
         }
-        button.addSubview(content)
+        button.addSubview(imageView)
         NSLayoutConstraint.activate([
-            content.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-            content.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            content.leadingAnchor.constraint(greaterThanOrEqualTo: button.leadingAnchor),
-            content.trailingAnchor.constraint(lessThanOrEqualTo: button.trailingAnchor),
+            imageView.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            imageView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
         ])
         return button
     }
@@ -237,7 +204,6 @@ final class WorkspaceRailView: UIView {
     }
 
     func setHasNotifications(_ hasNotifications: Bool) {
-        guard Self.usesMobileActions else { return }
         notificationBadge.isHidden = !hasNotifications
         notifications.accessibilityValue = hasNotifications ? "New notifications" : nil
     }

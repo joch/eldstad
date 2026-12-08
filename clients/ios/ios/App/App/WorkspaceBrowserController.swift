@@ -81,10 +81,8 @@ final class WorkspaceBrowserController: UIViewController {
                                   name: UIApplication.didBecomeActiveNotification, object: nil)
         notifications.addObserver(self, selector: #selector(refreshPushSubscriptions),
                                   name: WorkspacePushDevice.tokenChanged, object: nil)
-        if WorkspaceRailView.usesMobileActions {
-            notifications.addObserver(self, selector: #selector(deliveredNotificationsChanged),
-                                      name: WorkspacePushDevice.deliveredNotificationsChanged, object: nil)
-        }
+        notifications.addObserver(self, selector: #selector(deliveredNotificationsChanged),
+                                  name: WorkspacePushDevice.deliveredNotificationsChanged, object: nil)
 
         rail.translatesAutoresizingMaskIntoConstraints = false
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -248,7 +246,6 @@ final class WorkspaceBrowserController: UIViewController {
     }
 
     private func refreshAlertBadge(after delay: Duration = .zero) {
-        guard WorkspaceRailView.usesMobileActions else { return }
         alertBadgeRefresh?.cancel()
         guard !rail.isHidden, workspaceView?.signedIn == true,
               let workspace = workspaces.first(where: { $0.id == selectedID }) else {
