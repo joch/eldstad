@@ -22,6 +22,33 @@
   .section-header { min-height: 64px; gap: 5px; }
   .section-header h1 { font-size: 20px; }
   .channel .section-header { flex-wrap: nowrap; }
+  .channel .room-header-with-topic {
+    display: grid;
+    grid-template-columns: max-content max-content minmax(0, 1fr) repeat(3, max-content);
+    row-gap: 2px;
+  }
+  .room-header-with-topic .section-title {
+    grid-column: 2 / 4;
+    display: grid;
+    grid-template-columns: subgrid;
+  }
+  .room-header-with-topic .conversation-title {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    column-gap: normal;
+  }
+  .room-header-with-topic .conversation-title :is(.hash, .federated-mark, .private-lock) {
+    margin-inline-end: 4px;
+  }
+  .room-header-with-topic .room-header-topic {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin-block-start: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .thread-header .section-title { flex: 1; }
   .thread-header h2 { font-size: 20px; font-weight: 700; line-height: 1.15; letter-spacing: -.035em; }
   .thread-header .section-title > p { margin-block-start: 2px; }
