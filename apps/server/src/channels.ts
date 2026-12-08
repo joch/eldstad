@@ -2,7 +2,6 @@ import { channelKinds, channelPostingPolicies, channelPushModes, forumPostTagLim
   type ChannelPushPreferences, type ChannelSettingsInput, type ChatUser, type ConversationLinkKind, type CreateChannelInput, type UpdateForumPostInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ChatReadLimiter } from "./chat-read-limiter.js";
-import { normalizeReactionEmoji } from "./reaction-emoji.js";
 import { RequestError, type ChatStore } from "./store.js";
 
 type ChannelParams = { id: string };
@@ -41,7 +40,6 @@ const forumPostQuery = {
   type: "object", additionalProperties: false,
   properties: {
     before: { type: "string", pattern: "^(p:)?[1-9][0-9]{0,15}$" },
-    reaction: { type: "string", minLength: 1, maxLength: 43 },
     q: { type: "string", maxLength: forumPostTitleMaxLength },
     tagId: uuid,
   },
@@ -53,7 +51,6 @@ const forumTagBody = {
 const forumTagParams = { type: "object", required: ["id", "tagId"], properties: { id: uuid, tagId: uuid } };
 const forumPostParams = { type: "object", required: ["id", "postId"], properties: { id: uuid, postId: uuid } };
 export const forumTagIdsSchema = { type: "array", items: uuid, maxItems: forumPostTagLimit, uniqueItems: true };
-const customReaction = /^custom:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const updateChannelSchema = {
   type: "object", additionalProperties: false, required: ["name", "description"],
   properties: { ...channelDetails, postingPolicy: { type: "string", enum: channelPostingPolicies } },
@@ -101,16 +98,14 @@ export function registerChannelRoutes(
     limitChatRead(reply.raw, async () => store.listChannels((await requireUser(request)).id)));
   app.get("/api/chat/channels/state", (request, reply) =>
     limitChatRead(reply.raw, async () => store.listChannelDirectoryState((await requireUser(request)).id)));
-  app.get<{ Params: ChannelParams; Querystring: { before?: string; reaction?: string; q?: string; tagId?: string } }>("/api/chat/channels/:id/forum-posts", {
+  app.get<{ Params: ChannelParams; Querystring: { before?: string; q?: string; tagId?: string } }>("/api/chat/channels/:id/forum-posts", {
     schema: { params: channelParams, querystring: forumPostQuery },
   }, (request, reply) => limitChatRead(reply.raw, async () => {
     const user = await requireUser(request);
-    const { before, reaction, q, tagId } = request.query;
-    const emoji = reaction && (customReaction.test(reaction) ? reaction.toLowerCase() : normalizeReactionEmoji(reaction));
-    if (reaction && !emoji) throw new RequestError(400, "Choose a valid reaction emoji.");
+    const { before, q, tagId } = request.query;
     const title = q?.trim() || undefined;
     if (title?.includes("\u0000")) throw new RequestError(400, "Enter a valid search term.");
-    return store.listForumPosts(user.id, request.params.id.toLowerCase(), { before, emoji, title, tagId: tagId?.toLowerCase() });
+    return store.listForumPosts(user.id, request.params.id.toLowerCase(), { before, title, tagId: tagId?.toLowerCase() });
   }));
   app.get<{ Params: ChannelParams }>("/api/chat/channels/:id/forum-tags", { schema: { params: channelParams } }, (request, reply) =>
     limitChatRead(reply.raw, async () => ({ tags: await store.listForumTags((await requireUser(request)).id, request.params.id.toLowerCase()) })));

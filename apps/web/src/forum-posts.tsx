@@ -4,14 +4,12 @@ import { forumPostTitleMaxLength } from "@eldstad/protocol";
 import type { ChatMessage, ForumPostPage, ForumTag } from "@eldstad/protocol";
 import { api, ApiError } from "./api";
 import { ChatIcon } from "./chat-icons";
-import { ForumFilterDialog, type ForumFilterSelection } from "./forum-filter-dialog";
+import { ForumTagPicker } from "./forum-tag-picker";
 import { ForumTagLabels } from "./forum-tags";
-import { reactionEmojiLabel } from "./message-reaction-picker";
 import { useTimeFormatters } from "./time-format";
-import { WorkspaceEmojiImage } from "./workspace-emoji-image";
 import "./forum-posts.css";
 
-type LoadedPosts = ForumPostPage & { q: string; reaction?: string; tagId?: string; revision?: number; pages: number };
+type LoadedPosts = ForumPostPage & { q: string; tagId?: string; revision?: number; pages: number };
 
 export function ForumPinnedLabel() {
   return <span className="forum-pinned"><ChatIcon name="pin" /> Pinned</span>;
@@ -37,30 +35,30 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
   const { dateTime } = useTimeFormatters();
   const [searchText, setSearchText] = useState("");
   const [q, setQuery] = useState("");
-  const [reaction, setReaction] = useState<string>();
-  const [selectedTagId, setTagId] = useState("");
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [selectedTagId, setTagId] = useState<string>();
+  const [tagsOpen, setTagsOpen] = useState(false);
   const [page, setPage] = useState<LoadedPosts>();
   const [requestedPages, setRequestedPages] = useState(1);
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const searchInput = useRef<HTMLInputElement>(null);
-  const filterButton = useRef<HTMLButtonElement>(null);
+  const tagsButton = useRef<HTMLButtonElement>(null);
   const attemptedRead = useRef<number>(undefined);
   const loadedPage = useEffectEvent(() => page);
   const expireSession = useEffectEvent(onSessionExpired);
   const markRead = useEffectEvent(onRead);
-  const tagId = selectedTagId && (!tags || tags.some(({ id }) => id === selectedTagId)) ? selectedTagId : undefined;
-  const activeTag = tags?.find(({ id }) => id === tagId);
-  const current = page?.q === q && page.reaction === reaction && page.tagId === tagId ? page : undefined;
+  const activeTag = tags?.find(({ id }) => id === selectedTagId);
+  const tagId = tags ? activeTag?.id : selectedTagId;
+  const current = page?.q === q && page.tagId === tagId ? page : undefined;
 
   useEffect(() => {
+    if (!tags?.length) setTagsOpen(false);
     if (selectedTagId && !tagId) {
-      setTagId("");
+      setTagId(undefined);
       setRequestedPages(1);
     }
-  }, [selectedTagId, tagId]);
+  }, [selectedTagId, tagId, tags?.length]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -74,7 +72,7 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
 
   useEffect(() => {
     const previous = loadedPage();
-    const append = previous?.q === q && previous.reaction === reaction && previous.tagId === tagId && previous.revision === revision ? previous : undefined;
+    const append = previous?.q === q && previous.tagId === tagId && previous.revision === revision ? previous : undefined;
     setError("");
     if (append && (append.pages >= requestedPages || !append.nextCursor)) {
       setLoading(false);
@@ -88,7 +86,7 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
       let pages = append?.pages ?? 0;
       const posts = [...(append?.posts ?? [])];
       do {
-        const next = await api.forumPosts(channelId, { q, reaction, tagId, before }, controller.signal);
+        const next = await api.forumPosts(channelId, { q, tagId, before }, controller.signal);
         posts.push(...next.posts);
         before = next.nextCursor;
         pages++;
@@ -97,7 +95,7 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
       if (!controller.signal.aborted) {
         // A post can move toward the top while another page is fetched.
         const uniquePosts = Array.from(new Map(posts.map((post) => [post.message.id, post])).values());
-        setPage({ q, reaction, tagId, revision, posts: uniquePosts, nextCursor: before, pages });
+        setPage({ q, tagId, revision, posts: uniquePosts, nextCursor: before, pages });
       }
     }
 
@@ -112,10 +110,10 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [channelId, q, reaction, tagId, revision, requestedPages, reload]);
+  }, [channelId, q, tagId, revision, requestedPages, reload]);
 
   useEffect(() => {
-    if (!current || searchText.trim() || q || reaction || tagId || unreadThrough === undefined) return;
+    if (!current || searchText.trim() || q || tagId || unreadThrough === undefined) return;
     const through = unreadThrough;
     function acknowledge() {
       if (attemptedRead.current === through || document.hidden || !document.hasFocus() || document.querySelector("dialog:modal")) return;
@@ -131,18 +129,17 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
       document.removeEventListener("close", acknowledge, true);
       window.removeEventListener("focus", acknowledge);
     };
-  }, [Boolean(current), q, reaction, searchText, tagId, unreadThrough]);
+  }, [Boolean(current), q, searchText, tagId, unreadThrough]);
 
-  function applyFilters(next: ForumFilterSelection) {
-    if (next.tagId === tagId && next.reaction === reaction) return;
-    setTagId(next.tagId ?? "");
-    setReaction(next.reaction);
+  function selectTag(id?: string) {
+    if (id === tagId) return;
+    setTagId(id);
     setRequestedPages(1);
   }
 
-  function closeFilters() {
-    setFiltersOpen(false);
-    requestAnimationFrame(() => filterButton.current?.focus({ preventScroll: true }));
+  function closeTags() {
+    setTagsOpen(false);
+    requestAnimationFrame(() => tagsButton.current?.focus({ preventScroll: true }));
   }
 
   function clearSearch() {
@@ -151,8 +148,6 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
     setRequestedPages(1);
     searchInput.current?.focus();
   }
-
-  const customId = reaction?.startsWith("custom:") ? reaction.slice("custom:".length) : undefined;
 
   return <section className="forum-posts" aria-label="Forum posts">
     <div className="forum-toolbar">
@@ -169,25 +164,20 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
             }} />
           {searchText && <button type="button" className="icon-button" aria-label="Clear title search" onClick={clearSearch}><ChatIcon name="close" /></button>}
         </div>
-        <button type="button" className="secondary forum-filter-trigger" ref={filterButton}
-          aria-haspopup="dialog" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(true)}>
-          <ChatIcon name="filter" /> Filters
-        </button>
+        {Boolean(tags?.length) && <button type="button" className="secondary forum-tag-trigger" ref={tagsButton}
+          aria-haspopup="dialog" aria-expanded={tagsOpen} onClick={() => setTagsOpen(true)}>
+          <ChatIcon name="tag" /> Tags
+        </button>}
         {!archived && canPost && <button type="button" className={composerOpen ? "secondary" : "primary"}
           aria-expanded={composerOpen} aria-controls={composerOpen ? "forum-new-post" : undefined} onClick={onToggleComposer}>
           {composerOpen ? "Hide composer" : hasDraft ? "Resume draft" : "New post"}
         </button>}
       </div>
-      {(activeTag || reaction) && <div className="forum-applied-filters" role="group" aria-label="Active filters">
-        {activeTag && <button type="button" className="forum-applied-filter" aria-label={`Remove ${activeTag.name} tag filter`} onClick={() => {
-          applyFilters({ reaction });
-          filterButton.current?.focus({ preventScroll: true });
-        }}><span>{activeTag.name}</span><ChatIcon name="close" /></button>}
-        {reaction && <button type="button" className="forum-applied-filter"
-          aria-label={customId ? "Remove workspace emoji reaction filter" : `Remove ${reactionEmojiLabel(reaction)} reaction filter`} onClick={() => {
-            applyFilters({ tagId });
-            filterButton.current?.focus({ preventScroll: true });
-          }}>{customId ? <WorkspaceEmojiImage id={customId} /> : <span>{reaction}</span>}<ChatIcon name="close" /></button>}
+      {activeTag && <div className="forum-applied-filters" role="group" aria-label="Active filters">
+        <button type="button" className="forum-applied-filter" aria-label={`Remove ${activeTag.name} tag filter`} onClick={() => {
+          selectTag();
+          tagsButton.current?.focus({ preventScroll: true });
+        }}><span>{activeTag.name}</span><ChatIcon name="close" /></button>
       </div>}
     </div>
     <div className="forum-scroll" aria-busy={loading}>
@@ -211,14 +201,14 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
           </li>;
         })}
       </ul> : !error && (loading || !current) ? <p className="forum-status" role="status">Loading posts…</p> : !error &&
-        <p className="forum-status">{q || tagId ? "No posts match these filters." : reaction ? "No posts with this reaction." : "No posts yet."}</p>}
+        <p className="forum-status">{q || tagId ? "No posts match these filters." : "No posts yet."}</p>}
       {error && <div className="forum-status"><p role="alert">{error}</p>
         <button type="button" className="text-button" onClick={() => setReload((attempt) => attempt + 1)}>Try again</button>
       </div>}
       {!error && current?.nextCursor && <button type="button" className="text-button forum-more" disabled={loading}
         onClick={() => setRequestedPages((count) => count + 1)}>{loading ? "Loading posts…" : "Load more posts"}</button>}
     </div>
-    {filtersOpen && <ForumFilterDialog tags={tags} tagId={tagId} reaction={reaction} anchor={filterButton.current}
-      onClose={closeFilters} onApply={(selection) => { applyFilters(selection); closeFilters(); }} />}
+    {tagsOpen && tags && tags.length > 0 && <ForumTagPicker tags={tags} tagId={tagId} anchor={tagsButton.current}
+      onClose={closeTags} onSelect={(id) => { selectTag(id); closeTags(); }} />}
   </section>;
 }

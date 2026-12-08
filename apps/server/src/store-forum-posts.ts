@@ -6,7 +6,7 @@ import { selectMessages } from "./store-messages.js";
 
 export const forumPostPageSize = 30;
 
-export type ForumPostFilters = { before?: string; emoji?: string; title?: string; tagId?: string };
+export type ForumPostFilters = { before?: string; title?: string; tagId?: string };
 
 export function normalizeForumPostTitle(input: string | undefined): string {
   const title = input?.trim();
@@ -20,7 +20,7 @@ export function forumPostCursor(row: { pinned_at: Date | null; activity_sequence
   return row.pinned_at ? `p:${row.activity_sequence}` : row.activity_sequence;
 }
 
-export function selectForumPosts(database: Database, channelId: string, userId: string, { before, emoji, title, tagId }: ForumPostFilters) {
+export function selectForumPosts(database: Database, channelId: string, userId: string, { before, title, tagId }: ForumPostFilters) {
   const activitySequence = sql<string>`greatest(messages.sequence, replies.last_sequence)`;
   const pinned = sql<boolean>`messages.pinned_at is not null`;
   const beforePinned = before?.startsWith("p:") ?? false;
@@ -33,11 +33,6 @@ export function selectForumPosts(database: Database, channelId: string, userId: 
       filter.selectFrom("message_forum_tags as tagged").select("tagged.message_id")
         .whereRef("tagged.channel_id", "=", "messages.channel_id").whereRef("tagged.message_id", "=", "messages.id")
         .where("tagged.tag_id", "=", tagId!),
-    )))
-    .$if(emoji !== undefined, (query) => query.where((filter) => filter.exists(
-      filter.selectFrom("message_reactions as reaction").select("reaction.message_id")
-        .whereRef("reaction.channel_id", "=", "messages.channel_id").whereRef("reaction.message_id", "=", "messages.id")
-        .where("reaction.emoji", "=", emoji!),
     )))
     .leftJoin("read_positions as forum_read", (join) => join
       .onRef("forum_read.channel_id", "=", "messages.channel_id").onRef("forum_read.topic_id", "=", "messages.channel_id")

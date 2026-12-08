@@ -524,7 +524,7 @@ export const api = {
   },
   createChannel: (input: CreateChannelInput, signal: AbortSignal) =>
     post<{ channel: ChatChannel }>("/api/chat/channels", input, signal),
-  forumPosts: (channelId: string, filters: { q?: string; reaction?: string; tagId?: string; before?: string }, signal: AbortSignal) => {
+  forumPosts: (channelId: string, filters: { q?: string; tagId?: string; before?: string }, signal: AbortSignal) => {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
     const query = params.size ? `?${params}` : "";
