@@ -56,6 +56,18 @@ test("forum titles and retry payloads persist together in a browser-only draft",
   assert.deepEqual(parseSavedDraft(serializeSavedDraft({ text, title, attempt }), channelScope), { text });
 });
 
+test("only forum drafts restore selected post tags and matching retry payloads", () => {
+  const title = "Search suggestions";
+  const text = "Show recent posts first.";
+  const tagIds = [attachmentId];
+  const attempt = { body: text, title, idempotencyKey, threadId: null, tagIds };
+  assert.deepEqual(parseSavedDraft(serializeSavedDraft({ text, title, tagIds, attempt }), forumScope), { text, title, tagIds, attempt });
+  assert.deepEqual(parseSavedDraft(serializeSavedDraft({ text, title, tagIds, attempt }), channelScope), { text });
+  assert.deepEqual(parseSavedDraft(serializeSavedDraft({ text, title, tagIds: [threadId], attempt }), forumScope),
+    { text, title, tagIds: [threadId] });
+  assert.deepEqual(parseSavedDraft(serializeSavedDraft({ text, title, tagIds: ["invalid"], attempt }), forumScope), { text, title });
+});
+
 test("invalid retry metadata leaves a draft editable rather than reusing the wrong payload", () => {
   const text = " @Nora Lind, ready?\n";
   const references = [{ kind: "user", id: "nora", start: 1, end: 11 }];

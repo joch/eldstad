@@ -1,13 +1,14 @@
 import { useId, useLayoutEffect, useRef } from "react";
 import type { ClipboardEvent, FormEvent } from "react";
 import { forumPostTitleMaxLength } from "@eldstad/protocol";
-import type { MessageReference, SyncedComposerDraft } from "@eldstad/protocol";
+import type { ForumTag, MessageReference, SyncedComposerDraft } from "@eldstad/protocol";
 import { AttachmentPicker, DraftAttachments } from "./attachments";
 import { ChatIcon } from "./chat-icons";
 import type { ChatRoute } from "./chat-navigation";
 import { canSendDraft } from "./composer-attachments";
 import type { Draft } from "./composer-attachments";
 import { ConversationTyping, useTypingPublisher, type ComposerTyping } from "./conversation-typing";
+import { ForumTagOptions } from "./forum-tags";
 import { ReferenceTextarea } from "./reference-textarea";
 
 export function DraftMarker() {
@@ -15,7 +16,7 @@ export function DraftMarker() {
 }
 
 export function Composer({ label, describedBy, placeholder, draft, allowAttachments, channelId, onChange, onSend, onAdd, onRemove, onRetry,
-  onSessionExpired, personalAgent, focusAtEnd, draftNotice, conflict, onResolveDraft, typing, onPostTitleChange, reply = false }: {
+  onSessionExpired, personalAgent, focusAtEnd, draftNotice, conflict, onResolveDraft, typing, onPostTitleChange, postTags, reply = false }: {
   label: string;
   describedBy?: string;
   placeholder: string;
@@ -35,6 +36,7 @@ export function Composer({ label, describedBy, placeholder, draft, allowAttachme
   onResolveDraft: (useOtherDevice: boolean) => void;
   typing?: ComposerTyping;
   onPostTitleChange?: (title: string) => void;
+  postTags?: { available: ForumTag[]; onChange: (tagIds: string[]) => void };
   reply?: boolean;
 }) {
   const form = useRef<HTMLFormElement>(null);
@@ -88,6 +90,7 @@ export function Composer({ label, describedBy, placeholder, draft, allowAttachme
         <input ref={titleField} id={titleId} value={draft.title ?? ""} maxLength={forumPostTitleMaxLength} readOnly={locked}
           required onChange={(event) => onPostTitleChange(event.currentTarget.value)} />
       </div>}
+      {postTags && <ForumTagOptions tags={postTags.available} selected={draft.tagIds ?? []} disabled={locked} onChange={postTags.onChange} />}
       <div className="composer-box">
         <DraftAttachments attachments={draft.attachments} disabled={locked} allowRetry={allowAttachments}
           onRemove={onRemove} onRetry={onRetry} />

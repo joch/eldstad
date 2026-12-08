@@ -202,6 +202,9 @@ export type ChannelVisibility = "workspace" | "private";
 export const channelKinds = ["chat", "forum"] as const;
 export type ChannelKind = typeof channelKinds[number];
 export const forumPostTitleMaxLength = 120;
+export const forumTagNameMaxLength = 30;
+export const forumPostTagLimit = 5;
+export const forumChannelTagLimit = 20;
 export const channelPostingPolicies = ["everyone", "moderators"] as const;
 export type ChannelPostingPolicy = typeof channelPostingPolicies[number];
 
@@ -231,6 +234,7 @@ export interface ChatChannel {
   postingPolicy: ChannelPostingPolicy;
   canPost: boolean;
   canManageSettings: boolean;
+  canManageForum?: boolean;
   canManageWebhooks: boolean;
   canManageMembers: boolean;
   canShare: boolean;
@@ -848,6 +852,8 @@ export interface ChatMessage {
   author: ChatAuthor;
   body: string;
   title?: string;
+  forumTags?: ForumTag[];
+  forumClosed?: true;
   createdAt: string;
   editedAt?: string;
   editVersion?: number;
@@ -870,6 +876,16 @@ export interface ForumPost {
   lastActivityAt: string;
   replyCount: number;
   unread: boolean;
+}
+
+export interface ForumTag {
+  id: string;
+  name: string;
+}
+
+export interface UpdateForumPostInput {
+  tagIds?: string[];
+  closed?: boolean;
 }
 
 export interface ForumPostPage {
@@ -1167,6 +1183,7 @@ export interface SendMessageInput {
   idempotencyKey: string;
   body: string;
   title?: string;
+  tagIds?: string[];
   threadId: string | null;
   attachmentIds?: string[];
   references?: MessageReference[];

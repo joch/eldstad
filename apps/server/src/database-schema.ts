@@ -47,6 +47,8 @@ type MessageRow = {
   is_guest: Generated<boolean>;
   body: string;
   forum_title: Generated<string | null>;
+  forum_closed: Generated<boolean>;
+  original_forum_tag_ids: Generated<string[]>;
   created_at: Generated<Date>;
   edited_at: Generated<Date | null>;
   deleted_at: Generated<Date | null>;
@@ -416,6 +418,8 @@ export interface Tables {
     activity_read: Generated<boolean>;
   };
   messages: MessageRow;
+  forum_tags: { channel_id: string; id: Generated<string>; name: string };
+  message_forum_tags: { channel_id: string; message_id: string; tag_id: string };
   message_attachments: AttachmentRow;
   attachment_removals: { object_key: string; cleanup_after: Generated<Date> };
   message_references: MessageReferenceRow;

@@ -19,6 +19,7 @@ export type DraftAttachment = UploadState & {
 export type Draft = {
   text: string;
   title?: string;
+  tagIds?: string[];
   references?: MessageReference[];
   attachments: DraftAttachment[];
   sending?: boolean;

@@ -1,12 +1,12 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { agentOAuthScopes, agentScopes, builtInAgentListenEvents, carryMessageReferences, maxDirectMessageRecipients } from "@eldstad/protocol";
+import { agentOAuthScopes, agentScopes, builtInAgentListenEvents, carryMessageReferences, forumChannelTagLimit, maxDirectMessageRecipients } from "@eldstad/protocol";
 import type {
   AgentApprovalDraftEdits, AgentChannelSelection, AgentConnection, AgentOAuthGrant, AgentToolApproval, ManagedAgentConnection, ManagedAgentCredentials, AgentScope, ChannelCreationPolicy, ChannelMemberChoice, ChannelPeople, ChannelPushMode, ChannelVisibility, ChannelWebhook, ChatAttachment, ChatAuthor, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, ChatPushPreferences, ChatPushSubscription, ChatWorkspaceUpdate,
   BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings,
   ChannelAgentSchedule,
   ChannelAgentWorkflowField, ChannelAgentWorkflowInput, ChannelAgentWorkflowRun, ChannelAgentWorkflowSnapshot, StartChannelAgentWorkflowInput,
-  ChannelKind, ChannelPostingPolicy, ChannelSettingsInput, ForumPostPage,
+  ChannelKind, ChannelPostingPolicy, ChannelSettingsInput, ForumPostPage, ForumTag, UpdateForumPostInput,
   ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflow, ChannelSupportWorkflowInput, ChannelSupportWorkflowSnapshot,
   CreateChannelSupportCaseInput,
   ChatChannelDelta, ChatHandoff, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatThreadHistory, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
@@ -44,7 +44,8 @@ import * as channelAgentSchedules from "./store-channel-agent-schedules.js";
 import { selectHistoryPage, type HistoryBounds } from "./store-chat-history.js";
 import { checkCommunityMessage, consumeCommunityPost, restrictsCommunityMember } from "./store-community.js";
 import * as communityJoinStore from "./store-community-join.js";
-import { forumPostPageSize, selectForumPosts } from "./store-forum-posts.js";
+import { assignForumTags, forumPostPageSize, normalizeForumTagIds, resolveForumTags, selectForumPosts, selectForumTags, tagsForPosts,
+  type ForumPostFilters } from "./store-forum-posts.js";
 import { setJoinAnnouncementChannel } from "./store-join-announcements.js";
 import {
   activityPreview, agentAuthor, attachmentOf, builtInAgentMessageOf, chatPerson, cursorOf, federatedAuthor, followedThreads,
@@ -250,6 +251,10 @@ function requireChannelPosting(canPost: boolean): void {
   if (!canPost) throw new RequestError(403, channelPostingRestricted);
 }
 
+function canManageForum({ kind, role, workspace_role }: Pick<ChannelRecord, "kind" | "role" | "workspace_role">): boolean {
+  return kind === "forum" && (role === "owner" || workspace_role === "owner" || workspace_role === "admin");
+}
+
 function supportsWorkflows(channel: ChannelWorkflowRoom): boolean {
   return channel.kind === "chat" && !channel.demo && !channel.community_mode && !channel.is_direct
     && !channel.archived_at && !channel.shared_with && !channel.managed_federation;
@@ -295,6 +300,7 @@ function channelOf(channel: ChannelRecord): ChatChannel {
     postingPolicy: posting_policy,
     canPost: !archived_at && canPostToChannel(channel),
     canManageSettings: isOwner,
+    ...(kind === "forum" && { canManageForum: !archived_at && canManageForum(channel) }),
     canManageWebhooks: isOwner && kind === "chat" && !archived_at && !community_mode,
     canManageMembers: isOwner && !archived_at && visibility === "private" && !managed_federation,
     canShare: kind === "chat" && !community_mode && !is_direct && !archived_at
@@ -1225,7 +1231,7 @@ export class ChatStore {
       .select("person.id").where("person.id", "=", peer).executeTakeFirst()) {
       throw new RequestError(409, "This teammate is no longer in the workspace.");
     }
-    await this.checkThread(this.db, channelId, threadId);
+    await this.checkThread(this.db, channelId, threadId, true);
   }
 
   private visibleJoinedChannels(database: Database, userId: string) {
@@ -2732,7 +2738,8 @@ export class ChatStore {
     });
   }
 
-  private async projectChatMessages(database: Database, channel: ChannelRecord, userId: string, rows: AttributedMessage[], wholeChannel = false) {
+  private async projectChatMessages(database: Database, channel: Pick<ChannelRecord, "id" | "is_direct" | "shared_with">,
+    userId: string, rows: AttributedMessage[], wholeChannel = false) {
     if (!rows.length) return [];
     const reactionRows = await selectReactions(database, channel.id, userId)
       .$if(!wholeChannel, (query) => query.where("reaction.message_id", "in", rows.map(({ id }) => id))).execute();
@@ -2743,7 +2750,7 @@ export class ChatStore {
     });
   }
 
-  async listForumPosts(userId: string, channelId: string, options: { before?: string; emoji?: string }): Promise<ForumPostPage> {
+  async listForumPosts(userId: string, channelId: string, options: ForumPostFilters): Promise<ForumPostPage> {
     return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
       const channel = await this.memberChannel(database, userId, channelId);
       if (channel.kind !== "forum") throw unavailable();
@@ -2760,6 +2767,88 @@ export class ChatStore {
     });
   }
 
+  async listForumTags(userId: string, channelId: string): Promise<ForumTag[]> {
+    return this.db.transaction().setIsolationLevel("repeatable read").execute(async (database) => {
+      const channel = await this.memberChannel(database, userId, channelId);
+      if (channel.kind !== "forum") throw unavailable();
+      return selectForumTags(database, channel.id).execute();
+    });
+  }
+
+  async saveForumTag(userId: string, channelId: string, name: string, tagId?: string): Promise<ForumTag> {
+    try {
+      return await this.db.transaction().execute(async (database) => {
+        const channel = await this.lockMemberChannel(database, userId, channelId);
+        if (channel.kind !== "forum") throw unavailable();
+        if (!channel.canManageForum) throw new RequestError(403, "Only forum managers can manage tags.");
+        if (tagId === undefined && (await selectForumTags(database, channelId).execute()).length >= forumChannelTagLimit) {
+          throw new RequestError(422, `A forum can have up to ${forumChannelTagLimit} tags.`);
+        }
+        const tag = await (tagId === undefined
+          ? database.insertInto("forum_tags").values({ channel_id: channelId, name }).returning(["id", "name"])
+          : database.updateTable("forum_tags").set({ name }).where("channel_id", "=", channelId).where("id", "=", tagId)
+            .returning(["id", "name"])).executeTakeFirst();
+        if (!tag) throw unavailable();
+        await this.recordChannelUpdate(database, channelId);
+        return tag;
+      });
+    } catch (error) {
+      if (error instanceof DatabaseError && error.code === "23505" && error.constraint === "forum_tag_name") {
+        throw new RequestError(409, "This forum already has a tag with that name.");
+      }
+      throw error;
+    }
+  }
+
+  async deleteForumTag(userId: string, channelId: string, tagId: string): Promise<void> {
+    await this.db.transaction().execute(async (database) => {
+      const channel = await this.lockMemberChannel(database, userId, channelId);
+      if (channel.kind !== "forum") throw unavailable();
+      if (!channel.canManageForum) throw new RequestError(403, "Only forum managers can manage tags.");
+      const tag = await database.deleteFrom("forum_tags").where("channel_id", "=", channelId).where("id", "=", tagId)
+        .returning("id").executeTakeFirst();
+      if (!tag) throw unavailable();
+      await this.recordChannelUpdate(database, channelId);
+    });
+  }
+
+  async updateForumPost(userId: string, channelId: string, postId: string, input: UpdateForumPostInput): Promise<ChatMessage> {
+    return this.db.transaction().execute(async (database) => {
+      const channel = await this.lockMemberChannel(database, userId, channelId);
+      if (channel.kind !== "forum") throw unavailable();
+      const post = await selectMessages(database).where("messages.channel_id", "=", channelId).where("messages.id", "=", postId)
+        .where("messages.forum_title", "is not", null).where("messages.deleted_at", "is", null).executeTakeFirst();
+      if (!post) throw unavailable();
+      if (!channel.canManageForum && (input.closed !== undefined || post.author_id !== userId)) {
+        throw new RequestError(403, "Only forum managers can close or reopen posts. Authors can change their own post tags.");
+      }
+      const closed = input.closed ?? post.forum_closed;
+      const changedStatus = closed !== post.forum_closed;
+      let changedTags = false;
+      if (input.tagIds) {
+        const tagIds = normalizeForumTagIds(input.tagIds);
+        const currentTags = await tagsForPosts(database, channelId, [postId]);
+        changedTags = !isDeepStrictEqual(currentTags.map(({ id }) => id).sort(), tagIds);
+        if (changedTags) {
+          await resolveForumTags(database, channelId, tagIds);
+          await database.deleteFrom("message_forum_tags").where("channel_id", "=", channelId).where("message_id", "=", postId).execute();
+          await assignForumTags(database, channelId, postId, tagIds);
+        }
+      }
+      if (changedStatus) {
+        await database.updateTable("messages").set({ forum_closed: closed }).where("channel_id", "=", channelId).where("id", "=", postId).execute();
+      }
+      if (changedStatus || changedTags) {
+        const sequence = await this.nextSequence(database, channelId);
+        await database.insertInto("channel_events").values({
+          channel_id: channelId, sequence, kind: "message.updated", subject_id: postId, viewer_id: null,
+        }).execute();
+      }
+      const [message] = await this.projectChatMessages(database, { id: channelId }, userId, [{ ...post, forum_closed: closed }]);
+      return message!;
+    });
+  }
+
   private async projectChatMessageDetails(database: Database, channel: Pick<ChannelRecord, "id" | "is_direct" | "shared_with">,
     rows: AttributedMessage[], wholeChannel = false) {
     if (!rows.length) return [];
@@ -2770,10 +2859,16 @@ export class ChatStore {
       .$if(!wholeChannel, (query) => query.where("message_id", "in", ids)).execute();
     const attachments = groupMessageRows(attachmentRows);
     const references = groupMessageRows(referenceRows);
+    const forumPosts = rows.filter((row) => row.forum_title && !row.deleted_at).map(({ id }) => id);
+    const tags = groupMessageRows(forumPosts.length ? await tagsForPosts(database, channel.id, forumPosts) : []);
     const messages = await projectMessages(database, channel.id, rows, !channel.is_direct && !channel.shared_with);
-    return messages.map((message) => message.deleted ? message :
-      withMessageDetails(message, (attachments.get(message.id) ?? []).map(attachmentOf),
-        (references.get(message.id) ?? []).map(referenceOf)));
+    return messages.map((message) => {
+      if (message.deleted) return message;
+      const details = withMessageDetails(message, (attachments.get(message.id) ?? []).map(attachmentOf),
+        (references.get(message.id) ?? []).map(referenceOf));
+      const forumTags = tags.get(message.id)?.map(({ id, name }) => ({ id, name }));
+      return forumTags?.length ? { ...details, forumTags } : details;
+    });
   }
 
   private async historyState(database: Database, user: ChatUser, channel: Awaited<ReturnType<ChatStore["memberChannel"]>>) {
@@ -3183,7 +3278,8 @@ export class ChatStore {
     if (!allowArchived) requireWritableChannel(locked);
     return { ...membership, role: channel.is_direct ? "member" as const : membership.role, isDirect: channel.is_direct,
       directPeerId: channel.direct_peer_id, directGroupIds: channel.direct_group_ids, workspaceId: channel.workspace_id, kind: locked.kind,
-      canPost: canPostToChannel({ ...locked, role: membership.role, workspace_role: membership.workspaceRole }) };
+      canPost: canPostToChannel({ ...locked, role: membership.role, workspace_role: membership.workspaceRole }),
+      canManageForum: canManageForum({ ...locked, role: membership.role, workspace_role: membership.workspaceRole }) };
   }
 
   private async checkCommunityMemberPost(database: Database, workspaceId: string, channelId: string, userId: string,
@@ -3200,12 +3296,13 @@ export class ChatStore {
 
   private readonly nextSequence = nextChannelSequence;
 
-  private async checkThread(database: Database, channelId: string, threadId: string | null): Promise<void> {
+  private async checkThread(database: Database, channelId: string, threadId: string | null, requireOpen = false): Promise<void> {
     if (threadId === null) return;
-    const thread = await database.selectFrom("messages").select("id")
+    const thread = await database.selectFrom("messages").select("forum_closed")
       .where("id", "=", threadId).where("channel_id", "=", channelId).where("thread_id", "is", null)
       .where(visibleMessage("messages")).executeTakeFirst();
     if (!thread) throw new RequestError(404, "That thread does not exist in this channel.");
+    if (requireOpen && thread.forum_closed) throw new RequestError(409, "This forum post is closed.");
   }
 
   private publishedAttachments(database: Database, channelId: string) {
@@ -3441,9 +3538,10 @@ export class ChatStore {
       const title = input.title ?? null;
       if (kind === "forum" && input.threadId === null) {
         if (!title || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title)) throw new RequestError(400, "Enter a single-line post title.");
-      } else if (title !== null) {
-        throw new RequestError(400, "Only new forum posts can have a title.");
+      } else if (title !== null || input.tagIds !== undefined) {
+        throw new RequestError(400, "Only new forum posts can have a title or tags.");
       }
+      const tagIds = normalizeForumTagIds(input.tagIds);
       const existing = await transaction.selectFrom("messages").selectAll().select(steeredAgent)
         .where("channel_id", "=", channelId).where("author_id", "=", user.id)
         .where("idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
@@ -3456,12 +3554,15 @@ export class ChatStore {
           ? existing.body === input.body
           : existing.original_body_digest === digestMessageBody(input.body);
         if (!sameBody || existing.thread_id !== input.threadId || existing.forum_title !== title || existing.original_reference_digest !== referenceDigest
+          || !isDeepStrictEqual(existing.original_forum_tag_ids, tagIds)
           || !isDeepStrictEqual(attachments.map(({ id }) => id), attachmentIds)) {
           throw new RequestError(409, "This send ID is already associated with another message.");
         }
         const saved = (await this.messageReferences(transaction, channelId)
           .where("message_id", "=", existing.id).execute()).map(referenceOf);
-        return withMessageDetails(messageOf(existing, chatPerson(user.id, user.name, user.avatarId)), attachments, saved);
+        const forumTags = title ? (await tagsForPosts(transaction, channelId, [existing.id])).map(({ id, name }) => ({ id, name })) : [];
+        return { ...withMessageDetails(messageOf(existing, chatPerson(user.id, user.name, user.avatarId)), attachments, saved),
+          ...(forumTags.length && { forumTags }) };
       }
 
       if (input.threadId === null) requireChannelPosting(canPost);
@@ -3475,7 +3576,8 @@ export class ChatStore {
         .select("person.id").where("person.id", "=", directPeerId).executeTakeFirst()) {
         throw new RequestError(409, "This teammate is no longer in the workspace.");
       }
-      await this.checkThread(transaction, channelId, input.threadId);
+      await this.checkThread(transaction, channelId, input.threadId, true);
+      const forumTags = await resolveForumTags(transaction, channelId, tagIds);
       const resolvedReferences = await this.resolveReferences(transaction, user.id, channelId, input.body, references);
       const attachments: ChatAttachment[] = [];
       if (attachmentIds.length > 0) {
@@ -3496,11 +3598,13 @@ export class ChatStore {
         author_id: user.id,
         body: input.body,
         forum_title: title,
+        original_forum_tag_ids: tagIds,
         original_reference_digest: referenceDigest,
         idempotency_key: input.idempotencyKey,
         thread_id: input.threadId,
         sequence,
       }).returningAll().executeTakeFirstOrThrow();
+      await assignForumTags(transaction, channelId, message.id, tagIds);
       for (const [position, attachment] of attachments.entries()) {
         await transaction.updateTable("message_attachments").set({
           message_id: message.id, position, expires_at: null, cleanup_after: null,
@@ -3531,7 +3635,8 @@ export class ChatStore {
       }
       await this.recordPost(transaction, channelId, sequence, message.id, { ...push, authorId: user.id });
       if (agentIds.length) await this.recordExternalAgentMentions(transaction, channelId, sequence, message.id, agentIds);
-      return withMessageDetails(messageOf({ ...message, steered_agent: steered }, chatPerson(user.id, user.name, user.avatarId)), attachments, references);
+      return { ...withMessageDetails(messageOf({ ...message, steered_agent: steered }, chatPerson(user.id, user.name, user.avatarId)), attachments, references),
+        ...(forumTags.length && { forumTags }) };
     });
   }
 
@@ -3596,9 +3701,11 @@ export class ChatStore {
 
       const reactions = (await selectReactions(transaction, channelId, user.id)
         .where("reaction.message_id", "=", messageId).execute()).map(reactionOf);
+      const forumTags = message.forum_title ? (await tagsForPosts(transaction, channelId, [messageId])).map(({ id, name }) => ({ id, name })) : [];
       return {
         ...withMessageDetails(messageOf(message, chatPerson(user.id, user.name, user.avatarId)), attachments, references),
         ...(reactions.length > 0 && { reactions }),
+        ...(forumTags.length && { forumTags }),
       };
     });
   }
@@ -3631,9 +3738,11 @@ export class ChatStore {
 
   private async removeMessageContents(transaction: Database, channelId: string, messageId: string): Promise<void> {
     await transaction.updateTable("messages").set({
-      body: "", forum_title: null, slack_content: null, deleted_at: sql<Date>`clock_timestamp()`, pinned_at: null,
+      body: "", forum_title: null, forum_closed: sql<boolean>`forum_title is not null or forum_closed`, original_forum_tag_ids: [],
+      slack_content: null, deleted_at: sql<Date>`clock_timestamp()`, pinned_at: null,
       edited_at: null, edit_version: 0, original_body_digest: null, original_reference_digest: null,
     }).where("channel_id", "=", channelId).where("id", "=", messageId).execute();
+    await transaction.deleteFrom("message_forum_tags").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
     await transaction.deleteFrom("message_references").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
     await this.updateBuiltInAgentSteering(transaction, channelId, messageId);
     await transaction.updateTable("built_in_agent_runs").set({ workflow_input: null }).where("channel_id", "=", channelId)
@@ -4680,7 +4789,7 @@ export class ChatStore {
       .innerJoin("messages as trigger", (join) => join.onRef("trigger.channel_id", "=", "channel.id").on("trigger.id", "=", run.trigger_message_id))
       .innerJoin("messages as root", (join) => join.onRef("root.channel_id", "=", "channel.id").on("root.id", "=", run.thread_id))
       .where("agent.id", "=", run.agent_id).where("settings.revision", "=", run.revision)
-      .where("trigger.deleted_at", "is", null).where("root.deleted_at", "is", null)
+      .where("trigger.deleted_at", "is", null).where("root.deleted_at", "is", null).where("root.forum_closed", "=", false)
       .where("requester.revoked_at", "is", null);
     const event = run.listen_event;
     let eligible = query;
@@ -5245,7 +5354,6 @@ export class ChatStore {
       .where(visibleMessage("messages")).executeTakeFirst();
     if (!root) throw unavailable();
     const author = await this.authorizeAgent(database, agent, root.channel_id, scope, writing);
-    if (writing) await this.checkThread(database, root.channel_id, threadId);
     return { channelId: root.channel_id, author };
   }
 
@@ -5254,6 +5362,7 @@ export class ChatStore {
       .innerJoin("messages", "messages.channel_id", "channel.id")
       .innerJoin("user as owner", "owner.id", "agents.owner_id")
       .where("channel.archived_at", "is", null)
+      .where("messages.forum_closed", "=", false)
       .where("messages.id", "=", threadId).where("messages.thread_id", "is", null).where(visibleMessage("messages"))
       .select(["messages.channel_id", "agents.id", "agents.name", "owner.id as owner_id", "owner.name as owner_name"])
       .executeTakeFirst();
@@ -5315,6 +5424,7 @@ export class ChatStore {
         return pendingHandoff(previous);
       }
 
+      await this.checkThread(transaction, channelId, input.threadId, true);
       await this.requireChannelMember(transaction, input.recipientId, channelId, true);
       const sequence = await this.nextSequence(transaction, channelId);
       const message = await transaction.insertInto("messages").values({
@@ -5368,6 +5478,7 @@ export class ChatStore {
         return messageOf(previous, author);
       }
 
+      await this.checkThread(transaction, channelId, input.threadId, true);
       if (linkedHandoff) {
         const handoff = await transaction.selectFrom("agent_handoffs").select("reply_message_id")
           .where("id", "=", linkedHandoff).where("channel_id", "=", channelId).where("thread_id", "=", input.threadId)

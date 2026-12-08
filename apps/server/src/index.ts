@@ -26,7 +26,7 @@ import { companyOidcPlugin, isCompanyOidcCallback, registerCompanyOidc } from ".
 import { createChannelEventListener } from "./channel-event-listener.js";
 import { createChannelEventStreams } from "./channel-event-streams.js";
 import { createWorkspaceEventUpdates } from "./workspace-event-updates.js";
-import { registerChannelRoutes } from "./channels.js";
+import { forumTagIdsSchema, registerChannelRoutes } from "./channels.js";
 import { registerChannelSupportWorkflowRoutes } from "./channel-support-workflows.js";
 import { registerChannelAgentWorkflowRoutes } from "./channel-agent-workflows.js";
 import { createChatReadLimiter } from "./chat-read-limiter.js";
@@ -176,6 +176,7 @@ const sendSchema = {
     properties: {
       idempotencyKey: { type: "string", format: "uuid" }, threadId, body: { type: "string", maxLength: 8000 },
       title: { type: "string", maxLength: forumPostTitleMaxLength },
+      tagIds: forumTagIdsSchema,
       attachmentIds: {
         type: "array", maxItems: attachmentMaxPerMessage, uniqueItems: true, items: { type: "string", format: "uuid" },
       },
@@ -489,7 +490,7 @@ async function serve(config: Config): Promise<void> {
     }
     const message = await store.post(user, {
       body, idempotencyKey: request.body.idempotencyKey.toLowerCase(), threadId: request.body.threadId?.toLowerCase() ?? null, attachmentIds,
-      references: request.body.references, title: request.body.title?.trim(),
+      references: request.body.references, title: request.body.title?.trim(), tagIds: request.body.tagIds,
     }, selectedChannel(request));
     return { message };
   });

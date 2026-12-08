@@ -20,6 +20,15 @@ const send = (cookie, channelId, fields, status = 200) => json(`${chat}/messages
 const react = (cookie, channelId, messageId, reacted = true) => json(`${channelPath(channelId)}/messages/${messageId}/reactions`, {
   method: "POST", cookie, body: { emoji: "👍", reacted },
 });
+const forumPostsPath = (channelId) => `${channelPath(channelId)}/forum-posts`;
+const forumTagsPath = (channelId) => `${channelPath(channelId)}/forum-tags`;
+const forumPosts = (cookie, channelId, filters = {}) =>
+  json(`${forumPostsPath(channelId)}?${new URLSearchParams(filters)}`, { cookie });
+const createTag = (cookie, channelId, name) =>
+  json(forumTagsPath(channelId), { method: "POST", cookie, body: { name } }, 201);
+const editForumPost = (cookie, channelId, postId, body, status = 200) =>
+  json(`${forumPostsPath(channelId)}/${postId}`, { method: "PATCH", cookie, body }, status);
+const postIds = ({ posts }) => posts.map(({ message }) => message.id);
 
 test("forum posts reuse threads and filter by reactions on the opening message", async () => {
   const [owner, member] = await signInDemo();
@@ -122,4 +131,126 @@ test("forum reaction filters apply before pagination", async () => {
   const filtered = await json(`${postsPath}?${new URLSearchParams({ reaction: "👍" })}`, { cookie: owner });
   assert.deepEqual(filtered.posts.map(({ message }) => message.id), [oldest.id]);
   assert.equal(filtered.nextCursor, undefined);
+});
+
+test("forum title search matches literal title text in any case across the whole forum", async () => {
+  const [owner, outsider] = await signInDemo();
+  const { id } = await createForum(owner);
+  const { message: match } = await send(owner, id, { title: "Wi-Fi: 25%_faster", body: "A short benchmark." });
+  await send(owner, id, { title: "Wi-Fi: 25xxfaster", body: "An unrelated benchmark." });
+  await send(owner, id, { title: "Battery life", body: "This opening body mentions 25%_faster." });
+  for (let post = 1; post <= 29; post += 1) {
+    await send(owner, id, { title: `Newer request ${post}`, body: "Unrelated opening message." });
+  }
+
+  const page = await forumPosts(owner, id);
+  assert.ok(page.nextCursor);
+  assert.ok(!postIds(page).includes(match.id));
+  assert.deepEqual(postIds(await forumPosts(owner, id, { q: "WI-fI: 25%_FASTER" })), [match.id]);
+  assert.deepEqual(postIds(await forumPosts(owner, id, { q: "%_fas" })), [match.id]);
+  const privateSearch = `${forumPostsPath(id)}?${new URLSearchParams({ q: "%_fas" })}`;
+  assert.equal((await request(privateSearch, { cookie: outsider })).status, 404);
+});
+
+test("forum tags are channel-scoped, editable, and combine with title and reaction filters", async () => {
+  const [owner, member] = await signInDemo();
+  const { user } = await json(chat, { cookie: member });
+  const { id, canManageForum } = await createForum(owner);
+  assert.equal(canManageForum, true);
+  const tagsPath = forumTagsPath(id);
+  assert.equal((await request(tagsPath, { cookie: member })).status, 404);
+  assert.equal((await request(`${channelPath(id)}/members/${user.id}`, { method: "PUT", cookie: owner })).status, 204);
+  assert.equal(Boolean((await json(`${chat}?channelId=${id}`, { cookie: member })).channel.canManageForum), false);
+  assert.equal((await request(tagsPath, { method: "POST", cookie: member, body: { name: "Member tag" } })).status, 403);
+
+  const { tag: alerts } = await createTag(owner, id, "Alerts");
+  const { tag: mobile } = await createTag(owner, id, "Mobile");
+  assert.equal((await request(tagsPath, { method: "POST", cookie: owner, body: { name: "alerts" } })).status, 409);
+  assert.deepEqual((await json(tagsPath, { cookie: member })).tags, [alerts, mobile]);
+  const otherForum = await createForum(owner);
+  const { tag: foreign } = await createTag(owner, otherForum.id, "Other forum");
+  await send(member, id, { title: "Desktop alerts", body: "Foreign tag assignment.", tagIds: [foreign.id] }, 422);
+
+  const opening = { title: "Desktop alerts", body: "Add per-device controls.", tagIds: [alerts.id], idempotencyKey: randomUUID() };
+  const { message: matching } = await send(member, id, opening);
+  assert.deepEqual(matching.forumTags, [alerts]);
+  await send(member, id, { ...opening, tagIds: [mobile.id] }, 409);
+  const { message: onlyTag } = await send(owner, id, { title: "Desktop alerts for sound", body: "Similar request.", tagIds: [alerts.id] });
+  const { message: onlyReaction } = await send(owner, id, { title: "Desktop alerts for status", body: "Another request.", tagIds: [mobile.id] });
+  const { message: noTitleMatch } = await send(owner, id, { title: "Mail badges", body: "An unrelated request.", tagIds: [alerts.id] });
+  await react(owner, id, matching.id);
+  await react(owner, id, onlyReaction.id);
+  await react(owner, id, noTitleMatch.id);
+
+  const filters = { q: "desktop ALERTS", tagId: alerts.id, reaction: "👍" };
+  assert.deepEqual(postIds(await forumPosts(member, id, filters)), [matching.id]);
+  assert.deepEqual(postIds(await forumPosts(member, id, { q: filters.q, tagId: alerts.id })), [onlyTag.id, matching.id]);
+  await editForumPost(member, id, onlyTag.id, { tagIds: [mobile.id] }, 403);
+  await editForumPost(member, id, matching.id, { tagIds: [foreign.id] }, 422);
+  await editForumPost(member, id, matching.id, { tagIds: [alerts.id, mobile.id] });
+  assert.equal((await send(member, id, opening)).message.id, matching.id, "retry compares tags from the original send");
+
+  const { tag: renamed } = await json(`${tagsPath}/${alerts.id}`, { method: "PATCH", cookie: owner, body: { name: "Notifications" } });
+  assert.deepEqual(renamed, { ...alerts, name: "Notifications" });
+  const { posts: [filtered] } = await forumPosts(member, id, filters);
+  assert.equal(filtered.message.id, matching.id);
+  assert.deepEqual(new Set(filtered.message.forumTags), new Set([mobile, renamed]));
+  assert.equal((await request(`${tagsPath}/${alerts.id}`, { method: "DELETE", cookie: owner })).status, 204);
+  assert.deepEqual((await json(tagsPath, { cookie: member })).tags, [mobile]);
+  const { root } = await json(`${chat}/thread?${new URLSearchParams({ channelId: id, threadId: matching.id })}`, { cookie: member });
+  assert.deepEqual(root.forumTags, [mobile]);
+});
+
+test("forum managers close and reopen posts while preserving the conversation", async (t) => {
+  const [owner, member] = await signInDemo();
+  const { user } = await json(chat, { cookie: member });
+  const { id } = await createForum(owner);
+  const { message: root } = await send(owner, id, { title: "Resolve release follow-up", body: "Report deployment status." });
+  await editForumPost(member, id, root.id, { closed: true }, 404);
+  assert.equal((await request(`${channelPath(id)}/members/${user.id}`, { method: "PUT", cookie: owner })).status, 204);
+  await editForumPost(member, id, root.id, { closed: true }, 403);
+
+  const agentsPath = `${channelPath(id)}/agents`;
+  const { agent, token } = await json(agentsPath, { method: "POST", cookie: owner, body: { name: "Forum release agent" } }, 201);
+  t.after(async () => {
+    assert.equal((await request(`${agentsPath}/${agent.id}`, { method: "DELETE", cookie: owner })).status, 204);
+  });
+  const agentReply = (status) => json("/api/v1/agent/tools/eldstad_reply_to_thread", {
+    method: "POST", headers: { Authorization: `Bearer ${token}` },
+    body: { threadRef: root.id, body: "Agent update.", idempotencyKey: randomUUID() },
+  }, status);
+  const originalReply = { threadId: root.id, body: "Deployment succeeded.", idempotencyKey: randomUUID() };
+  const { message: earlier } = await send(member, id, originalReply);
+  const threadPath = `${chat}/history?${new URLSearchParams({ channelId: id, targetKind: "messages", targetId: root.id })}`;
+  const { cursor } = await json(threadPath, { cookie: member });
+
+  const { message: closed } = await editForumPost(owner, id, root.id, { closed: true });
+  assert.equal(closed.forumClosed, true);
+  assert.equal((await send(member, id, originalReply)).message.id, earlier.id, "a completed send is safe to retry after closing");
+  await send(member, id, { threadId: root.id, body: "A new human reply would reopen discussion." }, 409);
+  await agentReply(409);
+
+  const { posts: [result] } = await forumPosts(member, id, { q: "release follow-up" });
+  assert.equal(result.message.forumClosed, true);
+  assert.equal(result.replyCount, 1);
+  const { thread } = await json(threadPath, { cookie: member });
+  assert.equal(thread.root.forumClosed, true);
+  assert.deepEqual(thread.page.messages.map(({ id }) => id), [earlier.id]);
+  const changes = await json(`${chat}/changes?${new URLSearchParams({ channelId: id, after: cursor })}`, { cookie: member });
+  assert.ok(changes.cursor > cursor);
+  if (!changes.reset) assert.equal(changes.messages.find(({ id }) => id === root.id)?.forumClosed, true);
+
+  const { message: reopened } = await editForumPost(owner, id, root.id, { closed: false });
+  assert.equal(Boolean(reopened.forumClosed), false);
+  const { message: after } = await agentReply(200);
+  const { thread: restored } = await json(threadPath, { cookie: member });
+  assert.equal(Boolean(restored.root.forumClosed), false);
+  assert.deepEqual(restored.page.messages.map(({ id }) => id), [earlier.id, after.id]);
+
+  assert.equal((await request(`${channelPath(id)}/messages/${root.id}`, { method: "DELETE", cookie: owner })).status, 204);
+  assert.deepEqual((await forumPosts(member, id, { q: "release follow-up" })).posts, []);
+  const { thread: retained } = await json(threadPath, { cookie: member });
+  assert.equal(retained.root.deleted, true);
+  assert.deepEqual(retained.page.messages.map(({ id }) => id), [earlier.id, after.id]);
+  await send(member, id, { threadId: root.id, body: "A deleted forum post is read-only." }, 409);
 });

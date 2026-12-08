@@ -1,14 +1,24 @@
+import { forumPostTagLimit } from "@eldstad/protocol";
 import { type NotNull, sql } from "kysely";
 import type { Database } from "./database-schema.js";
+import { RequestError } from "./request-error.js";
 import { selectMessages } from "./store-messages.js";
 
 export const forumPostPageSize = 30;
 
-export function selectForumPosts(database: Database, channelId: string, userId: string, { before, emoji }: { before?: string; emoji?: string }) {
+export type ForumPostFilters = { before?: string; emoji?: string; title?: string; tagId?: string };
+
+export function selectForumPosts(database: Database, channelId: string, userId: string, { before, emoji, title, tagId }: ForumPostFilters) {
   const activitySequence = sql<string>`greatest(messages.sequence, replies.last_sequence)`;
   return selectMessages(database)
     .where("messages.channel_id", "=", channelId)
     .where("messages.deleted_at", "is", null).where("messages.forum_title", "is not", null)
+    .$if(title !== undefined, (query) => query.where(sql<boolean>`strpos(lower(messages.forum_title), lower(${title})) > 0`))
+    .$if(tagId !== undefined, (query) => query.where((filter) => filter.exists(
+      filter.selectFrom("message_forum_tags as tagged").select("tagged.message_id")
+        .whereRef("tagged.channel_id", "=", "messages.channel_id").whereRef("tagged.message_id", "=", "messages.id")
+        .where("tagged.tag_id", "=", tagId!),
+    )))
     .$if(emoji !== undefined, (query) => query.where((filter) => filter.exists(
       filter.selectFrom("message_reactions as reaction").select("reaction.message_id")
         .whereRef("reaction.channel_id", "=", "messages.channel_id").whereRef("reaction.message_id", "=", "messages.id")
@@ -38,4 +48,38 @@ export function selectForumPosts(database: Database, channelId: string, userId: 
     .$if(before !== undefined, (query) => query.where(activitySequence, "<", before!))
     .orderBy(activitySequence, "desc").limit(forumPostPageSize + 1)
     .$narrowType<{ forum_title: NotNull }>();
+}
+
+export function selectForumTags(database: Database, channelId: string) {
+  return database.selectFrom("forum_tags").select(["id", "name"]).where("channel_id", "=", channelId)
+    .orderBy(sql`lower(name)`).orderBy("id");
+}
+
+export function tagsForPosts(database: Database, channelId: string, messageIds: string[]) {
+  return database.selectFrom("message_forum_tags as tagged")
+    .innerJoin("forum_tags as tag", (join) => join
+      .onRef("tag.channel_id", "=", "tagged.channel_id").onRef("tag.id", "=", "tagged.tag_id"))
+    .where("tagged.channel_id", "=", channelId).where("tagged.message_id", "in", messageIds)
+    .select(["tagged.message_id", "tag.id", "tag.name"]).orderBy(sql`lower(tag.name)`).orderBy("tag.id").execute();
+}
+
+export function normalizeForumTagIds(input: string[] | undefined) {
+  const ids = (input ?? []).map((id) => id.toLowerCase()).sort();
+  if (new Set(ids).size !== ids.length || ids.length > forumPostTagLimit) {
+    throw new RequestError(422, `Choose up to ${forumPostTagLimit} distinct tags.`);
+  }
+  return ids;
+}
+
+export async function resolveForumTags(database: Database, channelId: string, tagIds: string[]) {
+  if (!tagIds.length) return [];
+  const tags = await selectForumTags(database, channelId).where("id", "in", tagIds).execute();
+  if (tags.length !== tagIds.length) throw new RequestError(422, "Choose tags from this forum.");
+  return tags;
+}
+
+export async function assignForumTags(database: Database, channelId: string, messageId: string, tagIds: string[]) {
+  if (tagIds.length) {
+    await database.insertInto("message_forum_tags").values(tagIds.map((tag_id) => ({ channel_id: channelId, message_id: messageId, tag_id }))).execute();
+  }
 }

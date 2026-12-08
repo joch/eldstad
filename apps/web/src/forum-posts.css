@@ -1,17 +1,28 @@
-.forum-posts { display: flex; flex: 1 1 auto; flex-direction: column; min-block-size: 0; }
+.forum-posts { display: flex; flex: 1 1 auto; flex-direction: column; min-block-size: 0; container-type: inline-size; }
 .forum-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
+  min-inline-size: 0;
   gap: 8px;
   padding: 10px clamp(12px, 2.1vw, 24px);
   border-block-end: 1px solid var(--divider);
 }
+.forum-search-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-inline-size: 0; }
+.forum-search-row :is(.primary, .secondary) { flex-shrink: 0; }
+.forum-search-input { flex: 1 1 360px; max-inline-size: 520px; min-inline-size: 0; }
+.forum-search-input input { min-block-size: 36px; }
+.forum-search-input input::-webkit-search-cancel-button { display: none; }
+.forum-search-input .icon-button { flex: none; border: 0; background: transparent; }
+.forum-filter-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 12px; min-inline-size: 0; }
 .forum-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .forum-toolbar :is(.primary, .secondary) { min-block-size: 36px; }
 .forum-filters .secondary { display: inline-flex; align-items: center; justify-content: center; min-inline-size: 36px; padding: 4px 8px; }
 .forum-filters [aria-pressed="true"] { border-color: var(--accent); background: var(--selected); color: var(--ink); }
+.forum-reaction-reset-compact { display: none; }
+.forum-tag-filter { min-inline-size: min(112px, 100%); max-inline-size: min(210px, 100%); }
+.forum-tag-filter .search-scope { display: block; }
+.forum-tag-filter .search-scope-trigger { min-block-size: 36px; }
+.forum-tag-filter .search-scope-options [role="option"] > span { white-space: normal; overflow-wrap: anywhere; }
+.forum-tag-filter[data-active="true"] .search-scope-trigger { border-color: var(--accent); background: var(--selected); }
 .forum-scroll { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; }
 .forum-list { margin: 0; padding: 0; list-style: none; }
 .forum-row { border-block-end: 1px solid var(--divider); }
@@ -29,6 +40,25 @@
 .forum-post-title { display: flex; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
 .forum-post-title .unread-dot { flex: none; margin: 0; }
 .forum-post-meta { display: flex; flex-wrap: wrap; gap: 0 12px; margin-block-start: 2px; color: var(--quiet); font-size: 12px; }
+.forum-closed { display: inline-flex; align-items: center; gap: 4px; color: var(--quiet); font-size: 12px; }
+.forum-closed .chat-icon { inline-size: 13px; block-size: 13px; }
+.forum-tag-labels { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.forum-post .forum-tag-labels { margin-block-start: 7px; }
+.forum-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-inline-size: 100%;
+  padding: 2px 8px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--divider);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--quiet);
+  font-size: 12px;
+}
+.thread-forum-details { display: flex; flex: none; flex-wrap: wrap; gap: 8px; padding: 6px 16px; border-block-end: 1px solid var(--divider); }
+.forum-closed-notice { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .forum-row .reaction-list { margin: -4px clamp(12px, 2.1vw, 24px) 9px; }
 .forum-status, .forum-more { margin: 12px clamp(12px, 2.1vw, 24px); color: var(--quiet); }
 .forum-composer-title { display: grid; gap: 4px; padding-block-end: 7px; color: var(--quiet); font-size: 13px; }
@@ -44,8 +74,53 @@
   font-size: 16px;
 }
 #forum-new-post .send { padding-inline: 10px; white-space: nowrap; }
+.forum-tag-options { min-inline-size: 0; margin: 0 0 6px; padding: 0; border: 0; }
+.forum-tag-options legend { margin-block-end: 5px; padding: 0; color: var(--quiet); font-size: 13px; }
+.forum-tag-options > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.forum-tag-options .forum-tag { min-block-size: 28px; padding-block: 4px; cursor: pointer; }
+.forum-tag-options .forum-tag:has(input:checked) { border-color: var(--accent); background: var(--selected); color: var(--ink); }
+.forum-tag-options .forum-tag:has(input:disabled) { opacity: .65; cursor: default; }
+.forum-tag-options small, .forum-tag-form small { color: var(--quiet); }
+.forum-tag-dialog-body { display: grid; gap: 14px; padding: 10px 20px 20px; overflow: auto; }
+.forum-tag-form { display: grid; gap: 8px; }
+.forum-tag-form > label { color: var(--quiet); font-size: 13px; }
+.forum-tag-form > button { justify-self: end; }
+.forum-tag-form-row { display: flex; gap: 7px; }
+.forum-tag-form-row input {
+  flex: 1;
+  min-inline-size: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+}
+.forum-tag-form-row button { white-space: nowrap; }
+.forum-tag-catalog { margin: 0; padding: 0; list-style: none; }
+.forum-tag-catalog li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px; min-block-size: 42px; border-block-start: 1px solid var(--divider); }
+.forum-tag-catalog li > span { overflow-wrap: anywhere; }
+.forum-tag-confirmation { display: grid; gap: 8px; padding: 9px 10px; border: 1px solid var(--divider); border-radius: 8px; }
+.forum-tag-confirmation > div { display: flex; justify-content: flex-end; gap: 6px; }
+.forum-tag-empty { color: var(--quiet); }
+
+@container (max-width: 450px) {
+  .forum-filter-row { column-gap: 8px; }
+  .forum-reaction-reset-wide { display: none; }
+  .forum-reaction-reset-compact { display: inline; }
+  .forum-tag-filter { flex: 1 1 88px; min-inline-size: min(88px, 100%); max-inline-size: min(140px, 100%); }
+}
+
+@media (max-width: 680px) {
+  .thread-header[data-forum-post] h2 { overflow-wrap: anywhere; }
+  .thread-header[data-forum-post] .follow-thread { justify-content: center; min-inline-size: 44px; min-block-size: 44px; }
+  .thread-header[data-forum-post] .follow-thread > span { display: none; }
+}
 
 @media (pointer: coarse) {
+  .forum-search-input input { min-block-size: 44px; }
   .forum-toolbar :is(.primary, .secondary) { min-block-size: 44px; }
   .forum-filters .secondary { min-inline-size: 44px; }
+  .forum-tag-filter .search-scope-trigger, .forum-tag-options .forum-tag { min-block-size: 44px; }
 }
