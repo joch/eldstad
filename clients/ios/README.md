@@ -2,7 +2,7 @@
 
 The Capacitor app lets you save multiple Eldstad servers on one device. Each server has its own persistent sign-in and local drafts. Switching via the rail also keeps unsent attachments while the workspace browser stays open. At launch, Eldstad reopens the last signed-in workspace or the first saved workspace with a valid session.
 
-On wider iPad and Mac windows, use the rail beside the channel sidebar to switch workspaces. The edge handle just above the account menu hides or shows the rail. In a compact window, open the rail from Home with the workspace heading or the edge handle. Eldstad remembers the wide and compact choices separately. On iPhone, tap the plus after the workspace tiles to open **Manage workspaces**. On iPad and Mac, choose **Manage** at the bottom of the rail. On signed-out screens that show a **Workspaces** button, use it to return to the picker.
+On wider iPad and Mac windows, use the rail beside the channel sidebar to switch workspaces. The edge handle just above the account menu hides or shows the rail. In a compact window, open the rail from Home with the workspace heading or the edge handle. Eldstad remembers the wide and compact choices separately. On iPhone and iPad, tap the plus after the workspace tiles to open **Manage workspaces** or tap the bell at the bottom for **Workspace notifications**. On Mac, use **Alerts** and **Manage** at the bottom of the rail. On signed-out screens that show a **Workspaces** button, use it to return to the picker.
 
 ## Run locally
 

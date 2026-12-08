@@ -81,7 +81,7 @@ final class WorkspaceBrowserController: UIViewController {
                                   name: UIApplication.didBecomeActiveNotification, object: nil)
         notifications.addObserver(self, selector: #selector(refreshPushSubscriptions),
                                   name: WorkspacePushDevice.tokenChanged, object: nil)
-        if WorkspaceRailView.usesPhoneControls {
+        if WorkspaceRailView.usesMobileActions {
             notifications.addObserver(self, selector: #selector(deliveredNotificationsChanged),
                                       name: WorkspacePushDevice.deliveredNotificationsChanged, object: nil)
         }
@@ -128,6 +128,7 @@ final class WorkspaceBrowserController: UIViewController {
         let showRail = showWideRail || compact
         if rail.isHidden == showRail {
             rail.isHidden = !showRail
+            refreshAlertBadge()
         }
         // A wide desktop can restore its rail with the handle in the channel sidebar.
         let showNavigation = !showRail && (surface == .unavailable || (surface == .desktop && !wide))
@@ -247,7 +248,7 @@ final class WorkspaceBrowserController: UIViewController {
     }
 
     private func refreshAlertBadge(after delay: Duration = .zero) {
-        guard WorkspaceRailView.usesPhoneControls else { return }
+        guard WorkspaceRailView.usesMobileActions else { return }
         alertBadgeRefresh?.cancel()
         guard !rail.isHidden, workspaceView?.signedIn == true,
               let workspace = workspaces.first(where: { $0.id == selectedID }) else {

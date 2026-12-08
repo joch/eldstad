@@ -41,8 +41,9 @@ final class WorkspaceRailView: UIView {
     }
 
     static let width: CGFloat = 66
-    static var usesPhoneControls: Bool {
-        UIDevice.current.userInterfaceIdiom == .phone && !ProcessInfo.processInfo.isEldstadRunningOnMac
+    static var usesMobileActions: Bool {
+        let idiom = UIDevice.current.userInterfaceIdiom
+        return (idiom == .phone || idiom == .pad) && !ProcessInfo.processInfo.isEldstadRunningOnMac
     }
     fileprivate static let captionFont = UIFont.systemFont(ofSize: 10, weight: .semibold)
 
@@ -50,11 +51,11 @@ final class WorkspaceRailView: UIView {
     var onManage: (() -> Void)?
     var onNotifications: (() -> Void)?
 
-    private lazy var manage = Self.railActionButton(title: Self.usesPhoneControls ? nil : "Manage",
+    private lazy var manage = Self.railActionButton(title: Self.usesMobileActions ? nil : "Manage",
         icon: "plus", accessibilityLabel: "Manage workspaces") { [weak self] in
         self?.onManage?()
     }
-    private lazy var notifications = Self.railActionButton(title: Self.usesPhoneControls ? nil : "Alerts",
+    private lazy var notifications = Self.railActionButton(title: Self.usesMobileActions ? nil : "Alerts",
         icon: "bell", accessibilityLabel: "Workspace notifications") { [weak self] in
         self?.onNotifications?()
     }
@@ -121,7 +122,7 @@ final class WorkspaceRailView: UIView {
             notifications.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -6),
             notifications.heightAnchor.constraint(equalToConstant: 44),
         ])
-        if Self.usesPhoneControls {
+        if Self.usesMobileActions {
             stack.addArrangedSubview(manage)
             manage.heightAnchor.constraint(equalToConstant: 44).isActive = true
             notifications.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7).isActive = true
@@ -236,7 +237,7 @@ final class WorkspaceRailView: UIView {
     }
 
     func setHasNotifications(_ hasNotifications: Bool) {
-        guard Self.usesPhoneControls else { return }
+        guard Self.usesMobileActions else { return }
         notificationBadge.isHidden = !hasNotifications
         notifications.accessibilityValue = hasNotifications ? "New notifications" : nil
     }
