@@ -94,6 +94,14 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         case failed
     }
 
+    private struct WorkspaceNavigation {
+        let navigation: WKNavigation
+        var destination: URL
+        let reportToken = UUID().uuidString
+        var committed = false
+    }
+
+    private static let loadTimeout = Duration.seconds(15)
     private static let recoveryLog = Logger(subsystem: "cloud.eldstad.app", category: "WorkspaceRecovery")
 
     private let origin: WorkspaceOrigin
@@ -109,9 +117,10 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     private var contentRecovery = ContentRecovery.idle
     private var lastWorkspaceURL: URL
     private var urlObservation: NSKeyValueObservation?
-    private var recoveryNavigation: WKNavigation?
-    private var recoveryDocumentCommitted = false
-    private var recoveryTimeout: Task<Void, Never>?
+    private let seenNavigations = NSHashTable<WKNavigation>(options: [.weakMemory, .objectPointerPersonality])
+    private var pendingNavigation: WorkspaceNavigation?
+    private var navigationTimeout: Task<Void, Never>?
+    private var documentToken: String?
     private var pendingRelayReference: UUID?
     private var resolvingRelayReference: UUID?
     private var activeDownload: (task: WKDownload, file: WorkspaceDownloadFile?)?
@@ -158,6 +167,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 let observedTabs;
                 let insetList;
                 let lastReport;
+                let navigationToken = null;
                 let pending = false;
                 let timedOut = false;
                 let railExpanded = \(compactRailExpanded);
@@ -236,7 +246,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
 
                 document.addEventListener("click", event => {
                     if (!event.isTrusted || !railTargets.some(element => element.contains(event.target))) return;
-                    window.webkit.messageHandlers.workspaceState.postMessage({ toggleRail: true });
+                    sendWorkspaceState({ toggleRail: true });
                 });
 
                 function setWorkspaceRailExpanded(expanded) {
@@ -292,9 +302,20 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                     requestAnimationFrame(reportWorkspace);
                 }
 
+                function sendWorkspaceState(state) {
+                    window.webkit.messageHandlers.workspaceState.postMessage({ ...state, navigationToken });
+                }
+
+                function setWorkspaceNavigationToken(token) {
+                    if (navigationToken === token) return;
+                    navigationToken = token;
+                    reportedLogo = undefined;
+                    reportUnchangedWorkspace();
+                }
+
                 function reportUnchangedWorkspace() {
                     lastReport = undefined;
-                    scheduleReport();
+                    reportWorkspace();
                 }
 
                 function reportLogo() {
@@ -305,7 +326,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                     if (!image) {
                         if (reportedLogo !== null && header.querySelector(":scope > .brand-mark")) {
                             reportedLogo = null;
-                            window.webkit.messageHandlers.workspaceState.postMessage({ logo: null });
+                            sendWorkspaceState({ logo: null });
                         }
                         return;
                     }
@@ -321,7 +342,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                         canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
                         const logo = canvas.toDataURL("image/png").slice("data:image/png;base64,".length);
                         reportedLogo = src;
-                        window.webkit.messageHandlers.workspaceState.postMessage({ logo });
+                        sendWorkspaceState({ logo });
                     } catch {
                         // Redirected or unavailable images leave the existing rail icon in place.
                     }
@@ -331,7 +352,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                     pending = false;
                     // Legacy workspaces and sign-in screens still need a way back to the picker.
                     const signedIn = Boolean(document.querySelector("#root :is(.workspace, .guest-workspace)"));
-                    const ready = signedIn || Boolean(document.querySelector("#root .gate :is(input, button, [role=alert])"));
+                    const ready = signedIn || Boolean(document.querySelector("#root .gate :is(input, button, a[href], [role=alert])"));
                     const fallback = () => {
                         if (ready) return "unavailable";
                         const opening = document.querySelector("#root .gate [role=status]");
@@ -369,7 +390,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                     const report = JSON.stringify(message);
                     if (report !== lastReport) {
                         lastReport = report;
-                        window.webkit.messageHandlers.workspaceState.postMessage(message);
+                        sendWorkspaceState(message);
                     }
                     if (message.signedIn) reportLogo();
                 }
@@ -431,12 +452,16 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
-        webView.load(URLRequest(url: destination))
+        loadWorkspace(URLRequest(url: destination))
     }
 
     override func willMove(toParent parent: UIViewController?) {
         super.willMove(toParent: parent)
-        if parent == nil { cancelDownload() }
+        if parent == nil {
+            navigationTimeout?.cancel()
+            navigationTimeout = nil
+            cancelDownload()
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -446,51 +471,134 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         }
     }
 
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        switch contentRecovery {
-        case .waiting, .reloading, .failed:
-            // Recovery owns the loading UI. A delayed callback must not hide Retry or Workspaces.
+    private func loadWorkspace(_ request: URLRequest) {
+        guard let url = request.url, origin.contains(url) else { return }
+        guard let navigation = webView.load(request) else {
+            showNavigationFailure(at: url)
             return
-        case .idle, .recovered:
-            break
         }
-        pushSubscription.sessionChanged()
-        signedIn = false
+        beginNavigation(navigation, to: url)
+    }
+
+    private func beginNavigation(_ navigation: WKNavigation, to url: URL) {
+        seenNavigations.add(navigation)
+        pendingNavigation = WorkspaceNavigation(navigation: navigation, destination: url)
+        if documentToken == nil { showLoadingWorkspace() }
+        watchWorkspaceLoad()
+    }
+
+    private func watchWorkspaceLoad() {
+        navigationTimeout?.cancel()
+        navigationTimeout = nil
+        guard parent != nil, let pendingNavigation else { return }
+        let token = pendingNavigation.reportToken
+        navigationTimeout = Task { [weak self] in
+            try? await Task.sleep(for: Self.loadTimeout)
+            guard !Task.isCancelled, let self,
+                  let active = self.pendingNavigation, active.reportToken == token else { return }
+            if self.restoreProvisionalDocument() {
+                self.webView.stopLoading()
+            } else {
+                self.showNavigationFailure(at: active.destination)
+            }
+        }
+    }
+
+    private func showLoadingWorkspace() {
+        var loading = UIContentUnavailableConfiguration.loading()
+        if case .reloading = contentRecovery {
+            loading.text = "Reopening workspace…"
+        } else {
+            loading.text = "Opening workspace…"
+        }
+        contentUnavailableConfiguration = loading
         updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        setCompactRailExpanded(compactRailExpanded)
-        applyWideRail()
+    private func finishNavigation() {
+        pendingNavigation = nil
+        navigationTimeout?.cancel()
+        navigationTimeout = nil
+    }
+
+    // Before the new page commits, WebKit can leave the prior document and its drafts intact.
+    @discardableResult
+    private func restoreProvisionalDocument() -> Bool {
+        guard pendingNavigation?.committed == false, documentToken != nil else { return false }
+        finishNavigation()
+        contentUnavailableConfiguration = nil
+        requestWorkspaceReport()
+        return true
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard let navigation, !seenNavigations.contains(navigation) else { return }
+        switch contentRecovery {
+        case .waiting, .reloading, .failed:
+            return
+        case .idle, .recovered:
+            let url = webView.url.flatMap { origin.contains($0) ? $0 : nil } ?? lastWorkspaceURL
+            beginNavigation(navigation, to: url)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        guard let active = pendingNavigation, active.navigation === navigation,
+              let url = webView.url, origin.contains(url) else { return }
+        pendingNavigation?.destination = url
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if let recoveryNavigation, navigation === recoveryNavigation { recoveryDocumentCommitted = true }
+        guard let active = pendingNavigation, active.navigation === navigation, !active.committed else { return }
+        pendingNavigation?.committed = true
+        if let url = webView.url, origin.contains(url) { pendingNavigation?.destination = url }
+        documentToken = nil
+        pushSubscription.sessionChanged()
+        signedIn = false
+        showLoadingWorkspace()
+        requestWorkspaceReport()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let active = pendingNavigation, active.navigation === navigation else { return }
+        requestWorkspaceReport()
+    }
+
+    private func requestWorkspaceReport() {
+        if let active = pendingNavigation {
+            guard active.committed else { return }
+            webView.callAsyncJavaScript(
+                "if (typeof setWorkspaceNavigationToken === 'function') setWorkspaceNavigationToken(token);",
+                arguments: ["token": active.reportToken], in: nil, in: .defaultClient, completionHandler: nil
+            )
+        } else if documentToken != nil {
+            webView.evaluateJavaScript("reportUnchangedWorkspace()", in: nil, in: .defaultClient, completionHandler: nil)
+        }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         Self.recoveryLog.notice("Workspace web content process terminated")
+        let retryURL = pendingNavigation?.destination ?? lastWorkspaceURL
+        finishNavigation()
+        documentToken = nil
         pushSubscription.sessionChanged()
         signedIn = false
 
         switch contentRecovery {
         case .idle:
-            contentRecovery = .waiting(lastWorkspaceURL)
+            contentRecovery = .waiting(retryURL)
         case let .recovered(at) where ProcessInfo.processInfo.systemUptime - at >= 30:
             // Successful navigation alone cannot reset the retry budget if rendering keeps failing.
-            contentRecovery = .waiting(lastWorkspaceURL)
-        case .recovered:
-            showRecoveryFailure(at: lastWorkspaceURL)
-            return
-        case let .reloading(url):
-            showRecoveryFailure(at: url)
+            contentRecovery = .waiting(retryURL)
+        case .recovered, .reloading:
+            showNavigationFailure(at: retryURL)
             return
         case .waiting, .failed:
             return
         }
 
         if parent == nil {
-            updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
+            showLoadingWorkspace()
         } else {
             recoverWaitingWorkspace()
         }
@@ -502,40 +610,32 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     private func reloadWorkspace(at url: URL) {
-        recoveryTimeout?.cancel()
-        recoveryDocumentCommitted = false
+        documentToken = nil
         contentRecovery = .reloading(url)
-        var loading = UIContentUnavailableConfiguration.loading()
-        loading.text = "Reopening workspace…"
-        contentUnavailableConfiguration = loading
-        updateWorkspaceState(.loading, name: nil, tabBarHeight: nil)
-
-        Self.recoveryLog.notice("Reloading workspace after web content termination")
-        let reload = webView.url == url ? webView.reload() : nil
-        recoveryNavigation = reload ?? webView.load(URLRequest(url: url))
-        guard recoveryNavigation != nil else {
-            showRecoveryFailure(at: url)
-            return
-        }
-
-        recoveryTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(15))
-            guard !Task.isCancelled else { return }
-            self?.showRecoveryFailure(at: url)
+        Self.recoveryLog.notice("Retrying workspace navigation")
+        if webView.url == url, let navigation = webView.reload() {
+            beginNavigation(navigation, to: url)
+        } else {
+            loadWorkspace(URLRequest(url: url))
         }
     }
 
-    private func showRecoveryFailure(at url: URL) {
-        recoveryTimeout?.cancel()
-        recoveryTimeout = nil
+    private func showNavigationFailure(at url: URL) {
+        finishNavigation()
+        documentToken = nil
+        pushSubscription.sessionChanged()
+        signedIn = false
+        let reopening: Bool
+        switch contentRecovery {
+        case .waiting, .reloading, .recovered: reopening = true
+        case .idle, .failed: reopening = false
+        }
         contentRecovery = .failed
-        recoveryNavigation = nil
-        recoveryDocumentCommitted = false
         webView.stopLoading()
-        Self.recoveryLog.notice("Workspace recovery requires a manual retry")
+        Self.recoveryLog.notice("Workspace navigation requires a manual retry")
 
         var failure = UIContentUnavailableConfiguration.empty()
-        failure.text = "Couldn’t reopen workspace"
+        failure.text = reopening ? "Couldn’t reopen workspace" : "Couldn’t open workspace"
         failure.button = .bordered()
         failure.button.title = "Retry"
         failure.buttonProperties.primaryAction = UIAction { [weak self] _ in
@@ -550,6 +650,8 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         if signedIn { onWorkspaceEntered?() }
         setCompactRailExpanded(compactRailExpanded)
         recoverWaitingWorkspace()
+        watchWorkspaceLoad()
+        requestWorkspaceReport()
         resolveRelayNotification()
     }
 
@@ -567,8 +669,9 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         case .idle, .recovered:
             break
         }
-        guard signedIn, let currentURL = webView.url, origin.contains(currentURL) else {
-            webView.load(URLRequest(url: destination))
+        guard pendingNavigation == nil, signedIn, let documentToken,
+              let currentURL = webView.url, origin.contains(currentURL) else {
+            loadWorkspace(URLRequest(url: destination))
             return
         }
         // The signed-in web app handles message links through popstate, including its own push notifications.
@@ -576,8 +679,9 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             "history.pushState(null, '', path); window.dispatchEvent(new PopStateEvent('popstate'));",
             arguments: ["path": destination.path], in: nil, in: .defaultClient,
             completionHandler: { [weak self] result in
-                guard case .failure = result, let self, self.signedIn, self.webView.url == currentURL else { return }
-                self.webView.load(URLRequest(url: destination))
+                guard case .failure = result, let self, self.pendingNavigation == nil,
+                      self.documentToken == documentToken, self.webView.url == currentURL else { return }
+                self.loadWorkspace(URLRequest(url: destination))
             }
         )
     }
@@ -622,6 +726,28 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         guard message.frameInfo.isMainFrame,
               let url = message.frameInfo.request.url, origin.contains(url),
               let state = message.body as? [String: Any] else { return }
+        let token = state["navigationToken"] as? String
+        if let active = pendingNavigation {
+            guard active.committed, state["ready"] as? Bool == true,
+                  let value = state["surface"] as? String, WorkspaceSurface(rawValue: value) != nil else { return }
+            // Bind the current document from native code. A queued report from the last page
+            // cannot complete a different navigation, even if both pages have the same URL.
+            guard token == active.reportToken else {
+                requestWorkspaceReport()
+                return
+            }
+            finishNavigation()
+            documentToken = token
+            contentUnavailableConfiguration = nil
+            if case .reloading = contentRecovery {
+                contentRecovery = .recovered(ProcessInfo.processInfo.systemUptime)
+                Self.recoveryLog.notice("Workspace became available after recovery")
+            }
+            setCompactRailExpanded(compactRailExpanded)
+            applyWideRail()
+        } else {
+            guard let token, token == documentToken else { return }
+        }
         if state["toggleRail"] as? Bool == true {
             if surface == .list || (surface == .desktop && signedIn && wideRail.available) { onToggleRail?() }
             return
@@ -637,20 +763,6 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         }
         guard let value = state["surface"] as? String,
               let surface = WorkspaceSurface(rawValue: value) else { return }
-        switch contentRecovery {
-        case .waiting, .failed:
-            return
-        case .reloading:
-            guard recoveryDocumentCommitted, state["ready"] as? Bool == true else { return }
-            recoveryTimeout?.cancel()
-            recoveryTimeout = nil
-            recoveryNavigation = nil
-            contentRecovery = .recovered(ProcessInfo.processInfo.systemUptime)
-            contentUnavailableConfiguration = nil
-            Self.recoveryLog.notice("Workspace became available after recovery")
-        case .idle, .recovered:
-            break
-        }
         let nextSignedIn = state["signedIn"] as? Bool == true
         if nextSignedIn != signedIn {
             pushSubscription.sessionChanged()
@@ -738,13 +850,18 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        if navigationAction.sourceFrame.isMainFrame, navigationAction.targetFrame?.isMainFrame == true,
+           let active = pendingNavigation, active.destination == navigationAction.request.url {
+            restoreProvisionalDocument()
+        }
         acceptDownload(download)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        if navigationResponse.isForMainFrame, let active = pendingNavigation, active.destination == navigationResponse.response.url {
+            restoreProvisionalDocument()
+        }
         acceptDownload(download)
-        // A provisional navigation became a download, so the existing document stays on screen.
-        webView.evaluateJavaScript("reportUnchangedWorkspace()", in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     func webView(
@@ -762,7 +879,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                     }
                 }
             } else if origin.contains(url) {
-                webView.load(navigationAction.request)
+                loadWorkspace(navigationAction.request)
             } else {
                 openOutsideWorkspace(url, userFollowedLink: navigationAction.navigationType == .linkActivated)
             }
@@ -866,33 +983,33 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if let recoveryNavigation, navigation === recoveryNavigation, case let .reloading(url) = contentRecovery {
-            showRecoveryFailure(at: url)
-        }
+        navigationFailed(navigation, error: error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        navigationFailed(navigation, error: error)
+    }
+
+    private func navigationFailed(_ navigation: WKNavigation?, error: Error) {
+        guard let active = pendingNavigation, active.navigation === navigation else { return }
+        // The process-termination callback owns the automatic retry budget.
+        if (error as? WKError)?.code == .webContentProcessTerminated { return }
+        guard restoreProvisionalDocument() else {
+            showNavigationFailure(at: active.destination)
+            return
+        }
         let cause = error as NSError
         if cause.domain == NSURLErrorDomain && cause.code == NSURLErrorCancelled { return }
-        switch contentRecovery {
-        case let .reloading(url):
-            if let recoveryNavigation, navigation === recoveryNavigation { showRecoveryFailure(at: url) }
-            return
-        case .waiting, .failed:
-            return
-        case .idle, .recovered:
-            break
-        }
-        updateWorkspaceState(.unavailable, name: nil, tabBarHeight: nil)
+        guard view.window != nil, presentedViewController == nil else { return }
         let alert = UIAlertController(
             title: "Couldn’t open workspace", message: "Check your connection and try again.", preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "Dismiss", style: .cancel))
+        let destination = active.destination
         alert.addAction(UIAlertAction(title: "Retry", style: .default) { [weak self] _ in
-            guard let self else { return }
-            self.webView.load(URLRequest(url: self.webView.url ?? self.destination))
+            self?.loadWorkspace(URLRequest(url: destination))
         })
-        if presentedViewController == nil { present(alert, animated: true) }
+        present(alert, animated: true)
     }
 
     private func openOutsideWorkspace(_ url: URL, userFollowedLink: Bool) {
