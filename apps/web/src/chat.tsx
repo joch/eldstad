@@ -1406,6 +1406,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const threadBackScreen = fromSearch ? "Search" : screenBackLabel;
   const privateChannel = !direct && !sharedLink && channel.visibility === "private";
   const forumDraft = forumChannel ? drafts[draftScope("forum", channel.id)] : undefined;
+  const canSearchForumMessages = forumChannel && channel.id === selectedLocalId && visibleChannelIds.has(channel.id);
   const forumComposerOpen = forumComposerChannel === channel.id && canPost && !archived;
   const canManageForum = Boolean(forumChannel && localChannel?.canManageForum && !archived);
   const canPinForumPost = Boolean(forumChannel && parentMessage?.title && pinsSupported && !archived);
@@ -1688,6 +1689,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }));
   }
 
+  function renderForumMessageSearch(close: () => void, opener: HTMLElement | null) {
+    if (!canSearchForumMessages || !channel) return null;
+    return <button type="button" aria-haspopup="dialog" onClick={() => {
+      close();
+      openSearch(opener ?? undefined, undefined, channel.id);
+    }}><ChatIcon name="search" /> Search messages in this channel</button>;
+  }
+
   const view = (
     <div className={`workspace${parentMessage ? " has-thread" : ""}`}
       onKeyDown={(event) => {
@@ -1715,11 +1724,12 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               onAddPeople={communityMember ? undefined : (recipients, opener) => openSearch(opener, recipients)} />}
             {channelDetail && <p title={channelDetail}>{channelDetail}</p>}
           </div>
-          {renderSearchButton("channel")}
+          {!forumChannel && renderSearchButton("channel")}
           {!direct && <button type="button" className="icon-button" aria-label="Channel details" aria-haspopup="dialog"
             disabled={!canOpenDetails} ref={channelDetailsButton} onClick={() => setDetailsRoute(route)}><ChatIcon name="info" /></button>}
           {!direct && <div className="channel-actions">
             <ActionMenu key={channel.id} kind="channel" openerRef={channelMenuButton}>{(close) => <>
+              {renderForumMessageSearch(close, channelMenuButton.current)}
               <CopyLinkAction url={channelUrl} target="channel" />
               {canManageForum && <button type="button" aria-haspopup="dialog" disabled={status !== "online"}
                 onClick={() => { close(); setForumDialog({ route, kind: "manage-tags" }); }}><ChatIcon name="tag" /> Manage tags</button>}
@@ -1843,15 +1853,17 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 <p id="thread-location" title={conversationName}>{direct ? `With ${conversationName}` : `In ${conversationName}`}</p>
               </div>
               <div className="thread-tools">
-                {renderSearchButton("thread")}
+                {!forumChannel && renderSearchButton("thread")}
                 {selectedLocalId && !archived && <button type="button" className="follow-thread" aria-pressed={followed}
                   aria-label={followed ? "Following" : "Follow"}
                   disabled={actionsInFlight.includes("follow:" + parentMessage.id)} onClick={() => void runChatAction("follow:" + parentMessage.id,
                     () => api.followThread(parentMessage.id, !followed), { error: "Could not update this thread. Try again.", activity: true })}>
                   <ChatIcon name="bell" /> <span>{followed ? "Following" : "Follow"}</span>
                 </button>}
-                {(canAskAgent || canPinForumPost || canEditForumPostTitle || canEditForumPostTags || (canManageForum && parentMessage.title)) &&
+                {(canAskAgent || canPinForumPost || canEditForumPostTitle || canEditForumPostTags || (canManageForum && parentMessage.title)
+                  || (phoneLayout && canSearchForumMessages)) &&
                   <ActionMenu key={parentMessage.id} kind="thread" openerRef={threadMenuButton}>{(close) => <>
+                  {phoneLayout && renderForumMessageSearch(close, threadMenuButton.current)}
                   {canAskAgent && <button type="button" onClick={() => { close(); askAgent(parentMessage.id); }}>
                     <ChatIcon name="sparkles" /> Ask Agent
                   </button>}

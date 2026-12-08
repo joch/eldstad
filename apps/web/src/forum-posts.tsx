@@ -1,13 +1,12 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { forumPostTitleMaxLength, reactionEmojis } from "@eldstad/protocol";
+import { forumPostTitleMaxLength } from "@eldstad/protocol";
 import type { ChatMessage, ForumPostPage, ForumTag } from "@eldstad/protocol";
 import { api, ApiError } from "./api";
 import { ChatIcon } from "./chat-icons";
-import { EmojiPickerDialog } from "./emoji-picker-dialog";
+import { ForumFilterDialog, type ForumFilterSelection } from "./forum-filter-dialog";
 import { ForumTagLabels } from "./forum-tags";
 import { reactionEmojiLabel } from "./message-reaction-picker";
-import { OptionPicker } from "./search-channel-picker";
 import { useTimeFormatters } from "./time-format";
 import { WorkspaceEmojiImage } from "./workspace-emoji-image";
 import "./forum-posts.css";
@@ -40,7 +39,7 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
   const [q, setQuery] = useState("");
   const [reaction, setReaction] = useState<string>();
   const [selectedTagId, setTagId] = useState("");
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [page, setPage] = useState<LoadedPosts>();
   const [requestedPages, setRequestedPages] = useState(1);
   const [reload, setReload] = useState(0);
@@ -53,6 +52,7 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
   const expireSession = useEffectEvent(onSessionExpired);
   const markRead = useEffectEvent(onRead);
   const tagId = selectedTagId && (!tags || tags.some(({ id }) => id === selectedTagId)) ? selectedTagId : undefined;
+  const activeTag = tags?.find(({ id }) => id === tagId);
   const current = page?.q === q && page.reaction === reaction && page.tagId === tagId ? page : undefined;
 
   useEffect(() => {
@@ -133,15 +133,16 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
     };
   }, [Boolean(current), q, reaction, searchText, tagId, unreadThrough]);
 
-  function filter(emoji?: string) {
-    if (emoji === reaction) return;
-    setReaction(emoji);
+  function applyFilters(next: ForumFilterSelection) {
+    if (next.tagId === tagId && next.reaction === reaction) return;
+    setTagId(next.tagId ?? "");
+    setReaction(next.reaction);
     setRequestedPages(1);
   }
 
-  function closePicker() {
-    setPickerOpen(false);
-    filterButton.current?.focus({ preventScroll: true });
+  function closeFilters() {
+    setFiltersOpen(false);
+    requestAnimationFrame(() => filterButton.current?.focus({ preventScroll: true }));
   }
 
   function clearSearch() {
@@ -151,8 +152,7 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
     searchInput.current?.focus();
   }
 
-  const additionalReaction = reaction && !reactionEmojis.some((emoji) => emoji === reaction) ? reaction : undefined;
-  const customId = additionalReaction?.startsWith("custom:") ? additionalReaction.slice("custom:".length) : undefined;
+  const customId = reaction?.startsWith("custom:") ? reaction.slice("custom:".length) : undefined;
 
   return <section className="forum-posts" aria-label="Forum posts">
     <div className="forum-toolbar">
@@ -169,30 +169,26 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
             }} />
           {searchText && <button type="button" className="icon-button" aria-label="Clear title search" onClick={clearSearch}><ChatIcon name="close" /></button>}
         </div>
+        <button type="button" className="secondary forum-filter-trigger" ref={filterButton}
+          aria-haspopup="dialog" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(true)}>
+          <ChatIcon name="filter" /> Filters
+        </button>
         {!archived && canPost && <button type="button" className={composerOpen ? "secondary" : "primary"}
           aria-expanded={composerOpen} aria-controls={composerOpen ? "forum-new-post" : undefined} onClick={onToggleComposer}>
           {composerOpen ? "Hide composer" : hasDraft ? "Resume draft" : "New post"}
         </button>}
       </div>
-      <div className="forum-filter-row">
-        <div className="forum-filters" role="group" aria-label="Filter by reaction">
-          <button type="button" className="secondary" aria-label="Any reaction" aria-pressed={!reaction} onClick={() => filter()}>
-            <span className="forum-reaction-reset-wide">Any reaction</span><span className="forum-reaction-reset-compact">Any</span>
-          </button>
-          {reactionEmojis.map((emoji) => <button key={emoji} type="button" className="secondary"
-            aria-label={reactionEmojiLabel(emoji)} title={reactionEmojiLabel(emoji)} aria-pressed={reaction === emoji}
-            onClick={() => filter(reaction === emoji ? undefined : emoji)}>{emoji}</button>)}
-          {additionalReaction && <button type="button" className="secondary" aria-pressed="true"
-            aria-label={customId ? "Clear workspace emoji filter" : `Clear ${additionalReaction} filter`} onClick={() => filter()}>
-            {customId ? <WorkspaceEmojiImage id={customId} /> : additionalReaction}
-          </button>}
-          <button type="button" className="secondary" ref={filterButton} aria-label="Choose reaction filter" title="Choose reaction filter"
-            aria-haspopup="dialog" onClick={() => setPickerOpen(true)}><ChatIcon name="smile" /></button>
-        </div>
-        {tags && tags.length > 0 && <div className="forum-tag-filter" data-active={Boolean(tagId)}><OptionPicker label="Filter by tag" hideLabel floating value={tagId ?? ""}
-          options={[{ id: "", label: "All tags" }, ...tags.map(({ id, name }) => ({ id, label: name }))]}
-          onChange={(id) => { setTagId(id); setRequestedPages(1); }} /></div>}
-      </div>
+      {(activeTag || reaction) && <div className="forum-applied-filters" role="group" aria-label="Active filters">
+        {activeTag && <button type="button" className="forum-applied-filter" aria-label={`Remove ${activeTag.name} tag filter`} onClick={() => {
+          applyFilters({ reaction });
+          filterButton.current?.focus({ preventScroll: true });
+        }}><span>{activeTag.name}</span><ChatIcon name="close" /></button>}
+        {reaction && <button type="button" className="forum-applied-filter"
+          aria-label={customId ? "Remove workspace emoji reaction filter" : `Remove ${reactionEmojiLabel(reaction)} reaction filter`} onClick={() => {
+            applyFilters({ tagId });
+            filterButton.current?.focus({ preventScroll: true });
+          }}>{customId ? <WorkspaceEmojiImage id={customId} /> : <span>{reaction}</span>}<ChatIcon name="close" /></button>}
+      </div>}
     </div>
     <div className="forum-scroll" aria-busy={loading}>
       {current?.posts.length ? <ul className="forum-list">
@@ -222,10 +218,7 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
       {!error && current?.nextCursor && <button type="button" className="text-button forum-more" disabled={loading}
         onClick={() => setRequestedPages((count) => count + 1)}>{loading ? "Loading posts…" : "Load more posts"}</button>}
     </div>
-    {pickerOpen && <EmojiPickerDialog title="Filter by reaction" closeLabel="Close emoji picker" canUseCustomEmoji
-      onClose={closePicker} onSelect={(choice) => {
-        filter("emoji" in choice ? choice.emoji : `custom:${choice.customEmojiId}`);
-        closePicker();
-      }} />}
+    {filtersOpen && <ForumFilterDialog tags={tags} tagId={tagId} reaction={reaction} anchor={filterButton.current}
+      onClose={closeFilters} onApply={(selection) => { applyFilters(selection); closeFilters(); }} />}
   </section>;
 }
