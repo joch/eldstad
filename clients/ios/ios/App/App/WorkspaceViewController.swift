@@ -18,6 +18,26 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         .workspace.mobile-overview > .mobile-navigation {
             padding-bottom: max(6px, var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
         }
+
+        /* The Home title is the rail toggle. Keep its heading and accessible button without a separate glyph. */
+        .mobile-home .section-title:has(> .eldstad-native-workspace-switcher) {
+            position: relative;
+            min-height: 44px;
+        }
+        .mobile-home .section-title > .eldstad-native-workspace-switcher {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            background: transparent;
+        }
+        .mobile-home .eldstad-native-workspace-switcher > span {
+            display: none;
+        }
+        .mobile-home .eldstad-native-workspace-switcher:focus-visible {
+            outline: 2px solid var(--accent, currentColor);
+            outline-offset: -2px;
+        }
         """
 
     // Older servers treat the keyboard-shortened iPad viewport as a landscape phone in both CSS and React.
