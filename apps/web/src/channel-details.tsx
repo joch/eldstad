@@ -3,6 +3,7 @@ import type { ChannelPerson, ChannelPushMode, ChatAuthor, ChatChannel, ChatMessa
 import { CopyLinkAction } from "./action-menu";
 import { api, ApiError } from "./api";
 import { Avatar } from "./avatar";
+import { ChannelTopicText } from "./channel-topic-text";
 import { ChatIcon } from "./chat-icons";
 import { OptionPicker } from "./search-channel-picker";
 import "./channel-details.css";
@@ -104,7 +105,7 @@ export function ChannelDetails({ channel, workspace, sharing, url, pinsCursor, o
         hidden={tab !== "overview"}>
         <div>
           <h3>Description</h3>
-          <p className="channel-details-description">{channel.description || "No description yet."}</p>
+          <ChannelTopicText text={channel.description || "No description yet."} className="channel-details-description" />
         </div>
         <div className="channel-details-audience">
           <ChatIcon name="people" />

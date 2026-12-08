@@ -275,6 +275,7 @@
 .text-button.direct-participants-button { min-height: 28px; margin-inline-start: 34px; padding: 1px 4px; color: var(--quiet); }
 .section-header h2 { font-size: 17px; line-height: 1.25; letter-spacing: -.015em; }
 .section-header p { margin-top: 4px; color: var(--quiet); font-size: 13px; }
+.channel-topic-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .channel .section-header { flex-wrap: wrap; row-gap: 5px; }
 .channel .section-title { flex: 1 1 auto; }
 .channel .room-header .section-title { flex-basis: 0; }
