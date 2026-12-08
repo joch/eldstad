@@ -285,18 +285,17 @@ final class WorkspaceBrowserController: UIViewController {
                       self.presentedViewController == nil else { return }
                 let message: String
                 if blocked {
-                    message = "Notifications for \(name) are blocked in system settings."
+                    message = "Push is on for \(name), but your device is blocking alerts. Allow Eldstad notifications in system settings."
                 } else if preferences.requiresVerification {
                     message = "Keep Eldstad open while you verify this device again for \(name)."
                 } else if enabled {
-                    message = preferences.previewsEnabled ? "Message previews are on for \(name)."
-                        : "Notifications for \(name) are on for this device."
-                } else if preferences.usesRelay {
-                    message = "Receive mention alerts for \(name) through the Eldstad relay and Apple. Keep Eldstad open while it verifies this device."
+                    let previews = preferences.previewsEnabled ? " Message previews are on." : ""
+                    message = "Push is on for \(name) on this device.\(previews)\n\nFor channel alerts, open Channel details → Notifications. All messages includes webhook posts."
                 } else {
-                    message = "Receive a push notification when someone mentions you in \(name)."
+                    let verification = preferences.usesRelay ? " Keep Eldstad open while this device is verified." : ""
+                    message = "Push is off for \(name) on this device. Allow notifications for Eldstad if prompted.\(verification)"
                 }
-                let alert = UIAlertController(title: "Workspace notifications", message: message, preferredStyle: .alert)
+                let alert = UIAlertController(title: "Push notifications", message: message, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
                 if blocked { self.addOpenSettingsAction(to: alert) }
                 if enabled && !preferences.requiresVerification &&
@@ -316,7 +315,7 @@ final class WorkspaceBrowserController: UIViewController {
                         }
                     })
                 }
-                alert.addAction(UIAlertAction(title: enabled ? "Turn off" : "Turn on", style: .default) { [weak self] _ in
+                alert.addAction(UIAlertAction(title: enabled ? "Turn off push" : "Turn on push", style: .default) { [weak self] _ in
                     self?.updateNotifications(for: workspace, message: enabled ? "Notifications are off for this workspace."
                                               : "Notifications are on for this workspace.") { subscription in
                         try await subscription.setEnabled(!enabled)
@@ -354,7 +353,7 @@ final class WorkspaceBrowserController: UIViewController {
 
     private func showNotificationMessage(_ message: String, offerSettings: Bool = false) {
         guard view.window != nil, presentedViewController == nil else { return }
-        let alert = UIAlertController(title: "Workspace notifications", message: message, preferredStyle: .alert)
+        let alert = UIAlertController(title: "Push notifications", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .cancel))
         if offerSettings { addOpenSettingsAction(to: alert) }
         present(alert, animated: true)
