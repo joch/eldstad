@@ -23,6 +23,7 @@ enum WorkspacePushError: LocalizedError {
 final class WorkspacePushDevice {
     static let shared = WorkspacePushDevice()
     static let tokenChanged = Notification.Name("Eldstad.workspacePushTokenChanged")
+    static let deliveredNotificationsChanged = Notification.Name("Eldstad.deliveredWorkspaceNotificationsChanged")
 
     let installationID: String
     private var token: String?
@@ -57,6 +58,20 @@ final class WorkspacePushDevice {
                 self?.registrationFailed()
             }
             UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    func hasDeliveredNotifications(workspaceID: UUID, origin: WorkspaceOrigin) async -> Bool {
+        await UNUserNotificationCenter.current().deliveredNotifications().contains { notification in
+            let data = notification.request.content.userInfo
+            guard data["eldstadVerification"] == nil else { return false }
+            if data["workspaceId"] != nil || data["reference"] != nil {
+                guard let id = (data["workspaceId"] as? String).flatMap(UUID.init(uuidString:)),
+                      let reference = data["reference"] as? String else { return false }
+                return id == workspaceID && WorkspaceOrigin.relayReference("/native-notifications/" + reference) != nil
+            }
+            guard data["origin"] as? String == origin.url.absoluteString, let path = data["path"] as? String else { return false }
+            return origin.messageURL(path) != nil
         }
     }
 

@@ -74,6 +74,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         DispatchQueue.main.async {
             PushLaunchRouting.shared.receive(response)
             completionHandler()
+            NotificationCenter.default.post(name: WorkspacePushDevice.deliveredNotificationsChanged, object: nil)
         }
     }
 
@@ -91,7 +92,12 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
                 completionHandler([])
                 return
             }
-            router.userNotificationCenter(center, willPresent: notification, withCompletionHandler: completionHandler)
+            router.userNotificationCenter(center, willPresent: notification) { options in
+                completionHandler(options)
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: WorkspacePushDevice.deliveredNotificationsChanged, object: nil)
+                }
+            }
         }
     }
 

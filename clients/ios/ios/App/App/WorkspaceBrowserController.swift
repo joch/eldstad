@@ -41,6 +41,7 @@ final class WorkspaceBrowserController: UIViewController {
     private var surface = WorkspaceSurface.loading
     private var tabBarHeight: CGFloat?
     private var updatingNotifications = false
+    private var alertBadgeRefresh: Task<Void, Never>?
     private var compactRailExpanded = UserDefaults.standard.bool(forKey: WorkspaceBrowserController.compactRailPreference)
     private var wideRailExpanded = UserDefaults.standard.object(forKey: WorkspaceBrowserController.wideRailPreference) as? Bool ?? true
 
@@ -80,6 +81,10 @@ final class WorkspaceBrowserController: UIViewController {
                                   name: UIApplication.didBecomeActiveNotification, object: nil)
         notifications.addObserver(self, selector: #selector(refreshPushSubscriptions),
                                   name: WorkspacePushDevice.tokenChanged, object: nil)
+        if WorkspaceRailView.usesPhoneControls {
+            notifications.addObserver(self, selector: #selector(deliveredNotificationsChanged),
+                                      name: WorkspacePushDevice.deliveredNotificationsChanged, object: nil)
+        }
 
         rail.translatesAutoresizingMaskIntoConstraints = false
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -164,6 +169,7 @@ final class WorkspaceBrowserController: UIViewController {
         selectedID = workspace.id
         title = workspace.name
         rail.select(workspace.id)
+        rail.setHasNotifications(false)
 
         addChild(next)
         next.view.translatesAutoresizingMaskIntoConstraints = false
@@ -177,6 +183,7 @@ final class WorkspaceBrowserController: UIViewController {
         next.didMove(toParent: self)
         next.resume(compactRailExpanded: compactRailExpanded)
         next.refreshPushSubscription()
+        refreshAlertBadge()
         if cached != nil, let destination { next.openMessage(destination) }
         return true
     }
@@ -206,6 +213,7 @@ final class WorkspaceBrowserController: UIViewController {
             self.surface = surface
             self.tabBarHeight = tabBarHeight
             self.updateLayout()
+            self.refreshAlertBadge()
             if let name, let index = self.workspaces.firstIndex(where: { $0.id == workspace.id }),
                self.workspaces[index].allowsServerName, self.workspaces[index].name != name {
                 self.workspaces[index].name = name
@@ -230,6 +238,32 @@ final class WorkspaceBrowserController: UIViewController {
 
     @objc private func refreshPushSubscriptions() {
         for workspace in workspaceViews.values { workspace.refreshPushSubscription() }
+        refreshAlertBadge()
+    }
+
+    @objc private func deliveredNotificationsChanged() {
+        // The system updates its delivered list after the notification callback completes.
+        refreshAlertBadge(after: .milliseconds(500))
+    }
+
+    private func refreshAlertBadge(after delay: Duration = .zero) {
+        guard WorkspaceRailView.usesPhoneControls else { return }
+        alertBadgeRefresh?.cancel()
+        guard !rail.isHidden, workspaceView?.signedIn == true,
+              let workspace = workspaces.first(where: { $0.id == selectedID }) else {
+            rail.setHasNotifications(false)
+            return
+        }
+        alertBadgeRefresh = Task { [weak self] in
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
+            let hasNotifications = await WorkspacePushDevice.shared.hasDeliveredNotifications(
+                workspaceID: workspace.id, origin: workspace.origin
+            )
+            guard !Task.isCancelled else { return }
+            self?.rail.setHasNotifications(hasNotifications)
+        }
     }
 
     @objc private func openNotificationSettings() {

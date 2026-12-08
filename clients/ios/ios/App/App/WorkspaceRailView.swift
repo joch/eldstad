@@ -41,12 +41,20 @@ final class WorkspaceRailView: UIView {
     }
 
     static let width: CGFloat = 66
+    static var usesPhoneControls: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && !ProcessInfo.processInfo.isEldstadRunningOnMac
+    }
     fileprivate static let captionFont = UIFont.systemFont(ofSize: 10, weight: .semibold)
 
     var onSelect: ((UUID) -> Void)?
     var onManage: (() -> Void)?
     var onNotifications: (() -> Void)?
 
+    private lazy var notifications = Self.footerButton(title: Self.usesPhoneControls ? nil : "Alerts",
+        icon: "bell", accessibilityLabel: "Workspace notifications") { [weak self] in
+        self?.onNotifications?()
+    }
+    private let notificationBadge = UIView()
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
     private var items: [Item] = []
@@ -73,21 +81,13 @@ final class WorkspaceRailView: UIView {
         stack.isLayoutMarginsRelativeArrangement = true
         stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 6, bottom: 8, trailing: 6)
 
-        let manage = Self.footerButton(title: "Manage", icon: "plus", accessibilityLabel: "Manage workspaces") { [weak self] in
-            self?.onManage?()
-        }
-        let notifications = Self.footerButton(title: "Alerts", icon: "bell", accessibilityLabel: "Workspace notifications") { [weak self] in
-            self?.onNotifications?()
-        }
-
         let trailingDivider = makeDivider()
-        let manageDivider = makeDivider()
+        let footerDivider = makeDivider()
         addSubview(scrollView)
         scrollView.addSubview(stack)
         addSubview(trailingDivider)
-        addSubview(manageDivider)
+        addSubview(footerDivider)
         addSubview(notifications)
-        addSubview(manage)
 
         let safeArea = safeAreaLayoutGuide
         let dividerTop = ProcessInfo.processInfo.isEldstadRunningOnMac ? safeArea.topAnchor : scrollView.topAnchor
@@ -95,7 +95,7 @@ final class WorkspaceRailView: UIView {
             scrollView.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 8),
             scrollView.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: manageDivider.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
 
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
@@ -108,36 +108,59 @@ final class WorkspaceRailView: UIView {
             trailingDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
             trailingDivider.widthAnchor.constraint(equalToConstant: 1),
 
-            manageDivider.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 12),
-            manageDivider.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -12),
-            manageDivider.bottomAnchor.constraint(equalTo: notifications.topAnchor, constant: -5),
-            manageDivider.heightAnchor.constraint(equalToConstant: 1),
+            footerDivider.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 12),
+            footerDivider.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -12),
+            footerDivider.bottomAnchor.constraint(equalTo: notifications.topAnchor, constant: -5),
+            footerDivider.heightAnchor.constraint(equalToConstant: 1),
 
-            notifications.leadingAnchor.constraint(equalTo: manage.leadingAnchor),
-            notifications.trailingAnchor.constraint(equalTo: manage.trailingAnchor),
-            notifications.bottomAnchor.constraint(equalTo: manage.topAnchor),
+            notifications.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 6),
+            notifications.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -6),
             notifications.heightAnchor.constraint(equalToConstant: 44),
-
-            manage.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 6),
-            manage.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -6),
-            manage.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7),
-            manage.heightAnchor.constraint(equalToConstant: 44),
         ])
+        if Self.usesPhoneControls {
+            notifications.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7).isActive = true
+            notificationBadge.translatesAutoresizingMaskIntoConstraints = false
+            notificationBadge.backgroundColor = WorkspaceRailColor.accent
+            notificationBadge.layer.cornerRadius = 3
+            notificationBadge.isUserInteractionEnabled = false
+            notificationBadge.isHidden = true
+            notifications.addSubview(notificationBadge)
+            NSLayoutConstraint.activate([
+                notificationBadge.centerXAnchor.constraint(equalTo: notifications.centerXAnchor, constant: 9),
+                notificationBadge.centerYAnchor.constraint(equalTo: notifications.centerYAnchor, constant: -7),
+                notificationBadge.widthAnchor.constraint(equalToConstant: 6),
+                notificationBadge.heightAnchor.constraint(equalTo: notificationBadge.widthAnchor),
+            ])
+        } else {
+            let manage = Self.footerButton(title: "Manage", icon: "plus", accessibilityLabel: "Manage workspaces") { [weak self] in
+                self?.onManage?()
+            }
+            addSubview(manage)
+            NSLayoutConstraint.activate([
+                notifications.bottomAnchor.constraint(equalTo: manage.topAnchor),
+                manage.leadingAnchor.constraint(equalTo: notifications.leadingAnchor),
+                manage.trailingAnchor.constraint(equalTo: notifications.trailingAnchor),
+                manage.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7),
+                manage.heightAnchor.constraint(equalToConstant: 44),
+            ])
+        }
     }
 
-    private static func footerButton(title: String, icon: String, accessibilityLabel: String,
+    private static func footerButton(title: String?, icon: String, accessibilityLabel: String,
                                      action: @escaping () -> Void) -> UIButton {
         let symbol = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
         let imageView = UIImageView(image: symbol?.withRenderingMode(.alwaysTemplate))
         imageView.tintColor = WorkspaceRailColor.quiet
 
-        let label = UILabel()
-        label.text = title
-        label.font = captionFont
-        label.textColor = WorkspaceRailColor.quiet
-        label.textAlignment = .center
-
-        let content = UIStackView(arrangedSubviews: [imageView, label])
+        let content = UIStackView(arrangedSubviews: [imageView])
+        if let title {
+            let label = UILabel()
+            label.text = title
+            label.font = captionFont
+            label.textColor = WorkspaceRailColor.quiet
+            label.textAlignment = .center
+            content.addArrangedSubview(label)
+        }
         content.axis = .vertical
         content.alignment = .center
         content.spacing = 3
@@ -209,11 +232,33 @@ final class WorkspaceRailView: UIView {
         }
     }
 
+    func setHasNotifications(_ hasNotifications: Bool) {
+        guard Self.usesPhoneControls else { return }
+        notificationBadge.isHidden = !hasNotifications
+        notifications.accessibilityValue = hasNotifications ? "New notifications" : nil
+    }
+
     func select(_ id: UUID) {
         guard selectedID != id, let button = buttons[id] else { return }
-        if let selectedID { buttons[selectedID]?.isSelected = false }
+        if let selectedID {
+            buttons[selectedID]?.isSelected = false
+            buttons[selectedID]?.setWorkspaceMenu(nil)
+        }
         selectedID = id
         button.isSelected = true
+        if Self.usesPhoneControls {
+            let choices = items.map { item in
+                UIAction(title: item.name, state: item.id == id ? .on : .off) { [weak self] _ in
+                    self?.onSelect?(item.id)
+                }
+            }
+            let manage = UIAction(title: "Manage workspaces") { [weak self] _ in
+                self?.onManage?()
+            }
+            button.setWorkspaceMenu(UIMenu(title: "Workspaces", children: [
+                UIMenu(options: .displayInline, children: choices), manage,
+            ]))
+        }
         shouldRevealSelection = true
         setNeedsLayout()
     }
@@ -236,6 +281,9 @@ final class WorkspaceRailView: UIView {
 }
 
 private final class WorkspaceRailButton: UIButton {
+    private let name: String
+    private let menuIndicator = UIImageView(image: UIImage(systemName: "chevron.down",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 8, weight: .semibold)))
     private let monogram = UILabel()
     private let logoView = UIImageView()
     private let caption = UILabel()
@@ -244,6 +292,7 @@ private final class WorkspaceRailButton: UIButton {
     private lazy var monogramWidth = monogram.widthAnchor.constraint(equalToConstant: 36)
 
     init(item: WorkspaceRailView.Item, compact: Bool) {
+        name = item.name
         super.init(frame: .zero)
         isPointerInteractionEnabled = true
         isAccessibilityElement = true
@@ -281,6 +330,21 @@ private final class WorkspaceRailButton: UIButton {
         labels.accessibilityElementsHidden = true
         addSubview(selectionMark)
         addSubview(labels)
+        if WorkspaceRailView.usesPhoneControls {
+            menuIndicator.translatesAutoresizingMaskIntoConstraints = false
+            menuIndicator.backgroundColor = WorkspaceRailColor.paper
+            menuIndicator.tintColor = WorkspaceRailColor.quiet
+            menuIndicator.contentMode = .center
+            menuIndicator.layer.cornerRadius = 7
+            menuIndicator.isHidden = true
+            addSubview(menuIndicator)
+            NSLayoutConstraint.activate([
+                menuIndicator.trailingAnchor.constraint(equalTo: monogram.trailingAnchor, constant: 4),
+                menuIndicator.bottomAnchor.constraint(equalTo: monogram.bottomAnchor, constant: 4),
+                menuIndicator.widthAnchor.constraint(equalToConstant: 14),
+                menuIndicator.heightAnchor.constraint(equalTo: menuIndicator.widthAnchor),
+            ])
+        }
 
         setCompact(compact)
         NSLayoutConstraint.activate([
@@ -317,6 +381,14 @@ private final class WorkspaceRailButton: UIButton {
         monogram.layer.cornerRadius = compact ? 12 : 10
     }
 
+    func setWorkspaceMenu(_ workspaceMenu: UIMenu?) {
+        menu = workspaceMenu
+        showsMenuAsPrimaryAction = workspaceMenu != nil
+        menuIndicator.isHidden = workspaceMenu == nil
+        accessibilityLabel = workspaceMenu == nil ? "Switch to \(name)" : "\(name), workspace menu"
+        accessibilityIdentifier = workspaceMenu == nil ? nil : "workspace-menu"
+    }
+
     override var isSelected: Bool {
         didSet { updateSelectionAppearance() }
     }
@@ -345,6 +417,7 @@ private enum WorkspaceRailColor {
     static let neutral = color(light: 0xefeeec, dark: 0x232326)
     static let selected = color(light: 0xe9e7e4, dark: 0x303033)
     static let quiet = color(light: 0x615d57, dark: 0xb8b4bf)
+    static let accent = color(light: 0x89452f, dark: 0xedb29b)
     static let ink = color(light: 0x242321, dark: 0xf1efeb)
 
     private static func color(light: UInt32, dark: UInt32) -> UIColor {
