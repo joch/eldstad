@@ -15,6 +15,7 @@ import { Avatar } from "./avatar";
 import { ChannelActionRibbon } from "./channel-action-ribbon";
 import { ChannelWorkflowManager, StartChannelWorkflowDialog, useChannelAgentWorkflows } from "./channel-agent-workflow";
 import { ChannelDetails } from "./channel-details";
+import { ChannelTopicText } from "./channel-topic-text";
 import { JoinSharedChannel } from "./channel-sharing";
 import { SupportCaseCard, SupportCasesDialog, SupportCaseStatus, useChannelSupportCases } from "./channel-support-workflow";
 import { ChannelWorkflowDialog } from "./channel-workflow-dialog";
@@ -1400,7 +1401,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const sharingLabel = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
     : sharedWith ? `Shared with ${sharedWith}` : "";
   const channelSharing = shared.snapshot ? "incoming" : sharedWith ? "outgoing" : undefined;
-  const channelDetail = direct ? "" : [channel.description, sharingLabel].filter(Boolean).join(" · ");
+  const hasChannelDetail = !direct && Boolean(channel.description || sharingLabel);
+  const topicOnOwnRow = phoneLayout && !forumChannel && hasChannelDetail;
   const channelUrl = new URL(chatPath({ kind: sharedLink ? "shared" : "channels", id: channel.id }), publicOrigin).href;
   const conversationName = direct ? channel.name : "#" + channel.name;
   const threadBackScreen = fromSearch ? "Search" : screenBackLabel;
@@ -1705,7 +1707,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       }}>
       {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>}
       <main className="channel" ref={sidebarSwipeRef}>
-        <header className="section-header room-header">
+        <header className={`section-header room-header${topicOnOwnRow ? " room-header-with-topic" : ""}`}>
           {renderDestinationBack(!parentMessage)}
           <div className="section-title">
             <h1 id="channel-title" className="conversation-title" title={channel.name}
@@ -1722,7 +1724,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             </h1>
             {groupParticipants && <GroupParticipants key={channel.id} participants={groupParticipants} ownId={user.id}
               onAddPeople={communityMember ? undefined : (recipients, opener) => openSearch(opener, recipients)} />}
-            {channelDetail && <p title={channelDetail}>{channelDetail}</p>}
+            {hasChannelDetail && !topicOnOwnRow && <ChannelTopicText text={channel.description} context={sharingLabel} preview />}
           </div>
           {!forumChannel && renderSearchButton("channel")}
           {!direct && <button type="button" className="icon-button" aria-label="Channel details" aria-haspopup="dialog"
@@ -1752,6 +1754,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               }}><ChatIcon name="edit" /> Channel settings</button>}
             </>}</ActionMenu>
           </div>}
+          {topicOnOwnRow && <ChannelTopicText text={channel.description} context={sharingLabel} className="room-header-topic" preview />}
         </header>
         <ChannelActionRibbon key={channel.id} actions={workflowActions.filter(({ placement }) => placement === "header")} disabled={status !== "online"}
           onSelect={(action, opener) => openWorkflowDialog({ kind: "start", workflowId: action.id }, opener)} />
