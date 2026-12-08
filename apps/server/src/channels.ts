@@ -40,7 +40,7 @@ const createChannelSchema = {
 const forumPostQuery = {
   type: "object", additionalProperties: false,
   properties: {
-    before: { type: "string", pattern: "^[1-9][0-9]{0,15}$" },
+    before: { type: "string", pattern: "^(p:)?[1-9][0-9]{0,15}$" },
     reaction: { type: "string", minLength: 1, maxLength: 43 },
     q: { type: "string", maxLength: forumPostTitleMaxLength },
     tagId: uuid,
@@ -133,7 +133,12 @@ export function registerChannelRoutes(
   });
   app.patch<{ Params: ForumPostParams; Body: UpdateForumPostInput }>("/api/chat/channels/:id/forum-posts/:postId", {
     schema: { params: forumPostParams, body: {
-      type: "object", additionalProperties: false, minProperties: 1, properties: { tagIds: forumTagIdsSchema, closed: { type: "boolean" } },
+      type: "object", additionalProperties: false, minProperties: 1,
+      properties: {
+        tagIds: forumTagIdsSchema, closed: { type: "boolean" }, title: { type: "string", maxLength: forumPostTitleMaxLength },
+        expectedTitle: { type: "string", maxLength: forumPostTitleMaxLength },
+      },
+      dependencies: { title: ["expectedTitle"], expectedTitle: ["title"] },
     } },
   }, async (request) => ({
     message: await store.updateForumPost((await requireUser(request)).id, request.params.id.toLowerCase(), request.params.postId.toLowerCase(), request.body),

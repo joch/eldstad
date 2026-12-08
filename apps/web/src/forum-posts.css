@@ -40,8 +40,9 @@
 .forum-post-title { display: flex; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
 .forum-post-title .unread-dot { flex: none; margin: 0; }
 .forum-post-meta { display: flex; flex-wrap: wrap; gap: 0 12px; margin-block-start: 2px; color: var(--quiet); font-size: 12px; }
-.forum-closed { display: inline-flex; align-items: center; gap: 4px; color: var(--quiet); font-size: 12px; }
-.forum-closed .chat-icon { inline-size: 13px; block-size: 13px; }
+.forum-closed, .forum-pinned { display: inline-flex; align-items: center; gap: 4px; color: var(--quiet); font-size: 12px; }
+:is(.forum-closed, .forum-pinned) .chat-icon { inline-size: 13px; block-size: 13px; }
+.forum-pinned { color: var(--accent); }
 .forum-tag-labels { display: inline-flex; flex-wrap: wrap; gap: 5px; }
 .forum-post .forum-tag-labels { margin-block-start: 7px; }
 .forum-tag {

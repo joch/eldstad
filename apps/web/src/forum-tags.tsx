@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { forumChannelTagLimit, forumPostTagLimit, forumTagNameMaxLength, type ChatChannel, type ForumTag } from "@eldstad/protocol";
+import { forumChannelTagLimit, forumPostTagLimit, forumPostTitleMaxLength, forumTagNameMaxLength, type ChatChannel, type ForumTag } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
 import { ChatIcon } from "./chat-icons";
 
@@ -52,8 +52,8 @@ export function ForumTagOptions({ tags, selected, disabled, onChange }: {
   </fieldset>;
 }
 
-function ForumTagDialog({ title, channelName, busy, onClose, children }: {
-  title: string; channelName: string; busy: boolean; onClose: () => void; children: ReactNode;
+function ForumDialog({ title, channelName, icon = "tag", busy, onClose, children }: {
+  title: string; channelName: string; icon?: "edit" | "tag"; busy: boolean; onClose: () => void; children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -68,7 +68,7 @@ function ForumTagDialog({ title, channelName, busy, onClose, children }: {
     onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
     <div className="channel-details-sheet">
       <header className="channel-details-header">
-        <span className="channel-details-mark"><ChatIcon name="tag" /></span>
+        <span className="channel-details-mark"><ChatIcon name={icon} /></span>
         <div><h2 id={titleId}>{title}</h2><p>#{channelName}</p></div>
         <button type="button" className="icon-button" aria-label="Close" disabled={busy} onClick={onClose}><ChatIcon name="close" /></button>
       </header>
@@ -77,7 +77,7 @@ function ForumTagDialog({ title, channelName, busy, onClose, children }: {
   </dialog>;
 }
 
-function useForumTagMutation(onSessionExpired: () => void) {
+function useForumMutation(onSessionExpired: () => void) {
   const lifetime = useRef<AbortController>(null);
   const sending = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -117,7 +117,7 @@ export function ManageForumTags({ channelId, channelName, tags, failed, onReload
   const [deleting, setDeleting] = useState<ForumTag>();
   const inputRef = useRef<HTMLInputElement>(null);
   const nameId = useId();
-  const { busy, error, mutate, clearError } = useForumTagMutation(onSessionExpired);
+  const { busy, error, mutate, clearError } = useForumMutation(onSessionExpired);
   const atLimit = !editing && (tags?.length ?? 0) >= forumChannelTagLimit;
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -131,7 +131,7 @@ export function ManageForumTags({ channelId, channelName, tags, failed, onReload
     }, "Could not save this tag. Try again.");
   }
 
-  return <ForumTagDialog title="Manage tags" channelName={channelName} busy={busy} onClose={onClose}>
+  return <ForumDialog title="Manage tags" channelName={channelName} busy={busy} onClose={onClose}>
     <form className="forum-tag-form" onSubmit={submit}>
       <label htmlFor={nameId}>{editing ? "Rename tag" : "New tag"}</label>
       <div className="forum-tag-form-row">
@@ -164,7 +164,7 @@ export function ManageForumTags({ channelId, channelName, tags, failed, onReload
         }, "Could not delete this tag. Try again.")}>Delete tag</button>
       </div>
     </div>}
-  </ForumTagDialog>;
+  </ForumDialog>;
 }
 
 export function EditForumPostTags({ channelName, postTags, tags, onSave, onClose, onSessionExpired }: {
@@ -172,8 +172,8 @@ export function EditForumPostTags({ channelName, postTags, tags, onSave, onClose
   onClose: () => void; onSessionExpired: () => void;
 }) {
   const [selected, setSelected] = useState(() => postTags?.map(({ id }) => id) ?? []);
-  const { busy, error, mutate } = useForumTagMutation(onSessionExpired);
-  return <ForumTagDialog title="Edit post tags" channelName={channelName} busy={busy} onClose={onClose}>
+  const { busy, error, mutate } = useForumMutation(onSessionExpired);
+  return <ForumDialog title="Edit post tags" channelName={channelName} busy={busy} onClose={onClose}>
     <form className="forum-tag-form" onSubmit={(event) => {
       event.preventDefault();
       const tagIds = selected.filter((id) => tags.some((tag) => tag.id === id));
@@ -183,5 +183,46 @@ export function EditForumPostTags({ channelName, postTags, tags, onSave, onClose
       {error && <p className="form-error" role="alert">{error}</p>}
       <button type="submit" className="primary" disabled={busy}>Save tags</button>
     </form>
-  </ForumTagDialog>;
+  </ForumDialog>;
+}
+
+export function EditForumPostTitle({ channelName, currentTitle, onSave, onClose, onSessionExpired }: {
+  channelName: string; currentTitle: string; onSave: (title: string, expectedTitle: string, signal: AbortSignal) => Promise<void>;
+  onClose: () => void; onSessionExpired: () => void;
+}) {
+  const [title, setTitle] = useState(currentTitle);
+  const [expectedTitle, setExpectedTitle] = useState(currentTitle);
+  const field = useRef<HTMLInputElement>(null);
+  const titleId = useId();
+  const { busy, error, mutate, clearError } = useForumMutation(onSessionExpired);
+  const conflict = expectedTitle !== currentTitle;
+  const next = title.trim();
+  const canSave = Boolean(next && next !== currentTitle && !conflict && !busy);
+
+  useEffect(() => {
+    field.current?.focus();
+    field.current?.select();
+  }, []);
+
+  return <ForumDialog title="Edit post title" channelName={channelName} icon="edit" busy={busy} onClose={onClose}>
+    <form className="forum-tag-form" onSubmit={(event) => {
+      event.preventDefault();
+      if (canSave) void mutate((signal) => onSave(next, expectedTitle, signal), onClose, "Could not update the title. Try again.");
+    }}>
+      <label htmlFor={titleId}>Title</label>
+      <div className="forum-tag-form-row">
+        <input ref={field} id={titleId} value={title} onChange={(event) => setTitle(event.currentTarget.value)}
+          disabled={busy} maxLength={forumPostTitleMaxLength} required />
+      </div>
+      {conflict && !busy && <div className="forum-tag-confirmation">
+        <p role="status">The title changed to <strong>{currentTitle}</strong> while you were editing.</p>
+        <div><button type="button" className="secondary" disabled={busy} onClick={() => {
+          setExpectedTitle(currentTitle);
+          clearError();
+        }}>Keep my edit</button></div>
+      </div>}
+      {error && !conflict && <p className="form-error" role="alert">{error}</p>}
+      <button type="submit" className="primary" disabled={!canSave}>Save title</button>
+    </form>
+  </ForumDialog>;
 }

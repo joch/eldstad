@@ -886,6 +886,8 @@ export interface ForumTag {
 export interface UpdateForumPostInput {
   tagIds?: string[];
   closed?: boolean;
+  title?: string;
+  expectedTitle?: string;
 }
 
 export interface ForumPostPage {

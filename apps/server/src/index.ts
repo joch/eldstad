@@ -490,7 +490,7 @@ async function serve(config: Config): Promise<void> {
     }
     const message = await store.post(user, {
       body, idempotencyKey: request.body.idempotencyKey.toLowerCase(), threadId: request.body.threadId?.toLowerCase() ?? null, attachmentIds,
-      references: request.body.references, title: request.body.title?.trim(), tagIds: request.body.tagIds,
+      references: request.body.references, title: request.body.title, tagIds: request.body.tagIds,
     }, selectedChannel(request));
     return { message };
   });

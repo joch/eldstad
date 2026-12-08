@@ -1,4 +1,4 @@
-import { forumPostTagLimit } from "@eldstad/protocol";
+import { forumPostTagLimit, forumPostTitleMaxLength } from "@eldstad/protocol";
 import { type NotNull, sql } from "kysely";
 import type { Database } from "./database-schema.js";
 import { RequestError } from "./request-error.js";
@@ -8,8 +8,23 @@ export const forumPostPageSize = 30;
 
 export type ForumPostFilters = { before?: string; emoji?: string; title?: string; tagId?: string };
 
+export function normalizeForumPostTitle(input: string | undefined): string {
+  const title = input?.trim();
+  if (!title || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title) || Array.from(title).length > forumPostTitleMaxLength) {
+    throw new RequestError(400, "Enter a single-line post title.");
+  }
+  return title;
+}
+
+export function forumPostCursor(row: { pinned_at: Date | null; activity_sequence: string }): string {
+  return row.pinned_at ? `p:${row.activity_sequence}` : row.activity_sequence;
+}
+
 export function selectForumPosts(database: Database, channelId: string, userId: string, { before, emoji, title, tagId }: ForumPostFilters) {
   const activitySequence = sql<string>`greatest(messages.sequence, replies.last_sequence)`;
+  const pinned = sql<boolean>`messages.pinned_at is not null`;
+  const beforePinned = before?.startsWith("p:") ?? false;
+  const beforeSequence = beforePinned ? before?.slice(2) : before;
   return selectMessages(database)
     .where("messages.channel_id", "=", channelId)
     .where("messages.deleted_at", "is", null).where("messages.forum_title", "is not", null)
@@ -45,8 +60,10 @@ export function selectForumPosts(database: Database, channelId: string, userId: 
       sql<boolean>`replies.unread or (messages.author_id is distinct from ${userId}
         and messages.sequence > coalesce(forum_read.through_sequence, 0))`.as("unread"),
     ])
-    .$if(before !== undefined, (query) => query.where(activitySequence, "<", before!))
-    .orderBy(activitySequence, "desc").limit(forumPostPageSize + 1)
+    .$if(before !== undefined, (query) => query.where(sql<boolean>`
+      (${pinned}, ${activitySequence}) < (${beforePinned}::boolean, ${beforeSequence}::bigint)
+    `))
+    .orderBy(pinned, "desc").orderBy(activitySequence, "desc").limit(forumPostPageSize + 1)
     .$narrowType<{ forum_title: NotNull }>();
 }
 

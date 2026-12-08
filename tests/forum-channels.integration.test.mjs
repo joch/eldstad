@@ -20,6 +20,9 @@ const send = (cookie, channelId, fields, status = 200) => json(`${chat}/messages
 const react = (cookie, channelId, messageId, reacted = true) => json(`${channelPath(channelId)}/messages/${messageId}/reactions`, {
   method: "POST", cookie, body: { emoji: "👍", reacted },
 });
+const pin = (cookie, channelId, messageId, pinned = true) => request(`${channelPath(channelId)}/messages/${messageId}/pin`, {
+  method: "PUT", cookie, body: { pinned },
+});
 const forumPostsPath = (channelId) => `${channelPath(channelId)}/forum-posts`;
 const forumTagsPath = (channelId) => `${channelPath(channelId)}/forum-tags`;
 const forumPosts = (cookie, channelId, filters = {}) =>
@@ -253,4 +256,94 @@ test("forum managers close and reopen posts while preserving the conversation", 
   assert.equal(retained.root.deleted, true);
   assert.deepEqual(retained.page.messages.map(({ id }) => id), [earlier.id, after.id]);
   await send(member, id, { threadId: root.id, body: "A deleted forum post is read-only." }, 409);
+});
+
+test("forum pins stay ahead of unpinned posts across pages and respect filters", async () => {
+  const [owner, member] = await signInDemo();
+  const { user } = await json(chat, { cookie: member });
+  const { id } = await createForum(owner);
+  assert.equal((await request(`${channelPath(id)}/members/${user.id}`, { method: "PUT", cookie: owner })).status, 204);
+  const { tag } = await createTag(owner, id, "Navigation");
+
+  const { message: oldestPin } = await send(owner, id, { title: "Navigation shortcuts", body: "Original pinned request.", tagIds: [tag.id] });
+  const { message: bumpedPin } = await send(owner, id, { title: "Notification controls", body: "Another pinned request." });
+  const otherPins = [];
+  for (let post = 1; post <= 29; post += 1) {
+    const { message } = await send(owner, id, { title: `Reference post ${post}`, body: "A pinned reference." });
+    otherPins.push(message.id);
+  }
+  const { message: olderPost } = await send(owner, id, { title: "Navigation gestures", body: "A request with a pinned reply.", tagIds: [tag.id] });
+  const { message: newerPost } = await send(owner, id, { title: "Navigation history", body: "A recent request.", tagIds: [tag.id] });
+  const { message: pinnedReply } = await send(member, id, { threadId: olderPost.id, body: "A helpful reply." });
+  await send(member, id, { threadId: newerPost.id, body: "A more recent reply." });
+  await send(member, id, { threadId: bumpedPin.id, body: "Recent activity on an older pin." });
+
+  for (const messageId of [oldestPin.id, bumpedPin.id, ...otherPins, pinnedReply.id]) {
+    assert.equal((await pin(member, id, messageId)).status, 204);
+  }
+  for (const messageId of [oldestPin.id, bumpedPin.id, newerPost.id]) await react(owner, id, messageId);
+
+  const firstPage = await forumPosts(owner, id);
+  assert.deepEqual(postIds(firstPage), [bumpedPin.id, ...otherPins.toReversed()]);
+  assert.ok(firstPage.posts.every(({ message }) => message.pinnedAt));
+  assert.ok(firstPage.nextCursor);
+  const lastPage = await forumPosts(owner, id, { before: firstPage.nextCursor });
+  assert.deepEqual(postIds(lastPage), [oldestPin.id, newerPost.id, olderPost.id]);
+  assert.ok(lastPage.posts[0].message.pinnedAt);
+  assert.equal(lastPage.posts[2].message.pinnedAt, undefined, "pinning a reply does not pin its forum post");
+  assert.equal(lastPage.nextCursor, undefined);
+
+  const filters = { q: "navigation", tagId: tag.id, reaction: "👍" };
+  assert.deepEqual(postIds(await forumPosts(owner, id, filters)), [oldestPin.id, newerPost.id]);
+  assert.equal((await pin(member, id, oldestPin.id, false)).status, 204);
+  const unpinned = await forumPosts(owner, id, filters);
+  assert.deepEqual(postIds(unpinned), [newerPost.id, oldestPin.id]);
+  assert.equal(unpinned.posts[1].message.pinnedAt, undefined);
+});
+
+test("forum authors can rename posts while preserving their links and original send retries", async () => {
+  const [owner, author] = await signInDemo();
+  const { user } = await json(chat, { cookie: author });
+  const { id } = await createForum(owner);
+  assert.equal((await request(`${channelPath(id)}/members/${user.id}`, { method: "PUT", cookie: owner })).status, 204);
+  const { tag } = await createTag(owner, id, "Alerts");
+  const opening = { title: "Desktop alerts", body: "Set the notification level by device.", tagIds: [tag.id], idempotencyKey: randomUUID() };
+  const { message: post } = await send(author, id, opening);
+  const { message: reply } = await send(owner, id, { threadId: post.id, body: "A discussion worth keeping." });
+  const linkPath = `${chat}/resolve/threads/${post.id}`;
+  const historyPath = `${chat}/history?${new URLSearchParams({ channelId: id, targetKind: "messages", targetId: post.id })}`;
+  const { cursor } = await json(historyPath, { cookie: owner });
+  const rename = { title: "Per-device notifications", expectedTitle: opening.title };
+
+  await editForumPost(owner, id, post.id, rename, 403);
+  await editForumPost(author, id, post.id, { title: rename.title }, 400);
+  await editForumPost(author, id, post.id, { expectedTitle: opening.title }, 400);
+  for (const title of ["   ", "Separate\nlines"]) {
+    await editForumPost(author, id, post.id, { ...rename, title }, 400);
+  }
+
+  const { message: renamed } = await editForumPost(author, id, post.id, rename);
+  assert.equal(renamed.id, post.id);
+  assert.equal(renamed.title, rename.title);
+  assert.equal(renamed.body, opening.body);
+  assert.equal(renamed.createdAt, post.createdAt);
+  assert.deepEqual(renamed.forumTags, [tag]);
+
+  // A retry can use the previous title, but a different edit with that title is stale.
+  const retry = await editForumPost(author, id, post.id, rename);
+  assert.equal(retry.message.title, rename.title);
+  await editForumPost(author, id, post.id, { ...rename, title: "Stale edit" }, 409);
+  assert.equal((await send(author, id, opening)).message.id, post.id);
+  await send(author, id, { ...opening, title: rename.title }, 409);
+
+  assert.deepEqual(postIds(await forumPosts(owner, id, { q: opening.title })), []);
+  assert.deepEqual(postIds(await forumPosts(owner, id, { q: rename.title })), [post.id]);
+  assert.deepEqual(await json(linkPath, { cookie: owner }), { channelId: id });
+  const { thread } = await json(historyPath, { cookie: owner });
+  assert.equal(thread.root.title, rename.title);
+  assert.deepEqual(thread.root.forumTags, [tag]);
+  assert.deepEqual(thread.page.messages.map(({ id }) => id), [reply.id]);
+  const changes = await json(`${chat}/changes?${new URLSearchParams({ channelId: id, after: cursor })}`, { cookie: owner });
+  assert.equal(changes.cursor, cursor + 1, "only the successful title change emits a new event");
+  assert.equal(changes.messages.find(({ id }) => id === post.id)?.title, rename.title);
 });

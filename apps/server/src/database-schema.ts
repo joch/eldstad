@@ -47,6 +47,7 @@ type MessageRow = {
   is_guest: Generated<boolean>;
   body: string;
   forum_title: Generated<string | null>;
+  original_forum_title_digest: Generated<string | null>;
   forum_closed: Generated<boolean>;
   original_forum_tag_ids: Generated<string[]>;
   created_at: Generated<Date>;

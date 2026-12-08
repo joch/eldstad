@@ -44,7 +44,7 @@ import * as channelAgentSchedules from "./store-channel-agent-schedules.js";
 import { selectHistoryPage, type HistoryBounds } from "./store-chat-history.js";
 import { checkCommunityMessage, consumeCommunityPost, restrictsCommunityMember } from "./store-community.js";
 import * as communityJoinStore from "./store-community-join.js";
-import { assignForumTags, forumPostPageSize, normalizeForumTagIds, resolveForumTags, selectForumPosts, selectForumTags, tagsForPosts,
+import { assignForumTags, forumPostCursor, forumPostPageSize, normalizeForumPostTitle, normalizeForumTagIds, resolveForumTags, selectForumPosts, selectForumTags, tagsForPosts,
   type ForumPostFilters } from "./store-forum-posts.js";
 import { setJoinAnnouncementChannel } from "./store-join-announcements.js";
 import {
@@ -355,8 +355,8 @@ function shareOf({ id, expires_at, peer_name }: ChannelShareRecord): FederationS
   };
 }
 
-function digestMessageBody(body: string): string {
-  return createHash("sha256").update(body).digest("hex");
+function digestMessageText(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
 }
 
 function newAgentToken(): string {
@@ -2762,7 +2762,7 @@ export class ChatStore {
           title: row.forum_title, message: messages[index]!, lastActivityAt: row.activity_at.toISOString(),
           replyCount: row.reply_count, unread: row.unread,
         })),
-        ...(rows.length > forumPostPageSize && { nextCursor: page.at(-1)!.activity_sequence }),
+        ...(rows.length > forumPostPageSize && { nextCursor: forumPostCursor(page.at(-1)!) }),
       };
     });
   }
@@ -2817,10 +2817,17 @@ export class ChatStore {
       const channel = await this.lockMemberChannel(database, userId, channelId);
       if (channel.kind !== "forum") throw unavailable();
       const post = await selectMessages(database).where("messages.channel_id", "=", channelId).where("messages.id", "=", postId)
-        .where("messages.forum_title", "is not", null).where("messages.deleted_at", "is", null).executeTakeFirst();
+        .where("messages.forum_title", "is not", null).where("messages.deleted_at", "is", null)
+        .$narrowType<{ forum_title: NotNull }>().executeTakeFirst();
       if (!post) throw unavailable();
+      if (input.title !== undefined && post.author_id !== userId) throw new RequestError(403, "Only the author can edit this post's title.");
       if (!channel.canManageForum && (input.closed !== undefined || post.author_id !== userId)) {
         throw new RequestError(403, "Only forum managers can close or reopen posts. Authors can change their own post tags.");
+      }
+      const title = input.title === undefined ? post.forum_title : normalizeForumPostTitle(input.title);
+      const changedTitle = title !== post.forum_title;
+      if (changedTitle && input.expectedTitle !== post.forum_title) {
+        throw new RequestError(409, "This post title has changed. Reopen the editor to see the latest title.");
       }
       const closed = input.closed ?? post.forum_closed;
       const changedStatus = closed !== post.forum_closed;
@@ -2835,16 +2842,18 @@ export class ChatStore {
           await assignForumTags(database, channelId, postId, tagIds);
         }
       }
-      if (changedStatus) {
-        await database.updateTable("messages").set({ forum_closed: closed }).where("channel_id", "=", channelId).where("id", "=", postId).execute();
+      if (changedStatus || changedTitle) {
+        await database.updateTable("messages").set({ forum_closed: closed, forum_title: title,
+          ...(changedTitle && { original_forum_title_digest: post.original_forum_title_digest ?? digestMessageText(post.forum_title) }),
+        }).where("channel_id", "=", channelId).where("id", "=", postId).execute();
       }
-      if (changedStatus || changedTags) {
+      if (changedStatus || changedTags || changedTitle) {
         const sequence = await this.nextSequence(database, channelId);
         await database.insertInto("channel_events").values({
           channel_id: channelId, sequence, kind: "message.updated", subject_id: postId, viewer_id: null,
         }).execute();
       }
-      const [message] = await this.projectChatMessages(database, { id: channelId }, userId, [{ ...post, forum_closed: closed }]);
+      const [message] = await this.projectChatMessages(database, { id: channelId }, userId, [{ ...post, forum_closed: closed, forum_title: title }]);
       return message!;
     });
   }
@@ -3535,10 +3544,8 @@ export class ChatStore {
       const { channel_id: channelId, directPeerId, directGroupIds, isDirect, workspaceId, kind, community_mode,
         community_channel_agents_enabled, workspaceRole, canPost } =
         await this.lockMemberChannel(transaction, user.id, selectedChannelId);
-      const title = input.title ?? null;
-      if (kind === "forum" && input.threadId === null) {
-        if (!title || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title)) throw new RequestError(400, "Enter a single-line post title.");
-      } else if (title !== null || input.tagIds !== undefined) {
+      const title = kind === "forum" && input.threadId === null ? normalizeForumPostTitle(input.title) : null;
+      if (title === null && (input.title !== undefined || input.tagIds !== undefined)) {
         throw new RequestError(400, "Only new forum posts can have a title or tags.");
       }
       const tagIds = normalizeForumTagIds(input.tagIds);
@@ -3552,8 +3559,10 @@ export class ChatStore {
           .where("message_id", "=", existing.id).execute()).map(attachmentOf);
         const sameBody = existing.original_body_digest === null
           ? existing.body === input.body
-          : existing.original_body_digest === digestMessageBody(input.body);
-        if (!sameBody || existing.thread_id !== input.threadId || existing.forum_title !== title || existing.original_reference_digest !== referenceDigest
+          : existing.original_body_digest === digestMessageText(input.body);
+        const sameTitle = existing.original_forum_title_digest === null ? existing.forum_title === title
+          : title !== null && existing.original_forum_title_digest === digestMessageText(title);
+        if (!sameBody || !sameTitle || existing.thread_id !== input.threadId || existing.original_reference_digest !== referenceDigest
           || !isDeepStrictEqual(existing.original_forum_tag_ids, tagIds)
           || !isDeepStrictEqual(attachments.map(({ id }) => id), attachmentIds)) {
           throw new RequestError(409, "This send ID is already associated with another message.");
@@ -3676,7 +3685,7 @@ export class ChatStore {
           edited_at: sql<Date>`clock_timestamp()`,
           edit_version: message.edit_version + 1,
           // Retries of the original send must still match its original body.
-          original_body_digest: message.original_body_digest ?? digestMessageBody(message.body),
+          original_body_digest: message.original_body_digest ?? digestMessageText(message.body),
         }).where("channel_id", "=", channelId).where("id", "=", messageId).returningAll().executeTakeFirstOrThrow();
         message = { ...edited, steered_agent: message.steered_agent };
         await this.updateBuiltInAgentSteering(transaction, channelId, messageId);
@@ -3738,7 +3747,8 @@ export class ChatStore {
 
   private async removeMessageContents(transaction: Database, channelId: string, messageId: string): Promise<void> {
     await transaction.updateTable("messages").set({
-      body: "", forum_title: null, forum_closed: sql<boolean>`forum_title is not null or forum_closed`, original_forum_tag_ids: [],
+      body: "", forum_title: null, original_forum_title_digest: null,
+      forum_closed: sql<boolean>`forum_title is not null or forum_closed`, original_forum_tag_ids: [],
       slack_content: null, deleted_at: sql<Date>`clock_timestamp()`, pinned_at: null,
       edited_at: null, edit_version: 0, original_body_digest: null, original_reference_digest: null,
     }).where("channel_id", "=", channelId).where("id", "=", messageId).execute();

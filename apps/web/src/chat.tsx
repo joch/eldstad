@@ -36,8 +36,8 @@ import { threadReplyPreview } from "./conversation-timeline";
 import { ConversationTyping } from "./conversation-typing";
 import { GroupParticipants } from "./direct-participants";
 import { useDraftDestinations } from "./draft-destinations";
-import { ForumPosts } from "./forum-posts";
-import { EditForumPostTags, ForumTagLabels, ManageForumTags, useForumTags } from "./forum-tags";
+import { ForumPinnedLabel, ForumPosts } from "./forum-posts";
+import { EditForumPostTags, EditForumPostTitle, ForumTagLabels, ManageForumTags, useForumTags } from "./forum-tags";
 import { MemberProfileCard } from "./member-profile-card";
 import { ModerationReportDialog } from "./moderation";
 import { clearMentionPushOnSignOut } from "./mention-notifications";
@@ -148,7 +148,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   } : updatedChannel ?? localChannel;
   const forumChannel = !sharedLink && localChannel?.kind === "forum";
   const forumTags = useForumTags(forumChannel ? local.snapshot?.channel : undefined, onSignOut);
-  const [forumTagDialog, setForumTagDialog] = useState<{ route: ChatRoute; postId?: string }>();
+  const [forumDialog, setForumDialog] = useState<
+    { route: ChatRoute; kind: "manage-tags" } | { route: ChatRoute; kind: "edit-tags" | "edit-title"; postId: string }
+  >();
   const threadMenuButton = useRef<HTMLElement>(null);
   const canPost = channel?.canPost !== false;
   const postingRole = localChannel?.postingPolicy === "moderators" ? workspace?.role : undefined;
@@ -1406,9 +1408,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const forumDraft = forumChannel ? drafts[draftScope("forum", channel.id)] : undefined;
   const forumComposerOpen = forumComposerChannel === channel.id && canPost && !archived;
   const canManageForum = Boolean(forumChannel && localChannel?.canManageForum && !archived);
+  const canPinForumPost = Boolean(forumChannel && parentMessage?.title && pinsSupported && !archived);
+  const canEditForumPostTitle = Boolean(forumChannel && parentMessage?.title && parentMessage.author.id === user.id && !archived);
   const canEditForumPostTags = Boolean(forumChannel && parentMessage?.title && forumTags.tags?.length && !archived
     && (canManageForum || parentMessage.author.id === user.id));
-  const activeTagDialog = forumTagDialog?.route === route ? forumTagDialog : undefined;
+  const activeForumDialog = forumDialog?.route === route ? forumDialog : undefined;
   const offlineNotice = peerOffline ? "The other workspace is unreachable. New messages will be queued."
     : reconnectNotice === "offline" ? "Offline. Check your internet connection."
     : reconnectNotice === "reconnecting" ? "Connection lost. Reconnecting…" : undefined;
@@ -1615,6 +1619,16 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return { count, supportCase, threadDraft, queuedReplies, hasThread };
   }
 
+  function toggleMessagePin(message: ChatMessage) {
+    if (!selectedLocalId) return;
+    const pinned = !message.pinnedAt;
+    const label = message.title ? "post" : "message";
+    void runChatAction("pin:" + message.id, () => api.setMessagePinned(selectedLocalId, message.id, pinned), {
+      error: `Could not ${pinned ? "pin" : "unpin"} this ${label}. Try again.`,
+      notice: `${message.title ? "Post" : "Message"} ${pinned ? "pinned" : "unpinned"}.`,
+    });
+  }
+
   function renderMessageControls(message: ChatMessage, onEdit?: () => void, inThread = false) {
     const permalink = sharedLink
       ? chatPath({ kind: "shared", id: sharedLink.id, threadId: message.threadId ?? undefined, messageId: message.id })
@@ -1640,13 +1654,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const onAskAgent = canAskAgent && !message.deleted && !message.handoff ? () => askAgent(message.threadId ?? message.id, message.id) : undefined;
     const pinKey = "pin:" + message.id;
     const saved = savedMessageIds.has(message.id);
-    const onTogglePin = pinsSupported && selectedLocalId && !archived && !message.deleted ? () => {
-      const pinned = !message.pinnedAt;
-      void runChatAction(pinKey, () => api.setMessagePinned(selectedLocalId, message.id, pinned), {
-        error: pinned ? "Could not pin this message. Try again." : "Could not unpin this message. Try again.",
-        notice: pinned ? "Message pinned." : "Message unpinned.",
-      });
-    } : undefined;
+    const onTogglePin = pinsSupported && selectedLocalId && !archived && !message.deleted ? () => toggleMessagePin(message) : undefined;
     const reply = !inThread && !archived && !message.deleted && !messageThreadDetails(message).hasThread
       ? { id: `thread-trigger-${message.id}`, expanded: parentMessage?.id === message.id, onOpen: () => openThread(message.id) }
       : undefined;
@@ -1674,9 +1682,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       onReaction={(input) => reactTo(message, input)} />;
   }
 
-  function closeForumTagDialog() {
-    const opener = activeTagDialog?.postId ? threadMenuButton : channelMenuButton;
-    setForumTagDialog(undefined);
+  function closeForumDialog() {
+    const opener = activeForumDialog?.kind === "manage-tags" ? channelMenuButton : threadMenuButton;
+    setForumDialog(undefined);
     requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }));
   }
 
@@ -1714,7 +1722,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             <ActionMenu key={channel.id} kind="channel" openerRef={channelMenuButton}>{(close) => <>
               <CopyLinkAction url={channelUrl} target="channel" />
               {canManageForum && <button type="button" aria-haspopup="dialog" disabled={status !== "online"}
-                onClick={() => { close(); setForumTagDialog({ route }); }}><ChatIcon name="tag" /> Manage tags</button>}
+                onClick={() => { close(); setForumDialog({ route, kind: "manage-tags" }); }}><ChatIcon name="tag" /> Manage tags</button>}
               {workflowActions.filter(({ placement }) => placement === "menu").map((action) =>
                 <button key={action.id} type="button" aria-haspopup="dialog" disabled={status !== "online"}
                   onClick={() => { close(); openWorkflowDialog({ kind: "start", workflowId: action.id }, channelMenuButton.current); }}>
@@ -1842,14 +1850,23 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                     () => api.followThread(parentMessage.id, !followed), { error: "Could not update this thread. Try again.", activity: true })}>
                   <ChatIcon name="bell" /> <span>{followed ? "Following" : "Follow"}</span>
                 </button>}
-                {(canAskAgent || canEditForumPostTags || (canManageForum && parentMessage.title)) &&
+                {(canAskAgent || canPinForumPost || canEditForumPostTitle || canEditForumPostTags || (canManageForum && parentMessage.title)) &&
                   <ActionMenu key={parentMessage.id} kind="thread" openerRef={threadMenuButton}>{(close) => <>
                   {canAskAgent && <button type="button" onClick={() => { close(); askAgent(parentMessage.id); }}>
                     <ChatIcon name="sparkles" /> Ask Agent
                   </button>}
+                  {canEditForumPostTitle && <button type="button" aria-haspopup="dialog" disabled={status !== "online"}
+                    onClick={() => { close(); setForumDialog({ route, kind: "edit-title", postId: parentMessage.id }); }}>
+                    <ChatIcon name="edit" /> Edit post title
+                  </button>}
                   {canEditForumPostTags && <button type="button" aria-haspopup="dialog" disabled={status !== "online"}
-                    onClick={() => { close(); setForumTagDialog({ route, postId: parentMessage.id }); }}>
+                    onClick={() => { close(); setForumDialog({ route, kind: "edit-tags", postId: parentMessage.id }); }}>
                     <ChatIcon name="tag" /> Edit post tags
+                  </button>}
+                  {canPinForumPost && <button type="button"
+                    disabled={status !== "online" || actionsInFlight.includes("pin:" + parentMessage.id)}
+                    onClick={() => { close(); toggleMessagePin(parentMessage); }}>
+                    <ChatIcon name="pin" /> {parentMessage.pinnedAt ? "Unpin post" : "Pin post"}
                   </button>}
                   {canManageForum && parentMessage.title && <button type="button"
                     disabled={status !== "online" || actionsInFlight.includes("forum-close:" + parentMessage.id)} onClick={() => {
@@ -1862,7 +1879,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 <button type="button" className="icon-button desktop-only" aria-label="Close thread" onClick={closeThread}><ChatIcon name="close" /></button>
               </div>
             </header>
-            {Boolean(parentMessage.forumTags?.length || parentMessage.forumClosed) && <div className="thread-forum-details">
+            {Boolean(parentMessage.forumTags?.length || parentMessage.forumClosed || (forumChannel && parentMessage.pinnedAt)) && <div className="thread-forum-details">
+              {forumChannel && parentMessage.pinnedAt && <ForumPinnedLabel />}
               {parentMessage.forumClosed && <span className="forum-closed"><ChatIcon name="lock" /> Closed</span>}
               <ForumTagLabels tags={parentMessage.forumTags} />
             </div>}
@@ -1901,15 +1919,26 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       {renderJoinChannel()}
       {renderSearch()}
       {renderAccountPanel()}
-      {activeTagDialog && (activeTagDialog.postId
-        ? canEditForumPostTags && parentMessage?.id === activeTagDialog.postId && <EditForumPostTags key={parentMessage.id}
-          channelName={channel.name} postTags={parentMessage.forumTags} tags={forumTags.tags ?? []} onClose={closeForumTagDialog}
-          onSessionExpired={onSignOut} onSave={async (tagIds, signal) => {
+      {activeForumDialog?.kind === "manage-tags" && canManageForum && <ManageForumTags key={channel.id} channelId={channel.id}
+        channelName={channel.name} tags={forumTags.tags} failed={forumTags.failed} onReload={forumTags.refresh}
+        onClose={closeForumDialog} onSessionExpired={onSignOut} />}
+      {activeForumDialog?.kind === "edit-tags" && canEditForumPostTags && parentMessage?.id === activeForumDialog.postId &&
+        <EditForumPostTags key={parentMessage.id} channelName={channel.name} postTags={parentMessage.forumTags} tags={forumTags.tags ?? []}
+          onClose={closeForumDialog} onSessionExpired={onSignOut} onSave={async (tagIds, signal) => {
             await api.updateForumPost(channel.id, parentMessage.id, { tagIds }, signal);
             if (!signal.aborted) refresh();
-          }} />
-        : canManageForum && <ManageForumTags key={channel.id} channelId={channel.id} channelName={channel.name} tags={forumTags.tags}
-          failed={forumTags.failed} onReload={forumTags.refresh} onClose={closeForumTagDialog} onSessionExpired={onSignOut} />)}
+          }} />}
+      {activeForumDialog?.kind === "edit-title" && canEditForumPostTitle && parentMessage?.id === activeForumDialog.postId && parentMessage.title &&
+        <EditForumPostTitle key={parentMessage.id} channelName={channel.name} currentTitle={parentMessage.title}
+          onClose={closeForumDialog} onSessionExpired={onSignOut} onSave={async (title, expectedTitle, signal) => {
+            try {
+              await api.updateForumPost(channel.id, parentMessage.id, { title, expectedTitle }, signal);
+              if (!signal.aborted) refresh();
+            } catch (error) {
+              if (!signal.aborted && error instanceof ApiError && error.status === 409) refresh();
+              throw error;
+            }
+          }} />}
       {workflowDialogKind === "configure" && (workflows.data?.canManage
         ? <ChannelWorkflowManager key={channel.id} snapshot={workflows.data} channelName={channel.name} onSave={workflows.saveWorkflow}
           onSessionExpired={onSignOut} onClose={closeWorkflowDialog} onOpenAgents={() => {

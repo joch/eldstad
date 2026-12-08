@@ -14,6 +14,10 @@ import "./forum-posts.css";
 
 type LoadedPosts = ForumPostPage & { q: string; reaction?: string; tagId?: string; revision?: number; pages: number };
 
+export function ForumPinnedLabel() {
+  return <span className="forum-pinned"><ChatIcon name="pin" /> Pinned</span>;
+}
+
 export function ForumPosts({ channelId, revision, activePost, archived, canPost, composerOpen, hasDraft, unreadThrough, tags,
   onToggleComposer, onOpen, onRead, onSessionExpired, renderReactions }: {
   channelId: string;
@@ -199,6 +203,7 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
               aria-controls={active ? "thread-view" : undefined} aria-expanded={active} onClick={() => onOpen(message.id)}>
               <span className="forum-post-title">{title}{unread && <span className="unread-dot"><span className="sr-only">Unread</span></span>}</span>
               <span className="forum-post-meta">
+                {message.pinnedAt && <ForumPinnedLabel />}
                 <span>{message.author.name}</span>
                 <span>{replyCount} {replyCount === 1 ? "reply" : "replies"}</span>
                 <time dateTime={lastActivityAt} title="Latest activity">{dateTime.format(new Date(lastActivityAt))}</time>
