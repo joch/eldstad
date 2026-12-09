@@ -266,18 +266,18 @@ export async function authorizedPush(database: Database, job: PushJob): Promise<
       ])).then("thread" as const).end().as("kind")).executeTakeFirst();
   if (!row?.kind) return;
   if (row.token !== null || row.relay_registration_id !== null) {
-    if (row.kind !== "mention" && row.kind !== "channel") return;
+    if ((row.kind !== "mention" && row.kind !== "channel") || !row.user_id || !row.channel_id) return;
+    // The per-recipient job ID acts as an opaque reference for either native transport.
+    await database.insertInto("workspace_push_relay_destinations").values({
+      reference: job.id, user_id: row.user_id, channel_id: row.channel_id, message_id: job.message_id,
+    }).onConflict((conflict) => conflict.column("reference").doNothing()).execute();
     const author = row.preview_author && previewText(row.preview_author, 64);
     const channel = row.preview_channel && previewText(row.preview_channel, 64);
     const body = row.preview_body && previewText(row.preview_body, 180);
     const preview = row.preview_key && author && channel && body
       ? { key: row.preview_key.toString("base64url"), title: `${author} · #${channel}`, body } : undefined;
     if (row.token !== null) return { kind: row.kind, subscription: { token: row.token, ...(preview && { preview }) } };
-    if (row.relay_instance_id && row.relay_registration_id && row.relay_workspace_id && row.user_id && row.channel_id) {
-      // The queue ID is independently generated and never exposes the actual message or user ID.
-      await database.insertInto("workspace_push_relay_destinations").values({
-        reference: job.id, user_id: row.user_id, channel_id: row.channel_id, message_id: job.message_id,
-      }).onConflict((conflict) => conflict.column("reference").doNothing()).execute();
+    if (row.relay_instance_id && row.relay_registration_id && row.relay_workspace_id) {
       return { kind: row.kind, subscription: {
         relayInstanceId: row.relay_instance_id, registrationId: row.relay_registration_id, workspaceId: row.relay_workspace_id,
         expiresAt: row.expires_at, ...(preview && { preview }),

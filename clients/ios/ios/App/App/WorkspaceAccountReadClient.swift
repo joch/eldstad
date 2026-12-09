@@ -2,9 +2,13 @@ import Foundation
 import WebKit
 
 @MainActor
-final class WorkspaceActivityClient {
+final class WorkspaceAccountReadClient {
     private struct Summary: Decodable {
         let unreadCount: Int
+    }
+
+    private struct NotificationReadState: Decodable {
+        let readReferences: Set<UUID>
     }
 
     private let session: URLSession
@@ -24,17 +28,29 @@ final class WorkspaceActivityClient {
     deinit { session.invalidateAndCancel() }
 
     func unreadCount(origin: WorkspaceOrigin, store: WKHTTPCookieStore) async -> Int? {
-        guard let cookie = await sessionCookie(origin: origin, store: store), !Task.isCancelled else { return nil }
         let url = origin.url.appending(path: "api/chat/activity/summary")
+        let summary: Summary? = await read(url, origin: origin, store: store)
+        return summary?.unreadCount
+    }
+
+    func readNotificationReferences(_ references: [UUID], origin: WorkspaceOrigin, store: WKHTTPCookieStore) async -> Set<UUID>? {
+        let url = origin.url.appending(path: "api/push/native/read-state").appending(queryItems: references.map {
+            URLQueryItem(name: "reference", value: $0.uuidString.lowercased())
+        })
+        let state: NotificationReadState? = await read(url, origin: origin, store: store)
+        return state?.readReferences
+    }
+
+    private func read<Value: Decodable>(_ url: URL, origin: WorkspaceOrigin, store: WKHTTPCookieStore) async -> Value? {
+        guard let cookie = await sessionCookie(origin: origin, store: store), !Task.isCancelled else { return nil }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        // The same read-only summary drives the workspace Activity view.
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse, http.url == url,
               http.statusCode == 200, http.mimeType == "application/json",
-              let summary = try? JSONDecoder().decode(Summary.self, from: data), summary.unreadCount >= 0,
-              await sessionCookie(origin: origin, store: store) == cookie else { return nil }
-        return summary.unreadCount
+              let value = try? JSONDecoder().decode(Value.self, from: data),
+              await sessionCookie(origin: origin, store: store) == cookie, !Task.isCancelled else { return nil }
+        return value
     }
 
     private func sessionCookie(origin: WorkspaceOrigin, store: WKHTTPCookieStore) async -> String? {
