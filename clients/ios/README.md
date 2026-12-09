@@ -33,7 +33,7 @@ The client supports same-origin sign-in, such as a workspace password. Google an
 
 ## Native mention notifications
 
-For a self-hosted workspace, follow the [native push guide](../../docs/native-push-relay.md) to connect it to Eldstad Dash. In a signed-in workspace, open **Workspace notifications** using the bell in the rail, choose **Turn on push**, and allow notifications in the system prompt. On iPhone, open the rail from Home. Its dot appears when that workspace has an alert in Notification Center. Use the same control to turn notifications off for that workspace. Test delivery on a physical device with a signed build by mentioning the opted-in account from another account.
+For a self-hosted workspace, follow the [native push guide](../../docs/native-push-relay.md) to connect it to Eldstad Dash. In a signed-in workspace, open **Workspace notifications** using the bell in the rail, choose **Turn on push**, and allow notifications in the system prompt. On iPhone, open the rail from Home. Use the same control to turn notifications off for that workspace. A dot on a workspace tile reports unread items in that workspace’s Activity view. Eldstad checks signed-in workspaces while the rail is visible. Test delivery on a physical device with a signed build by mentioning the opted-in account from another account.
 
 Choose **Show message previews** in **Workspace notifications** to see a short excerpt, sender, and channel for mentions in that workspace. Previews are optional and encrypted for the device. If the device can't decrypt an excerpt, it shows the generic mention alert. The iPhone's **Show Previews** setting controls when notification contents appear on the Lock Screen.
 

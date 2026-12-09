@@ -41,7 +41,8 @@ final class WorkspaceBrowserController: UIViewController {
     private var surface = WorkspaceSurface.loading
     private var tabBarHeight: CGFloat?
     private var updatingNotifications = false
-    private var alertBadgeRefresh: Task<Void, Never>?
+    private let activityClient = WorkspaceActivityClient()
+    private var activityBadgePolling: Task<Void, Never>?
     private var compactRailExpanded = UserDefaults.standard.bool(forKey: WorkspaceBrowserController.compactRailPreference)
     private var wideRailExpanded = UserDefaults.standard.object(forKey: WorkspaceBrowserController.wideRailPreference) as? Bool ?? true
 
@@ -81,8 +82,8 @@ final class WorkspaceBrowserController: UIViewController {
                                   name: UIApplication.didBecomeActiveNotification, object: nil)
         notifications.addObserver(self, selector: #selector(refreshPushSubscriptions),
                                   name: WorkspacePushDevice.tokenChanged, object: nil)
-        notifications.addObserver(self, selector: #selector(deliveredNotificationsChanged),
-                                  name: WorkspacePushDevice.deliveredNotificationsChanged, object: nil)
+        notifications.addObserver(self, selector: #selector(stopActivityBadgePolling),
+                                  name: UIApplication.willResignActiveNotification, object: nil)
 
         rail.translatesAutoresizingMaskIntoConstraints = false
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -101,6 +102,16 @@ final class WorkspaceBrowserController: UIViewController {
         ])
 
         show(initialID, destination: initialDestination)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        updateActivityBadgePolling()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopActivityBadgePolling()
     }
 
     override func viewDidLayoutSubviews() {
@@ -126,7 +137,7 @@ final class WorkspaceBrowserController: UIViewController {
         let showRail = showWideRail || compact
         if rail.isHidden == showRail {
             rail.isHidden = !showRail
-            refreshAlertBadge()
+            updateActivityBadgePolling()
         }
         // A wide desktop can restore its rail with the handle in the channel sidebar.
         let showNavigation = !showRail && (surface == .unavailable || (surface == .desktop && !wide))
@@ -168,7 +179,6 @@ final class WorkspaceBrowserController: UIViewController {
         selectedID = workspace.id
         title = workspace.name
         rail.select(workspace.id)
-        rail.setHasNotifications(false)
 
         addChild(next)
         next.view.translatesAutoresizingMaskIntoConstraints = false
@@ -182,7 +192,6 @@ final class WorkspaceBrowserController: UIViewController {
         next.didMove(toParent: self)
         next.resume(compactRailExpanded: compactRailExpanded)
         next.refreshPushSubscription()
-        refreshAlertBadge()
         if cached != nil, let destination { next.openMessage(destination) }
         return true
     }
@@ -208,11 +217,14 @@ final class WorkspaceBrowserController: UIViewController {
             }
         }
         next.onWorkspaceState = { [weak self, weak next] surface, name, tabBarHeight in
-            guard let self, let next, self.workspaceView === next else { return }
+            guard let self, let next else { return }
+            if surface == .unavailable && !next.signedIn {
+                self.rail.setUnreadActivityCount(nil, for: workspace.id)
+            }
+            guard self.workspaceView === next else { return }
             self.surface = surface
             self.tabBarHeight = tabBarHeight
             self.updateLayout()
-            self.refreshAlertBadge()
             if let name, let index = self.workspaces.firstIndex(where: { $0.id == workspace.id }),
                self.workspaces[index].allowsServerName, self.workspaces[index].name != name {
                 self.workspaces[index].name = name
@@ -237,30 +249,50 @@ final class WorkspaceBrowserController: UIViewController {
 
     @objc private func refreshPushSubscriptions() {
         for workspace in workspaceViews.values { workspace.refreshPushSubscription() }
-        refreshAlertBadge()
+        updateActivityBadgePolling()
     }
 
-    @objc private func deliveredNotificationsChanged() {
-        // The system updates its delivered list after the notification callback completes.
-        refreshAlertBadge(after: .milliseconds(500))
-    }
-
-    private func refreshAlertBadge(after delay: Duration = .zero) {
-        alertBadgeRefresh?.cancel()
-        guard !rail.isHidden, workspaceView?.signedIn == true,
-              let workspace = workspaces.first(where: { $0.id == selectedID }) else {
-            rail.setHasNotifications(false)
+    private func updateActivityBadgePolling() {
+        guard viewIfLoaded?.window != nil, !rail.isHidden, UIApplication.shared.applicationState == .active else {
+            stopActivityBadgePolling()
             return
         }
-        alertBadgeRefresh = Task { [weak self] in
-            if delay > .zero {
-                do { try await Task.sleep(for: delay) } catch { return }
+        guard activityBadgePolling == nil else { return }
+        activityBadgePolling = Task { [weak self] in
+            while !Task.isCancelled {
+                guard await self?.refreshActivityBadges() != nil else { return }
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
             }
-            let hasNotifications = await WorkspacePushDevice.shared.hasDeliveredNotifications(
-                workspaceID: workspace.id, origin: workspace.origin
-            )
+        }
+    }
+
+    @objc private func stopActivityBadgePolling() {
+        activityBadgePolling?.cancel()
+        activityBadgePolling = nil
+    }
+
+    private func refreshActivityBadges() async {
+        // Read only saved stores that already exist. Never open an inactive workspace's WebView.
+        let storedIDs = Set(await WKWebsiteDataStore.allDataStoreIdentifiers)
+        guard !Task.isCancelled else { return }
+        for workspace in workspaces where !storedIDs.contains(workspace.id) {
+            rail.setUnreadActivityCount(nil, for: workspace.id)
+        }
+        let existing = workspaces.filter { storedIDs.contains($0.id) }
+        for offset in stride(from: 0, to: existing.count, by: 4) {
             guard !Task.isCancelled else { return }
-            self?.rail.setHasNotifications(hasNotifications)
+            await withTaskGroup(of: (UUID, Int?).self) { [activityClient] group in
+                for workspace in existing.dropFirst(offset).prefix(4) {
+                    let store = dataStore(workspace.id).httpCookieStore
+                    group.addTask { @MainActor in
+                        let count = await activityClient.unreadCount(origin: workspace.origin, store: store)
+                        return (workspace.id, count)
+                    }
+                }
+                for await (id, count) in group where !Task.isCancelled {
+                    rail.setUnreadActivityCount(count, for: id)
+                }
+            }
         }
     }
 

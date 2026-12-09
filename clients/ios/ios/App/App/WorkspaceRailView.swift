@@ -53,11 +53,11 @@ final class WorkspaceRailView: UIView {
     private lazy var notifications = Self.railActionButton(icon: "bell", accessibilityLabel: "Workspace notifications") { [weak self] in
         self?.onNotifications?()
     }
-    private let notificationBadge = UIView()
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
     private var items: [Item] = []
     private var buttons: [UUID: WorkspaceRailButton] = [:]
+    private var unreadActivityCounts: [UUID: Int] = [:]
     private var selectedID: UUID?
     private var compact = false
     private var shouldRevealSelection = false
@@ -119,18 +119,6 @@ final class WorkspaceRailView: UIView {
         stack.addArrangedSubview(manage)
         manage.heightAnchor.constraint(equalToConstant: 44).isActive = true
         notifications.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7).isActive = true
-        notificationBadge.translatesAutoresizingMaskIntoConstraints = false
-        notificationBadge.backgroundColor = WorkspaceRailColor.accent
-        notificationBadge.layer.cornerRadius = 3
-        notificationBadge.isUserInteractionEnabled = false
-        notificationBadge.isHidden = true
-        notifications.addSubview(notificationBadge)
-        NSLayoutConstraint.activate([
-            notificationBadge.centerXAnchor.constraint(equalTo: notifications.centerXAnchor, constant: 9),
-            notificationBadge.centerYAnchor.constraint(equalTo: notifications.centerYAnchor, constant: -7),
-            notificationBadge.widthAnchor.constraint(equalToConstant: 6),
-            notificationBadge.heightAnchor.constraint(equalTo: notificationBadge.widthAnchor),
-        ])
     }
 
     private static func railActionButton(icon: String, accessibilityLabel: String,
@@ -179,11 +167,14 @@ final class WorkspaceRailView: UIView {
             self.items = items
             buttons.values.forEach { $0.removeFromSuperview() }
             buttons.removeAll(keepingCapacity: true)
+            let itemIDs = Set(items.map(\.id))
+            unreadActivityCounts = unreadActivityCounts.filter { itemIDs.contains($0.key) }
             self.selectedID = nil
 
             for (index, item) in items.enumerated() {
                 let button = WorkspaceRailButton(item: item, compact: compact)
                 button.setLogo(WorkspaceRailLogos.image(for: item.id))
+                button.setUnreadActivityCount(unreadActivityCounts[item.id])
                 button.addAction(UIAction { [weak self] _ in self?.onSelect?(item.id) }, for: .primaryActionTriggered)
                 stack.insertArrangedSubview(button, at: index)
                 buttons[item.id] = button
@@ -203,9 +194,11 @@ final class WorkspaceRailView: UIView {
         }
     }
 
-    func setHasNotifications(_ hasNotifications: Bool) {
-        notificationBadge.isHidden = !hasNotifications
-        notifications.accessibilityValue = hasNotifications ? "New notifications" : nil
+    func setUnreadActivityCount(_ count: Int?, for id: UUID) {
+        let unread = count.flatMap { $0 > 0 ? $0 : nil }
+        guard let button = buttons[id], unreadActivityCounts[id] != unread else { return }
+        unreadActivityCounts[id] = unread
+        button.setUnreadActivityCount(unread)
     }
 
     func select(_ id: UUID) {
@@ -239,10 +232,13 @@ private final class WorkspaceRailButton: UIButton {
     private let logoView = UIImageView()
     private let caption = UILabel()
     private let selectionMark = UIView()
+    private let unreadBadge = UIView()
+    private let origin: String
     private lazy var minimumHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 62)
     private lazy var monogramWidth = monogram.widthAnchor.constraint(equalToConstant: 36)
 
     init(item: WorkspaceRailView.Item, compact: Bool) {
+        origin = item.origin
         super.init(frame: .zero)
         isPointerInteractionEnabled = true
         isAccessibilityElement = true
@@ -281,6 +277,18 @@ private final class WorkspaceRailButton: UIButton {
         addSubview(selectionMark)
         addSubview(labels)
 
+        unreadBadge.translatesAutoresizingMaskIntoConstraints = false
+        unreadBadge.backgroundColor = WorkspaceRailColor.paper
+        unreadBadge.layer.cornerRadius = 6
+        unreadBadge.isUserInteractionEnabled = false
+        unreadBadge.isHidden = true
+        let unreadDot = UIView()
+        unreadDot.translatesAutoresizingMaskIntoConstraints = false
+        unreadDot.backgroundColor = WorkspaceRailColor.accent
+        unreadDot.layer.cornerRadius = 4
+        unreadBadge.addSubview(unreadDot)
+        addSubview(unreadBadge)
+
         setCompact(compact)
         NSLayoutConstraint.activate([
             minimumHeight,
@@ -299,6 +307,14 @@ private final class WorkspaceRailButton: UIButton {
             selectionMark.centerYAnchor.constraint(equalTo: monogram.centerYAnchor),
             selectionMark.widthAnchor.constraint(equalToConstant: 3),
             selectionMark.heightAnchor.constraint(equalToConstant: 18),
+            unreadBadge.centerXAnchor.constraint(equalTo: monogram.trailingAnchor),
+            unreadBadge.centerYAnchor.constraint(equalTo: monogram.topAnchor, constant: 3),
+            unreadBadge.widthAnchor.constraint(equalToConstant: 12),
+            unreadBadge.heightAnchor.constraint(equalTo: unreadBadge.widthAnchor),
+            unreadDot.topAnchor.constraint(equalTo: unreadBadge.topAnchor, constant: 2),
+            unreadDot.leadingAnchor.constraint(equalTo: unreadBadge.leadingAnchor, constant: 2),
+            unreadDot.bottomAnchor.constraint(equalTo: unreadBadge.bottomAnchor, constant: -2),
+            unreadDot.trailingAnchor.constraint(equalTo: unreadBadge.trailingAnchor, constant: -2),
         ])
         updateSelectionAppearance()
     }
@@ -327,6 +343,16 @@ private final class WorkspaceRailButton: UIButton {
 
     override var isHighlighted: Bool {
         didSet { alpha = isHighlighted ? 0.65 : 1 }
+    }
+
+    func setUnreadActivityCount(_ count: Int?) {
+        unreadBadge.isHidden = count == nil
+        if let count {
+            let items = count == 1 ? "item" : "items"
+            accessibilityValue = "\(origin), \(count) unread Activity \(items)"
+        } else {
+            accessibilityValue = origin
+        }
     }
 
     private func updateSelectionAppearance() {
