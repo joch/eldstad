@@ -283,7 +283,7 @@ final class WorkspaceBrowserController: UIViewController {
             guard !Task.isCancelled else { return }
             await withTaskGroup(of: (UUID, Int?).self) { [activityClient] group in
                 for workspace in existing.dropFirst(offset).prefix(4) {
-                    let store = dataStore(workspace.id).httpCookieStore
+                    let store = dataStore(workspace.id)
                     group.addTask { @MainActor in
                         let count = await activityClient.unreadCount(origin: workspace.origin, store: store)
                         return (workspace.id, count)

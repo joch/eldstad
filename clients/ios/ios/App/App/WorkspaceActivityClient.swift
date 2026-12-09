@@ -23,8 +23,15 @@ final class WorkspaceActivityClient {
 
     deinit { session.invalidateAndCancel() }
 
-    func unreadCount(origin: WorkspaceOrigin, store: WKHTTPCookieStore) async -> Int? {
-        guard let cookie = await sessionCookie(origin: origin, store: store), !Task.isCancelled else { return nil }
+    func unreadCount(origin: WorkspaceOrigin, store: WKWebsiteDataStore) async -> Int? {
+        let cookies = store.httpCookieStore
+        var cookieHeader = await sessionCookie(origin: origin, store: cookies)
+        if cookieHeader == nil && !Task.isCancelled {
+            // WebKit can return an empty cookie list from a saved store that has not been opened yet.
+            _ = await store.dataRecords(ofTypes: [WKWebsiteDataTypeCookies])
+            cookieHeader = await sessionCookie(origin: origin, store: cookies)
+        }
+        guard let cookie = cookieHeader, !Task.isCancelled else { return nil }
         let url = origin.url.appending(path: "api/chat/activity/summary")
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
@@ -33,7 +40,7 @@ final class WorkspaceActivityClient {
               let http = response as? HTTPURLResponse, http.url == url,
               http.statusCode == 200, http.mimeType == "application/json",
               let summary = try? JSONDecoder().decode(Summary.self, from: data), summary.unreadCount >= 0,
-              await sessionCookie(origin: origin, store: store) == cookie else { return nil }
+              await sessionCookie(origin: origin, store: cookies) == cookie else { return nil }
         return summary.unreadCount
     }
 
