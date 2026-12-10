@@ -68,6 +68,15 @@ type ConversationTarget = { kind: "channels" | "shared"; id: string };
 type DeleteTarget = { messageId: string; threadId: string | null; channelId: string; opener?: HTMLElement };
 type WorkflowDialogSelection = { kind: "configure" | "cases" } | { kind: "start"; workflowId: string };
 
+function OpeningConversation() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 400);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return visible ? <p className="opening-conversation" role="status">Opening conversation…</p> : null;
+}
+
 export function Brand() {
   return <div className="brand"><span className="brand-mark" aria-hidden="true" />Eldstad</div>;
 }
@@ -1363,7 +1372,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 if (resolution?.error === "offline") retryLinkResolution();
                 else refresh();
               }}>Try again</button></div>
-              : <p className="timeline empty" role="status">Opening your channel…</p>}
+              : <OpeningConversation key={window.location.pathname} />}
         </main>
         {renderJoinChannel()}
         {renderSearch()}
@@ -1770,7 +1779,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           }}>Dismiss</button>
         </div>}
         {actionError && <p className="connection" role="alert">{actionError}</p>}
-        {targetPending && <p className="connection" role="status">Opening conversation…</p>}
+        {targetPending && <OpeningConversation key={window.location.pathname} />}
         {targetOffline && <div className="connection"><p role="alert">Could not load the conversation link.</p>
           <button type="button" className="text-button" onClick={local.refresh}>Try again</button></div>}
         {unavailableLink && (status !== "offline" || !sharedLink) && <div className="connection"><p role="alert">{messageLink?.kind === "handoffs" ? "This handoff is unavailable." : "This conversation link is unavailable."}</p>

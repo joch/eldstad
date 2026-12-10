@@ -1,3 +1,10 @@
+.opening-conversation {
+  margin: 0;
+  padding: 7px var(--conversation-gutter, 16px);
+  color: var(--quiet);
+  font-size: 13px;
+}
+
 .connection {
   display: flex;
   align-items: center;
