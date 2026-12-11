@@ -170,7 +170,7 @@ final class WorkspacesPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func verify(_ call: CAPPluginCall) {
         guard let origin = call.getString("url").flatMap(WorkspaceOrigin.init) else {
-            call.reject("Enter your workspace’s HTTPS address, such as https://chat.example.com.")
+            call.reject("Enter just the HTTPS address, like https://chat.example.com, without a channel or message link.")
             return
         }
 

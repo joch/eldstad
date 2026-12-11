@@ -7,40 +7,43 @@
     <title>Eldstad Workspaces</title>
   </head>
   <body>
-    <header class="top-bar">
-      <div class="top-bar-content"><span class="brand-mark" aria-hidden="true"></span>Eldstad</div>
-    </header>
     <main>
-      <h1 class="page-heading">Workspaces</h1>
-      <div class="workspace-layout">
-        <section class="saved-panel" id="saved-workspaces" aria-label="Saved workspaces" hidden>
-          <ul class="workspace-list" aria-label="Workspace list" id="workspace-list" hidden></ul>
-          <p class="error-message" role="alert" id="list-error"></p>
-        </section>
-        <section class="add-panel" aria-labelledby="add-heading">
-          <h2 id="add-heading">Add a workspace</h2>
-          <form id="add-workspace" novalidate>
-            <div class="field">
-              <label for="workspace-address">Workspace address</label>
-              <input id="workspace-address" name="address" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="chat.example.com" required aria-describedby="workspace-address-hint form-error">
-              <p class="field-hint" id="workspace-address-hint">Use the HTTPS address you use to open Eldstad in your browser.</p>
-            </div>
-            <p class="error-message" role="alert" id="form-error"></p>
-            <button type="submit" class="primary-button" id="add-button">Add workspace</button>
-          </form>
-        </section>
-      </div>
+      <header>
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1 id="page-heading">Welcome to Eldstad</h1>
+      </header>
+      <section class="saved-panel" id="saved-workspaces" aria-label="Saved workspaces" hidden>
+        <ul class="workspace-list" aria-label="Workspace list" id="workspace-list" hidden></ul>
+        <p class="error-message" role="alert" id="list-error"></p>
+      </section>
+      <section class="add-panel" aria-label="Connect a workspace">
+        <h2 id="add-heading" hidden>Add another workspace</h2>
+        <form id="add-workspace" novalidate>
+          <div class="field">
+            <label for="workspace-address">Workspace address</label>
+            <input id="workspace-address" name="address" type="text" inputmode="url" enterkeyhint="go" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="chat.example.com" required aria-describedby="workspace-address-hint form-error">
+            <p class="field-hint" id="workspace-address-hint">Use the address from your browser or ask your team for the workspace URL.</p>
+          </div>
+          <p class="error-message" role="alert" id="form-error"></p>
+          <button type="submit" class="primary-button" id="add-button">Add and open</button>
+        </form>
+      </section>
       <p class="visually-hidden" role="status" id="status"></p>
     </main>
     <template id="workspace-item">
       <li class="workspace-card">
-        <div class="workspace-avatar" aria-hidden="true"></div>
-        <div class="workspace-info">
-          <strong class="workspace-name"></strong>
-          <span class="workspace-origin"></span>
-        </div>
-        <div class="workspace-actions">
-          <button class="open-button" type="button">Open</button>
+        <button class="open-button" type="button">
+          <span class="workspace-avatar" aria-hidden="true"></span>
+          <span class="workspace-info">
+            <strong class="workspace-name"></strong>
+            <span class="workspace-origin"></span>
+          </span>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4 5 5-5 5"/></svg>
+        </button>
+        <button class="options-button" type="button" aria-expanded="false">
+          <svg aria-hidden="true" width="24" height="24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+        </button>
+        <div class="workspace-actions" hidden>
           <button class="rename-button" type="button">Rename</button>
           <button class="remove-button" type="button">Remove</button>
         </div>
@@ -55,7 +58,7 @@
         </div>
         <p class="error-message" role="alert" id="rename-error"></p>
         <div class="dialog-actions">
-          <button class="open-button" type="button" id="rename-cancel">Cancel</button>
+          <button class="cancel-button" type="button" id="rename-cancel">Cancel</button>
           <button class="primary-button" type="submit" id="rename-save">Save name</button>
         </div>
       </form>
@@ -65,7 +68,7 @@
         <h2 id="remove-title">Remove workspace?</h2>
         <p id="remove-description"></p>
         <div class="dialog-actions">
-          <button class="open-button" type="submit" value="cancel" autofocus>Cancel</button>
+          <button class="cancel-button" type="submit" value="cancel" autofocus>Cancel</button>
           <button class="danger-button" type="submit" value="remove">Remove workspace</button>
         </div>
       </form>

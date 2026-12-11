@@ -2,7 +2,7 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import { PushNotifications } from "@capacitor/push-notifications";
 import {
   applyServerWorkspaceName, notificationDestination, readWorkspaces, renameWorkspace, resolveLaunchWorkspace,
-  verifyNewWorkspace, workspaceStorageKey,
+  verifyNewWorkspace, workspaceMonogram, workspaceStorageKey,
 } from "./workspaces.js";
 import "./styles.css";
 
@@ -42,12 +42,13 @@ try {
 
 function renderWorkspaces() {
   savedWorkspaces.hidden = workspaces.length === 0 && canSave;
+  document.querySelector("#page-heading").textContent = savedWorkspaces.hidden ? "Welcome to Eldstad" : "Workspaces";
+  document.querySelector("#add-heading").hidden = !workspaces.length;
   workspaceList.hidden = workspaces.length === 0;
 
   const items = workspaces.map((workspace) => {
     const item = itemTemplate.content.cloneNode(true);
-    const firstLetter = Array.from(workspace.name)[0];
-    item.querySelector(".workspace-avatar").textContent = firstLetter.toLocaleUpperCase();
+    item.querySelector(".workspace-avatar").textContent = workspaceMonogram(workspace.name);
     item.querySelector(".workspace-name").textContent = workspace.name;
     const origin = item.querySelector(".workspace-origin");
     origin.id = `workspace-origin-${workspace.id}`;
@@ -59,10 +60,20 @@ function renderWorkspaces() {
     open.dataset.workspaceId = workspace.id;
     open.addEventListener("click", () => { void openWorkspace(workspace); });
 
+    const options = item.querySelector(".options-button");
+    const actions = item.querySelector(".workspace-actions");
+    options.setAttribute("aria-label", `Options for ${workspace.name}`);
+    options.setAttribute("aria-describedby", origin.id);
+    actions.id = `workspace-actions-${workspace.id}`;
+    options.setAttribute("aria-controls", actions.id);
+    options.addEventListener("click", () => {
+      actions.hidden = !actions.hidden;
+      options.setAttribute("aria-expanded", String(!actions.hidden));
+    });
+
     const rename = item.querySelector(".rename-button");
     rename.setAttribute("aria-label", `Rename ${workspace.name}`);
     rename.setAttribute("aria-describedby", origin.id);
-    rename.dataset.workspaceId = workspace.id;
     rename.addEventListener("click", () => {
       pendingRename = workspace;
       renameName.value = workspace.name;
@@ -88,6 +99,7 @@ function renderWorkspaces() {
 }
 
 function updateControls() {
+  address.readOnly = busy || !canSave;
   addButton.disabled = busy || !canSave;
   renameSave.disabled = busy || !canSave;
   for (const button of workspaceList.querySelectorAll("button")) button.disabled = busy;
@@ -143,7 +155,9 @@ form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (busy || !canSave) return;
 
-  addButton.textContent = "Checking…";
+  address.removeAttribute("aria-invalid");
+  addButton.textContent = "Checking address…";
+  status.textContent = addButton.textContent;
   const added = await runOperation(formError, "Could not verify this workspace.", async () => {
     const workspace = await verifyNewWorkspace(workspaces, address.value, (input) => nativeWorkspaces.verify(input));
     saveWorkspaces([...workspaces, workspace]);
@@ -151,8 +165,22 @@ form.addEventListener("submit", async (event) => {
     status.textContent = `${workspace.name} was added.`;
     return workspace;
   });
-  addButton.textContent = "Add workspace";
-  if (added) workspaceList.querySelector(`.open-button[data-workspace-id="${added.id}"]`)?.focus();
+  addButton.textContent = "Add and open";
+  // A notification tapped during verification may already be opening another workspace.
+  if (busy) return;
+  if (!added) {
+    status.textContent = "";
+    address.setAttribute("aria-invalid", "true");
+    address.focus();
+    return;
+  }
+  workspaceList.querySelector(`.open-button[data-workspace-id="${added.id}"]`)?.focus();
+  await openWorkspace(added);
+});
+
+address.addEventListener("input", () => {
+  address.removeAttribute("aria-invalid");
+  formError.textContent = "";
 });
 
 renameCancel.addEventListener("click", () => renameDialog.close());
@@ -174,7 +202,7 @@ renameForm.addEventListener("submit", async (event) => {
   });
   if (saved) {
     renameDialog.close();
-    workspaceList.querySelector(`.rename-button[data-workspace-id="${id}"]`)?.focus();
+    workspaceList.querySelector(`.open-button[data-workspace-id="${id}"]`)?.focus();
   }
 });
 

@@ -19,7 +19,7 @@ Select an iPhone or iPad simulator in Xcode and run the App scheme. The app requ
 
 For the dedicated Mac app, select **My Mac (Mac Catalyst)** in the App scheme. This build requires macOS 14 or later and uses the same workspace picker and hosted web client.
 
-For a two-server test, start two disposable demos on different host ports using the setup in the repository README. Add both URLs, sign in with a different demo user on each server, then switch between them in the rail to check that the sessions persist independently. Removing a server also clears its data on this device.
+For a two-server test, start two disposable demos on different host ports using the setup in the repository README. Add both URLs, sign in with a different demo user on each server, then switch between them in the rail to check that the sessions persist independently. In the picker, **Add and open** checks the server and opens it for sign-in. Choose a saved row to open it or use its **…** button to rename or remove it. Removing a server also clears its data on this device.
 
 ## Apple signing
 
