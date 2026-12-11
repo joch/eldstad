@@ -97,6 +97,7 @@
   .mobile-home .channel-nav-heading:not(:has(button)) { min-height: 34px; }
   .mobile-list-scroll .channel-entry { color: var(--ink); font-size: 15px; }
 
+  .mobile-unread-channels .unread-toggle { min-height: 44px; padding-inline: 9px; }
   .mobile-unread-channels .channel-nav-heading h2 { display: flex; align-items: center; gap: 7px; }
   .mobile-unread-channels .channel-nav-heading h2 span {
     min-inline-size: 16px;

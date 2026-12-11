@@ -261,6 +261,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const mobileSearchButton = useRef<HTMLButtonElement>(null);
   const mobileListHeading = useRef<HTMLHeadingElement>(null);
   const mobileListScroll = useRef<HTMLDivElement>(null);
+  const [unreadExpanded, setUnreadExpanded] = useState(false);
   const mobileListPositions = useRef({ home: 0, dms: 0 });
   const mobileListReturn = useRef<Partial<Record<"home" | "dms", string>>>({});
   const activeChannel = useRef<HTMLButtonElement>(null);
@@ -1020,7 +1021,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   function renderChannelSections(unreadChannel?: boolean) {
     return <SidebarChannels directory={directory} channels={channels} sharedChannels={sharedChannels}
       canJoinShared={sharedDirectory?.canJoin} selectedLocalId={selectedLocalId} selectedSharedId={sharedLink?.id}
-      unreadChannel={unreadChannel} showUnread={mobileHome} draftConversations={draftConversations} collapsedGroups={collapsedGroups}
+      unreadChannel={unreadChannel} unreadList={mobileHome ? {
+        expanded: unreadExpanded, toggle: () => setUnreadExpanded(expanded => !expanded),
+      } : undefined} draftConversations={draftConversations} collapsedGroups={collapsedGroups}
       activeChannel={activeChannel} joinButton={joinButton} toggleGroup={toggleGroup} selectChannel={selectChannel}
       selectSharedChannel={(id) => {
         if (mobileList) {
