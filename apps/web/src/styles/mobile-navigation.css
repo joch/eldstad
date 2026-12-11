@@ -83,6 +83,16 @@
     scrollbar-width: thin;
   }
   .mobile-home .channel-nav { margin-block: 0 12px; }
+  .mobile-home-shortcuts {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+    gap: 8px;
+  }
+  .mobile-home-shortcuts .channel-entry {
+    border-radius: 13px;
+    background: var(--composer-surface);
+    font-weight: 550;
+  }
+  .mobile-home-shortcuts .channel-entry:active { background: var(--selected); }
   .mobile-home .channel-nav-heading h2 { margin-inline-start: 9px; font-size: 13px; }
   .mobile-home .channel-nav-heading:not(:has(button)) { min-height: 34px; }
   .mobile-list-scroll .channel-entry { color: var(--ink); font-size: 15px; }

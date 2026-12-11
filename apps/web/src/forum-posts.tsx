@@ -188,6 +188,7 @@ export function ForumPosts({ channelId, revision, activePost, archived, canPost,
             <button type="button" className="forum-post" id={`thread-trigger-${message.id}`}
               aria-controls={active ? "thread-view" : undefined} aria-expanded={active} onClick={() => onOpen(message.id)}>
               <span className="forum-post-title">{title}{unread && <span className="unread-dot"><span className="sr-only">Unread</span></span>}</span>
+              {!message.deleted && message.body && <span className="forum-post-preview" aria-hidden="true">{message.body}</span>}
               <span className="forum-post-meta">
                 {message.pinnedAt && <ForumPinnedLabel />}
                 <span>{message.author.name}</span>

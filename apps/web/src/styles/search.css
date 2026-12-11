@@ -7,7 +7,7 @@
   padding: 0;
   overflow: visible;
   border: 1px solid var(--hair);
-  border-radius: 14px;
+  border-radius: 20px;
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--shadow-dialog);
@@ -27,11 +27,11 @@
   gap: 10px;
   padding-inline: 13px;
   border: 1px solid var(--control-border);
-  border-radius: 8px;
+  border-radius: 12px;
   color: var(--quiet);
-  background: var(--panel);
+  background: var(--composer-surface);
 }
-.search-input-row:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; }
+.search-input-row:focus-within { border-color: var(--focus); box-shadow: 0 0 0 3px var(--heat-wash); }
 .search-input-row input {
   width: 100%;
   min-width: 0;
@@ -154,7 +154,7 @@
   font-size: 11px;
   white-space: nowrap;
 }
-.search-group + .search-group { margin-block-start: 8px; padding-block-start: 8px; border-block-start: 1px solid var(--divider); }
+.search-group + .search-group { margin-block-start: 10px; }
 .search-group-label { padding: 4px 9px; color: var(--quiet); font-size: 12px; font-weight: 650; }
 .search-destination {
   display: flex;
@@ -269,3 +269,20 @@
 .search-result-files { display: flex; align-items: center; gap: 6px; color: var(--quiet); font-size: 12px; }
 .search-result-files .chat-icon { width: 14px; height: 14px; }
 .search-result mark { color: var(--accent); background: none; font-weight: 700; }
+
+.search-destination .unread-dot { margin-inline-start: 0; }
+.search-keys { display: none; }
+@media (min-width: 681px) and (min-height: 560px) and (pointer: fine) {
+  .search-keys {
+    display: flex;
+    gap: 18px;
+    padding: 12px 20px;
+    border-block-start: 1px solid var(--divider);
+    color: var(--quiet);
+    font-size: 12px;
+  }
+  .search-keys kbd { padding: 2px 5px; background: var(--panel); border-radius: 5px; font: inherit; }
+}
+@media (forced-colors: active) {
+  .search-input-row:focus-within { outline: 2px solid Highlight; }
+}

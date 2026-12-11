@@ -26,11 +26,12 @@ type SearchOption = { key: string } & (
 );
 type SearchGroup = { label: string; entries: SearchOption[] };
 
-export function Search({ channels, targets, recentKeys, drafts = [], initialRecipients, initialChannelId, viewer, restore,
+export function Search({ channels, targets, recentKeys, currentKey, drafts = [], initialRecipients, initialChannelId, viewer, restore,
   onClose, onOpenConversation, onOpenMessage, onOpenDraft, onOpenProfile, onSessionExpired }: {
   channels: ChatChannel[];
   targets: SearchDestination[];
   recentKeys: readonly string[];
+  currentKey?: string;
   drafts?: readonly SearchDraft[];
   initialRecipients?: readonly string[];
   initialChannelId?: string;
@@ -86,7 +87,7 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
   const key = JSON.stringify([query, requestFilters, [...visibleIds].sort(), revision]);
   const current = state?.key === key ? state : undefined;
   const messages = current?.response?.results.filter((result) => visibleIds.has(result.channelId)) ?? [];
-  const groups: SearchGroup[] = hasFilters ? [] : findDestinations(directMode ? [] : targets, people, recentKeys, directMode ? "@" + query.replace(/^@/, "") : query)
+  const groups: SearchGroup[] = hasFilters ? [] : findDestinations(directMode ? [] : targets, people, recentKeys, directMode ? "@" + query.replace(/^@/, "") : query, currentKey)
     .map(({ label, entries }) => ({
     label: directMode ? "Teammates" : label, entries: entries.map((destination) => ({ key: destinationKey(destination), destination })),
   }));
@@ -455,6 +456,9 @@ export function Search({ channels, targets, recentKeys, drafts = [], initialReci
         {opening && <p className="sr-only" role="status">Opening conversation…</p>}
         {openError && <p className="search-error" role="alert">{openError}</p>}
       </div>
+      {!directMode && !pendingFilters && !quickFilter && options.length > 0 && <footer className="search-keys" aria-hidden="true">
+        <span><kbd>↑</kbd> <kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> Open</span><span><kbd>Esc</kbd> Close</span>
+      </footer>}
       {directMode && <footer className="dm-picker-footer">
         {Boolean(initialRecipients?.length) && <p>Changing the participants opens a separate conversation.</p>}
         <button type="button" className="primary" disabled={opening || !recipients.length}
@@ -476,12 +480,14 @@ function DraftDestination({ draft }: { draft: SearchDraft }) {
 }
 
 function Destination({ result, openProfiles }: { result: SearchDestination; openProfiles: boolean }) {
-  const detail = result.kind === "person" ? openProfiles && !result.conversationId ? "Member profile" : "Direct message" : result.detail;
+  const detail = result.kind === "person" ? openProfiles && !result.conversationId ? "Member profile" : "Direct message" : result.detail ?? (result.forum ? "Forum" : undefined);
   return <>
     {result.kind === "person" ? <Avatar name={result.name} avatarId={result.avatarId} />
       : result.kind === "group" ? <GroupAvatar />
-      : <span className="search-destination-icon" aria-hidden="true">{result.kind === "shared" || result.federated ? <ChatIcon name="link" /> : "#"}</span>}
+      : <span className="search-destination-icon" aria-hidden="true">{result.kind === "shared" || result.federated ? <ChatIcon name="link" />
+        : <ChatIcon name={result.forum ? "messages" : "conversation"} />}</span>}
     <span className="search-destination-name">{result.name}</span>
+    {result.unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
     {detail && <span className="search-destination-detail">{detail}</span>}
   </>;
 }

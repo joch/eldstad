@@ -37,12 +37,13 @@
   gap: 6px;
   container-type: inline-size;
   padding: 5px;
-  border: 1px solid var(--control-border);
-  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--control-border) 52%, var(--divider));
+  border-radius: 20px;
+  box-shadow: 0 2px 8px light-dark(#38271909, #0002);
   background: var(--composer-surface);
 }
 
-.composer-box:focus-within { border-color: var(--focus); }
+.composer-box:focus-within { border-color: var(--focus); box-shadow: 0 0 0 3px var(--heat-wash); }
 .composer-box:has(textarea:focus-visible) {
   outline: 1px solid var(--focus);
   outline-offset: -1px;
@@ -236,7 +237,7 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   min-height: 36px;
   padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 999px;
   background: var(--heat);
   color: var(--button-text);
   font-size: 15px;
