@@ -2652,6 +2652,28 @@ export class ChatStore {
     return pushStore.unsubscribeNativePush(this.db, userId, installationId);
   }
 
+  async readNativePushReferences(userId: string, references: string[]): Promise<string[]> {
+    const visible = this.visibleChannelMemberships(this.db).where("membership.user_id", "=", userId).select("channel.id");
+    const results = await this.db.selectFrom("workspace_push_relay_destinations as destination")
+      .innerJoin("messages", (join) => join.onRef("messages.channel_id", "=", "destination.channel_id")
+        .onRef("messages.id", "=", "destination.message_id"))
+      .leftJoin("read_positions as position", (join) => join.onRef("position.channel_id", "=", "messages.channel_id")
+        .onRef("position.topic_id", "=", sql<string>`coalesce(messages.thread_id, messages.channel_id)`)
+        .on("position.user_id", "=", userId))
+      .leftJoin("message_mention_recipients as mention", (join) => join.onRef("mention.channel_id", "=", "messages.channel_id")
+        .onRef("mention.message_id", "=", "messages.id").on("mention.user_id", "=", userId).on("mention.active", "=", true))
+      .where("destination.user_id", "=", userId).where("destination.reference", "in", references)
+      .where("destination.expires_at", ">", sql<Date>`clock_timestamp()`).where("destination.channel_id", "in", visible)
+      .where("messages.deleted_at", "is", null)
+      .where(sql<boolean>`not coalesce(${unreadActivityMention}, messages.sequence > coalesce(position.through_sequence, 0))`)
+      .select("destination.reference").orderBy("destination.reference").execute();
+    return results.map(({ reference }) => reference);
+  }
+
+  async pruneNativePushDestinations(): Promise<void> {
+    await this.db.deleteFrom("workspace_push_relay_destinations").where("expires_at", "<=", sql<Date>`clock_timestamp()`).execute();
+  }
+
   async claimPush(): Promise<PushJob | undefined> {
     return pushStore.claimPush(this.db);
   }

@@ -2,9 +2,13 @@ import Foundation
 import WebKit
 
 @MainActor
-final class WorkspaceActivityClient {
+final class WorkspaceAccountReadClient {
     private struct Summary: Decodable {
         let unreadCount: Int
+    }
+
+    private struct NotificationReadState: Decodable {
+        let readReferences: Set<UUID>
     }
 
     private let session: URLSession
@@ -24,6 +28,21 @@ final class WorkspaceActivityClient {
     deinit { session.invalidateAndCancel() }
 
     func unreadCount(origin: WorkspaceOrigin, store: WKWebsiteDataStore) async -> Int? {
+        let url = origin.url.appending(path: "api/chat/activity/summary")
+        let summary: Summary? = await read(url, origin: origin, store: store)
+        guard let count = summary?.unreadCount, count >= 0 else { return nil }
+        return count
+    }
+
+    func readNotificationReferences(_ references: [UUID], origin: WorkspaceOrigin, store: WKWebsiteDataStore) async -> Set<UUID>? {
+        let url = origin.url.appending(path: "api/push/native/read-state").appending(queryItems: references.map {
+            URLQueryItem(name: "reference", value: $0.uuidString.lowercased())
+        })
+        let state: NotificationReadState? = await read(url, origin: origin, store: store)
+        return state?.readReferences
+    }
+
+    private func read<Value: Decodable>(_ url: URL, origin: WorkspaceOrigin, store: WKWebsiteDataStore) async -> Value? {
         let cookies = store.httpCookieStore
         var cookieHeader = await sessionCookie(origin: origin, store: cookies)
         if cookieHeader == nil && !Task.isCancelled {
@@ -32,16 +51,14 @@ final class WorkspaceActivityClient {
             cookieHeader = await sessionCookie(origin: origin, store: cookies)
         }
         guard let cookie = cookieHeader, !Task.isCancelled else { return nil }
-        let url = origin.url.appending(path: "api/chat/activity/summary")
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        // The same read-only summary drives the workspace Activity view.
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse, http.url == url,
               http.statusCode == 200, http.mimeType == "application/json",
-              let summary = try? JSONDecoder().decode(Summary.self, from: data), summary.unreadCount >= 0,
-              await sessionCookie(origin: origin, store: cookies) == cookie else { return nil }
-        return summary.unreadCount
+              let value = try? JSONDecoder().decode(Value.self, from: data),
+              await sessionCookie(origin: origin, store: cookies) == cookie, !Task.isCancelled else { return nil }
+        return value
     }
 
     private func sessionCookie(origin: WorkspaceOrigin, store: WKHTTPCookieStore) async -> String? {

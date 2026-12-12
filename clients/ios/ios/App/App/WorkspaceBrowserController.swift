@@ -41,8 +41,8 @@ final class WorkspaceBrowserController: UIViewController {
     private var surface = WorkspaceSurface.loading
     private var tabBarHeight: CGFloat?
     private var updatingNotifications = false
-    private let activityClient = WorkspaceActivityClient()
-    private var activityBadgePolling: Task<Void, Never>?
+    private let accountReadClient = WorkspaceAccountReadClient()
+    private var workspaceReadPolling: Task<Void, Never>?
     private var compactRailExpanded = UserDefaults.standard.bool(forKey: WorkspaceBrowserController.compactRailPreference)
     private var wideRailExpanded = UserDefaults.standard.object(forKey: WorkspaceBrowserController.wideRailPreference) as? Bool ?? true
 
@@ -82,7 +82,7 @@ final class WorkspaceBrowserController: UIViewController {
                                   name: UIApplication.didBecomeActiveNotification, object: nil)
         notifications.addObserver(self, selector: #selector(refreshPushSubscriptions),
                                   name: WorkspacePushDevice.tokenChanged, object: nil)
-        notifications.addObserver(self, selector: #selector(stopActivityBadgePolling),
+        notifications.addObserver(self, selector: #selector(stopWorkspaceReadPolling),
                                   name: UIApplication.willResignActiveNotification, object: nil)
 
         rail.translatesAutoresizingMaskIntoConstraints = false
@@ -106,12 +106,12 @@ final class WorkspaceBrowserController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        updateActivityBadgePolling()
+        updateWorkspaceReadPolling()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        stopActivityBadgePolling()
+        stopWorkspaceReadPolling()
     }
 
     override func viewDidLayoutSubviews() {
@@ -137,7 +137,10 @@ final class WorkspaceBrowserController: UIViewController {
         let showRail = showWideRail || compact
         if rail.isHidden == showRail {
             rail.isHidden = !showRail
-            updateActivityBadgePolling()
+            if showRail {
+                stopWorkspaceReadPolling()
+                updateWorkspaceReadPolling()
+            }
         }
         // A wide desktop can restore its rail with the handle in the channel sidebar.
         let showNavigation = !showRail && (surface == .unavailable || (surface == .desktop && !wide))
@@ -249,48 +252,56 @@ final class WorkspaceBrowserController: UIViewController {
 
     @objc private func refreshPushSubscriptions() {
         for workspace in workspaceViews.values { workspace.refreshPushSubscription() }
-        updateActivityBadgePolling()
+        updateWorkspaceReadPolling()
     }
 
-    private func updateActivityBadgePolling() {
-        guard viewIfLoaded?.window != nil, !rail.isHidden, UIApplication.shared.applicationState == .active else {
-            stopActivityBadgePolling()
+    private func updateWorkspaceReadPolling() {
+        guard viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active else {
+            stopWorkspaceReadPolling()
             return
         }
-        guard activityBadgePolling == nil else { return }
-        activityBadgePolling = Task { [weak self] in
+        guard workspaceReadPolling == nil else { return }
+        workspaceReadPolling = Task { [weak self] in
             while !Task.isCancelled {
-                guard await self?.refreshActivityBadges() != nil else { return }
+                guard await self?.reconcileWorkspaceReads() != nil else { return }
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
             }
         }
     }
 
-    @objc private func stopActivityBadgePolling() {
-        activityBadgePolling?.cancel()
-        activityBadgePolling = nil
+    @objc private func stopWorkspaceReadPolling() {
+        workspaceReadPolling?.cancel()
+        workspaceReadPolling = nil
     }
 
-    private func refreshActivityBadges() async {
+    private func reconcileWorkspaceReads() async {
+        let showBadges = !rail.isHidden
+        let notices = await WorkspaceNotificationCleanup.deliveredNotices()
+        guard showBadges || !notices.isEmpty else { return }
         // Read only saved stores that already exist. Never open an inactive workspace's WebView.
         let storedIDs = Set(await WKWebsiteDataStore.allDataStoreIdentifiers)
         guard !Task.isCancelled else { return }
-        for workspace in workspaces where !storedIDs.contains(workspace.id) {
-            rail.setUnreadActivityCount(nil, for: workspace.id)
+        if showBadges {
+            for workspace in workspaces where !storedIDs.contains(workspace.id) {
+                rail.setUnreadActivityCount(nil, for: workspace.id)
+            }
         }
         let existing = workspaces.filter { storedIDs.contains($0.id) }
         for offset in stride(from: 0, to: existing.count, by: 4) {
             guard !Task.isCancelled else { return }
-            await withTaskGroup(of: (UUID, Int?).self) { [activityClient] group in
+            await withTaskGroup(of: Void.self) { group in
                 for workspace in existing.dropFirst(offset).prefix(4) {
+                    let matching = notices.filter { $0.matches(workspace) }
+                    guard showBadges || !matching.isEmpty else { continue }
                     let store = dataStore(workspace.id)
                     group.addTask { @MainActor in
-                        let count = await activityClient.unreadCount(origin: workspace.origin, store: store)
-                        return (workspace.id, count)
+                        if showBadges {
+                            let count = await self.accountReadClient.unreadCount(origin: workspace.origin, store: store)
+                            if !Task.isCancelled { self.rail.setUnreadActivityCount(count, for: workspace.id) }
+                        }
+                        await WorkspaceNotificationCleanup.dismissReadNotices(matching, origin: workspace.origin, store: store,
+                                                                             client: self.accountReadClient)
                     }
-                }
-                for await (id, count) in group where !Task.isCancelled {
-                    rail.setUnreadActivityCount(count, for: id)
                 }
             }
         }

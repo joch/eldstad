@@ -105,7 +105,8 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
     assert.equal(web.payload.notification.body, alertText);
     assert.equal(web.payload.notification.navigate, origin + path);
     assert.equal(apns.device, token);
-    const { preview: directPreview, ...applePayload } = apns.payload;
+    const { preview: directPreview, readReference, ...applePayload } = apns.payload;
+    assert.match(readReference, /^[\da-f-]{36}$/u);
     assert.equal(Boolean(directPreview), mentioned, "only mentions include an encrypted APNs preview");
     assert.deepEqual(applePayload, {
       aps: { alert: { title: "Eldstad", body: alertText }, sound: "default", ...(mentioned && { "mutable-content": 1 }) },
@@ -116,10 +117,13 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
     assert.ok(Date.parse(expiresAt) > Date.now());
     assert.equal(Boolean(relayPreview), mentioned, "only mentions include an encrypted Dash preview");
     assert.deepEqual(relayPayload, { registrationId, eventId: reference, ...(mentioned ? {} : { kind: "channel" }) });
+    assert.notEqual(readReference, reference, "native destinations are distinct per device");
     const { rows } = await pool.query(
-      "select channel_id, message_id, user_id from workspace_push_relay_destinations where reference = $1", [reference],
+      "select channel_id, message_id, user_id from workspace_push_relay_destinations where reference in ($1, $2)", [reference, readReference],
     );
-    assert.deepEqual(rows, [{ channel_id: room.id, message_id: messageId, user_id: recipient.id }]);
+    const expectedDestination = { channel_id: room.id, message_id: messageId, user_id: recipient.id };
+    assert.deepEqual(rows, [expectedDestination, expectedDestination]);
+    return [readReference, reference].sort();
   }
 
   const root = await post();
@@ -134,10 +138,23 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
   await setMode("all");
   assert.deepEqual(await drain(), {}, "changing preference does not replay old posts");
   const ordinary = await post();
-  await expectChannelAlert(ordinary.id);
+  const ordinaryRefs = await expectChannelAlert(ordinary.id);
+  const readReferences = (references) => store.readNativePushReferences(recipient.id, references);
+  assert.deepEqual(await readReferences(ordinaryRefs), []);
+  await store.markRead(recipient, { threadId: null, through: ordinary.sequence }, room.id);
+  assert.deepEqual(await readReferences(ordinaryRefs), ordinaryRefs);
   await store.editMessage(author, room.id, ordinary.id, { ...mention, expectedVersion: 0 });
   assert.deepEqual(await drain(), {}, "adding a mention to an already delivered message does not send another alert");
-  await expectChannelAlert((await post(plain, root.id)).id);
+  assert.deepEqual(await readReferences(ordinaryRefs), [], "an unread mention edit overrides the previous timeline receipt");
+  await store.markMentionRead(recipient.id, ordinary.id);
+  assert.deepEqual(await readReferences(ordinaryRefs), ordinaryRefs);
+  const reply = await post(plain, root.id);
+  const replyRefs = await expectChannelAlert(reply.id);
+  const ownMessage = await post(plain, null, room.id, recipient);
+  await store.markRead(recipient, { threadId: null, through: ownMessage.sequence }, room.id);
+  assert.deepEqual(await readReferences(replyRefs), [], "a later channel receipt does not read the thread reply");
+  await store.markRead(recipient, { threadId: root.id, through: reply.sequence }, room.id);
+  assert.deepEqual(await readReferences(replyRefs), replyRefs);
   await expectChannelAlert((await post(mention, root.id)).id, true);
   await post(plain, null, room.id, recipient);
   assert.deepEqual(await drain(), {}, "an author does not receive their own ordinary alert");
@@ -182,7 +199,11 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
   assert.equal(dm.web.payload.kind, "direct");
 
   await setMode("all");
+  await store.deleteMessage(author.id, room.id, ordinary.id);
+  assert.deepEqual(await readReferences(ordinaryRefs), [], "a deleted target cannot prove a delivered alert was read");
+  assert.deepEqual(await readReferences(replyRefs), replyRefs);
   await post();
   await store.setPrivateChannelMember(author.id, room.id, recipient.id, false);
   assert.deepEqual(await drain(), {}, "losing channel access suppresses pending ordinary channel alerts");
+  assert.deepEqual(await readReferences(replyRefs), [], "a read receipt cannot confirm an alert after channel access was revoked");
 });

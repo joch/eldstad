@@ -127,6 +127,7 @@ test("native push sends authorized mentions and channel messages with the verifi
         aps: { alert: { title: "Eldstad", body }, sound: "default" },
         origin,
         path: `/messages/${job.message_id}`,
+        readReference: job.id,
       });
       return "gone";
     });
