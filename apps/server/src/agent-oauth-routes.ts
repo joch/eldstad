@@ -109,7 +109,8 @@ export function registerAgentOAuthRoutes(app: FastifyInstance, pool: Pool, store
     const agents = await store.listManagedAgents(user.id);
     const clientUrl = URL.parse(details.clientId);
     return { clientName: details.clientName, ...(clientUrl?.protocol === "https:" && { clientOrigin: clientUrl.origin }),
-      scopes: agentOAuthConsentScopes.filter((scope) => details.scopes.includes(scope)), agents };
+      scopes: agentOAuthConsentScopes.filter((scope) => details.scopes.includes(scope)
+        && !(scope === "threads:reply" && details.scopes.includes("channels:write"))), agents };
   });
 
   app.post<{ Body: Consent }>(consentPath, {

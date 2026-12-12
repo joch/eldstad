@@ -47,14 +47,6 @@
 .agent-oauth-list > li { display: grid; gap: 8px; padding-block: 9px; border-block-start: 1px solid var(--divider); }
 .agent-oauth-list-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .agent-oauth-list-row p { color: var(--quiet); font-size: 13px; }
-.agent-oauth-consent .agent-oauth-scopes {
-  display: grid;
-  gap: 3px;
-  border-block-end: 1px solid var(--divider);
-  padding-block-end: 8px;
-}
-.agent-oauth-consent .agent-channel-option { grid-template-columns: auto minmax(0, 1fr); }
-.agent-oauth-consent .agent-oauth-actions :is(.primary, .secondary) { margin: 0; }
 .agent-editor { display: grid; min-width: 0; gap: 10px; }
 .agent-editor .agent-row-actions { justify-content: flex-end; }
 .agent-editor .form-error, .agent-credentials p { overflow-wrap: anywhere; }
