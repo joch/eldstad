@@ -1015,16 +1015,22 @@ export interface HandoffActivityEntry {
   unread: boolean;
 }
 
+export const defaultChannelModes = ["all", "mentions", "muted"] as const;
+export type DefaultChannelMode = typeof defaultChannelModes[number];
+
 export interface ChatPushPreferences {
+  defaultChannelMode: DefaultChannelMode | null;
   followedThreads: boolean;
   moderationReports?: boolean;
 }
 
-export type UpdateChatPushPreferences =
-  | { followedThreads: boolean; moderationReports?: boolean }
-  | { followedThreads?: boolean; moderationReports: boolean };
+export type UpdateChatPushPreferences = Partial<ChatPushPreferences> & (
+  | { defaultChannelMode: DefaultChannelMode | null }
+  | { followedThreads: boolean }
+  | { moderationReports: boolean }
+);
 
-export const channelPushModes = ["default", "all", "mentions", "muted"] as const;
+export const channelPushModes = ["default", ...defaultChannelModes] as const;
 export type ChannelPushMode = typeof channelPushModes[number];
 
 export interface ChannelPushPreferences {

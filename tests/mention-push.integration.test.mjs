@@ -166,12 +166,12 @@ test("mention push queues authorized recipients once and respects read, enrollme
     }, channelId);
     const root = await send(nora);
     await send(johnny, root.id);
-    assert.deepEqual(await store.getPushPreferences(nora.id), { followedThreads: false });
+    assert.deepEqual(await store.getPushPreferences(nora.id), { followedThreads: false, defaultChannelMode: null });
     assert.equal(await countJobs(), 0, "existing subscribers start with followed-reply push off");
 
     await store.setPushPreferences(nora.id, { followedThreads: true });
-    assert.deepEqual(await store.getPushPreferences(nora.id), { followedThreads: true });
-    assert.deepEqual(await store.getPushPreferences(johnny.id), { followedThreads: false });
+    assert.deepEqual(await store.getPushPreferences(nora.id), { followedThreads: true, defaultChannelMode: null });
+    assert.deepEqual(await store.getPushPreferences(johnny.id), { followedThreads: false, defaultChannelMode: null });
     assert.equal(await deliver(), false, "enabling the preference does not send past replies");
     await send(nora, root.id);
     const anotherRoot = await send(johnny);

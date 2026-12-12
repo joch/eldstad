@@ -66,6 +66,7 @@ test("moderation push queues only eligible staff and rechecks recipients and ope
   assert.equal(await countJobs(), 0, "existing device subscriptions alone do not opt anyone in");
   await resolve(owner, oldReport);
   await optIn(owner, true);
+  await store.setPushPreferences(owner.id, { defaultChannelMode: "muted" });
   await optIn(admin, true);
   await assert.rejects(optIn(member, true), { statusCode: 403 });
 
@@ -75,7 +76,7 @@ test("moderation push queues only eligible staff and rechecks recipients and ope
   assert.equal(await deliver(), true);
   assert.equal(await countJobs(), 0);
   assert.equal(deliveries.length, 1);
-  assert.deepEqual(deliveries[0].subscription, ownerDevice);
+  assert.deepEqual(deliveries[0].subscription, ownerDevice, "muting channels leaves moderation alerts enabled");
   assert.equal(JSON.parse(deliveries[0].payload).url, "/?settings=moderation");
   assert.ok(!deliveries[0].payload.includes(duplicates[0].id));
   assert.ok(!deliveries[0].payload.includes(reporter.id));

@@ -1,5 +1,6 @@
 import { createECDH, ECDH } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { defaultChannelModes } from "@eldstad/protocol";
 import type { ChatPushConfig, ChatPushSubscription, ChatUser, UpdateChatPushPreferences } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { generateRequestDetails } from "web-push";
@@ -102,6 +103,7 @@ export function registerPushRoutes(app: FastifyInstance, store: ChatStore, confi
 
   app.patch<{ Body: UpdateChatPushPreferences }>("/api/push/preferences", {
     schema: { body: { type: "object", additionalProperties: false, minProperties: 1, properties: {
+      defaultChannelMode: { enum: [...defaultChannelModes, null] },
       followedThreads: { type: "boolean" },
       moderationReports: { type: "boolean" },
     } } },

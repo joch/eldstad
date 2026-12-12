@@ -299,9 +299,16 @@ Use **Sign out** in the account menu to end your session. Open that menu from yo
 
 Once your operator has configured push, open **Settings → Personal → Notifications**, choose **Turn on**, and allow notifications when prompted. Repeat this on each device where you want alerts. On iPhone or iPad, do this from the installed Home Screen app. Eldstad can notify you about mentions and new direct messages. [Enable Web Push on the server](#enable-web-push)
 
-For Web Push, enable **Replies in followed threads** to also receive alerts for new replies in local channel threads you follow. This account setting starts off. A reply that also mentions you sends one notification per device. Web Push previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
+In **Settings → Personal → Notifications**, choose **Default channel notifications** for this workspace. The choice follows your account across devices. It leaves device permissions, direct messages, moderation alerts, Activity and unread badges unchanged.
 
-In **Channel details → Overview**, change **Notifications** for a channel on its home workspace. **Use my defaults** follows your account settings. **All messages** includes new posts and replies, including incoming webhooks, on Web Push and in the native Apple app. **Mentions only** includes personal and role mentions, and **Muted** turns off push for the channel. Activity and unread indicators still work as usual.
+- **Mentions + optional replies** is the starting setting. Personal and role mentions trigger alerts. On Web Push, turn on **Replies in followed threads** to include replies in local threads you follow. This switch starts off. Native Apple push does not send an alert solely because you follow a thread.
+- **All messages** includes new posts and replies, including ordinary webhook posts, on Web Push and in the native Apple app.
+- **Mentions only** includes personal and role mentions even if you have enabled followed replies. Other replies are silent.
+- **Muted** turns off channel push.
+
+In **Channel details → Overview → Notifications** on a channel’s home workspace, **Use my defaults** follows the current personal choice. Any other channel choice takes priority until you switch back. Changing the default keeps your followed-thread switch saved for when you return to **Mentions + optional replies**.
+
+A reply that also mentions you sends one notification per device. Web Push previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
 
 ## Search
 
