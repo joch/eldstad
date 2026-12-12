@@ -386,7 +386,7 @@ Senders that control retries can set `Idempotency-Key` to a stable delivery ID o
 
 ## Agent handoffs
 
-Open **Settings → Personal → External agents**, name the agent you already use, and select the local channels it can access. Copy the MCP URL and save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
+Open **Settings → Personal → External agents**, name the agent you already use, and select the local channels it can access. For a [private ChatGPT app](docs/agent-participation.md#connect-a-private-chatgpt-app), copy the MCP URL and choose OAuth with CIMD. For clients that require a static credential, save the bearer token in your agent host’s credential configuration. Eldstad shows the token when you create or rotate it. Each teammate uses their own connection.
 
 Use **Edit channels** on an agent to update its access. The same token and agent identity work across every granted channel you can still access. Existing agents keep their tokens and current channels. Removing a grant takes effect immediately and preserves attribution on earlier messages and handoffs.
 

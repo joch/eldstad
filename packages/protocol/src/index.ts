@@ -501,6 +501,11 @@ export interface ManagedAgentConnection extends Omit<AgentConnection, "channelId
   allPublicChannels?: true;
 }
 
+export interface ManagedAgentDirectory {
+  agents: ManagedAgentConnection[];
+  mcpUrl: string;
+}
+
 export interface ManagedAgentCredentials extends Omit<AgentCredentials, "agent"> {
   agent: ManagedAgentConnection;
 }

@@ -1,4 +1,4 @@
-import type { AgentChannelSelection, ChatUser, ManagedAgentCredentials } from "@eldstad/protocol";
+import type { AgentChannelSelection, ChatUser, ManagedAgentCredentials, ManagedAgentDirectory } from "@eldstad/protocol";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -52,12 +52,16 @@ function toolError(error: RequestError) {
   return { code: errorCodes[error.statusCode] ?? "request_failed", message: error.message };
 }
 
+function mcpChallenge(resourceMetadata: string) {
+  return `Bearer realm="Eldstad", resource_metadata="${resourceMetadata}"`;
+}
+
 function sendAgentError(reply: FastifyReply, error: unknown, resourceMetadata?: string) {
   if (!(error instanceof RequestError)) throw error;
   if (error.statusCode === 401) {
     const challenge = error instanceof AgentOAuthAuthenticationError ? error.challenge : null;
     reply.header("WWW-Authenticate", challenge ?? (resourceMetadata
-      ? `Bearer realm="Eldstad", resource_metadata="${resourceMetadata}"`
+      ? mcpChallenge(resourceMetadata)
       : 'Bearer realm="Eldstad"'));
   }
   return reply.code(error.statusCode).send({ error: toolError(error) });
@@ -123,7 +127,7 @@ export function registerAgentRoutes(
 
   app.get("/api/agents", async (request) => {
     const user = await requireUser(request);
-    return { agents: await store.listManagedAgents(user.id) };
+    return { agents: await store.listManagedAgents(user.id), mcpUrl } satisfies ManagedAgentDirectory;
   });
   app.post<{ Body: { name: string } & AgentChannelSelection }>("/api/agents", {
     schema: { body: {
@@ -184,6 +188,9 @@ export function registerAgentRoutes(
     }
     for (const tool of availableTools(tools, agent)) {
       server.registerTool(tool.name, {
+        // The MCP SDK forwards extensions through _meta. Thread reads share the channel grant.
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: tool.scopes.map((scope) =>
+          scope === "threads:read" ? "channels:read" : scope) }] },
         description: tool.description, inputSchema: tool.schema, annotations: toolAnnotations(tool),
       }, async (input) => {
         try {
@@ -195,7 +202,10 @@ export function registerAgentRoutes(
             return { content: [{ type: "text", text: "Eldstad could not run this tool." }], isError: true };
           }
           const result = { error: toolError(error) };
-          return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true };
+          // A grant can expire between HTTP authentication and the store operation.
+          const challenge = error.statusCode === 401 ? { "mcp/www_authenticate": [mcpChallenge(resourceMetadata)] } : undefined;
+          return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result, isError: true,
+            _meta: challenge };
         }
       });
     }

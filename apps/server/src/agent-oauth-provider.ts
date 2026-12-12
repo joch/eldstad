@@ -69,6 +69,8 @@ export function createAgentOAuthProvider({ pool, origin, secret, activeGrant }: 
       mcp({
         resource, loginPage: agentOAuthLoginPath, consentPage: agentOAuthConsentPagePath,
         scopes: [...agentOAuthConsentScopes], grantTypes: ["authorization_code", "refresh_token"],
+        // CIMD clients authenticate with PKCE alone or with an additional signed assertion.
+        advertisedMetadata: { token_endpoint_auth_methods_supported: ["none", "private_key_jwt"] },
         accessTokenExpiresIn: 300, refreshTokenExpiresIn: 30 * 24 * 3600, refreshTokenReuseInterval: 0,
         postLogin: {
           page: agentOAuthConsentPagePath,
@@ -136,7 +138,11 @@ export function createAgentOAuthProvider({ pool, origin, secret, activeGrant }: 
       if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/x-www-form-urlencoded")) {
         return oauthError("invalid_request", "Send a form-encoded OAuth token request.");
       }
-      if (!hasResource(new URLSearchParams(await request.clone().text()), resource)) {
+      const params = new URLSearchParams(await request.clone().text());
+      if (request.headers.has("authorization") || params.has("client_secret")) {
+        return oauthError("invalid_client", "Use a public client or a signed client assertion.");
+      }
+      if (!hasResource(params, resource)) {
         return oauthError("invalid_target", "Request the canonical Eldstad MCP resource.");
       }
       return auth.handler(request);
