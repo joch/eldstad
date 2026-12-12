@@ -558,17 +558,16 @@ test("two MCP-connected agents can hand off work and reply in one deploy thread"
   }
 });
 
-test("MCP posts standalone messages and forum topics only in explicitly granted writable rooms", async () => {
+test("MCP posts standalone messages and forum topics with All public channels", async () => {
   const [owner, cookie] = await signInDemo();
   const rooms = "/api/chat/channels";
   const create = async (kind) => (await json(rooms, { method: "POST", cookie: owner,
     body: { name: `posts-${randomUUID().slice(0, 10)}`, visibility: "workspace", kind } }, 201)).channel;
   const chat = await create("chat");
   const forum = await create("forum");
-  const other = await create("chat");
-  const channelIds = [chat.id, forum.id];
+
   const issued = await json("/api/agents", { method: "POST", cookie,
-    body: { name: "Post fixture", channelIds, allPublicChannels: true } }, 201);
+    body: { name: "Post fixture", channelIds: [], allPublicChannels: true } }, 201);
   const client = await mcpClient(issued);
   const post = (args) => client.call("eldstad_post_message", args);
   const input = { channelId: chat.id, body: "A standalone post", idempotencyKey: randomUUID() };
@@ -578,7 +577,6 @@ test("MCP posts standalone messages and forum topics only in explicitly granted 
     assert.equal(result.structuredContent.error.code, code);
   };
   assert.ok((await client.list()).tools.some(({ name }) => name === "eldstad_post_message"));
-  await reject({ ...input, channelId: other.id }, "unavailable");
   await reject({ ...input, title: "Not a forum" }, "invalid_input");
   const [first, retry] = await Promise.all([post(input), post(input)]).then((results) => results.map(toolResult));
   assert.deepEqual(first, retry);
@@ -606,5 +604,5 @@ test("MCP posts standalone messages and forum topics only in explicitly granted 
   await reject({ ...input, idempotencyKey: randomUUID() }, "forbidden");
   toolResult(await client.call("eldstad_reply_to_thread", { ...reply, idempotencyKey: randomUUID() }));
   await json(`${rooms}/${forum.id}/archive`, { method: "PATCH", cookie: owner, body: { archived: true } });
-  await reject(topic, "conflict");
+  await reject(topic, "unavailable");
 });

@@ -351,6 +351,8 @@ test("signed MCP client connects with PKCE and a read-only channel grant", { ski
 test("one OAuth write permission covers posting and replying without granting history", { skip }, async (t) => {
   const { clientId, owner, channel, bot } = await oauthFixture(t);
   const { agent } = await bot("Channel writer");
+  const accessPath = `/api/agents/${agent.id}/channels`;
+  const broad = await json(accessPath, { method: "PUT", cookie: owner, body: { allPublicChannels: true, channelIds: [] } });
   const { id, verifier } = await authorize(clientId, { cookie: owner, scope: "channels:write threads:reply channels:read" });
   const preview = await json(`${consentPath}?request=${id}`, { cookie: owner });
   assert.deepEqual(preview.scopes, ["channels:read", "channels:write"]);
@@ -365,12 +367,17 @@ test("one OAuth write permission covers posting and replying without granting hi
   for (const tool of result.tools) assert.deepEqual(tool._meta.securitySchemes, [{ type: "oauth2", scopes: ["channels:write"] }]);
   const call = async (name, args) => (await exchange(token, "tools/call", { name, arguments: args }, name)).result.structuredContent;
   const args = { channelId: channel.id, body: "First post", idempotencyKey: randomUUID() };
+  const before = await json(grantPath, { cookie: owner });
   const root = await call("eldstad_post_message", args);
+  assert.equal(root.error, undefined);
   assert.equal(root.message.author.id, agent.id);
   assert.equal(root.threadUrl, `${origin}/threads/${root.message.id}`);
   const reply = await call("eldstad_reply_to_thread", { threadRef: root.threadUrl, body: "Follow-up", idempotencyKey: randomUUID() });
   assert.equal(reply.message.threadId, root.message.id);
-  await json(`/api/agents/${agent.id}/channels`, { method: "PUT", cookie: owner, body: { channelIds: [] } });
+  assert.deepEqual(await json(grantPath, { cookie: owner }), before);
+  const { agents } = await json("/api/agents", { cookie: owner });
+  assert.deepEqual(agents.find((entry) => entry.id === agent.id), broad.agent);
+  await json(accessPath, { method: "PUT", cookie: owner, body: { allPublicChannels: false, channelIds: [] } });
   assert.equal((await call("eldstad_post_message", args)).error.code, "unavailable");
 });
 

@@ -112,7 +112,7 @@ export function makeAgentTools(store: ChatStore, origin: string, publishTyping: 
     }),
     defineTool({
       name: "eldstad_post_message",
-      description: "Start a conversation in an individually granted Eldstad channel. Include a single-line title only for a forum topic. For replies use eldstad_reply_to_thread. Generate a UUID and reuse it for retries.",
+      description: "Start a conversation in an Eldstad channel the bot can access and its owner can post in. Include a single-line title only for a forum topic. For replies use eldstad_reply_to_thread. Generate a UUID and reuse it for retries.",
       scopes: ["channels:write"], readOnly: false,
       schema: z.strictObject({
         channelId: z.string().regex(resourceId), body: text(8000), title: z.string().optional(), idempotencyKey: z.string().uuid(),
