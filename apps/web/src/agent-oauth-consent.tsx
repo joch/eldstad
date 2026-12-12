@@ -90,22 +90,29 @@ export function AgentOAuthConsent({ request, user, onSessionExpired }: {
         <p className="agent-oauth-client"><strong>{data.consent.clientName}</strong> wants to connect to one of your Eldstad bots.
           {data.consent.clientOrigin && <small>{data.consent.clientOrigin}</small>}
         </p>
-        <form className="channel-form" onSubmit={(event) => {
+        <form onSubmit={(event) => {
           event.preventDefault();
           if (canApprove) void submit({ request, accept: true, agentId, scopes });
         }}>
           {data.consent.agents.length ? <>
             <label htmlFor="agent-oauth-bot">Bot</label>
-            <select id="agent-oauth-bot" value={agentId} disabled={pending} onChange={(event) => setAgentId(event.currentTarget.value)}>
-              <option value="">Choose a bot</option>
-              {data.consent.agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-            </select>
-            {selected && <p className="input-hint">{channelLabels.length ? channelLabels.join(", ") : "No channel access"}</p>}
+            <div className="agent-oauth-picker">
+              <select id="agent-oauth-bot" value={agentId} disabled={pending} aria-describedby={selected ? "agent-oauth-channels" : undefined}
+                onChange={(event) => setAgentId(event.currentTarget.value)}>
+                <option value="">Choose a bot</option>
+                {data.consent.agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </select>
+            </div>
+            {selected && <p id="agent-oauth-channels" className="input-hint">
+              {channelLabels.length ? `Channel access: ${channelLabels.join(", ")}` : "No channel access"}
+            </p>}
             <fieldset className="agent-oauth-scopes" disabled={pending}>
               <legend>Permissions to grant</legend>
               {data.consent.scopes.map((scope) => <label className="agent-channel-option" key={scope}>
                 <input type="checkbox" checked={scopes.includes(scope)} onChange={(event) => toggleScope(scope, event.currentTarget.checked)} />
-                <span>{scope === "offline_access" ? "Keep access when you’re away" : agentOAuthPermissionLabels[scope]}</span>
+                {scope === "channels:write" ? <span>Post and reply as this bot
+                  <small>Post messages and forum topics in individually selected channels. Reply in any thread the bot can access.</small>
+                </span> : <span>{scope === "offline_access" ? "Keep access when you’re away" : agentOAuthPermissionLabels[scope]}</span>}
               </label>)}
             </fieldset>
           </> : <p className="input-hint">
