@@ -278,6 +278,9 @@ export const api = {
   }),
   askPersonalAgent: (input: { idempotencyKey: string; question: string; origin?: Omit<PersonalAgentOrigin, "label">; draftId?: string }, signal: AbortSignal) =>
     post<{ run: PersonalAgentRun }>(`${personalAgentPath}/runs`, input, signal),
+  refreshSession: async (signal: AbortSignal) => {
+    await requestResponse("/api/session/refresh", { method: "POST", signal });
+  },
   session: (signal?: AbortSignal) => request<BrowserSession>("/api/session", { signal }),
   releaseUpdate: (signal: AbortSignal) => request<ReleaseUpdateStatus>("/api/updates", { signal }),
   signIn: (email: string, password: string) => post<{ twoFactorRedirect?: boolean }>("/api/auth/sign-in/email", { email, password }),

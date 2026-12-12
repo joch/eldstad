@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { communityPolicyPaths, type ChatUser } from "@eldstad/protocol";
-import { api, messageForError } from "./api";
+import { watchSessionActivity } from "./session-activity";
+import { api, ApiError, messageForError } from "./api";
 import type { BrowserSession, CompanySso, CompanySsoResult } from "./api";
 import { clearConversationCache } from "./conversation-cache";
 import { AgentOAuthConsent } from "./agent-oauth-consent";
@@ -336,6 +337,18 @@ function App() {
     setAuthReturn({});
     setAttempt((previous) => previous + 1);
   }, []);
+
+  useEffect(() => {
+    if (!user || user.guest) return;
+    return watchSessionActivity(async (signal) => {
+      try {
+        await api.refreshSession(signal);
+      } catch (error) {
+        if (!signal.aborted && error instanceof ApiError && error.status === 401) signedOut();
+        else throw error;
+      }
+    });
+  }, [user?.id, user?.guest, signedOut]);
 
   const finishPushRelaySetup = useCallback(() => setOfferPushRelaySetup(false), []);
 
