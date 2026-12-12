@@ -59,6 +59,7 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
   const nameField = useRef<HTMLInputElement>(null);
   const credentialsHeading = useRef<HTMLHeadingElement>(null);
   const [agents, setAgents] = useState<ManagedAgentConnection[]>();
+  const [mcpUrl, setMcpUrl] = useState("");
   const [loadError, setLoadError] = useState("");
   const [grants, setGrants] = useState<AgentOAuthGrant[]>([]);
   const [grantsError, setGrantsError] = useState("");
@@ -92,8 +93,10 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
 
   useEffect(() => {
     const controller = new AbortController();
-    api.agents(controller.signal).then(({ agents: list }) => {
-      if (!controller.signal.aborted) setAgents(list);
+    api.agents(controller.signal).then(({ agents: list, mcpUrl }) => {
+      if (controller.signal.aborted) return;
+      setMcpUrl(mcpUrl);
+      setAgents(list);
     }).catch((cause: unknown) => {
       if (controller.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 401) onSessionExpired();
@@ -268,20 +271,26 @@ export function AgentsPreference({ channels, archivedChannels, onPendingChange, 
       </form>}
       {!editor && error && <p className="form-error" role="alert">{error}</p>}
       <p className="sr-only" role="status">{announcement}</p>
-      {credentials && <section className="agent-credentials" aria-labelledby={credentialsId}>
-        <h4 id={credentialsId} ref={credentialsHeading} tabIndex={-1}>Credentials for {credentials.agent.name}</h4>
-        <p>Add the MCP URL to your app. Apps that support OAuth can ask for access. Copy the bearer token now if your app needs it. Eldstad displays it only when issued.</p>
-        {[
-          { id: `${credentialsId}-mcp-url`, label: "MCP URL", copyLabel: "URL", value: credentials.mcpUrl },
-          { id: `${credentialsId}-bearer-token`, label: "Bearer token", copyLabel: "token", value: credentials.token },
-        ].map(({ id, label, copyLabel, value }) => <div className="agent-credential" key={id}>
-          <label htmlFor={id}>{label}</label>
-          <div className="agent-input-row">
-            <input id={id} value={value} type="text" readOnly autoComplete="off" spellCheck={false} />
-            <button type="button" className="secondary" disabled={pending} onClick={() => void copy(value, label, id)}>Copy {copyLabel}</button>
-          </div>
-        </div>)}
+      {!editor && <section className="agent-credentials" aria-labelledby={`${credentialsId}-oauth`}>
+        <h4 id={`${credentialsId}-oauth`}>Connect ChatGPT with OAuth</h4>
+        <p>In ChatGPT developer mode, create a private app using this MCP URL. Choose OAuth and Client ID Metadata Document (CIMD).
+          Sign in to Eldstad and choose an agent and its permissions.</p>
+        <div className="agent-input-row">
+          <input id={`${credentialsId}-mcp-url`} aria-label="MCP URL" value={mcpUrl} type="text" readOnly spellCheck={false} />
+          <button type="button" className="secondary" disabled={pending}
+            onClick={() => void copy(mcpUrl, "URL", `${credentialsId}-mcp-url`)}>Copy URL</button>
+        </div>
+        {mcpUrl.startsWith("http:") && <p>ChatGPT needs a reachable HTTPS address. This local URL is for testing only.</p>}
         {copyStatus && <p role="status">{copyStatus}</p>}
+      </section>}
+      {credentials && <section className="agent-credentials" aria-labelledby={credentialsId}>
+        <h4 id={credentialsId} ref={credentialsHeading} tabIndex={-1}>Bearer token for {credentials.agent.name}</h4>
+        <p>ChatGPT uses OAuth. Keep this token private. Copy it now only if another client needs it.</p>
+        <div className="agent-input-row">
+          <input id={`${credentialsId}-bearer-token`} aria-label="Bearer token" value={credentials.token} type="text" readOnly autoComplete="off" spellCheck={false} />
+          <button type="button" className="secondary" disabled={pending}
+            onClick={() => void copy(credentials.token, "token", `${credentialsId}-bearer-token`)}>Copy token</button>
+        </div>
       </section>}
       {grantsError && <div className="agent-list-error">
         <p role="alert" className="form-error">{grantsError}</p>

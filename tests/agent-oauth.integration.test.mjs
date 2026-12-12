@@ -10,6 +10,7 @@ const database = process.env.ELDSTAD_AGENT_OAUTH_TEST_DATABASE_URL;
 const origin = new URL(process.env.ELDSTAD_TEST_URL ?? "http://localhost:4178").origin;
 const resource = `${origin}/mcp`;
 const callback = "http://127.0.0.1:49383/agent-oauth-callback";
+const chatGptCallback = "https://chatgpt.com/connector_platform_oauth_redirect";
 const metadataPath = "/.well-known/oauth-protected-resource/mcp";
 const issuerPath = "/.well-known/oauth-authorization-server/api/auth";
 const consentPath = "/api/agents/oauth-consent";
@@ -19,7 +20,7 @@ const extension = "io.modelcontextprotocol/events";
 const allScopes = "mentions:read channels:read threads:reply handoffs:send handoffs:pick_up offline_access";
 const skip = !database && "Set ELDSTAD_AGENT_OAUTH_TEST_DATABASE_URL to the disposable demo database.";
 
-async function oauthFixture(t) {
+async function oauthFixture(t, signingKey) {
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(new URL(database).hostname), "OAuth test database must be on loopback");
   const { Pool } = createRequire(new URL("../apps/server/package.json", import.meta.url))("pg");
   const pool = new Pool({ connectionString: database });
@@ -29,6 +30,11 @@ async function oauthFixture(t) {
       "applicationType", "grantTypes", "responseTypes", "requirePKCE")
     values ($1, $2, $3, $4::jsonb, 'none', 'native', '["authorization_code","refresh_token"]'::jsonb, '["code"]'::jsonb, true)`,
   [randomUUID(), clientId, "Local MCP test client", JSON.stringify([callback])]);
+  if (signingKey) {
+    await pool.query(`update "oauthClient" set "tokenEndpointAuthMethod" = 'private_key_jwt',
+      "applicationType" = 'web', "redirectUris" = $2::jsonb, jwks = $3 where "clientId" = $1`,
+    [clientId, JSON.stringify([chatGptCallback]), JSON.stringify({ keys: [signingKey] })]);
+  }
   await pool.query(`insert into "oauthResource" (id, identifier, name) values ($1, $2, 'Eldstad MCP') on conflict (identifier) do nothing`,
     [randomUUID(), resource]);
   await pool.query(`insert into "oauthClientResource" (id, "clientId", "resourceId") values ($1, $2, $3)`,
@@ -50,13 +56,23 @@ async function oauthFixture(t) {
   return { clientId, owner, member, channel, bot, post };
 }
 
-async function authorize(clientId, { cookie, prompt, scope = allScopes } = {}) {
+async function authorize(clientId, { cookie, prompt, scope = allScopes, redirectUri = callback } = {}) {
   const verifier = randomBytes(32).toString("base64url");
   const state = randomUUID();
-  const qs = new URLSearchParams({ client_id: clientId, redirect_uri: callback, response_type: "code", scope, state,
+  const qs = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: "code", scope, state,
     resource, code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     ...(prompt && { prompt }),
   });
+  const { statusCode, location, body } = await authorizationNavigation(qs, cookie);
+  assert.equal(statusCode, 302, body);
+  const next = new URL(location, origin);
+  assert.equal(next.origin + next.pathname, `${origin}/mcp/connect`);
+  const id = next.searchParams.get("request");
+  assert.match(id ?? "", /^[\da-f-]{36}$/);
+  return { id, state, verifier };
+}
+
+async function authorizationNavigation(qs, cookie) {
   const url = new URL(`/api/auth/oauth2/authorize?${qs}`, origin);
   const send = url.protocol === "https:" ? httpsRequest : httpRequest;
   // Node fetch overwrites Sec-Fetch-Mode. Send the headers a browser sends on navigation.
@@ -69,12 +85,7 @@ async function authorize(clientId, { cookie, prompt, scope = allScopes } = {}) {
   });
   let body = "";
   for await (const chunk of response.setEncoding("utf8")) body += chunk;
-  assert.equal(response.statusCode, 302, body);
-  const next = new URL(response.headers.location, origin);
-  assert.equal(next.origin + next.pathname, `${origin}/mcp/connect`);
-  const id = next.searchParams.get("request");
-  assert.match(id ?? "", /^[\da-f-]{36}$/);
-  return { id, state, verifier };
+  return { statusCode: response.statusCode, location: response.headers.location, body };
 }
 
 function tokenExchange(clientId, input, proof) {
@@ -131,6 +142,10 @@ test("MCP OAuth discovery, signed-out authorization, scoped tools, refresh and s
   assert.equal(issuer.authorization_endpoint, `${origin}/api/auth/oauth2/authorize`);
   assert.equal(issuer.client_id_metadata_document_supported, true);
   assert.ok(issuer.code_challenge_methods_supported.includes("S256"));
+  assert.equal(issuer.issuer, metadata.authorization_servers[0]);
+  assert.equal(issuer.authorization_response_iss_parameter_supported, true);
+  assert.deepEqual(issuer.token_endpoint_auth_methods_supported, ["none", "private_key_jwt"]);
+  assert.equal(issuer.registration_endpoint, undefined);
   assert.equal(issuer.introspection_endpoint, undefined);
   assert.equal(issuer.revocation_endpoint, undefined);
 
@@ -156,6 +171,7 @@ test("MCP OAuth discovery, signed-out authorization, scoped tools, refresh and s
   const approved = await approve(chosen.agent.id, 200);
   const redirect = new URL(approved.redirectTo);
   assert.equal(redirect.origin + redirect.pathname, callback);
+  assert.equal(redirect.searchParams.get("iss"), issuer.issuer);
   assert.equal(redirect.searchParams.get("state"), state);
   const code = redirect.searchParams.get("code");
   assert.ok(code);
@@ -225,6 +241,7 @@ test("MCP OAuth binds consent to the authorizing browser session and the request
 
   const refused = await json(consentPath, { method: "POST", cookie: owner, body: { request: pending.id, accept: false } });
   const refusedUrl = new URL(refused.redirectTo);
+  assert.equal(refusedUrl.searchParams.get("iss"), `${origin}/api/auth`);
   assert.equal(refusedUrl.searchParams.get("error"), "access_denied");
   assert.equal(refusedUrl.searchParams.get("state"), pending.state);
 });
@@ -255,6 +272,9 @@ test("read-only OAuth with proof-bound tokens grants history without mentions, w
   assert.equal((await mcp(token, "tools/list", {})).status, 401);
   const listingProof = proof(resource, token);
   const tools = await exchange(token, "tools/list", {}, undefined, listingProof);
+  for (const tool of tools.result.tools) {
+    assert.deepEqual(tool._meta?.securitySchemes, [{ type: "oauth2", scopes: ["channels:read"] }]);
+  }
   assert.deepEqual(new Set(tools.result?.tools.map(({ name }) => name)), new Set([
     "eldstad_read_channel_history", "eldstad_read_thread", "eldstad_list_thread_participants",
   ]));
@@ -267,4 +287,55 @@ test("read-only OAuth with proof-bound tokens grants history without mentions, w
   const history = await exchange(token, "tools/call", { name: "eldstad_read_channel_history", arguments: { channelId: channel.id } },
     "eldstad_read_channel_history", proof(resource, token));
   assert.equal(history.result?.structuredContent.messages.at(-1)?.id, message.id);
+});
+
+// Exercise the signed method preferred by ChatGPT without sending a code to
+// its callback. The disposable client has a local key instead of OpenAI's JWKS.
+test("signed MCP client connects with PKCE and a read-only channel grant", { skip }, async (t) => {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const key = { ...publicKey.export({ format: "jwk" }), alg: "RS256", use: "sig", kid: randomUUID() };
+  const { clientId, owner, channel, bot } = await oauthFixture(t, key);
+  const { agent } = await bot("Release reader");
+  assert.equal((await json("/api/agents", { cookie: owner })).mcpUrl, resource);
+  const params = new URLSearchParams({ client_id: clientId, response_type: "code", scope: "channels:read", resource,
+    redirect_uri: `${chatGptCallback}/`, state: randomUUID(), code_challenge_method: "S256",
+    code_challenge: randomBytes(32).toString("base64url") });
+  const mismatch = await authorizationNavigation(params);
+  assert.equal(mismatch.statusCode, 302);
+  const localError = new URL(mismatch.location, origin);
+  assert.equal(localError.origin, origin);
+  assert.equal(localError.searchParams.get("error"), "invalid_redirect");
+  params.set("redirect_uri", chatGptCallback);
+  params.delete("code_challenge");
+  assert.equal((await authorizationNavigation(params)).statusCode, 400);
+
+  const { id, verifier, state } = await authorize(clientId, {
+    cookie: owner, scope: "channels:read", redirectUri: chatGptCallback,
+  });
+  const { redirectTo } = await json(consentPath, { method: "POST", cookie: owner,
+    body: { request: id, accept: true, agentId: agent.id, scopes: ["channels:read"] } });
+  const redirect = new URL(redirectTo);
+  assert.equal(redirect.origin + redirect.pathname, chatGptCallback);
+  assert.equal(redirect.searchParams.get("iss"), `${origin}/api/auth`);
+  assert.equal(redirect.searchParams.get("state"), state);
+  const input = { grant_type: "authorization_code", code: redirect.searchParams.get("code"),
+    code_verifier: verifier, redirect_uri: chatGptCallback };
+  assert.equal((await tokenExchange(clientId, { ...input, client_secret: "unused" })).status, 400);
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const iat = Math.floor(Date.now() / 1000);
+  const header = encode({ alg: "RS256", kid: key.kid, typ: "JWT" });
+  const claims = encode({ iss: clientId, sub: clientId, aud: `${origin}/api/auth`, iat, exp: iat + 60, jti: randomUUID() });
+  const signature = sign("sha256", Buffer.from(`${header}.${claims}`), privateKey).toString("base64url");
+  const response = await tokenExchange(clientId, { ...input,
+    client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    client_assertion: `${header}.${claims}.${signature}` });
+  assert.equal(response.status, 200);
+  const { access_token: token, expires_in: expiry, scope } = await response.json();
+  assert.ok(expiry > 0 && expiry <= 300);
+  assert.equal(scope, "channels:read");
+  const name = "eldstad_read_channel_history";
+  const history = (channelId) => exchange(token, "tools/call", { name, arguments: { channelId } }, name);
+  assert.ok((await history(channel.id)).result.structuredContent.messages);
+  await json(`/api/agents/${agent.id}/channels`, { method: "PUT", cookie: owner, body: { channelIds: [] } });
+  assert.equal((await history(channel.id)).result.isError, true);
 });

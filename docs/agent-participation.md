@@ -89,6 +89,16 @@ Add the canonical `/mcp` URL to a client that supports MCP OAuth and Client ID M
 
 OAuth access tokens target `/mcp` and expire after five minutes. When an event stream closes at expiry, refresh if authorized and reconnect with the last processed cursor. Persist the replacement refresh token and serialize refreshes. Reusing a previously rotated token can require reconnecting other bots that use the same app and Eldstad account. Disconnect an app under **Settings → Personal → External agents** to end that grant and its streams. The personal settings also offer static tokens for self-hosted bots and the HTTP tool API.
 
+### Connect a private ChatGPT app
+
+1. Set `BETTER_AUTH_URL` to the canonical HTTPS origin of a non-demo instance reachable by ChatGPT. Forward `/mcp`, `/mcp/connect`, `/.well-known/*` and `/api/auth/*` to Eldstad along with the ordinary web routes. Preserve the host, Authorization and WWW-Authenticate headers. A loopback URL only works for local clients.
+2. In **Settings → Personal → External agents**, add a dedicated agent with one test channel. Copy the MCP URL shown under **Connect ChatGPT with OAuth**. Leave the bearer token out of ChatGPT. Workspace restrictions on external agents still apply.
+3. In ChatGPT developer mode, create a private app using that URL (for example `https://chat.example.org/mcp`). Select OAuth and Client ID Metadata Document (CIMD). Leave client credentials empty. Eldstad discovers the client from its HTTPS metadata and checks the exact registered redirect. With issuer identification, expect [ChatGPT’s client document](https://chatgpt.com/oauth/client.json) and `https://chatgpt.com/connector_platform_oauth_redirect`. Check the values shown in ChatGPT before proceeding.
+4. Sign in to the intended Eldstad workspace. Check the client origin is `https://chatgpt.com`, select the dedicated bot, and grant **Read channel messages and thread history**. Choose **Keep access when you’re away** only if offered and needed. Access follows later changes to that bot’s channels.
+5. Give ChatGPT a test thread permalink and ask for a summary. Verify an unassigned channel stays unavailable. Under **External agents**, select **Disconnect** beside ChatGPT, confirm, then verify a new read requires authorization.
+
+Eldstad uses authorization code with S256 PKCE. ChatGPT can sign client assertions with `private_key_jwt`. Public CIMD clients use `none`. Dynamic registration is disabled. See [OpenAI authentication](https://developers.openai.com/plugins/build/auth) and [MCP authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization).
+
 ## Extending MCP across Eldstad
 
 Treat MCP as a platform interface. Give each future product area typed operations and its own permissions, then expose them through the same endpoint as the features ship.
