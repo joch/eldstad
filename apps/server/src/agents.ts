@@ -186,13 +186,23 @@ export function registerAgentRoutes(
       const flow = authInfo?.extra?.eventFlow as ReturnType<typeof createEventStreamFlow> | undefined;
       registerAgentEventMcp(server, events, agent, flow, (error) => app.log.warn(error, "Eldstad MCP event check failed"));
     }
-    for (const tool of availableTools(tools, agent)) {
+    const catalog = availableTools(tools, agent);
+    // Clients can build their next consent request from the current tool list.
+    // Let legacy OAuth writers discover posting without granting the operation.
+    const upgrade = agent.oauth && agent.scopes.includes("threads:reply") && !agent.scopes.includes("channels:write")
+      ? tools.find((tool) => tool.name === "eldstad_post_message") : undefined;
+    for (const tool of upgrade ? [...catalog, upgrade] : catalog) {
       server.registerTool(tool.name, {
         // The MCP SDK forwards extensions through _meta. Thread reads share the channel grant.
         _meta: { securitySchemes: [{ type: "oauth2", scopes: tool.scopes.map((scope) =>
           scope === "threads:read" ? "channels:read" : scope) }] },
         description: tool.description, inputSchema: tool.schema, annotations: toolAnnotations(tool),
       }, async (input) => {
+        if (tool === upgrade) {
+          const challenge = `${mcpChallenge(resourceMetadata)}, error="insufficient_scope", scope="channels:write"`;
+          return { isError: true, _meta: { "mcp/www_authenticate": [challenge] },
+            content: [{ type: "text", text: "Reconnect and approve posting and replying to start a new conversation." }] };
+        }
         try {
           const result = await tool.invoke(agent, input);
           return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };

@@ -192,7 +192,7 @@ test("MCP OAuth discovery, signed-out authorization, scoped tools, refresh and s
   const catalog = await exchange(tokens.access_token, "events/list", {});
   assert.deepEqual(catalog.result?.events.map(({ name }) => name), ["agent.mentioned"]);
   const tools = await exchange(tokens.access_token, "tools/list", {});
-  assert.deepEqual(tools.result?.tools.map(({ name }) => name), ["eldstad_reply_to_thread", "eldstad_set_thread_working"]);
+  assert.deepEqual(tools.result?.tools.map(({ name }) => name), ["eldstad_reply_to_thread", "eldstad_set_thread_working", "eldstad_post_message"]);
   const deniedMessage = await exchange(tokens.access_token, "events/stream", { name: "message.created", arguments: { channelId: channel.id } }, "message.created");
   assert.equal(deniedMessage.error?.code, -32024);
 
@@ -203,6 +203,10 @@ test("MCP OAuth discovery, signed-out authorization, scoped tools, refresh and s
   assert.equal(refreshed.status, 200, await (refreshed.status === 200 ? "" : refreshed.text()));
   const current = await refreshed.json();
   assert.ok(current.refresh_token && current.refresh_token !== tokens.refresh_token);
+  const blocked = await exchange(current.access_token, "tools/call", { name: "eldstad_post_message",
+    arguments: { channelId: channel.id, body: "Blocked after refresh", idempotencyKey: randomUUID() } }, "eldstad_post_message");
+  assert.equal(blocked.result.isError, true);
+  assert.match(blocked.result._meta["mcp/www_authenticate"][0], /error="insufficient_scope"/);
   const watch = await mcp(current.access_token, "events/stream", { name: "agent.mentioned", cursor: null }, "agent.mentioned");
   const stream = frames(watch);
   t.after(async () => stream.return());
@@ -387,4 +391,64 @@ test("legacy static credentials keep reply-only writes across rotation", { skip 
   await check(token);
   const rotated = await json(`/api/agents/${agent.id}/rotate`, { method: "POST", cookie: owner, body: {} });
   await check(rotated.token);
+});
+
+test("reply-only OAuth can discover posting and request an explicit upgrade for the same bot", { skip }, async (t) => {
+  const { clientId, owner, channel, bot, pool } = await oauthFixture(t);
+  const { agent } = await bot("Legacy OAuth writer");
+  const legacy = ["channels:read", "threads:reply", "handoffs:send", "handoffs:pick_up"];
+  const consent = (id, scopes, status = 200) => json(consentPath, { method: "POST", cookie: owner,
+    body: { request: id, accept: true, agentId: agent.id, scopes } }, status);
+  async function connect({ id, verifier }, scopes) {
+    const { redirectTo } = await consent(id, scopes);
+    const code = new URL(redirectTo).searchParams.get("code");
+    const response = await tokenExchange(clientId, { grant_type: "authorization_code", code, redirect_uri: callback, code_verifier: verifier });
+    assert.equal(response.status, 200);
+    return (await response.json()).access_token;
+  }
+  const first = await authorize(clientId, { cookie: owner, scope: legacy.join(" ") });
+  const preview = (id) => json(`${consentPath}?request=${id}`, { cookie: owner });
+  assert.deepEqual((await preview(first.id)).scopes, legacy);
+  await consent(first.id, ["channels:write"], 400);
+  const original = await connect(first, legacy);
+  const grants = async () => (await json(grantPath, { cookie: owner })).grants.filter((grant) => grant.agentId === agent.id);
+  const [initial] = await grants();
+  assert.deepEqual(initial.scopes, legacy);
+  const name = "eldstad_post_message";
+  const args = { channelId: channel.id, body: "New conversation", idempotencyKey: randomUUID() };
+  const send = async (token) => (await exchange(token, "tools/call", { name, arguments: args }, name)).result;
+  const count = async () => (await pool.query("select id from messages where agent_id = $1", [agent.id])).rowCount;
+  const { tools } = (await exchange(original, "tools/list", {})).result;
+  const post = tools.find((tool) => tool.name === name);
+  assert.ok(post, "a legacy client must be able to discover the new write scope");
+  assert.deepEqual(post._meta.securitySchemes, [{ type: "oauth2", scopes: ["channels:write"] }]);
+  const blocked = await send(original);
+  assert.equal(blocked.isError, true);
+  const [challenge] = blocked._meta["mcp/www_authenticate"];
+  assert.ok(challenge.includes(`resource_metadata="${origin}${metadataPath}"`));
+  assert.match(challenge, /error="insufficient_scope"/);
+  assert.match(challenge, /scope="channels:write"/);
+  assert.equal(await count(), 0);
+
+  const requested = [...new Set(tools.flatMap((tool) => tool._meta.securitySchemes[0].scopes))];
+  const reconnect = () => authorize(clientId, { cookie: owner, prompt: "consent", scope: requested.join(" ") });
+  const declined = await reconnect();
+  const offered = (await preview(declined.id)).scopes;
+  assert.deepEqual(offered, ["channels:read", "channels:write", "handoffs:send", "handoffs:pick_up"]);
+  await json(consentPath, { method: "POST", cookie: owner, body: { request: declined.id, accept: false } });
+  assert.equal((await send(original)).isError, true);
+  assert.deepEqual(await grants(), [initial]);
+  const upgraded = await connect(await reconnect(), offered);
+  assert.deepEqual((await grants()).find((grant) => grant.id === initial.id), initial);
+  assert.equal((await send(original)).isError, true);
+  await json(`/api/agents/${agent.id}/channels`, { method: "PUT", cookie: owner, body: { channelIds: [] } });
+  const unavailable = await send(upgraded);
+  assert.equal(unavailable.structuredContent.error.code, "unavailable");
+  assert.equal(unavailable._meta?.["mcp/www_authenticate"], undefined);
+  assert.equal(await count(), 0);
+  await json(`/api/agents/${agent.id}/channels`, { method: "PUT", cookie: owner, body: { channelIds: [channel.id] } });
+  const created = (await send(upgraded)).structuredContent;
+  assert.equal(created.message.author.id, agent.id);
+  assert.equal((await send(upgraded)).structuredContent.message.id, created.message.id);
+  assert.equal(await count(), 1);
 });
