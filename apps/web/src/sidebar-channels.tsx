@@ -7,9 +7,11 @@ import { ChatIcon } from "./chat-icons";
 import { draftScope } from "./composer-draft-storage";
 import { ChannelGroupRows } from "./sidebar-organization";
 
+const unreadPreviewLimit = 3;
+
 export function SidebarChannels({
   directory, channels, sharedChannels, canJoinShared, selectedLocalId, selectedSharedId, unreadChannel,
-  draftConversations, collapsedGroups, activeChannel, joinButton, toggleGroup, showUnread,
+  draftConversations, collapsedGroups, activeChannel, joinButton, toggleGroup, unreadList,
   selectChannel, selectSharedChannel, openSettings, openJoin,
 }: {
   directory?: ChatChannelDirectory;
@@ -19,7 +21,7 @@ export function SidebarChannels({
   selectedLocalId?: string;
   selectedSharedId?: string;
   unreadChannel?: boolean;
-  showUnread?: boolean;
+  unreadList?: { expanded: boolean; toggle: () => void };
   draftConversations: ReadonlySet<string>;
   collapsedGroups: ReadonlySet<string>;
   activeChannel: Ref<HTMLButtonElement>;
@@ -75,12 +77,18 @@ export function SidebarChannels({
   ]);
   const ungroupedShared = sharedChannels.filter(({ id }) => !grouped.has(channelGroupKey("shared", id)));
 
-  const unread = showUnread ? channels.filter(hasUnread) : [];
+  const unread = unreadList ? channels.filter(hasUnread) : [];
+  const visibleUnread = unreadList?.expanded ? unread : unread.slice(0, unreadPreviewLimit);
 
   return <>
     {unread.length > 0 && <nav aria-label="Unread channels" className="channel-nav mobile-unread-channels">
-      <div className="channel-nav-heading"><h2>Unread channels <span>{unread.length}</span></h2></div>
-      {unread.map((channel) => localRow(channel, true))}
+      <div className="channel-nav-heading">
+        <h2>Unread channels <span>{unread.length}</span></h2>
+        {unreadList && unread.length > unreadPreviewLimit &&
+          <button type="button" className="text-button unread-toggle" aria-expanded={unreadList.expanded}
+            onClick={unreadList.toggle}>{unreadList.expanded ? "Show fewer" : "Show all"}</button>}
+      </div>
+      {visibleUnread.map((channel) => localRow(channel, true))}
     </nav>}
     <nav aria-label="Channels" className="channel-nav">
       <div className="channel-nav-heading">

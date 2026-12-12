@@ -101,12 +101,15 @@ function SignIn({ demo, openSignup, passwordSignIn, googleSignIn, passkeySignIn,
   const [pending, setPending] = useState<"password" | "passkey">();
   const [googlePending, setGooglePending] = useState(false);
   const [ssoPending, setSsoPending] = useState(false);
+  const [manualSignIn, setManualSignIn] = useState(false);
   const [emergencyOpen, setEmergencyOpen] = useState(false);
   const [error, setError] = useState<{ method: "password" | "passkey"; message: string }>();
   const [twoFactorRequired, setTwoFactorRequired] = useState(false);
   const usePasskey = passkeySignIn && browserSupportsPasskeys();
   const required = Boolean(companySso?.required);
-  const showFallback = !required || emergencyOpen;
+  const quickDemo = demo && passwordSignIn && !companySso && !googleSignIn && !usePasskey;
+  const showDemo = quickDemo && !manualSignIn;
+  const showFallback = !showDemo && (!required || emergencyOpen);
   const showRecovery = showFallback && passwordSignIn;
   const hasFallbackOptions = required || passwordSignIn || passkeySignIn || googleSignIn;
   const disabled = Boolean(pending) || googlePending || ssoPending;
@@ -167,11 +170,32 @@ function SignIn({ demo, openSignup, passwordSignIn, googleSignIn, passkeySignIn,
     </div>
   </main>;
 
+  const demoAccounts = demo && passwordSignIn && (!required || emergencyOpen) && (
+    <div className="demo-sign-in" role="group" aria-label="Demo accounts">
+      {["Johnny", "Nora"].map(name => <button key={name} type="button" className="secondary" disabled={disabled}
+        onClick={() => void signIn(name.toLowerCase() + "@example.test", "eldstad-demo-password")}>
+        <span aria-hidden="true">{name[0]}</span>Try as {name}
+      </button>)}
+    </div>
+  );
+
   return (
     <main className="gate">
       <div className="sign-in">
         <Brand />
-        <h1>Sign in</h1>
+        {showDemo ? <>
+          <div className="gate-heading">
+            <h1>Try the workspace</h1>
+            <p>Choose a demo account. Open the other in a private window to chat with yourself.</p>
+          </div>
+          {demoAccounts}
+          {pending && <p role="status">Signing in…</p>}
+          {error && <p role="alert" className="form-error">{error.message}</p>}
+        </> : <h1>Sign in</h1>}
+        {quickDemo && <button className="gate-link demo-toggle" type="button" disabled={disabled}
+          onClick={() => { setError(undefined); setManualSignIn(!manualSignIn); }}>
+          {showDemo ? "Sign in with email" : "Choose a demo account"}
+        </button>}
         {notice && <p className="input-hint" role="status">{notice}</p>}
         {companySso && <CompanySsoAction intent="signin" name={companySso.name} result={ssoResult}
           primary={required || (!passwordSignIn && !googleSignIn && !usePasskey)}
@@ -202,17 +226,11 @@ function SignIn({ demo, openSignup, passwordSignIn, googleSignIn, passkeySignIn,
           </form>}
         </div>}
         {!companySso && !hasFallbackOptions && <p role="alert">Sign-in is unavailable. Ask your workspace owner for help.</p>}
+        {!quickDemo && demoAccounts}
         {!demo && (openSignup || showRecovery) && <div className="gate-heading">
           {openSignup && <a className="gate-link" href="/signup">Create an account</a>}
           {showRecovery && <a className="gate-link" href="/reset-password">Forgot password?</a>}
         </div>}
-        {demo && (
-          <div className="demo-sign-in" role="group" aria-label="Demo accounts">
-            <p>Demo accounts</p>
-            <button type="button" className="secondary" disabled={Boolean(pending)} onClick={() => void signIn("johnny@example.test", "eldstad-demo-password")}>Try as Johnny</button>
-            <button type="button" className="secondary" disabled={Boolean(pending)} onClick={() => void signIn("nora@example.test", "eldstad-demo-password")}>Try as Nora</button>
-          </div>
-        )}
       </div>
     </main>
   );

@@ -160,7 +160,7 @@ export function SettingsDialog<Id extends string>({
     onKeyDown={(event) => event.stopPropagation()}>
     <div className="settings-layout" data-tabs={showTabs || undefined}
       data-directory={showingDirectory || undefined} data-detail={detail != null || undefined}>
-      <header className="settings-header">
+      <div className="settings-header">
         <span className="brand-mark settings-brand" aria-hidden="true" />
         <div className="settings-dialog-heading">
           <h2 id={`${id}-title`}>{title}</h2>
@@ -169,7 +169,7 @@ export function SettingsDialog<Id extends string>({
         <button type="button" className="icon-button" aria-label={closeLabel} autoFocus disabled={pending} onClick={onClose}>
           <ChatIcon name="close" />
         </button>
-      </header>
+      </div>
       {showTabs && <div className="settings-directory" ref={directory}>
         <SettingsTabs id={id} title={title} {...selection} onSelect={select} />
       </div>}

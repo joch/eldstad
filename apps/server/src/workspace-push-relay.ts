@@ -378,7 +378,6 @@ export class WorkspacePushRelay {
     if (!relayOrigin || signal.aborted || Date.now() < this.nextCleanup) return;
     this.nextCleanup = Date.now() + 5_000;
     await this.db.deleteFrom("workspace_push_relay_pairings").where("expires_at", "<=", sql<Date>`clock_timestamp()`).execute();
-    await this.db.deleteFrom("workspace_push_relay_destinations").where("expires_at", "<=", sql<Date>`clock_timestamp()`).execute();
     await this.db.deleteFrom("workspace_push_relay_revocations").where("expires_at", "<=", sql<Date>`clock_timestamp()`).execute();
     await this.db.deleteFrom("native_push_subscriptions").where("relay_instance_id", "is not", null)
       .where("session_id", "in", this.db.selectFrom("session").select("id").where("expiresAt", "<=", sql<Date>`clock_timestamp()`)).execute();

@@ -64,3 +64,28 @@ test("typed search caps mixed destinations at six and deduplicates by kind and i
 
   assert.deepEqual(keys(entries), ["channel:0", "channel:1", "channel:2", "person:0", "channel:3", "channel:4"]);
 });
+
+test("blank search offers a round trip, then unread conversations without repeating recents", () => {
+  const here = destination("channel", "one", "Here");
+  assert.deepEqual(findDestinations([here], [], ["channel:one"], "", "channel:one")[0], { label: "Recent", entries: [here] });
+  const back = { ...destination("shared", "one", "Design", "Studio"), unread: true };
+  const dm = { kind: "person", id: "n", name: "Nora", conversationId: "dm", unread: true };
+  const other = destination("channel", "two", "Studio");
+  const targets = [here, back, dm, other];
+  const recent = ["channel:one", "channel:gone", "shared:one", "person:n", "shared:one", "channel:two"];
+  const groups = findDestinations(targets, [], recent, "", "channel:one");
+  assert.deepEqual(groups.filter(g => g.entries.length).map(g => [g.label, keys(g.entries)]), [
+    ["Switch back", ["shared:one"]], ["Unread", ["person:n"]], ["Recent", ["channel:two"]],
+  ]);
+  assert.deepEqual(findDestinations(targets, [], recent, "here", "channel:one")[0].entries, [here]);
+  assert.deepEqual(findDestinations(targets, [], ["shared:one", "channel:one"], "", "shared:one")[0].entries, [here]);
+});
+
+test("unread suggestions respect the eight conversation limit and leave space for recents", () => {
+  const targets = Array.from({ length: 12 }, (_, i) => ({ ...destination("channel", String(i), "Room " + i), unread: i < 10 }));
+  const groups = findDestinations(targets, [], ["channel:11"], "");
+  assert.equal(groups[0].label, "Unread");
+  assert.equal(groups[0].entries.length, 3);
+  assert.deepEqual(groups[1].entries, [targets[11]]);
+  assert.equal(new Set(keys(groups.flatMap(g => g.entries))).size, 8);
+});

@@ -186,6 +186,7 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
         aps: { alert: { title: "Eldstad", body: pushBodies[nativeKind] }, sound: "default", ...(preview && { "mutable-content": 1 }) },
         origin,
         path,
+        readReference: job.id,
         ...(preview && { preview }),
       });
       try {
@@ -225,10 +226,16 @@ export async function runPushWorker(store: ChatStore, config: VapidDetails | und
   origin: string, signal: AbortSignal, onFailure: () => void, relay?: WorkspacePushRelay) {
   const transport = config && webPushTransport(config);
   const nativeTransport = nativeConfig && createApplePushTransport(nativeConfig, onFailure);
+  let nextDestinationCleanup = 0;
   try {
     while (!signal.aborted) {
       let didWork = false;
       try {
+        const now = Date.now();
+        if ((nativeTransport || relay?.configured) && now >= nextDestinationCleanup) {
+          nextDestinationCleanup = now + 5 * 60_000;
+          await store.pruneNativePushDestinations();
+        }
         await relay?.maintain(signal);
       } catch {
         if (!signal.aborted) onFailure();

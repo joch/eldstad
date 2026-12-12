@@ -1,4 +1,5 @@
-import type { ChatNativePushConfig, ChatNativePushSubscription } from "@eldstad/protocol";
+import { nativePushReadReferenceLimit, type ChatNativePushConfig, type ChatNativePushReadState,
+  type ChatNativePushSubscription } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { validNativePushPreviewKey } from "./native-push-preview.js";
 import { RequestError, type ChatStore } from "./store.js";
@@ -21,6 +22,17 @@ export function registerNativePushRoutes(app: FastifyInstance, store: ChatStore,
     return reply.header("Cache-Control", "no-store")
       .send({ available: usesRelay || available, accountId: session.userId, previews: true,
         ...(usesRelay && { transport: "relay" as const }) } satisfies ChatNativePushConfig);
+  });
+
+  app.get<{ Querystring: { reference: string | string[] } }>("/api/push/native/read-state", {
+    schema: { querystring: body({ reference: { anyOf: [installationId, {
+      type: "array", items: installationId, minItems: 1, maxItems: nativePushReadReferenceLimit,
+    }] } }, ["reference"]) },
+  }, async (request, reply) => {
+    const session = await requireSession(request);
+    const references = [request.query.reference].flat().map((reference) => reference.toLowerCase());
+    const readReferences = await store.readNativePushReferences(session.userId, [...new Set(references)]);
+    return reply.header("Cache-Control", "no-store").send({ readReferences } satisfies ChatNativePushReadState);
   });
 
   app.put<{ Body: ChatNativePushSubscription & { accountId: string } }>("/api/push/native/subscription", {

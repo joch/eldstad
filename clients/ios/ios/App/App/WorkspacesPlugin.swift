@@ -32,7 +32,7 @@ private struct WorkspaceSession: Decodable {
     }
 }
 
-private final class WorkspaceDiscoveryDelegate: NSObject, URLSessionTaskDelegate {
+final class WorkspaceReadRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -53,7 +53,7 @@ private func readWorkspaceSession(_ request: URLRequest, timeout: TimeInterval) 
     configuration.timeoutIntervalForRequest = timeout
     configuration.timeoutIntervalForResource = timeout
     configuration.urlCache = nil
-    let session = URLSession(configuration: configuration, delegate: WorkspaceDiscoveryDelegate(), delegateQueue: nil)
+    let session = URLSession(configuration: configuration, delegate: WorkspaceReadRedirectDelegate(), delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
 
     let (data, response) = try await session.data(for: request)
@@ -170,7 +170,7 @@ final class WorkspacesPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func verify(_ call: CAPPluginCall) {
         guard let origin = call.getString("url").flatMap(WorkspaceOrigin.init) else {
-            call.reject("Enter your workspace’s HTTPS address, such as https://chat.example.com.")
+            call.reject("Enter just the HTTPS address, like https://chat.example.com, without a channel or message link.")
             return
         }
 

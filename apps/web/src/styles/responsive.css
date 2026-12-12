@@ -81,7 +81,7 @@
   :is(.rail-scroll, .timeline, .activity-inbox) { overflow-x: hidden; overscroll-behavior: none; }
   .sign-in input { font-size: 16px; }
   .account-name, .rail .channel-entry { min-height: 44px; }
-  .rail-header .rail-search, .rail .channel-nav-heading .add-channel { min-width: 44px; min-height: 44px; }
+  .rail .rail-search, .rail .channel-nav-heading .add-channel { min-width: 44px; min-height: 44px; }
   .section-header .icon-button, .profile-avatar-trigger { min-width: 44px; min-height: 44px; }
   .profile-avatar-trigger { justify-self: center; }
   .text-button.direct-participants-button { min-height: 44px; }

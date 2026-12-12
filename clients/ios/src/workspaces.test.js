@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   applyServerWorkspaceName, notificationDestination, readWorkspaces, renameWorkspace, resolveLaunchWorkspace,
-  verifyNewWorkspace, workspaceAddress,
+  verifyNewWorkspace, workspaceAddress, workspaceMonogram,
 } from "./workspaces.js";
 
 const legacy = { id: "2ebaf550-596b-4dd0-a583-9b87f4cba66b", origin: "http://localhost:4178", name: "Eldstad A" };
@@ -127,4 +127,10 @@ test("a relay alert opens only its saved workspace and opaque notification refer
   assert.equal(notificationDestination([first, second], relayTap({
     workspaceId: "unknown", reference, origin: second.origin, path: `/messages/${reference}`,
   })), undefined);
+});
+
+test("picker initials match the first two words on the native rail", () => {
+  assert.equal(workspaceMonogram("  design   studio  team "), "DS");
+  assert.equal(workspaceMonogram("localhost:4972"), "L");
+  assert.equal(workspaceMonogram("👩🏽‍💻 Lab"), "👩🏽‍💻L");
 });

@@ -7,7 +7,7 @@ enum WorkspacePushError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unavailable: return "This workspace does not offer native notifications yet."
+        case .unavailable: return "Push notifications aren’t available for this workspace."
         case .signedOut: return "Sign in to this workspace again to change notifications."
         case .permission: return "Allow notifications for Eldstad in system settings, then try again."
         case .registration: return "Apple could not register this device for notifications. Try again."

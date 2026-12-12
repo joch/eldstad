@@ -1046,6 +1046,12 @@ export interface ChatNativePushSubscription {
   previewKey?: string;
 }
 
+export const nativePushReadReferenceLimit = 40;
+
+export interface ChatNativePushReadState {
+  readReferences: string[];
+}
+
 export interface ChatNativePushConfig {
   available: boolean;
   accountId: string;

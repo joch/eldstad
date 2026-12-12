@@ -11,10 +11,11 @@ const menus = {
   account: { container: "account-menu", trigger: "account-name", panel: "message-menu-items account-menu-items", label: "Account menu", icon: "chevronDown" },
 } as const;
 
-export function ActionMenu({ kind, children, openerRef, trigger }: {
+export function ActionMenu({ kind, children, openerRef, trigger, triggerLabel }: {
   kind: keyof typeof menus; children: (close: () => void) => ReactNode;
   openerRef?: RefObject<HTMLElement | null>;
   trigger?: ReactNode;
+  triggerLabel?: string;
 }) {
   const details = useRef<HTMLDetailsElement>(null);
   const localSummary = useRef<HTMLElement>(null);
@@ -71,7 +72,7 @@ export function ActionMenu({ kind, children, openerRef, trigger }: {
         event.stopPropagation();
         close(true);
       }}>
-      <summary className={menu.trigger} aria-label={menu.label} ref={summary}>
+      <summary className={menu.trigger} aria-label={triggerLabel ?? menu.label} ref={summary}>
         {trigger ?? <ChatIcon name={menu.icon} />}
       </summary>
       {open && <div className={menu.panel} ref={panel} role="group" aria-label={menu.label}>

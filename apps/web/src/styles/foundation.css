@@ -185,9 +185,37 @@ button:disabled { cursor: default; opacity: .6; }
 .secondary { background: var(--surface); border-color: var(--control-border); }
 .secondary:enabled:hover { background: var(--hover); }
 .form-error, .composer-error { color: var(--danger); font-size: 13px; }
-.demo-sign-in { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.demo-sign-in p { grid-column: 1 / -1; color: var(--quiet); font-size: 13px; }
-.demo-sign-in button { padding-inline: 7px; font-size: 13px; }
+.demo-sign-in { display: grid; gap: 8px; }
+.demo-sign-in button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  font-size: 15px;
+  border-radius: 14px;
+  border-color: var(--hair);
+}
+.demo-sign-in button span {
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 10px;
+  background: var(--avatar-own);
+  color: var(--avatar-own-text);
+}
+.demo-sign-in button + button span { background: var(--avatar-peer); color: var(--avatar-peer-text); }
+.demo-sign-in button::after {
+  content: "";
+  margin-inline: auto 6px;
+  width: 8px;
+  height: 8px;
+  border: solid var(--quiet);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+.demo-toggle { min-height: 44px; padding: 0; border: 0; background: transparent; font-size: 14px; }
+.demo-toggle:hover { text-decoration: underline; }
 
 @media (max-width: 480px) {
   .gate { align-items: start; padding-block-start: max(42px, var(--safe-area-top)); }

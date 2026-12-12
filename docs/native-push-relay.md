@@ -16,7 +16,7 @@ Keep your workspace session secret stable when restoring the same instance becau
 ## Turn on alerts on each device
 
 1. Install an official Eldstad build with device verification support. If you’re testing through TestFlight, use the latest build available to you for that device.
-2. Add the workspace to the app and sign in. Choose **Alerts** in the workspace rail, choose **Turn on**, and allow notifications when prompted. On iPhone, open the workspace rail from **Home** first. Keep Eldstad open until it confirms the device. Repeat for each device and workspace where you want alerts.
+2. Add the workspace to the app and sign in. Choose **Alerts** in the workspace rail, choose **Turn on push**, and allow notifications when prompted. On iPhone, open the workspace rail from **Home** first. Keep Eldstad open until it confirms the device. Repeat for each device and workspace where you want alerts.
 3. To include a short excerpt, sender, and channel in mention alerts, choose **Show message previews** in **Alerts**. Previews are optional and encrypted for the receiving device. Your system notification settings control when a preview appears on a locked device.
 4. To check delivery, put Eldstad in the background and have a second account mention you. Tap the alert to check that Eldstad opens the matching workspace and message or thread. Use **Alerts** to turn notifications off for this workspace on this device.
 

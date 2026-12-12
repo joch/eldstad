@@ -112,7 +112,7 @@ export function Timeline({
   readVisit: ChatRoute;
   calendarDays: ReturnType<typeof localCalendarDays>;
   offline: boolean;
-  emptyLabel: string;
+  emptyLabel: ReactNode;
   threadParent?: ReactNode;
   activeThreadId?: string;
   history?: TimelineHistory;
@@ -354,7 +354,9 @@ export function Timeline({
             onClick={(event) => loadHistory("before", event.currentTarget)}>Load earlier {scope === "thread" ? "replies" : "messages"}</button>
         </div>}
         {history?.error && <p className="timeline-history form-error" role="alert">Could not load more history. Try again.</p>}
-        {messages.length === 0 && pending.length === 0 && !history?.earlier && !history?.newer && <p className="empty">{emptyLabel}</p>}
+        {messages.length === 0 && pending.length === 0 && !history?.earlier && !history?.newer && (
+          typeof emptyLabel === "string" ? <p className="empty">{emptyLabel}</p> : emptyLabel
+        )}
         {messages.map((message, index) => {
           const date = new Date(message.createdAt);
           const previous = messages[index - 1];

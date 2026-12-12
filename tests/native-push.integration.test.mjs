@@ -19,6 +19,8 @@ const appPath = fileURLToPath(new URL("../apps/server/dist/index.js", import.met
 const preloader = fileURLToPath(new URL("./native-push-apns-fixture.mjs", import.meta.url));
 const nativePath = "/api/push/native";
 const subscriptionPath = `${nativePath}/subscription`;
+const readStatePath = `${nativePath}/read-state`;
+const readState = (...references) => `${readStatePath}?${new URLSearchParams(references.map((reference) => ["reference", reference]))}`;
 const teamId = "TEAMABC123";
 const keyId = "KEYABC1234";
 
@@ -176,6 +178,7 @@ test("native mention push flows from an authorized installation to APNs", {
 
   const anonymousDevice = { installationId: randomUUID(), token: randomBytes(32).toString("hex"), accountId: randomUUID() };
   await write(nativePath, {}, 401);
+  await write(readState(randomUUID()), {}, 401);
   await write(subscriptionPath, put(anonymousDevice), 401);
   await write(subscriptionPath, remove(anonymousDevice.installationId), 401);
   const johnnyCookie = await signIn("johnny");
@@ -183,6 +186,9 @@ test("native mention push flows from an authorized installation to APNs", {
   const secondNoraCookie = await signIn("nora");
   const { user: johnny } = await json("/api/session", { cookie: johnnyCookie });
   const { user: nora } = await json("/api/session", { cookie: noraCookie });
+  await write(readStatePath, { cookie: noraCookie }, 400);
+  await write(readState("invalid"), { cookie: noraCookie }, 400);
+  await write(readState(...Array.from({ length: 41 }, () => randomUUID())), { cookie: noraCookie }, 400);
   const device = { ...anonymousDevice, accountId: nora.id };
   const { defaultChannelId: channelId } = await json("/api/chat/channels", { cookie: johnnyCookie });
   assert.ok(channelId);
@@ -230,11 +236,23 @@ test("native mention push flows from an authorized installation to APNs", {
   const first = await mention("private fixture text", firstKey);
   try {
     const firstRequest = await waitFor("the mention at the APNs fixture", () => apns.received[0]);
+    const headers = firstRequest.headers;
+    const reference = headers["apns-id"];
     assert.deepEqual(JSON.parse(firstRequest.body), {
       aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default" },
-      origin: app.origin, path: `/messages/${first.id}`,
+      origin: app.origin, path: `/messages/${first.id}`, readReference: reference,
     });
-    const headers = firstRequest.headers;
+    const unknown = randomUUID();
+    await write(readState(reference), { cookie: noraCookie, origin: "https://example.test" }, 403);
+    assert.deepEqual(await json(readState(reference, unknown), { cookie: noraCookie }), { readReferences: [] });
+    await write(`/api/chat/activity/mentions/${first.id}/read`, post({}, noraCookie), 204);
+    await write(`/api/chat/read?channelId=${channelId}`, post({ threadId: null, through: first.sequence }, johnnyCookie), 200);
+    assert.deepEqual(await json(readState(reference), { cookie: johnnyCookie }), { readReferences: [] }, "their own read receipt does not authorize another account's notice");
+    const confirmed = await request(readState(reference, reference.toUpperCase(), unknown), { cookie: secondNoraCookie });
+    assert.equal(confirmed.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await confirmed.json(), { readReferences: [reference] });
+    await pool.query("update workspace_push_relay_destinations set expires_at = now() - interval '1 second' where reference = $1", [reference]);
+    assert.deepEqual(await json(readState(reference), { cookie: noraCookie }), { readReferences: [] });
     assert.equal(headers[":method"], "POST");
     assert.equal(headers[":path"], `/3/device/${device.token}`);
     assert.equal(headers["apns-topic"], "cloud.eldstad.app");
@@ -296,7 +314,7 @@ test("native mention push flows from an authorized installation to APNs", {
   const { preview, ...genericAlert } = previewPayload;
   assert.deepEqual(genericAlert, {
     aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default", "mutable-content": 1 },
-    origin: app.origin, path: `/messages/${previewMessage.id}`,
+    origin: app.origin, path: `/messages/${previewMessage.id}`, readReference: previewRequest.headers["apns-id"],
   });
   const ephemeral = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "X25519", x: preview.ephemeralKey } });
   const shared = diffieHellman({ privateKey: previewKeys.privateKey, publicKey: ephemeral });
@@ -319,7 +337,7 @@ test("native mention push flows from an authorized installation to APNs", {
   const genericRequest = await waitFor("the generic alert after preview opt-out", () => apns.received[3]);
   assert.deepEqual(JSON.parse(genericRequest.body), {
     aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default" },
-    origin: app.origin, path: `/messages/${afterOptOut.id}`,
+    origin: app.origin, path: `/messages/${afterOptOut.id}`, readReference: genericRequest.headers["apns-id"],
   });
 
   await app.close();

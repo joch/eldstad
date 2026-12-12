@@ -2,7 +2,7 @@
 
 The Capacitor app lets you save multiple Eldstad servers on one device. Each server has its own persistent sign-in and local drafts. Switching via the rail also keeps unsent attachments while the workspace browser stays open. At launch, Eldstad reopens the last signed-in workspace or the first saved workspace with a valid session.
 
-On wider iPad and Mac windows, use the rail beside the channel sidebar to switch workspaces. The edge handle just above the account menu hides or shows the rail. In a compact window, open the rail from Home with the workspace heading or the edge handle. Eldstad remembers the wide and compact choices separately. Choose **Manage workspaces** from the rail to see the picker. On signed-out screens that show a **Workspaces** button, use it to return to the picker.
+On wider iPad and Mac windows, use the rail beside the channel sidebar to switch workspaces. The edge handle just above the account menu hides or shows the rail. In a compact window, open the rail from Home with the workspace heading or the edge handle. Eldstad remembers the wide and compact choices separately. Use the plus after the workspace tiles to open **Manage workspaces** or the bell at the bottom for **Workspace notifications**. On signed-out screens that show a **Workspaces** button, use it to return to the picker.
 
 ## Run locally
 
@@ -19,7 +19,7 @@ Select an iPhone or iPad simulator in Xcode and run the App scheme. The app requ
 
 For the dedicated Mac app, select **My Mac (Mac Catalyst)** in the App scheme. This build requires macOS 14 or later and uses the same workspace picker and hosted web client.
 
-For a two-server test, start two disposable demos on different host ports using the setup in the repository README. Add both URLs, sign in with a different demo user on each server, then switch between them in the rail to check that the sessions persist independently. Removing a server also clears its data on this device.
+For a two-server test, start two disposable demos on different host ports using the setup in the repository README. Add both URLs, sign in with a different demo user on each server, then switch between them in the rail to check that the sessions persist independently. In the picker, **Add and open** checks the server and opens it for sign-in. Choose a saved row to open it or use its **…** button to rename or remove it. Removing a server also clears its data on this device.
 
 ## Apple signing
 
@@ -33,9 +33,9 @@ The client supports same-origin sign-in, such as a workspace password. Google an
 
 ## Native mention notifications
 
-For a self-hosted workspace, follow the [native push guide](../../docs/native-push-relay.md) to connect it to Eldstad Dash. In a signed-in workspace, choose **Alerts** in the workspace rail, choose **Turn on**, and allow notifications in the system prompt. On iPhone, open the rail from Home first. Use the same control to turn notifications off for that workspace. Test delivery on a physical device with a signed build by mentioning the opted-in account from another account.
+For a self-hosted workspace, follow the [native push guide](../../docs/native-push-relay.md) to connect it to Eldstad Dash. In a signed-in workspace, open **Workspace notifications** using the bell in the rail, choose **Turn on push**, and allow notifications in the system prompt. On iPhone, open the rail from Home. Use the same control to turn notifications off for that workspace. A dot on a workspace tile reports unread items in that workspace’s Activity view. Eldstad checks signed-in workspaces while the rail is visible. While the app is active, it also clears a matching delivered alert from Notification Center after the workspace confirms that the item was read. This requires a server that supports read-state checks and an alert with a recipient-bound reference. Test delivery on a physical device with a signed build by mentioning the opted-in account from another account.
 
-Choose **Show message previews** in **Alerts** to see a short excerpt, sender, and channel for mentions in that workspace. Previews are optional and encrypted for the device. If the device can't decrypt an excerpt, it shows the generic mention alert. The iPhone's **Show Previews** setting controls when notification contents appear on the Lock Screen.
+Choose **Show message previews** in **Workspace notifications** to see a short excerpt, sender, and channel for mentions in that workspace. Previews are optional and encrypted for the device. If the device can't decrypt an excerpt, it shows the generic mention alert. The iPhone's **Show Previews** setting controls when notification contents appear on the Lock Screen.
 
 ## Internal TestFlight push diagnostic
 

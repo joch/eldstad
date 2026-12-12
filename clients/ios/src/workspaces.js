@@ -12,6 +12,13 @@ function parseUrl(value, base) {
   }
 }
 
+export function workspaceMonogram(name) {
+  const graphemes = new Intl.Segmenter();
+  return name.trim().split(/\s+/, 2)
+    .map((word) => graphemes.segment(word).containing(0)?.segment)
+    .join("").toLocaleUpperCase();
+}
+
 export function workspaceAddress(input) {
   const address = input.trim();
   return !address || /^[a-z][a-z\d+.-]*:\/\//i.test(address) ? address : `https://${address}`;
