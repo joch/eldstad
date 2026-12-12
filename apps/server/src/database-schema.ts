@@ -1,6 +1,6 @@
 import type {
   AgentApprovalDraftEdits, AgentOAuthScope, AgentScope, AiProviderKind, BuiltInAgentListenEvent,
-  BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelKind, ChannelPushMode,
+  BuiltInAgentProviderInput, BuiltInAgentRun, ChannelCreationPolicy, ChannelKind, ChannelPushMode, DefaultChannelMode,
   ChannelAgentScheduleInput, ChannelAgentWorkflowInput, ChannelPostingPolicy, ChannelSupportCase, ChannelSupportCaseImpact, ChannelSupportWorkflowInput, ChannelVisibility,
   ComposerDraftContent, MessageReactionEmoji, ModerationResolutionAction, ScheduledChannelAgentPageReadReason, ScheduledChannelAgentRun, ScheduledChannelAgentRunEvent,
   ScheduledChannelAgentRunErrorCode, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
@@ -214,6 +214,7 @@ export interface Tables {
     role: WorkspaceMember["role"];
     joined_at: Generated<Date>;
     revoked_at: Date | null;
+    default_channel_push: DefaultChannelMode | null;
     followed_thread_push: Generated<boolean>;
     moderation_report_push: Generated<boolean>;
     profile_title: Generated<string>;

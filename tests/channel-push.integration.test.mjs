@@ -135,6 +135,59 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
   assert.deepEqual(Object.keys(followedReply), ["web"]);
   assert.equal(followedReply.web.payload.kind, "thread");
 
+  const setDefault = (defaultChannelMode) => store.setPushPreferences(recipient.id, { defaultChannelMode });
+  await t.test("inherited defaults apply at enqueue and delivery across Web Push, APNs and Dash", async () => {
+    await expectChannelAlert((await post(mention)).id, true);
+    await post(plain, root.id);
+    await setDefault("all");
+    const pending = await drain();
+    assert.deepEqual(Object.keys(pending), ["web"], "changing defaults does not promote a queued thread alert");
+    assert.equal(pending.web.payload.kind, "thread");
+    assert.equal(await store.getChannelPushMode(recipient.id, room.id), "default");
+    assert.equal((await store.getPushPreferences(author.id)).defaultChannelMode, null);
+    await expectChannelAlert((await post()).id);
+    await expectChannelAlert((await post(plain, root.id)).id);
+    const hook = await webhook({ content: "Build complete." }, randomUUID(), "?wait=true");
+    assert.equal(hook.statusCode, 200);
+    await expectChannelAlert(hook.json().id);
+
+    await post();
+    await setDefault("mentions");
+    assert.deepEqual(await drain(), {}, "queued ordinary alerts recheck the default");
+    await post(plain, root.id);
+    assert.equal((await webhook({ text: "Build complete." }, randomUUID())).statusCode, 200);
+    assert.deepEqual(await drain(), {}, "Mentions only excludes followed replies and webhooks");
+    await expectChannelAlert((await post(mention)).id, true);
+    await post(mention);
+    await setDefault("muted");
+    assert.deepEqual(await drain(), {}, "queued mentions recheck the default");
+    const silent = await post(mention);
+    await post(plain, root.id);
+    assert.ok((await store.activity(recipient.id)).mentions.some(({ messageId, unread }) => messageId === silent.id && unread));
+    await setDefault("all");
+    assert.deepEqual(await drain(), {}, "unmuting does not replay missed mentions or followed replies");
+
+    await setMode("muted");
+    await post(mention);
+    assert.deepEqual(await drain(), {}, "explicit mute wins over All messages");
+    await setMode("mentions");
+    await post();
+    assert.deepEqual(await drain(), {}, "explicit Mentions only wins over All messages");
+    await setDefault("muted");
+    await expectChannelAlert((await post(mention)).id, true);
+    await setMode("all");
+    await expectChannelAlert((await post()).id);
+    await setMode("default");
+    await post(mention);
+    assert.deepEqual(await drain(), {}, "Use my defaults restores the inherited mute");
+    await setDefault(null);
+    assert.deepEqual(await store.getPushPreferences(recipient.id), { defaultChannelMode: null, followedThreads: true });
+    await post(plain, root.id);
+    const restored = await drain();
+    assert.deepEqual(Object.keys(restored), ["web"]);
+    assert.equal(restored.web.payload.kind, "thread");
+  });
+
   await setMode("all");
   assert.deepEqual(await drain(), {}, "changing preference does not replay old posts");
   const ordinary = await post();
@@ -192,6 +245,7 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
   await setMode("muted");
   assert.deepEqual(await drain(), {}, "muting suppresses a mention already queued");
 
+  await setDefault("muted");
   const direct = await store.openDirectMessage(author.id, recipient.id);
   await post(mention, null, direct.id);
   const dm = await drain();
@@ -206,4 +260,25 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
   await store.setPrivateChannelMember(author.id, room.id, recipient.id, false);
   assert.deepEqual(await drain(), {}, "losing channel access suppresses pending ordinary channel alerts");
   assert.deepEqual(await readReferences(replyRefs), [], "a read receipt cannot confirm an alert after channel access was revoked");
+
+  await t.test("a member's default stays with the workspace when active membership changes", async () => {
+    const { rows: [other] } = await pool.query(
+      "insert into workspaces (installation_id, slug, name) select id, 'other', 'Other' from installation returning id",
+    );
+    await pool.query("insert into workspace_members (workspace_id, user_id, role, revoked_at) values ($1, $2, 'member', now())",
+      [other.id, recipient.id]);
+    await setDefault("all");
+    const activate = (id) => pool.query(
+      "update workspace_members set revoked_at = case when workspace_id = $1 then null else now() end where user_id = $2",
+      [id, recipient.id],
+    );
+    await pool.query("update workspace_members set revoked_at = null where user_id = $1", [recipient.id]);
+    await assert.rejects(setDefault("muted"), { statusCode: 404 }, "an ambiguous membership cannot update both workspaces");
+    await activate(other.id);
+    assert.equal((await store.getPushPreferences(recipient.id)).defaultChannelMode, null);
+    await setDefault("mentions");
+    const { rows: [home] } = await pool.query("select workspace_id from channels where id = $1", [room.id]);
+    await activate(home.workspace_id);
+    assert.equal((await store.getPushPreferences(recipient.id)).defaultChannelMode, "all");
+  });
 });

@@ -116,6 +116,26 @@ test("Activity and follow changes respect private channel access", async () => {
   await follow(member, root.id, false, 404);
 });
 
+test("channel defaults persist per member independently of followed replies and device registration", async () => {
+  const [owner, member] = await signInDemo();
+  const config = (cookie) => json("/api/push/config", { cookie });
+  const update = (cookie, defaultChannelMode) =>
+    request("/api/push/preferences", { method: "PATCH", cookie, body: { defaultChannelMode } });
+  const ownerBefore = await config(owner);
+  const memberBefore = await config(member);
+  assert.equal((await update(undefined, "all")).status, 401);
+  assert.equal((await update(member, "default")).status, 400, "a workspace default cannot inherit itself");
+  try {
+    for (const defaultChannelMode of ["all", "mentions", "muted", null]) {
+      assert.equal((await update(member, defaultChannelMode)).status, 204);
+      assert.deepEqual(await config(member), { ...memberBefore, defaultChannelMode });
+      assert.deepEqual(await config(owner), ownerBefore);
+    }
+  } finally {
+    assert.equal((await update(member, memberBefore.defaultChannelMode)).status, 204);
+  }
+});
+
 test("followed reply push settings persist per signed-in account", async () => {
   const [owner, member] = await signInDemo();
   const config = "/api/push/config";

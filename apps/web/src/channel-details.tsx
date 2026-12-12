@@ -3,6 +3,7 @@ import type { ChannelPerson, ChannelPushMode, ChatAuthor, ChatChannel, ChatMessa
 import { CopyLinkAction } from "./action-menu";
 import { api, ApiError } from "./api";
 import { Avatar } from "./avatar";
+import { channelNotificationHints, channelNotificationOptions } from "./channel-notification-options";
 import { ChannelTopicText } from "./channel-topic-text";
 import { ChatIcon } from "./chat-icons";
 import { OptionPicker } from "./search-channel-picker";
@@ -151,15 +152,11 @@ export function ChannelDetails({ channel, workspace, sharing, url, pinsCursor, o
 
 const notificationModes = [
   { id: "default", label: "Use my defaults" },
-  { id: "all", label: "All messages" },
-  { id: "mentions", label: "Mentions only" },
-  { id: "muted", label: "Muted" },
-] as const satisfies readonly { id: ChannelPushMode; label: string }[];
+  ...channelNotificationOptions,
+] as const;
 const notificationHints: Record<ChannelPushMode, string> = {
-  default: "Mentions, plus replies in followed threads if you’ve enabled those alerts.",
-  all: "Push notifications for new posts and replies, including webhook posts.",
-  mentions: "Push notifications when someone mentions you or one of your roles.",
-  muted: "Push is off for this channel. Activity and unread badges stay on.",
+  default: "Change your default for this workspace in Settings → Personal → Notifications.",
+  ...channelNotificationHints,
 };
 
 type ChannelNotificationState = { kind: "loading" | "failed" | "unavailable" }

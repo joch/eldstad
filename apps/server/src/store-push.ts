@@ -1,4 +1,4 @@
-import type { ChatNativePushSubscription, ChatPushPreferences, ChatPushSubscription, UpdateChatPushPreferences } from "@eldstad/protocol";
+import type { ChannelPushMode, ChatNativePushSubscription, ChatPushPreferences, ChatPushSubscription, UpdateChatPushPreferences } from "@eldstad/protocol";
 import { sql } from "kysely";
 import { DatabaseError } from "pg";
 import type { Database } from "./database-schema.js";
@@ -27,20 +27,37 @@ export type AuthorizedPush = { kind: PushKind;
 const PUSH_RETRY_SECONDS = [5, 30, 120, 300];
 export const PUSH_SUBSCRIPTION_LIMIT = 16;
 
-export async function getPushPreferences(database: Database, userId: string): Promise<ChatPushPreferences> {
-  const membership = await database.selectFrom("workspace_members as member")
+// Use the same rule for enqueue and delivery so preference changes also affect pending jobs.
+// Only the original unset mode consults the optional followed-thread Web Push preference.
+const effectiveChannelMode = sql<ChannelPushMode>`coalesce(nullif(member.push_mode, 'default'), workspace_member.default_channel_push, 'default')`;
+
+// An installation serves one workspace. Never guess or write to multiple memberships
+// if the account has ambiguous active membership during a workspace transition.
+async function pushMembership(database: Database, userId: string) {
+  const memberships = await database.selectFrom("workspace_members as member")
     .innerJoin("workspaces as workspace", "workspace.id", "member.workspace_id")
-    .select(["member.followed_thread_push", "member.moderation_report_push", "member.role", "workspace.demo"])
-    .where("member.user_id", "=", userId).where("member.revoked_at", "is", null).executeTakeFirst();
-  if (!membership) throw unavailable();
-  return { followedThreads: membership.followed_thread_push, ...(!membership.demo && membership.role !== "member"
-    && { moderationReports: membership.moderation_report_push }) };
+    .select(["member.workspace_id", "member.default_channel_push", "member.followed_thread_push",
+      "member.moderation_report_push", "member.role", "workspace.demo"])
+    .where("member.user_id", "=", userId).where("member.revoked_at", "is", null).limit(2).execute();
+  if (memberships.length !== 1) throw unavailable();
+  return memberships[0]!;
+}
+
+export async function getPushPreferences(database: Database, userId: string): Promise<ChatPushPreferences> {
+  const membership = await pushMembership(database, userId);
+  return {
+    defaultChannelMode: membership.default_channel_push,
+    followedThreads: membership.followed_thread_push,
+    ...(!membership.demo && membership.role !== "member" && { moderationReports: membership.moderation_report_push }),
+  };
 }
 
 export async function setPushPreferences(database: Database, userId: string,
-  { followedThreads, moderationReports }: UpdateChatPushPreferences): Promise<void> {
-  let update = database.updateTable("workspace_members").set({ followed_thread_push: followedThreads,
-    moderation_report_push: moderationReports }).where("user_id", "=", userId).where("revoked_at", "is", null);
+  { defaultChannelMode, followedThreads, moderationReports }: UpdateChatPushPreferences): Promise<void> {
+  const membership = await pushMembership(database, userId);
+  let update = database.updateTable("workspace_members").set({
+    default_channel_push: defaultChannelMode, followed_thread_push: followedThreads, moderation_report_push: moderationReports,
+  }).where("workspace_id", "=", membership.workspace_id).where("user_id", "=", userId).where("revoked_at", "is", null);
   if (moderationReports !== undefined) {
     update = update.where("role", "in", ["owner", "admin"]).where("workspace_id", "in",
       database.selectFrom("workspaces").select("id").where("demo", "=", false));
@@ -196,7 +213,7 @@ export async function authorizedPush(database: Database, job: PushJob): Promise<
     return { kind: "moderation", subscription: { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } } };
   }
   const recipient = sql<string>`coalesce(web_device.user_id, native_device.user_id)`;
-  const eligibleMention = sql<boolean>`(${isRoomChannel} and member.push_mode <> 'muted' and mention.activity_read = false)`;
+  const eligibleMention = sql<boolean>`(${isRoomChannel} and ${effectiveChannelMode} <> 'muted' and mention.activity_read = false)`;
   const row = await database.selectFrom("mention_push_jobs as job")
     .leftJoin("push_subscriptions as web_device", (join) => join.onRef("web_device.id", "=", "job.subscription_id")
       .onRef("web_device.binding_id", "=", "job.binding_id"))
@@ -248,15 +265,15 @@ export async function authorizedPush(database: Database, job: PushJob): Promise<
       .when(eligibleMention).then("mention" as const)
       .when(filter.and([
         isRoomChannel,
-        filter("member.push_mode", "=", "all"),
+        filter(effectiveChannelMode, "=", "all"),
         filter("job.channel_message_eligible", "=", true),
         filter("mention.activity_read", "is distinct from", true),
       ])).then("channel" as const)
       .when(filter.and([
         isRoomChannel,
         filter.or([
-          filter("member.push_mode", "=", "default"),
-          filter.and([filter("member.push_mode", "=", "all"), filter("mention.activity_read", "is distinct from", true)]),
+          filter(effectiveChannelMode, "=", "default"),
+          filter.and([filter(effectiveChannelMode, "=", "all"), filter("mention.activity_read", "is distinct from", true)]),
         ]),
         filter("job.followed_thread_eligible", "=", true),
         filter("workspace_member.followed_thread_push", "=", true),
@@ -316,7 +333,7 @@ export async function threadPushRecipients(database: Database, workspaceId: stri
     .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.user_id", "=", "member.user_id")
       .on("workspace_member.workspace_id", "=", workspaceId))
     .where("member.channel_id", "=", channelId).where("member.user_id", "!=", authorId)
-    .where("member.push_mode", "in", ["default", "all"])
+    .where(effectiveChannelMode, "in", ["default", "all"])
     .where("workspace_member.revoked_at", "is", null).where("workspace_member.followed_thread_push", "=", true)
     .where((filter) => filter.exists(followedThreads(database, filter.ref("member.user_id")).select("root.id")
       .where("root.channel_id", "=", channelId).where("root.id", "=", threadId)))
@@ -328,14 +345,14 @@ export async function queuePush(database: Database, channelId: string, messageId
   { web, native }: { web: boolean; native: boolean }) {
   // Only new posts can produce an ordinary channel notification. An edit can add mentions.
   const channelMessage = authorId === undefined ? sql<boolean>`false`
-    : sql<boolean>`(${isRoomChannel} and member.push_mode = 'all' and member.user_id is distinct from ${authorId})`;
+    : sql<boolean>`(${isRoomChannel} and ${effectiveChannelMode} = 'all' and member.user_id is distinct from ${authorId})`;
   const members = database.selectFrom("channel_members as member")
     .innerJoin("channels as channel", "channel.id", "member.channel_id")
     .innerJoin("workspace_members as workspace_member", (join) => join.onRef("workspace_member.user_id", "=", "member.user_id")
       .onRef("workspace_member.workspace_id", "=", "channel.workspace_id"))
     .where("member.channel_id", "=", channelId)
     .where("workspace_member.revoked_at", "is", null)
-    .where((filter) => filter.or([isDirectChannel, filter("member.push_mode", "!=", "muted")]));
+    .where((filter) => filter.or([isDirectChannel, filter(effectiveChannelMode, "!=", "muted")]));
   if (web && (recipients.length || threadRecipients.length || authorId !== undefined)) {
     const userIds = [...new Set([...recipients, ...threadRecipients])];
     const devices = await members.innerJoin("push_subscriptions as device", "device.user_id", "member.user_id")
