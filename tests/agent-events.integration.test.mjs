@@ -288,6 +288,7 @@ test("all public channels excludes private rooms, DMs and archived rooms from au
   const { agent, token, path } = await provision(t, owner, { allPublicChannels: true, channelIds: [] });
   for (const room of [privateRoom, direct]) {
     assert.equal(await canMentionAgent(sender, room.id, agent.id), false);
+    await callTool(t, token, "eldstad_post_message", { channelId: room.id, body: "Blocked", idempotencyKey: randomUUID() }, "unavailable");
     const root = await postMessage(sender, room.id, "Outside the automatic grant.");
     await callTool(t, token, "eldstad_read_thread", { threadRef: root.id }, "unavailable");
     await callTool(t, token, "eldstad_read_channel_history", { channelId: room.id }, "unavailable");
@@ -298,12 +299,15 @@ test("all public channels excludes private rooms, DMs and archived rooms from au
     body: { allPublicChannels: true, channelIds: [privateRoom.id] } });
   assert.deepEqual(expanded, { ...agent, channelIds: [privateRoom.id] });
   assert.equal(await canMentionAgent(sender, privateRoom.id, agent.id), true);
+  const privatePost = { channelId: privateRoom.id, body: "Explicit access", idempotencyKey: randomUUID() };
+  assert.equal((await callTool(t, token, "eldstad_post_message", privatePost)).message.author.id, agent.id);
   const privateMessages = await watch(t, token, "message.created", { channelId: privateRoom.id }, null);
   const privateMessage = await postMessage(sender, privateRoom.id, "This room was explicitly granted.", { mention: agent });
   assert.equal((await event(privateMessages.stream, "event")).data.messageId, privateMessage.id);
   assert.equal((await request(membership, { cookie: sender, method: "DELETE" })).status, 204);
   assert.equal((await event(privateMessages.stream, "terminated")).error.code, -32024);
   assert.equal(await canMentionAgent(sender, privateRoom.id, agent.id), false);
+  await callTool(t, token, "eldstad_post_message", privatePost, "unavailable");
   await callTool(t, token, "eldstad_read_thread", { threadRef: privateMessage.id }, "unavailable");
   assert.equal(await canMentionAgent(sender, publicRoom.id, agent.id), true);
 

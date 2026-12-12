@@ -5324,10 +5324,7 @@ export class ChatStore {
       .innerJoin("user as owner", "owner.id", "agents.owner_id")
       .select(["agents.id", "agents.name", "agents.public_channel_workspace_id",
         "owner.id as owner_id", "owner.name as owner_name", "membership.role", "workspace_member.role as workspace_role",
-        "channel.kind", "channel.posting_policy"])
-      .$if(scope === "channels:write", (query) => query.innerJoin("agent_channel_grants as destination", (join) => join
-        .onRef("destination.agent_id", "=", "agents.id").onRef("destination.channel_id", "=", "channel.id")
-        .on("destination.revoked_at", "is", null)));
+        "channel.kind", "channel.posting_policy"]);
     const locked = writing ? await this.lockChannel(database, channelId) : undefined;
     // Serialize writes by this agent across channels for its per-agent idempotency keys.
     if (writing) {

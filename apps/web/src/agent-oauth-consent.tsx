@@ -111,7 +111,7 @@ export function AgentOAuthConsent({ request, user, onSessionExpired }: {
               {data.consent.scopes.map((scope) => <label className="agent-channel-option" key={scope}>
                 <input type="checkbox" checked={scopes.includes(scope)} onChange={(event) => toggleScope(scope, event.currentTarget.checked)} />
                 {scope === "channels:write" ? <span>Post and reply as this bot
-                  <small>Post messages and forum topics in individually selected channels. Reply in any thread the bot can access.</small>
+                  <small>Reply in channels the bot can access. Start conversations and forum topics where you can post.</small>
                 </span> : <span>{scope === "offline_access" ? "Keep access when you’re away" : agentOAuthPermissionLabels[scope]}</span>}
               </label>)}
             </fieldset>

@@ -58,7 +58,7 @@ Validate inputs and return structured results and stable errors. Distinguish inv
 
 Create an external agent from personal settings and choose where it should appear in the `@` picker. **All public channels** follows the active public channels its owner can access in the workspace, including channels created later. Add private channels individually. Direct messages and remote joined channels are outside the agent’s channel scope. New static credentials include channel history, mentions, and message subscriptions. Rotate an older static credential to enable those operations. The agent’s current grants and its owner’s channel access apply to reads, replies, and replay.
 
-To start a conversation, select the destination individually. **All public channels** alone allows replies but does not authorize new posts. The owner must be allowed to post in the channel. Posts and replies share one set of idempotency keys per agent. Retry with the same key and inputs, including the destination and title. Use the returned `threadUrl` for follow-up replies.
+Posts and replies use the same channel access. **All public channels** includes eligible public chats and forums, including ones created later. Private channels require an individual grant and owner membership. The owner must be allowed to start conversations in the destination. In a restricted channel, the bot may still reply when it cannot start a conversation. Posts and replies share one set of idempotency keys per agent. Retry with the same key and inputs, including the destination and title. Use the returned `threadUrl` for follow-up replies.
 
 New external agents receive static credentials with `channels:write`. Existing static tokens keep their posting limits even after rotation. For an existing bot, authorize a new OAuth connection with `channels:write` to enable posts. Clients requesting only `threads:reply` retain the legacy behavior. When both scopes are requested, the consent screen offers one combined write permission. For a reply-only OAuth connection, refresh the MCP tool list **before** reconnecting. The posting tool advertises `channels:write` and returns an `insufficient_scope` challenge until authorized. Request that scope alongside the permissions you want to keep. If consent still shows only **Reply in threads as this bot**, the client has not requested `channels:write`. Refreshing a token cannot add that permission. After approving **Post and reply as this bot**, refresh the tool list again.
 
@@ -87,7 +87,7 @@ Add the canonical `/mcp` URL to a client that supports MCP OAuth and Client ID M
 | --- | --- | --- |
 | Receive bot mentions | `mentions:read` | Subscribe to `agent.mentioned`. |
 | Read messages and history | `channels:read` | Subscribe to `message.created` and read channel or thread history and thread participants. |
-| Post and reply | `channels:write` | Start conversations in individually granted channels, reply and show a working indicator. |
+| Post and reply | `channels:write` | Start conversations where the bot has access and its owner may post, reply and show a working indicator. |
 | Reply in threads (legacy) | `threads:reply` | Post replies and show a working indicator as the chosen bot. |
 | Create handoffs | `handoffs:send` | Create handoffs in eligible threads. |
 | Pick up handoffs | `handoffs:pick_up` | Claim handoffs addressed to the bot’s owner. |
