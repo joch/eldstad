@@ -334,6 +334,7 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 .delete-message-buttons button[aria-disabled="true"] { cursor: default; opacity: .6; }
 .delete-message-dialog .primary { background: var(--danger); }
 .delete-message-dialog .primary:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--danger) 88%, var(--ink)); }
+.message-menu-items .manual-copy-hint { margin: 4px 8px 8px; color: var(--quiet); font-size: 12px; }
 .message-menu-items input {
   width: 100%;
   min-width: 0;

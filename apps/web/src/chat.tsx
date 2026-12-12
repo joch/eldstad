@@ -8,6 +8,7 @@ import { api, ApiError, messageForError } from "./api";
 import type { BrowserSession, CompanySsoResult } from "./api";
 import { AccountSettings } from "./account-settings";
 import type { SettingsEntry } from "./account-settings";
+import { messageDestination } from "./copy-link";
 import { ActionMenu, CopyLinkAction } from "./action-menu";
 import { ActivityInbox } from "./activity-inbox";
 import type { ActivityDestination } from "./activity-inbox";
@@ -1649,9 +1650,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }
 
   function renderMessageControls(message: ChatMessage, onEdit?: () => void, inThread = false) {
-    const permalink = sharedLink
-      ? chatPath({ kind: "shared", id: sharedLink.id, threadId: message.threadId ?? undefined, messageId: message.id })
-      : "/messages/" + encodeURIComponent(message.id);
+    const permalink = chatPath(messageDestination(message, inThread, sharedLink?.id));
     const scopeId = message.threadId ?? channel?.id;
     const scope = "read:" + scopeId;
     const markUnread = selectedLocalId && scopeId && message.author.id !== user.id ? () => {
