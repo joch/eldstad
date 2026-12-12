@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
+import { copyLink } from "./copy-link";
 import { ChatIcon } from "./chat-icons";
 
 const menus = {
@@ -86,11 +87,10 @@ export function CopyLinkAction({ url, target }: { url: string; target: "message"
   const [copyStatus, setCopyStatus] = useState<"copied" | "manual">();
   const copyField = useRef<HTMLInputElement>(null);
 
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(url);
+  async function handleCopy() {
+    if (await copyLink(url, navigator.clipboard, document)) {
       setCopyStatus("copied");
-    } catch {
+    } else {
       setCopyStatus("manual");
       requestAnimationFrame(() => {
         copyField.current?.focus();
@@ -101,9 +101,12 @@ export function CopyLinkAction({ url, target }: { url: string; target: "message"
 
   const channel = target === "channel";
   return <>
-    <button type="button" onClick={() => void copyLink()}><ChatIcon name="link" /> {copyStatus === "copied"
+    <button type="button" onClick={() => void handleCopy()}><ChatIcon name="link" /> {copyStatus === "copied"
       ? "Link copied" : channel ? "Copy channel link" : "Copy link"}</button>
     {copyStatus === "copied" && <span className="sr-only" role="status">{channel ? "Channel" : "Message"} link copied.</span>}
-    {copyStatus === "manual" && <input ref={copyField} type="url" aria-label={channel ? "Channel link" : "Message link"} value={url} readOnly />}
+    {copyStatus === "manual" && <>
+      <span className="manual-copy-hint" role="status">Copy this link manually</span>
+      <input ref={copyField} type="url" aria-label={channel ? "Channel link" : "Message link"} value={url} readOnly />
+    </>}
   </>;
 }
