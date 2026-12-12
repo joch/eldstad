@@ -16,7 +16,10 @@
   --scrim: rgb(35 31 37 / 42%);
   background: var(--paper);
   color: var(--ink);
-  font: 1rem/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font: 1rem -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font: -apple-system-body;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -52,8 +55,8 @@ body {
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-items: start;
-  padding: max(2rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right))
-    max(2rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  padding: max(32px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    max(32px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
 }
 
 /* Keep scrolled content out of the system status bar. */
@@ -67,7 +70,7 @@ body::before {
   pointer-events: none;
 }
 
-main { width: min(100%, 34rem); margin-block: clamp(0rem, 6svh - 1rem, 4rem); }
+main { container-type: inline-size; width: min(100%, 34rem); margin-block: clamp(0rem, 6svh - 1rem, 4rem); }
 header { display: flex; align-items: center; gap: .875rem; margin-bottom: 1.5rem; }
 .brand-mark {
   width: 2.75rem;
@@ -75,11 +78,11 @@ header { display: flex; align-items: center; gap: .875rem; margin-bottom: 1.5rem
   border-radius: 28%;
   background: url(../../../apps/web/public/icons/apple-touch-icon.png) center / cover;
 }
-h1 { font-size: clamp(1.75rem, 7vw, 2rem); line-height: 1.16; letter-spacing: -.04em; }
+h1 { font-size: clamp(min(1.2rem, 16cqw), max(30px, 7vw), 2rem); line-height: 1.16; letter-spacing: -.04em; }
 h2 { font-size: 1.125rem; line-height: 1.3; letter-spacing: -.025em; }
 main:has(.saved-panel[hidden]) { max-width: 25rem; margin-block: auto; padding-bottom: 8svh; }
 main:has(.saved-panel[hidden]) header { flex-direction: column; text-align: center; gap: 1.25rem; margin-bottom: 2rem; }
-main:has(.saved-panel[hidden]) .brand-mark { width: 4.5rem; }
+main:has(.saved-panel[hidden]) .brand-mark { width: 72px; }
 
 /* WKWebView pans the welcome mark under the camera when the keyboard appears. */
 @media (max-width: 34rem) and (pointer: coarse) {
@@ -125,7 +128,7 @@ button.open-button {
 .workspace-name { font-size: 1rem; font-weight: 620; }
 .workspace-origin { color: var(--quiet); font-size: .8125rem; }
 button svg { display: block; flex-shrink: 0; color: var(--quiet); }
-button.options-button { display: grid; place-items: center; width: 2.75rem; padding: 0; }
+button.options-button { display: grid; place-items: center; width: 44px; padding: 0; }
 .workspace-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
 .add-panel { margin-top: 2rem; }
 form:not(.dialog-body) { display: grid; gap: 1.25rem; margin-top: 1rem; }
@@ -133,19 +136,20 @@ form:not(.dialog-body) { display: grid; gap: 1.25rem; margin-top: 1rem; }
 .field label { font-size: .9375rem; font-weight: 600; }
 .field-hint { color: var(--quiet); font-size: .875rem; text-wrap: pretty; }
 input {
+  font-size: max(16px, 1rem);
   min-width: 0;
   width: 100%;
-  min-height: 3.125rem;
-  padding: .625rem .875rem;
+  min-height: 50px;
+  padding: 10px 14px;
   border: 1px solid var(--control);
   border-radius: .8125rem;
   background: var(--surface);
   color: var(--ink);
 }
-input::placeholder { color: var(--quiet); opacity: .85; }
+input::placeholder { font-size: min(1em, 9cqw); color: var(--quiet); opacity: .85; }
 button {
-  min-height: 2.75rem;
-  padding: .4375rem .75rem;
+  min-height: 44px;
+  padding: 7px 12px;
   border: 1px solid transparent;
   border-radius: .8125rem;
   background: transparent;
@@ -155,7 +159,7 @@ button {
 }
 .primary-button { background: var(--accent); color: var(--accent-text); }
 .primary-button:hover:not(:disabled) { background: var(--accent-hover); }
-#add-button { min-height: 3.125rem; font-size: 1rem; font-weight: 600; }
+#add-button { min-height: 50px; font-size: 1rem; font-weight: 600; }
 input[aria-invalid="true"] { border-color: var(--danger); }
 .cancel-button { border-color: var(--divider); }
 :is(.open-button, .options-button, .cancel-button, .rename-button, .remove-button):hover:not(:disabled),
@@ -168,20 +172,22 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .saved-panel .error-message:not(:empty) { margin-top: .625rem; }
 
 dialog {
-  --modal-top: max(1rem, env(safe-area-inset-top, 0px));
-  --modal-right: max(1rem, env(safe-area-inset-right, 0px));
-  --modal-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
-  --modal-left: max(1rem, env(safe-area-inset-left, 0px));
+  container-type: inline-size;
+  --modal-top: max(16px, env(safe-area-inset-top, 0px));
+  --modal-right: max(16px, env(safe-area-inset-right, 0px));
+  --modal-bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  --modal-left: max(16px, env(safe-area-inset-left, 0px));
   inset: var(--modal-top) var(--modal-right) var(--modal-bottom) var(--modal-left);
+  max-width: none;
   width: min(27rem, calc(100% - var(--modal-left) - var(--modal-right)));
   max-height: calc(100dvh - var(--modal-top) - var(--modal-bottom));
   padding: 0;
   color: var(--ink);
 }
 dialog::backdrop { background: var(--scrim); }
-.dialog-body { display: grid; gap: .75rem; padding: 1.25rem; }
+.dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 20px; }
 .dialog-body p:not(.error-message) { color: var(--quiet); font-size: .9375rem; overflow-wrap: anywhere; }
-.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: .375rem; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -189,4 +195,22 @@ dialog::backdrop { background: var(--scrim); }
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* Make space for the name and address at larger Dynamic Type sizes. */
+@container (max-width: 17em) {
+  header .brand-mark, .workspace-avatar, .open-button svg { display: none; }
+  .workspace-card { gap: 4px; margin-inline: 8px; }
+  button.open-button { padding: 8px; }
+  .add-panel, form:not(.dialog-body) { margin-top: 20px; }
+  header, main:has(.saved-panel[hidden]) header { margin-bottom: 20px; }
+  .dialog-body { padding: 12px; }
+  .dialog-body h2 { font-size: min(1.125rem, 15cqw); }
+  #rename-workspace label { position: absolute; clip-path: inset(50%); }
+}
+
+/* Leave room for both actions above the keyboard on compact phones. */
+@container (max-width: 10em) {
+  #rename-workspace h2 { font-size: 10cqw; }
+  #rename-workspace .dialog-actions button { font-size: 8cqw; padding-inline: 8px; }
 }
