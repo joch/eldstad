@@ -53,7 +53,7 @@ async function oauthFixture(t, signingKey) {
         ...(agent && { references: [{ kind: "agent", id: agent.id, start: 0, end: agent.name.length + 1 }] }) } });
     return message;
   }
-  return { clientId, owner, member, channel, bot, post };
+  return { clientId, owner, member, channel, bot, post, pool };
 }
 
 async function authorize(clientId, { cookie, prompt, scope = allScopes, redirectUri = callback } = {}) {
@@ -278,6 +278,10 @@ test("read-only OAuth with proof-bound tokens grants history without mentions, w
   assert.deepEqual(new Set(tools.result?.tools.map(({ name }) => name)), new Set([
     "eldstad_read_channel_history", "eldstad_read_thread", "eldstad_list_thread_participants",
   ]));
+  const denied = await exchange(token, "tools/call", { name: "eldstad_post_message", arguments: {
+    channelId: channel.id, body: "Blocked", idempotencyKey: randomUUID(),
+  } }, "eldstad_post_message", proof(resource, token));
+  assert.ok(denied.error || denied.result?.isError);
   const replay = await mcp(token, "tools/list", {}, undefined, listingProof);
   assert.equal(replay.status, 401);
   assert.match(replay.headers.get("www-authenticate") ?? "", /^DPoP\b/);
@@ -338,4 +342,49 @@ test("signed MCP client connects with PKCE and a read-only channel grant", { ski
   assert.ok((await history(channel.id)).result.structuredContent.messages);
   await json(`/api/agents/${agent.id}/channels`, { method: "PUT", cookie: owner, body: { channelIds: [] } });
   assert.equal((await history(channel.id)).result.isError, true);
+});
+
+test("one OAuth write permission covers posting and replying without granting history", { skip }, async (t) => {
+  const { clientId, owner, channel, bot } = await oauthFixture(t);
+  const { agent } = await bot("Channel writer");
+  const { id, verifier } = await authorize(clientId, { cookie: owner, scope: "channels:write threads:reply channels:read" });
+  const preview = await json(`${consentPath}?request=${id}`, { cookie: owner });
+  assert.deepEqual(preview.scopes, ["channels:read", "channels:write"]);
+  const { redirectTo } = await json(consentPath, { method: "POST", cookie: owner,
+    body: { request: id, accept: true, agentId: agent.id, scopes: ["channels:write"] } });
+  const code = new URL(redirectTo).searchParams.get("code");
+  const response = await tokenExchange(clientId, { grant_type: "authorization_code", code, redirect_uri: callback, code_verifier: verifier });
+  assert.equal(response.status, 200);
+  const { access_token: token } = await response.json();
+  const { result } = await exchange(token, "tools/list", {});
+  assert.deepEqual(result.tools.map(({ name }) => name), ["eldstad_post_message", "eldstad_reply_to_thread", "eldstad_set_thread_working"]);
+  for (const tool of result.tools) assert.deepEqual(tool._meta.securitySchemes, [{ type: "oauth2", scopes: ["channels:write"] }]);
+  const call = async (name, args) => (await exchange(token, "tools/call", { name, arguments: args }, name)).result.structuredContent;
+  const args = { channelId: channel.id, body: "First post", idempotencyKey: randomUUID() };
+  const root = await call("eldstad_post_message", args);
+  assert.equal(root.message.author.id, agent.id);
+  assert.equal(root.threadUrl, `${origin}/threads/${root.message.id}`);
+  const reply = await call("eldstad_reply_to_thread", { threadRef: root.threadUrl, body: "Follow-up", idempotencyKey: randomUUID() });
+  assert.equal(reply.message.threadId, root.message.id);
+  await json(`/api/agents/${agent.id}/channels`, { method: "PUT", cookie: owner, body: { channelIds: [] } });
+  assert.equal((await call("eldstad_post_message", args)).error.code, "unavailable");
+});
+
+test("legacy static credentials keep reply-only writes across rotation", { skip }, async (t) => {
+  const { owner, bot, pool, post } = await oauthFixture(t);
+  const { agent, token } = await bot("Legacy writer");
+  await pool.query("update agents set scopes = array['threads:reply', 'channels:read'] where id = $1", [agent.id]);
+  const root = await post("Legacy thread");
+  async function check(credential) {
+    const { result } = await exchange(credential, "tools/list", {});
+    assert.ok(!result.tools.some(({ name }) => name === "eldstad_post_message"));
+    const name = "eldstad_reply_to_thread";
+    const reply = await exchange(credential, "tools/call", { name, arguments: {
+      threadRef: root.id, body: "Still allowed", idempotencyKey: randomUUID(),
+    } }, name);
+    assert.equal(reply.result.structuredContent.message.threadId, root.id);
+  }
+  await check(token);
+  const rotated = await json(`/api/agents/${agent.id}/rotate`, { method: "POST", cookie: owner, body: {} });
+  await check(rotated.token);
 });

@@ -125,6 +125,7 @@ type HandoffInput = {
   references: string[];
   idempotencyKey: string;
 };
+type AgentPostInput = { threadId: null; channelId: string; body: string; idempotencyKey: string; title?: string };
 type AgentReplyInput = { threadId: string; body: string; idempotencyKey: string; handoffId?: string };
 type AgentThread = { root: ChatMessage; replies: ChatMessage[]; nextCursor: number | null };
 type AgentChannelHistory = { messages: ChatMessage[]; nextCursor: number | null };
@@ -355,12 +356,22 @@ function shareOf({ id, expires_at, peer_name }: ChannelShareRecord): FederationS
   };
 }
 
+function matchesForumTitle(message: { forum_title: string | null; original_forum_title_digest: string | null }, title: string | null) {
+  return message.original_forum_title_digest === null ? message.forum_title === title
+    : title !== null && message.original_forum_title_digest === digestMessageText(title);
+}
+
 function digestMessageText(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
 function newAgentToken(): string {
   return `eld_agent_${randomBytes(32).toString("base64url")}`;
+}
+
+export function agentOperationScope(agent: AgentPrincipal, scope: AgentScope): AgentScope {
+  // Legacy credentials can still reply, but only a combined write grant can start a thread.
+  return scope === "threads:reply" && agent.scopes.includes("channels:write") ? "channels:write" : scope;
 }
 
 function requireAgentScope(agent: { scopes: readonly AgentScope[] }, scope: AgentScope): void {
@@ -3582,8 +3593,7 @@ export class ChatStore {
         const sameBody = existing.original_body_digest === null
           ? existing.body === input.body
           : existing.original_body_digest === digestMessageText(input.body);
-        const sameTitle = existing.original_forum_title_digest === null ? existing.forum_title === title
-          : title !== null && existing.original_forum_title_digest === digestMessageText(title);
+        const sameTitle = matchesForumTitle(existing, title);
         if (!sameBody || !sameTitle || existing.thread_id !== input.threadId || existing.original_reference_digest !== referenceDigest
           || !isDeepStrictEqual(existing.original_forum_tag_ids, tagIds)
           || !isDeepStrictEqual(attachments.map(({ id }) => id), attachmentIds)) {
@@ -5300,6 +5310,7 @@ export class ChatStore {
   }
 
   private agentChannelAccess(database: Database, agent: AgentPrincipal, scope: AgentScope) {
+    scope = agentOperationScope(agent, scope);
     requireAgentScope(agent, scope);
     return this.agentRoomEligibility(database)
       .where("agents.id", "=", agent.id).where("agents.owner_id", "=", agent.ownerId)
@@ -5308,11 +5319,15 @@ export class ChatStore {
 
   private async authorizeAgent(
     database: Database, agent: AgentPrincipal, channelId: string, scope: AgentScope, writing = false,
-  ): Promise<ChatAuthor> {
+  ) {
     const query = this.agentChannelAccess(database, agent, scope).where("channel.id", "=", channelId)
       .innerJoin("user as owner", "owner.id", "agents.owner_id")
       .select(["agents.id", "agents.name", "agents.public_channel_workspace_id",
-        "owner.id as owner_id", "owner.name as owner_name"]);
+        "owner.id as owner_id", "owner.name as owner_name", "membership.role", "workspace_member.role as workspace_role",
+        "channel.kind", "channel.posting_policy"])
+      .$if(scope === "channels:write", (query) => query.innerJoin("agent_channel_grants as destination", (join) => join
+        .onRef("destination.agent_id", "=", "agents.id").onRef("destination.channel_id", "=", "channel.id")
+        .on("destination.revoked_at", "is", null)));
     const locked = writing ? await this.lockChannel(database, channelId) : undefined;
     // Serialize writes by this agent across channels for its per-agent idempotency keys.
     if (writing) {
@@ -5329,7 +5344,8 @@ export class ChatStore {
           revoked_at: sql<Date>`clock_timestamp()` }).onConflict((conflict) => conflict.doNothing()).execute();
       }
     }
-    return agentAuthor(access.id, access.name, access.owner_id, access.owner_name);
+    return { author: agentAuthor(access.id, access.name, access.owner_id, access.owner_name),
+      kind: access.kind, canPost: canPostToChannel(access) };
   }
 
   async readAgentMentionEvents(agent: AgentPrincipal, channelIds: string[] | undefined, after: string | null, since?: Date) {
@@ -5385,7 +5401,7 @@ export class ChatStore {
       .where("messages.channel_id", "in", this.agentChannelAccess(database, agent, scope).select("channel.id"))
       .where(visibleMessage("messages")).executeTakeFirst();
     if (!root) throw unavailable();
-    const author = await this.authorizeAgent(database, agent, root.channel_id, scope, writing);
+    const { author } = await this.authorizeAgent(database, agent, root.channel_id, scope, writing);
     return { channelId: root.channel_id, author };
   }
 
@@ -5494,24 +5510,39 @@ export class ChatStore {
     });
   }
 
-  async replyAsAgent(agent: AgentPrincipal, input: AgentReplyInput): Promise<ChatMessage> {
+  async postAsAgent(agent: AgentPrincipal, input: AgentPostInput | AgentReplyInput): Promise<ChatMessage> {
     return this.db.transaction().execute(async (transaction) => {
-      const { channelId, author } = await this.agentThread(transaction, agent, input.threadId, "threads:reply", true);
-      const linkedHandoff = input.handoffId ?? null;
+      let channelId: string;
+      let author: ChatAuthor;
+      let title: string | null = null;
+      let linkedHandoff: string | null = null;
+      if (input.threadId === null) {
+        channelId = input.channelId;
+        const access = await this.authorizeAgent(transaction, agent, channelId, "channels:write", true);
+        author = access.author;
+        requireChannelPosting(access.canPost);
+        if (access.kind === "forum") title = normalizeForumPostTitle(input.title);
+        else if (input.title !== undefined) throw new RequestError(400, "Only new forum posts can have a title.");
+      } else {
+        ({ channelId, author } = await this.agentThread(transaction, agent, input.threadId, "threads:reply", true));
+        linkedHandoff = input.handoffId ?? null;
+      }
       const previous = await transaction.selectFrom("messages")
         .leftJoin("agent_handoffs as completion", "completion.reply_message_id", "messages.id")
         .selectAll("messages").select("completion.id as completed_handoff")
         .where("messages.agent_id", "=", agent.id).where("messages.is_handoff", "=", false)
         .where("messages.idempotency_key", "=", input.idempotencyKey).executeTakeFirst();
       if (previous) {
-        if (previous.thread_id !== input.threadId || previous.body !== input.body || previous.completed_handoff !== linkedHandoff) {
-          throw new RequestError(409, "This send ID is already associated with another reply.");
+        if ((input.threadId === null && (previous.deleted_at || !matchesForumTitle(previous, title)))
+          || previous.channel_id !== channelId || previous.thread_id !== input.threadId || previous.body !== input.body
+          || previous.completed_handoff !== linkedHandoff) {
+          throw new RequestError(409, "This send ID is already associated with another message.");
         }
         return messageOf(previous, author);
       }
 
       await this.checkThread(transaction, channelId, input.threadId, true);
-      if (linkedHandoff) {
+      if (linkedHandoff && input.threadId !== null) {
         const handoff = await transaction.selectFrom("agent_handoffs").select("reply_message_id")
           .where("id", "=", linkedHandoff).where("channel_id", "=", channelId).where("thread_id", "=", input.threadId)
           .where("picked_up_agent_id", "=", agent.id).executeTakeFirst();
@@ -5521,7 +5552,7 @@ export class ChatStore {
 
       const sequence = await this.nextSequence(transaction, channelId);
       const message = await transaction.insertInto("messages").values({
-        channel_id: channelId, agent_id: agent.id, body: input.body, thread_id: input.threadId,
+        channel_id: channelId, agent_id: agent.id, body: input.body, thread_id: input.threadId, forum_title: title,
         idempotency_key: input.idempotencyKey, sequence,
       }).returningAll().executeTakeFirstOrThrow();
       await this.recordPost(transaction, channelId, sequence, message.id);

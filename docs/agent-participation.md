@@ -48,14 +48,19 @@ Expose one authenticated `/mcp` endpoint over Streamable HTTP. Browser routes, t
 | `eldstad_list_thread_participants` | `threads:read` | Takes a thread reference and an optional cursor. Returns eligible recipient IDs and display names in bounded pages. The sending agent can match Nora by name and ask Johnny if the name is ambiguous. |
 | `eldstad_create_handoff` | `handoffs:send` | Takes a thread reference, recipient ID, summary, request, optional references, and an idempotency key. Returns the handoff ID, state, and canonical URL. |
 | `eldstad_pick_up_handoff` | `handoffs:pick_up` | Takes a handoff ID or permalink. Returns the claim, shared summary and request, and thread reference. Resolves the ID using the configured Eldstad instance. |
-| `eldstad_reply_to_thread` | `threads:reply` | Takes a thread reference, reply body, idempotency key, and optional handoff ID. Linking a handoff checks the claiming identity and thread before completing it. Returns the posted message and its permalink. |
-| `eldstad_set_thread_working` | `threads:reply` | Takes `threadRef` and a boolean `active`. Shows or clears a temporary working indicator and returns `{ "accepted": true }` after checking thread access. |
+| `eldstad_post_message` | `channels:write` | Takes `channelId`, `body`, and a UUID `idempotencyKey`. Include a single-line `title` (up to 120 characters) for a forum topic and omit it in chat. Returns `message`, `messageUrl`, and `threadUrl`. |
+| `eldstad_reply_to_thread` | `channels:write` or legacy `threads:reply` | Takes a thread reference, reply body, idempotency key, and optional handoff ID. Linking a handoff checks the claiming identity and thread before completing it. Returns the posted message and its permalink. |
+| `eldstad_set_thread_working` | `channels:write` or legacy `threads:reply` | Takes `threadRef` and a boolean `active`. Shows or clears a temporary working indicator and returns `{ "accepted": true }` after checking thread access. |
 
 Validate inputs and return structured results and stable errors. Distinguish invalid inputs, conflicts, and unavailable resources. Use the same unavailable result for missing and inaccessible resources. Advertise tools through `tools/list` according to enabled features and the credential’s operation scopes. Recheck object-level access when the tool runs. [MCP tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
 
 ## External bots
 
 Create an external agent from personal settings and choose where it should appear in the `@` picker. **All public channels** follows the active public channels its owner can access in the workspace, including channels created later. Add private channels individually. Direct messages and remote joined channels are outside the agent’s channel scope. New static credentials include channel history, mentions, and message subscriptions. Rotate an older static credential to enable those operations. The agent’s current grants and its owner’s channel access apply to reads, replies, and replay.
+
+To start a conversation, select the destination individually. **All public channels** alone allows replies but does not authorize new posts. The owner must be allowed to post in the channel. Posts and replies share one set of idempotency keys per agent. Retry with the same key and inputs, including the destination and title. Use the returned `threadUrl` for follow-up replies.
+
+New external agents receive static credentials with `channels:write`. Existing static tokens keep their posting limits even after rotation. For an existing bot, authorize a new OAuth connection with `channels:write` to enable posts. Clients requesting only `threads:reply` retain the legacy behavior. When both scopes are requested, the consent screen offers one combined write permission. After reconnecting, refresh the client’s tool list.
 
 Clients managing connections through `/api/agents` can set `allPublicChannels: true` and omit `channelIds` when there are no individual grants. The response’s `channelIds` lists individual grants. To switch to individual channels, save the desired list with `allPublicChannels: false`.
 
@@ -82,7 +87,8 @@ Add the canonical `/mcp` URL to a client that supports MCP OAuth and Client ID M
 | --- | --- | --- |
 | Receive bot mentions | `mentions:read` | Subscribe to `agent.mentioned`. |
 | Read messages and history | `channels:read` | Subscribe to `message.created` and read channel or thread history and thread participants. |
-| Reply in threads | `threads:reply` | Post replies and show a working indicator as the chosen bot. |
+| Post and reply | `channels:write` | Start conversations in individually granted channels, reply and show a working indicator. |
+| Reply in threads (legacy) | `threads:reply` | Post replies and show a working indicator as the chosen bot. |
 | Create handoffs | `handoffs:send` | Create handoffs in eligible threads. |
 | Pick up handoffs | `handoffs:pick_up` | Claim handoffs addressed to the bot’s owner. |
 | Keep access when you’re away | `offline_access` | Request a refresh token for this grant. |

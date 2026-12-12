@@ -1,6 +1,6 @@
 import type { AgentScope, ChatTypingEvent } from "@eldstad/protocol";
 import * as z from "zod";
-import { RequestError, type AgentPrincipal, type ChatStore } from "./store.js";
+import { agentOperationScope, RequestError, type AgentPrincipal, type ChatStore } from "./store.js";
 
 type ToolResult = Record<string, unknown>;
 
@@ -111,6 +111,19 @@ export function makeAgentTools(store: ChatStore, origin: string, publishTyping: 
       return { handoff, handoffUrl: `${origin}/handoffs/${handoff.id}`, threadUrl: threadUrl(handoff.threadId) };
     }),
     defineTool({
+      name: "eldstad_post_message",
+      description: "Start a conversation in an individually granted Eldstad channel. Include a single-line title only for a forum topic. For replies use eldstad_reply_to_thread. Generate a UUID and reuse it for retries.",
+      scopes: ["channels:write"], readOnly: false,
+      schema: z.strictObject({
+        channelId: z.string().regex(resourceId), body: text(8000), title: z.string().optional(), idempotencyKey: z.string().uuid(),
+      }),
+    }, async (agent, { channelId, body, title, idempotencyKey }) => {
+      const message = await store.postAsAgent(agent, {
+        channelId: channelId.toLowerCase(), threadId: null, body, title, idempotencyKey: idempotencyKey.toLowerCase(),
+      });
+      return { message, messageUrl: `${origin}/messages/${message.id}`, threadUrl: threadUrl(message.id) };
+    }),
+    defineTool({
       name: "eldstad_reply_to_thread",
       description: "Post a reply in an Eldstad thread. To complete a handoff you picked up, include its ID. Generate a UUID and reuse it if this reply must be retried.",
       scopes: ["threads:reply"], readOnly: false,
@@ -118,7 +131,7 @@ export function makeAgentTools(store: ChatStore, origin: string, publishTyping: 
         threadRef: reference, body: text(8000), idempotencyKey: z.string().uuid(), handoffId: z.string().regex(resourceId).optional(),
       }),
     }, async (agent, { threadRef, body, idempotencyKey, handoffId }) => {
-      const message = await store.replyAsAgent(agent, {
+      const message = await store.postAsAgent(agent, {
         threadId: threadId(threadRef), body, idempotencyKey: idempotencyKey.toLowerCase(), handoffId: handoffId?.toLowerCase(),
       });
       return { message, messageUrl: `${origin}/messages/${message.id}` };
@@ -138,7 +151,9 @@ export function makeAgentTools(store: ChatStore, origin: string, publishTyping: 
 }
 
 export function availableTools(tools: AgentTool[], agent: AgentPrincipal) {
-  return tools.filter((tool) => tool.scopes.every((scope) => agent.scopes.includes(scope)));
+  // Advertise the credential's actual write scope for replies and typing.
+  return tools.map((tool) => ({ ...tool, scopes: tool.scopes.map((scope) => agentOperationScope(agent, scope)) }))
+    .filter((tool) => tool.scopes.every((scope) => agent.scopes.includes(scope)));
 }
 
 export function toolAnnotations(tool: AgentTool) {
