@@ -415,6 +415,17 @@ async function serve(config: Config): Promise<void> {
   registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser, config.signupChallenge);
   const signInCapabilities = { passkey: Boolean(config.passkeys), google: Boolean(config.google) };
   if (!config.demo) registerCompanyOidc(app, store, { ...config, ...signInCapabilities }, requireBrowserSession, authHandler);
+  // Keep native workspace probes and background reads from extending idle sessions.
+  app.post("/api/session/refresh", async (request, reply) => {
+    await requireBrowserSession(request);
+    const { response, headers } = await auth.api.getSession({
+      headers: fromNodeHeaders(request.headers), returnHeaders: true,
+    });
+    if (!response) throw new RequestError(401, "Sign in to continue.");
+    const cookies = headers.getSetCookie();
+    if (cookies.length) reply.header("Set-Cookie", cookies);
+    return reply.code(204).send();
+  });
   app.get("/api/session", async (request) => {
     const user = await currentUser(request);
     const setupRequired = !config.demo && await store.needsWorkspaceSetup();

@@ -163,6 +163,25 @@ test("members register and use passkeys, and revoke only their other sessions", 
 
   const ownerCookie = await passwordSignIn(owner, "Security test owner browser");
   const ownerId = (await session(ownerCookie)).user.id;
+  await t.test("only active, valid browser sessions renew", async () => {
+    const refresh = "/api/session/refresh";
+    const cookie = await passwordSignIn(owner, "Active browser");
+    const current = async () => (await sessions(cookie)).find((entry) => entry.current);
+    const original = await current();
+    assert.ok(Math.abs(Date.parse(original.expiresAt) - Date.now() - 7 * 86400_000) < 60_000);
+    await pool.query(`update "session" set "expiresAt" = now() + interval '5 days' where id = $1`, [original.id]);
+    assert.equal((await session(cookie)).user.id, ownerId);
+    assert.ok(Date.parse((await current()).expiresAt) < Date.now() + 6 * 86400_000, "Passive probes don't renew");
+    const renewed = await request(refresh, post({}, cookie), 204);
+    assert.ok(renewed.headers.getSetCookie().some((value) => value.includes("session_token=") && /Max-Age=604800/i.test(value)));
+    assert.equal((await current()).id, original.id);
+    assert.ok(Date.parse((await current()).expiresAt) > Date.now() + 6 * 86400_000);
+    assert.equal((await request(refresh, post({}, cookie), 204)).headers.getSetCookie().length, 0);
+    await request("/api/auth/sign-out", post({}, cookie), 200);
+    await reject(refresh, post({}, cookie), 401);
+    assert.equal((await session(cookie)).user, null);
+  });
+
   const member = { name: "Security Member", email: "security-member@example.test", password: secret() };
   const invitationResponse = await request("/api/workspace/invites", post({ email: member.email }, ownerCookie), 201);
   const invitation = new URL((await invitationResponse.json()).url);
@@ -231,6 +250,7 @@ test("members register and use passkeys, and revoke only their other sessions", 
   await Promise.all(Array.from({ length: 2 }, () => request(`${sessionsPath}/revoke`, post({ id: otherId }, ownerCookie), 204)));
   assert.equal((await session(passkeyCookie)).user, null);
   await reject(sessionsPath, { cookie: passkeyCookie }, 401);
+  await reject("/api/session/refresh", post({}, passkeyCookie), 401);
   let closed = false;
   while (!closed) ({ done: closed } = await reader.read());
 
@@ -263,4 +283,8 @@ test("members register and use passkeys, and revoke only their other sessions", 
   const lastMethod = await request(`${passkeyPath}/delete-passkey`, post({ id: backupId }, ownerCookie), 409);
   assert.equal((await lastMethod.json()).code, "LAST_SIGN_IN_METHOD");
   assert.deepEqual((await passkeys(ownerCookie)).map(({ id }) => id), [backupId]);
+
+  await pool.query(`update "session" set "expiresAt" = now() - interval '1 minute' where id = $1`, [currentId]);
+  await reject("/api/session/refresh", post({}, ownerCookie), 401);
+  assert.equal((await session(ownerCookie)).user, null);
 });
