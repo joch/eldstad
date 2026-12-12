@@ -41,6 +41,8 @@ final class WorkspaceBrowserController: UIViewController {
     private var surface = WorkspaceSurface.loading
     private var tabBarHeight: CGFloat?
     private var updatingNotifications = false
+    private let activityClient = WorkspaceActivityClient()
+    private var activityBadgePolling: Task<Void, Never>?
     private var compactRailExpanded = UserDefaults.standard.bool(forKey: WorkspaceBrowserController.compactRailPreference)
     private var wideRailExpanded = UserDefaults.standard.object(forKey: WorkspaceBrowserController.wideRailPreference) as? Bool ?? true
 
@@ -80,6 +82,8 @@ final class WorkspaceBrowserController: UIViewController {
                                   name: UIApplication.didBecomeActiveNotification, object: nil)
         notifications.addObserver(self, selector: #selector(refreshPushSubscriptions),
                                   name: WorkspacePushDevice.tokenChanged, object: nil)
+        notifications.addObserver(self, selector: #selector(stopActivityBadgePolling),
+                                  name: UIApplication.willResignActiveNotification, object: nil)
 
         rail.translatesAutoresizingMaskIntoConstraints = false
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -98,6 +102,16 @@ final class WorkspaceBrowserController: UIViewController {
         ])
 
         show(initialID, destination: initialDestination)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        updateActivityBadgePolling()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopActivityBadgePolling()
     }
 
     override func viewDidLayoutSubviews() {
@@ -123,6 +137,7 @@ final class WorkspaceBrowserController: UIViewController {
         let showRail = showWideRail || compact
         if rail.isHidden == showRail {
             rail.isHidden = !showRail
+            updateActivityBadgePolling()
         }
         // A wide desktop can restore its rail with the handle in the channel sidebar.
         let showNavigation = !showRail && (surface == .unavailable || (surface == .desktop && !wide))
@@ -202,7 +217,11 @@ final class WorkspaceBrowserController: UIViewController {
             }
         }
         next.onWorkspaceState = { [weak self, weak next] surface, name, tabBarHeight in
-            guard let self, let next, self.workspaceView === next else { return }
+            guard let self, let next else { return }
+            if surface == .unavailable && !next.signedIn {
+                self.rail.setUnreadActivityCount(nil, for: workspace.id)
+            }
+            guard self.workspaceView === next else { return }
             self.surface = surface
             self.tabBarHeight = tabBarHeight
             self.updateLayout()
@@ -230,6 +249,51 @@ final class WorkspaceBrowserController: UIViewController {
 
     @objc private func refreshPushSubscriptions() {
         for workspace in workspaceViews.values { workspace.refreshPushSubscription() }
+        updateActivityBadgePolling()
+    }
+
+    private func updateActivityBadgePolling() {
+        guard viewIfLoaded?.window != nil, !rail.isHidden, UIApplication.shared.applicationState == .active else {
+            stopActivityBadgePolling()
+            return
+        }
+        guard activityBadgePolling == nil else { return }
+        activityBadgePolling = Task { [weak self] in
+            while !Task.isCancelled {
+                guard await self?.refreshActivityBadges() != nil else { return }
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            }
+        }
+    }
+
+    @objc private func stopActivityBadgePolling() {
+        activityBadgePolling?.cancel()
+        activityBadgePolling = nil
+    }
+
+    private func refreshActivityBadges() async {
+        // Read only saved stores that already exist. Never open an inactive workspace's WebView.
+        let storedIDs = Set(await WKWebsiteDataStore.allDataStoreIdentifiers)
+        guard !Task.isCancelled else { return }
+        for workspace in workspaces where !storedIDs.contains(workspace.id) {
+            rail.setUnreadActivityCount(nil, for: workspace.id)
+        }
+        let existing = workspaces.filter { storedIDs.contains($0.id) }
+        for offset in stride(from: 0, to: existing.count, by: 4) {
+            guard !Task.isCancelled else { return }
+            await withTaskGroup(of: (UUID, Int?).self) { [activityClient] group in
+                for workspace in existing.dropFirst(offset).prefix(4) {
+                    let store = dataStore(workspace.id)
+                    group.addTask { @MainActor in
+                        let count = await activityClient.unreadCount(origin: workspace.origin, store: store)
+                        return (workspace.id, count)
+                    }
+                }
+                for await (id, count) in group where !Task.isCancelled {
+                    rail.setUnreadActivityCount(count, for: id)
+                }
+            }
+        }
     }
 
     @objc private func openNotificationSettings() {
@@ -251,18 +315,17 @@ final class WorkspaceBrowserController: UIViewController {
                       self.presentedViewController == nil else { return }
                 let message: String
                 if blocked {
-                    message = "Notifications for \(name) are blocked in system settings."
+                    message = "Push is on for \(name), but your device is blocking alerts. Allow Eldstad notifications in system settings."
                 } else if preferences.requiresVerification {
                     message = "Keep Eldstad open while you verify this device again for \(name)."
                 } else if enabled {
-                    message = preferences.previewsEnabled ? "Message previews are on for \(name)."
-                        : "Notifications for \(name) are on for this device."
-                } else if preferences.usesRelay {
-                    message = "Receive mention alerts for \(name) through the Eldstad relay and Apple. Keep Eldstad open while it verifies this device."
+                    let previews = preferences.previewsEnabled ? " Message previews are on." : ""
+                    message = "Push is on for \(name) on this device.\(previews)\n\nFor channel alerts, open Channel details → Notifications. All messages includes webhook posts."
                 } else {
-                    message = "Receive a push notification when someone mentions you in \(name)."
+                    let verification = preferences.usesRelay ? " Keep Eldstad open while this device is verified." : ""
+                    message = "Push is off for \(name) on this device. Allow notifications for Eldstad if prompted.\(verification)"
                 }
-                let alert = UIAlertController(title: "Workspace notifications", message: message, preferredStyle: .alert)
+                let alert = UIAlertController(title: "Push notifications", message: message, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
                 if blocked { self.addOpenSettingsAction(to: alert) }
                 if enabled && !preferences.requiresVerification &&
@@ -282,7 +345,7 @@ final class WorkspaceBrowserController: UIViewController {
                         }
                     })
                 }
-                alert.addAction(UIAlertAction(title: enabled ? "Turn off" : "Turn on", style: .default) { [weak self] _ in
+                alert.addAction(UIAlertAction(title: enabled ? "Turn off push" : "Turn on push", style: .default) { [weak self] _ in
                     self?.updateNotifications(for: workspace, message: enabled ? "Notifications are off for this workspace."
                                               : "Notifications are on for this workspace.") { subscription in
                         try await subscription.setEnabled(!enabled)
@@ -320,7 +383,7 @@ final class WorkspaceBrowserController: UIViewController {
 
     private func showNotificationMessage(_ message: String, offerSettings: Bool = false) {
         guard view.window != nil, presentedViewController == nil else { return }
-        let alert = UIAlertController(title: "Workspace notifications", message: message, preferredStyle: .alert)
+        let alert = UIAlertController(title: "Push notifications", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .cancel))
         if offerSettings { addOpenSettingsAction(to: alert) }
         present(alert, animated: true)

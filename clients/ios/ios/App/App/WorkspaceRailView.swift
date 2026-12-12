@@ -47,10 +47,17 @@ final class WorkspaceRailView: UIView {
     var onManage: (() -> Void)?
     var onNotifications: (() -> Void)?
 
+    private lazy var manage = Self.railActionButton(icon: "plus", accessibilityLabel: "Manage workspaces") { [weak self] in
+        self?.onManage?()
+    }
+    private lazy var notifications = Self.railActionButton(icon: "bell", accessibilityLabel: "Workspace notifications") { [weak self] in
+        self?.onNotifications?()
+    }
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
     private var items: [Item] = []
     private var buttons: [UUID: WorkspaceRailButton] = [:]
+    private var unreadActivityCounts: [UUID: Int] = [:]
     private var selectedID: UUID?
     private var compact = false
     private var shouldRevealSelection = false
@@ -73,21 +80,13 @@ final class WorkspaceRailView: UIView {
         stack.isLayoutMarginsRelativeArrangement = true
         stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 6, bottom: 8, trailing: 6)
 
-        let manage = Self.footerButton(title: "Manage", icon: "plus", accessibilityLabel: "Manage workspaces") { [weak self] in
-            self?.onManage?()
-        }
-        let notifications = Self.footerButton(title: "Alerts", icon: "bell", accessibilityLabel: "Workspace notifications") { [weak self] in
-            self?.onNotifications?()
-        }
-
         let trailingDivider = makeDivider()
-        let manageDivider = makeDivider()
+        let footerDivider = makeDivider()
         addSubview(scrollView)
         scrollView.addSubview(stack)
         addSubview(trailingDivider)
-        addSubview(manageDivider)
+        addSubview(footerDivider)
         addSubview(notifications)
-        addSubview(manage)
 
         let safeArea = safeAreaLayoutGuide
         let dividerTop = ProcessInfo.processInfo.isEldstadRunningOnMac ? safeArea.topAnchor : scrollView.topAnchor
@@ -95,7 +94,7 @@ final class WorkspaceRailView: UIView {
             scrollView.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 8),
             scrollView.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: manageDivider.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
 
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
@@ -108,56 +107,39 @@ final class WorkspaceRailView: UIView {
             trailingDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
             trailingDivider.widthAnchor.constraint(equalToConstant: 1),
 
-            manageDivider.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 12),
-            manageDivider.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -12),
-            manageDivider.bottomAnchor.constraint(equalTo: notifications.topAnchor, constant: -5),
-            manageDivider.heightAnchor.constraint(equalToConstant: 1),
+            footerDivider.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 12),
+            footerDivider.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -12),
+            footerDivider.bottomAnchor.constraint(equalTo: notifications.topAnchor, constant: -5),
+            footerDivider.heightAnchor.constraint(equalToConstant: 1),
 
-            notifications.leadingAnchor.constraint(equalTo: manage.leadingAnchor),
-            notifications.trailingAnchor.constraint(equalTo: manage.trailingAnchor),
-            notifications.bottomAnchor.constraint(equalTo: manage.topAnchor),
+            notifications.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 6),
+            notifications.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -6),
             notifications.heightAnchor.constraint(equalToConstant: 44),
-
-            manage.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 6),
-            manage.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor, constant: -6),
-            manage.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7),
-            manage.heightAnchor.constraint(equalToConstant: 44),
         ])
+        stack.addArrangedSubview(manage)
+        manage.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        notifications.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor, constant: -7).isActive = true
     }
 
-    private static func footerButton(title: String, icon: String, accessibilityLabel: String,
-                                     action: @escaping () -> Void) -> UIButton {
+    private static func railActionButton(icon: String, accessibilityLabel: String,
+                                         action: @escaping () -> Void) -> UIButton {
         let symbol = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
         let imageView = UIImageView(image: symbol?.withRenderingMode(.alwaysTemplate))
         imageView.tintColor = WorkspaceRailColor.quiet
-
-        let label = UILabel()
-        label.text = title
-        label.font = captionFont
-        label.textColor = WorkspaceRailColor.quiet
-        label.textAlignment = .center
-
-        let content = UIStackView(arrangedSubviews: [imageView, label])
-        content.axis = .vertical
-        content.alignment = .center
-        content.spacing = 3
-        content.isUserInteractionEnabled = false
-        content.accessibilityElementsHidden = true
-        content.translatesAutoresizingMaskIntoConstraints = false
+        imageView.isAccessibilityElement = false
+        imageView.translatesAutoresizingMaskIntoConstraints = false
 
         let button = UIButton(configuration: .plain(), primaryAction: UIAction { _ in action() })
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityLabel = accessibilityLabel
         button.isPointerInteractionEnabled = true
-        button.configurationUpdateHandler = { [weak content] button in
-            content?.alpha = button.isHighlighted ? 0.65 : 1
+        button.configurationUpdateHandler = { [weak imageView] button in
+            imageView?.alpha = button.isHighlighted ? 0.65 : 1
         }
-        button.addSubview(content)
+        button.addSubview(imageView)
         NSLayoutConstraint.activate([
-            content.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-            content.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            content.leadingAnchor.constraint(greaterThanOrEqualTo: button.leadingAnchor),
-            content.trailingAnchor.constraint(lessThanOrEqualTo: button.trailingAnchor),
+            imageView.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            imageView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
         ])
         return button
     }
@@ -183,15 +165,18 @@ final class WorkspaceRailView: UIView {
     func setWorkspaces(_ items: [Item], selectedID: UUID) {
         if self.items != items {
             self.items = items
-            stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            buttons.values.forEach { $0.removeFromSuperview() }
             buttons.removeAll(keepingCapacity: true)
+            let itemIDs = Set(items.map(\.id))
+            unreadActivityCounts = unreadActivityCounts.filter { itemIDs.contains($0.key) }
             self.selectedID = nil
 
-            for item in items {
+            for (index, item) in items.enumerated() {
                 let button = WorkspaceRailButton(item: item, compact: compact)
                 button.setLogo(WorkspaceRailLogos.image(for: item.id))
+                button.setUnreadActivityCount(unreadActivityCounts[item.id])
                 button.addAction(UIAction { [weak self] _ in self?.onSelect?(item.id) }, for: .primaryActionTriggered)
-                stack.addArrangedSubview(button)
+                stack.insertArrangedSubview(button, at: index)
                 buttons[item.id] = button
             }
         }
@@ -207,6 +192,13 @@ final class WorkspaceRailView: UIView {
             WorkspaceRailLogos.remove(for: id)
             buttons[id]?.setLogo(nil)
         }
+    }
+
+    func setUnreadActivityCount(_ count: Int?, for id: UUID) {
+        let unread = count.flatMap { $0 > 0 ? $0 : nil }
+        guard let button = buttons[id], unreadActivityCounts[id] != unread else { return }
+        unreadActivityCounts[id] = unread
+        button.setUnreadActivityCount(unread)
     }
 
     func select(_ id: UUID) {
@@ -240,10 +232,13 @@ private final class WorkspaceRailButton: UIButton {
     private let logoView = UIImageView()
     private let caption = UILabel()
     private let selectionMark = UIView()
+    private let unreadBadge = UIView()
+    private let origin: String
     private lazy var minimumHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 62)
     private lazy var monogramWidth = monogram.widthAnchor.constraint(equalToConstant: 36)
 
     init(item: WorkspaceRailView.Item, compact: Bool) {
+        origin = item.origin
         super.init(frame: .zero)
         isPointerInteractionEnabled = true
         isAccessibilityElement = true
@@ -282,6 +277,18 @@ private final class WorkspaceRailButton: UIButton {
         addSubview(selectionMark)
         addSubview(labels)
 
+        unreadBadge.translatesAutoresizingMaskIntoConstraints = false
+        unreadBadge.backgroundColor = WorkspaceRailColor.paper
+        unreadBadge.layer.cornerRadius = 6
+        unreadBadge.isUserInteractionEnabled = false
+        unreadBadge.isHidden = true
+        let unreadDot = UIView()
+        unreadDot.translatesAutoresizingMaskIntoConstraints = false
+        unreadDot.backgroundColor = WorkspaceRailColor.accent
+        unreadDot.layer.cornerRadius = 4
+        unreadBadge.addSubview(unreadDot)
+        addSubview(unreadBadge)
+
         setCompact(compact)
         NSLayoutConstraint.activate([
             minimumHeight,
@@ -300,6 +307,14 @@ private final class WorkspaceRailButton: UIButton {
             selectionMark.centerYAnchor.constraint(equalTo: monogram.centerYAnchor),
             selectionMark.widthAnchor.constraint(equalToConstant: 3),
             selectionMark.heightAnchor.constraint(equalToConstant: 18),
+            unreadBadge.centerXAnchor.constraint(equalTo: monogram.trailingAnchor),
+            unreadBadge.centerYAnchor.constraint(equalTo: monogram.topAnchor, constant: 3),
+            unreadBadge.widthAnchor.constraint(equalToConstant: 12),
+            unreadBadge.heightAnchor.constraint(equalTo: unreadBadge.widthAnchor),
+            unreadDot.topAnchor.constraint(equalTo: unreadBadge.topAnchor, constant: 2),
+            unreadDot.leadingAnchor.constraint(equalTo: unreadBadge.leadingAnchor, constant: 2),
+            unreadDot.bottomAnchor.constraint(equalTo: unreadBadge.bottomAnchor, constant: -2),
+            unreadDot.trailingAnchor.constraint(equalTo: unreadBadge.trailingAnchor, constant: -2),
         ])
         updateSelectionAppearance()
     }
@@ -330,6 +345,16 @@ private final class WorkspaceRailButton: UIButton {
         didSet { alpha = isHighlighted ? 0.65 : 1 }
     }
 
+    func setUnreadActivityCount(_ count: Int?) {
+        unreadBadge.isHidden = count == nil
+        if let count {
+            let items = count == 1 ? "item" : "items"
+            accessibilityValue = "\(origin), \(count) unread Activity \(items)"
+        } else {
+            accessibilityValue = origin
+        }
+    }
+
     private func updateSelectionAppearance() {
         selectionMark.isHidden = !isSelected
         monogram.backgroundColor = isSelected ? WorkspaceRailColor.selected : WorkspaceRailColor.neutral
@@ -345,6 +370,7 @@ private enum WorkspaceRailColor {
     static let neutral = color(light: 0xefeeec, dark: 0x232326)
     static let selected = color(light: 0xe9e7e4, dark: 0x303033)
     static let quiet = color(light: 0x615d57, dark: 0xb8b4bf)
+    static let accent = color(light: 0x89452f, dark: 0xedb29b)
     static let ink = color(light: 0x242321, dark: 0xf1efeb)
 
     private static func color(light: UInt32, dark: UInt32) -> UIColor {

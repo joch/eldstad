@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		08448CF7878842CD8FD52AE2 /* WorkspaceActivityClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08448CF7878842CD8FD52AE3 /* WorkspaceActivityClient.swift */; };
 		090F3F8A58F812BC42F204DC /* WorkspaceRailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C92177889C93DD7C7BF30F /* WorkspaceRailView.swift */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
 		3A809BADACF1666B36100D2E /* WorkspaceViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF113E20FE357185531700C4 /* WorkspaceViewController.swift */; };
@@ -55,6 +56,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		08448CF7878842CD8FD52AE3 /* WorkspaceActivityClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceActivityClient.swift; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
 		3EB4B3012C36806B415BE099 /* WorkspaceOrigin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceOrigin.swift; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
@@ -127,6 +129,7 @@
 				8471C2BA4B0E1ABBD216D1D9 /* WorkspacesPlugin.swift */,
 				FF113E20FE357185531700C4 /* WorkspaceViewController.swift */,
 				7B8426896BBF5EF528A72D40 /* WorkspaceBrowserController.swift */,
+				08448CF7878842CD8FD52AE3 /* WorkspaceActivityClient.swift */,
 				50C92177889C93DD7C7BF30F /* WorkspaceRailView.swift */,
 				DC373781AE9CC24A3D12D248 /* WorkspaceNativePush.swift */,
 				DC373781AE9CC24A3D12D24A /* WorkspacePushRelay.swift */,
@@ -267,6 +270,7 @@
 				55F0FC1371A77C69C8F83B3A /* WorkspacesPlugin.swift in Sources */,
 				3A809BADACF1666B36100D2E /* WorkspaceViewController.swift in Sources */,
 				D5CDE6393FCB4373D6534F00 /* WorkspaceBrowserController.swift in Sources */,
+				08448CF7878842CD8FD52AE2 /* WorkspaceActivityClient.swift in Sources */,
 				DC373781AE9CC24A3D12D247 /* WorkspaceNativePush.swift in Sources */,
 				DC373781AE9CC24A3D12D249 /* WorkspacePushRelay.swift in Sources */,
 				090F3F8A58F812BC42F204DC /* WorkspaceRailView.swift in Sources */,
