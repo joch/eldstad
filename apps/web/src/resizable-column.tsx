@@ -43,7 +43,10 @@ function maximumWidth(pane: Column, workspace: HTMLElement, sidebar?: HTMLElemen
   return Math.max(min, Math.min(max, Math.floor(width / 2), remaining));
 }
 
-export function ResizableColumn({ pane, children }: { pane: Column; children: ReactNode }) {
+type ColumnProps = { children: ReactNode } & ({ pane: "sidebar" } | { pane: "thread"; fullScreen: boolean });
+
+export function ResizableColumn(props: ColumnProps) {
+  const { pane, children } = props;
   const config = columns[pane];
   const column = useRef<HTMLDivElement>(null);
   const sidebar = useRef<HTMLElement | null>(null);
@@ -145,7 +148,10 @@ export function ResizableColumn({ pane, children }: { pane: Column; children: Re
   }
 
   return (
-    <div className={config.className} ref={column}>
+    <div className={config.className} ref={column}
+      role={props.pane === "sidebar" ? "complementary" : props.fullScreen ? "main" : "region"}
+      aria-label={pane === "sidebar" ? "Channel list" : undefined}
+      aria-labelledby={pane === "thread" ? "thread-title" : undefined}>
       {children}
       <div className="column-resizer" role="separator" tabIndex={0} aria-label={config.label}
         aria-controls={config.controls} aria-orientation="vertical" aria-valuemin={config.min}

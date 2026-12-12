@@ -1112,7 +1112,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     return <button type="button" className="channel-entry" aria-label={label} aria-haspopup="dialog" ref={moderationButton}
       onClick={(event) => openSettings({ section: "moderation" }, event.currentTarget)}>
       <span className="channel-entry-mark"><ChatIcon name="inbox" /></span><span className="channel-label">Moderation</span>
-      {openReportCount > 0 && <span className="activity-badge" aria-hidden="true">{openReportCount}</span>}
+      {openReportCount > 0 && <span className="activity-badge" aria-hidden="true" data-count={openReportCount} />}
     </button>;
   }
 
@@ -1120,7 +1120,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const workspaceName = workspace?.name ?? "Eldstad";
     const searchShortcut = /Mac/.test(navigator.userAgent) ? "⌘K" : "Ctrl K";
     return (
-      <aside className="rail" id="channel-list" aria-label="Channel list">
+      <div className="rail" id="channel-list">
         <div className="rail-header">
           <WorkspaceLogo logoId={workspace?.logoId} />
           <h2 className="rail-workspace-name" title={workspaceName}>{workspaceName}</h2>
@@ -1137,7 +1137,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               aria-label={unreadActivityCount ? "Activity, " + activityBadgeLabel : "Activity"} ref={activityOpen ? activeChannel : undefined}
               onClick={selectActivity}>
               <span className="channel-entry-mark"><ChatIcon name="inbox" /></span><span className="channel-label">Activity</span>
-              {unreadActivityCount > 0 && <span className="activity-badge" aria-hidden="true">{unreadActivityCount}</span>}
+              {unreadActivityCount > 0 && <span className="activity-badge" aria-hidden="true" data-count={unreadActivityCount} />}
             </button>
             <button type="button" className="channel-entry" aria-current={savedOpen ? "page" : undefined}
               ref={savedOpen ? activeChannel : undefined} onClick={selectSaved}>
@@ -1163,7 +1163,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           </nav>}
         </div>
         <div className="account">{renderAccountMenu()}</div>
-      </aside>
+      </div>
     );
   }
 
@@ -1865,8 +1865,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             direct ? "Write a message" : `Message ${conversationName}`, "channel-title")}
       </main>
       {parentMessage && (
-        <ResizableColumn pane="thread">
-          <section className="thread" role={phoneLayout ? "main" : undefined} id="thread-view" aria-labelledby="thread-title" ref={sidebarSwipeRef}>
+        <ResizableColumn pane="thread" fullScreen={phoneLayout}>
+          <section className="thread" id="thread-view" ref={sidebarSwipeRef}>
             <header className="section-header thread-header" data-forum-post={forumChannel || undefined}>
               {phoneLayout ? <button type="button" className="icon-button mobile-only mobile-list-back"
                 aria-label={`Back to ${threadBackScreen ?? (groupParticipants ? "conversation" : conversationName)}`}

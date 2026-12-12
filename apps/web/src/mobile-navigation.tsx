@@ -25,7 +25,7 @@ export function MobileNavigation({ active, unreadDirect, unreadActivity, onSelec
         onClick={() => onSelect(id)}>
         <span className="mobile-navigation-icon">
           <ChatIcon name={icon} />
-          {count > 0 && <span className="activity-badge" aria-hidden="true">{count > 99 ? "99+" : count}</span>}
+          {count > 0 && <span className="activity-badge" aria-hidden="true" data-count={count > 99 ? "99+" : count} />}
         </span>
         {label}
       </button>;

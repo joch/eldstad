@@ -201,6 +201,8 @@
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
+/* The button label announces the full count, even when the visual badge is capped. */
+.activity-badge[data-count]::before { content: attr(data-count); }
 .rail .activity-badge, .mobile-home .mobile-list .activity-badge {
   background: var(--heat-wash);
   color: var(--accent);
