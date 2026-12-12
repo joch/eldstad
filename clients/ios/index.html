@@ -10,7 +10,7 @@
     <main>
       <header>
         <span class="brand-mark" aria-hidden="true"></span>
-        <h1 id="page-heading">Welcome to Eldstad</h1>
+        <h1 id="page-heading">Connect to a workspace</h1>
       </header>
       <section class="saved-panel" id="saved-workspaces" aria-label="Saved workspaces" hidden>
         <ul class="workspace-list" aria-label="Workspace list" id="workspace-list" hidden></ul>
@@ -20,13 +20,21 @@
         <h2 id="add-heading" hidden>Add another workspace</h2>
         <form id="add-workspace" novalidate>
           <div class="field">
-            <label for="workspace-address">Workspace address</label>
-            <input id="workspace-address" name="address" type="text" inputmode="url" enterkeyhint="go" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="chat.example.com" required aria-describedby="workspace-address-hint form-error">
-            <p class="field-hint" id="workspace-address-hint">Use the address from your browser or ask your team for the workspace URL.</p>
+            <label class="visually-hidden" for="workspace-address">Workspace address</label>
+            <div class="address-input">
+              <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19"/>
+              </svg>
+              <input id="workspace-address" name="address" type="text" inputmode="url" enterkeyhint="go" autocomplete="url" autocapitalize="off" spellcheck="false" placeholder="Workspace address" required aria-describedby="form-error">
+            </div>
           </div>
           <p class="error-message" role="alert" id="form-error"></p>
-          <button type="submit" class="primary-button" id="add-button">Add and open</button>
+          <button type="submit" class="primary-button" id="add-button">Continue</button>
         </form>
+        <details class="address-help">
+          <summary>Where do I find my workspace address?</summary>
+          <p>Copy the address you use to open Eldstad in your browser, like <strong>chat.example.com</strong>, or ask your team for it.</p>
+        </details>
       </section>
       <p class="visually-hidden" role="status" id="status"></p>
     </main>

@@ -42,7 +42,7 @@ try {
 
 function renderWorkspaces() {
   savedWorkspaces.hidden = workspaces.length === 0 && canSave;
-  document.querySelector("#page-heading").textContent = savedWorkspaces.hidden ? "Welcome to Eldstad" : "Workspaces";
+  document.querySelector("#page-heading").textContent = savedWorkspaces.hidden ? "Connect to a workspace" : "Workspaces";
   document.querySelector("#add-heading").hidden = !workspaces.length;
   workspaceList.hidden = workspaces.length === 0;
 
@@ -101,6 +101,7 @@ function renderWorkspaces() {
 function updateControls() {
   address.readOnly = busy || !canSave;
   addButton.disabled = busy || !canSave;
+  if (!busy) addButton.textContent = savedWorkspaces.hidden ? "Continue" : "Add and open";
   renameSave.disabled = busy || !canSave;
   for (const button of workspaceList.querySelectorAll("button")) button.disabled = busy;
 }
@@ -165,7 +166,6 @@ form.addEventListener("submit", async (event) => {
     status.textContent = `${workspace.name} was added.`;
     return workspace;
   });
-  addButton.textContent = "Add and open";
   // A notification tapped during verification may already be opening another workspace.
   if (busy) return;
   if (!added) {
