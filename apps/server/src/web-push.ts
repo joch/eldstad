@@ -185,7 +185,8 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
       const path = `/messages/${job.message_id}`;
       const preview = nativeKind === "mention" && subscription.preview && encryptNativePushPreview(subscription.preview, origin, path);
       const payload = JSON.stringify({
-        aps: { alert: { title: "Eldstad", body: pushBodies[nativeKind] }, sound: "default", ...(preview && { "mutable-content": 1 }) },
+        // The extension also selects the device's alert sound when previews are off.
+        aps: { alert: { title: "Eldstad", body: pushBodies[nativeKind] }, sound: "default", "mutable-content": 1 },
         origin,
         path,
         readReference: job.id,

@@ -124,7 +124,7 @@ test("native push sends authorized mentions and channel messages with the verifi
       assert.equal(id, job.id);
       assert.equal(abort, signal);
       assert.deepEqual(JSON.parse(payload), {
-        aps: { alert: { title: "Eldstad", body }, sound: "default" },
+        aps: { alert: { title: "Eldstad", body }, sound: "default", "mutable-content": 1 },
         origin,
         path: `/messages/${job.message_id}`,
         readReference: job.id,

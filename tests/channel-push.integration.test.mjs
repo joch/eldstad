@@ -109,7 +109,7 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
     assert.match(readReference, /^[\da-f-]{36}$/u);
     assert.equal(Boolean(directPreview), mentioned, "only mentions include an encrypted APNs preview");
     assert.deepEqual(applePayload, {
-      aps: { alert: { title: "Eldstad", body: alertText }, sound: "default", ...(mentioned && { "mutable-content": 1 }) },
+      aps: { alert: { title: "Eldstad", body: alertText }, sound: "default", "mutable-content": 1 },
       origin, path,
     });
     assert.equal(dash.target, instanceId);
