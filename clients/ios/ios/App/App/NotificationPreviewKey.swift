@@ -6,6 +6,14 @@ enum NotificationPreviewKey {
     private static let service = "cloud.eldstad.notification-preview.v1"
     private static let groupInfoKey = "EldstadNotificationPreviewKeychainGroup"
 
+    static var accessGroup: String? {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: groupInfoKey) as? String,
+              group.hasSuffix(".cloud.eldstad.app.notification-previews"), !group.contains("$") else {
+            return nil
+        }
+        return group
+    }
+
     private enum Failure: Error {
         case invalidOrigin
         case missingAccessGroup
@@ -58,10 +66,7 @@ enum NotificationPreviewKey {
         guard !origin.isEmpty, origin.utf8.count <= 1024, !origin.contains(where: \.isNewline) else {
             throw Failure.invalidOrigin
         }
-        guard let group = Bundle.main.object(forInfoDictionaryKey: groupInfoKey) as? String,
-              group.hasSuffix(".cloud.eldstad.app.notification-previews"), !group.contains("$") else {
-            throw Failure.missingAccessGroup
-        }
+        guard let group = accessGroup else { throw Failure.missingAccessGroup }
         return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
