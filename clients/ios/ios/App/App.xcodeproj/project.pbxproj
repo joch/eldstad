@@ -11,6 +11,7 @@
 		08448CF7878842CD8FD52AE2 /* WorkspaceAccountReadClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08448CF7878842CD8FD52AE3 /* WorkspaceAccountReadClient.swift */; };
 		090F3F8A58F812BC42F204DC /* WorkspaceRailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50C92177889C93DD7C7BF30F /* WorkspaceRailView.swift */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
+		2FAD9773203C412B000D30F8 /* Ember.wav in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9772203C412B000D30F8 /* Ember.wav */; };
 		3A809BADACF1666B36100D2E /* WorkspaceViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF113E20FE357185531700C4 /* WorkspaceViewController.swift */; };
 		4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */ = {isa = PBXBuildFile; productRef = 4D22ABE82AF431CB00220026 /* CapApp-SPM */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
@@ -27,7 +28,10 @@
 		DC373781AE9CC24A3D12D247 /* WorkspaceNativePush.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC373781AE9CC24A3D12D248 /* WorkspaceNativePush.swift */; };
 		DC373781AE9CC24A3D12D249 /* WorkspacePushRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC373781AE9CC24A3D12D24A /* WorkspacePushRelay.swift */; };
 		E17D770269E73C0100000001 /* NotificationPreviewKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17D770269E73C0100000004 /* NotificationPreviewKey.swift */; };
+		E17D770369E73C0100000001 /* NotificationSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17D770369E73C0100000004 /* NotificationSound.swift */; };
 		E17D770269E73C0100000002 /* NotificationPreviewKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17D770269E73C0100000004 /* NotificationPreviewKey.swift */; };
+		E17D770369E73C0100000002 /* NotificationSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17D770369E73C0100000004 /* NotificationSound.swift */; };
+		E17D770469E73C0100000002 /* WorkspaceOrigin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EB4B3012C36806B415BE099 /* WorkspaceOrigin.swift */; };
 		E17D770269E73C0100000003 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17D770269E73C0100000005 /* NotificationService.swift */; };
 		E17D770269E73C0100000006 /* NotificationService.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = E17D770269E73C0100000007 /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -60,6 +64,7 @@
 		0E255F8017034E1FB7B06652 /* WorkspaceNotificationCleanup.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceNotificationCleanup.swift; sourceTree = "<group>"; };
 		08448CF7878842CD8FD52AE3 /* WorkspaceAccountReadClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceAccountReadClient.swift; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
+		2FAD9772203C412B000D30F8 /* Ember.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = Ember.wav; sourceTree = "<group>"; };
 		3EB4B3012C36806B415BE099 /* WorkspaceOrigin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceOrigin.swift; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* Eldstad.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Eldstad.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -78,6 +83,7 @@
 		DC373781AE9CC24A3D12D248 /* WorkspaceNativePush.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WorkspaceNativePush.swift; sourceTree = "<group>"; };
 		DC373781AE9CC24A3D12D24A /* WorkspacePushRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspacePushRelay.swift; sourceTree = "<group>"; };
 		E17D770269E73C0100000004 /* NotificationPreviewKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationPreviewKey.swift; sourceTree = "<group>"; };
+		E17D770369E73C0100000004 /* NotificationSound.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationSound.swift; sourceTree = "<group>"; };
 		E17D770269E73C0100000005 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		E17D770269E73C0100000007 /* NotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		E17D770269E73C0100000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -126,6 +132,7 @@
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
 				504EC3131FED79650016851F /* Info.plist */,
 				2FAD9762203C412B000D30F8 /* config.xml */,
+				2FAD9772203C412B000D30F8 /* Ember.wav */,
 				50B271D01FEDC1A000F3C39B /* public */,
 				3EB4B3012C36806B415BE099 /* WorkspaceOrigin.swift */,
 				8471C2BA4B0E1ABBD216D1D9 /* WorkspacesPlugin.swift */,
@@ -137,6 +144,7 @@
 				DC373781AE9CC24A3D12D248 /* WorkspaceNativePush.swift */,
 				DC373781AE9CC24A3D12D24A /* WorkspacePushRelay.swift */,
 				E17D770269E73C0100000004 /* NotificationPreviewKey.swift */,
+				E17D770369E73C0100000004 /* NotificationSound.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -255,6 +263,7 @@
 				504EC30F1FED79650016851F /* Assets.xcassets in Resources */,
 				50379B232058CBB4000EE86E /* capacitor.config.json in Resources */,
 				2FAD9763203C412B000D30F8 /* config.xml in Resources */,
+				2FAD9773203C412B000D30F8 /* Ember.wav in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -279,6 +288,7 @@
 				DC373781AE9CC24A3D12D249 /* WorkspacePushRelay.swift in Sources */,
 				090F3F8A58F812BC42F204DC /* WorkspaceRailView.swift in Sources */,
 				E17D770269E73C0100000001 /* NotificationPreviewKey.swift in Sources */,
+				E17D770369E73C0100000001 /* NotificationSound.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -287,6 +297,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				E17D770269E73C0100000002 /* NotificationPreviewKey.swift in Sources */,
+				E17D770369E73C0100000002 /* NotificationSound.swift in Sources */,
+				E17D770469E73C0100000002 /* WorkspaceOrigin.swift in Sources */,
 				E17D770269E73C0100000003 /* NotificationService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

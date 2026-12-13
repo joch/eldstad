@@ -239,7 +239,7 @@ test("native mention push flows from an authorized installation to APNs", {
     const headers = firstRequest.headers;
     const reference = headers["apns-id"];
     assert.deepEqual(JSON.parse(firstRequest.body), {
-      aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default" },
+      aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default", "mutable-content": 1 },
       origin: app.origin, path: `/messages/${first.id}`, readReference: reference,
     });
     const unknown = randomUUID();
@@ -336,7 +336,7 @@ test("native mention push flows from an authorized installation to APNs", {
   const afterOptOut = await mention("after preview opt-out");
   const genericRequest = await waitFor("the generic alert after preview opt-out", () => apns.received[3]);
   assert.deepEqual(JSON.parse(genericRequest.body), {
-    aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default" },
+    aps: { alert: { title: "Eldstad", body: "You were mentioned." }, sound: "default", "mutable-content": 1 },
     origin: app.origin, path: `/messages/${afterOptOut.id}`, readReference: genericRequest.headers["apns-id"],
   });
 

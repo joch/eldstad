@@ -324,7 +324,7 @@ final class WorkspaceBrowserController: UIViewController {
                 self.updatingNotifications = false
                 guard self.workspaceView === workspace, self.view.window != nil,
                       self.presentedViewController == nil else { return }
-                let message: String
+                var message: String
                 if blocked {
                     message = "Push is on for \(name), but your device is blocking alerts. Allow Eldstad notifications in system settings."
                 } else if preferences.requiresVerification {
@@ -336,7 +336,20 @@ final class WorkspaceBrowserController: UIViewController {
                     let verification = preferences.usesRelay ? " Keep Eldstad open while this device is verified." : ""
                     message = "Push is off for \(name) on this device. Allow notifications for Eldstad if prompted.\(verification)"
                 }
+                let sound = NotificationSound.current
+                if let sound {
+                    message += "\n\nSound for all workspaces on this device: " + (sound == .ember ? "Ember" : "System")
+                }
                 let alert = UIAlertController(title: "Push notifications", message: message, preferredStyle: .alert)
+                if let sound {
+                    let next: NotificationSound = sound == .ember ? .system : .ember
+                    let title = next == .system ? "Use system sound" : "Use Ember chime"
+                    alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                        if !next.save() {
+                            self?.showNotificationMessage("Couldn’t change the notification sound. Please try again.")
+                        }
+                    })
+                }
                 alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
                 if blocked { self.addOpenSettingsAction(to: alert) }
                 if enabled && !preferences.requiresVerification &&
