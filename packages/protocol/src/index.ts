@@ -853,6 +853,7 @@ export function carryMessageReferences<Reference extends MessageReference>(
 }
 
 export interface MessageDecision {
+  heading?: string;
   choices: { id: string; label: string; style: "primary" | "danger" | "default" }[];
   expiresAt: string;
   state: "pending" | "resolved" | "expired" | "revoked";

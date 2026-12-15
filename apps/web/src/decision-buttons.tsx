@@ -2,7 +2,15 @@ import { useEffect, useEffectEvent, useState } from "react";
 import type { MessageDecision } from "@eldstad/protocol";
 import { ApiError, post, request } from "./api";
 import { nextPollDelay, startPeriodicPoll } from "./periodic-poll";
+import { MessageText } from "./message-text";
 import "./decision-buttons.css";
+
+export function DecisionContent({ heading, body }: { heading?: string; body: string }) {
+  return <div className="decision-content">
+    {heading && <h3>{heading}</h3>}
+    <MessageText body={body} formatting />
+  </div>;
+}
 
 export function DecisionButtons({ messageId, decision, dateTime, onSessionExpired }: {
   messageId: string; decision: MessageDecision; dateTime: Intl.DateTimeFormat; onSessionExpired: () => void;

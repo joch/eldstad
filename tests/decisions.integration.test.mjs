@@ -94,6 +94,22 @@ test("private integration decisions bind one authenticated action to one immutab
   assert.equal(otherDevice.canDecide, false);
 
   assert.deepEqual(await json(poll(first), { method: "DELETE", headers }), resolved);
+  const formatted = { ...draft(), heading: "Review draft", text: "**Owner** Mira\n\n```\n  draft < 2\n```" };
+  for (const heading of ["", " ", "two\nlines", "x".repeat(121), secret, null, 123]) {
+    await create({ ...formatted, heading }, 400);
+  }
+  const rich = await create(formatted);
+  assert.deepEqual(await create(formatted), rich);
+  await create({ ...formatted, heading: "Changed" }, 409);
+  await create({ ...input, heading: "Added later" }, 409);
+  const history = await json(`/api/chat${scope}`, { cookie: member });
+  const posted = history.messages.find(item => item.id === rich.messageId);
+  assert.equal(posted.decision.heading, formatted.heading);
+  assert.equal(posted.body, formatted.text);
+  assert.equal((await json(action(rich), { cookie: member })).heading, formatted.heading);
+  assert.equal((await click(rich, member, "no")).status, 200);
+  assert.equal((await json(action(rich), { cookie: member })).heading, formatted.heading);
+
   const revoked = await create(draft());
   assert.equal((await json(poll(revoked), { method: "DELETE", headers })).state, "revoked");
   assert.equal((await click(revoked, member, "yes")).status, 409);

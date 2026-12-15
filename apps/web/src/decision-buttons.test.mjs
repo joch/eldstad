@@ -13,7 +13,17 @@ test("integration choices stay in chat and only pending, authorized requests hav
     appType: "custom",
   });
   try {
-    const { DecisionButtons } = await server.ssrLoadModule("/src/decision-buttons.tsx");
+    const { DecisionButtons, DecisionContent } = await server.ssrLoadModule("/src/decision-buttons.tsx");
+    const body = "**Owner** Mira\n*Review* `a < b`\n```\n  echo '<tag>'\n```\n[Guide](https://example.test/guide)";
+    const content = renderToStaticMarkup(createElement(DecisionContent, { heading: "<Team> **review**", body }));
+    assert.match(content, /<h3>&lt;Team&gt; \*\*review\*\*<\/h3>/);
+    assert.match(content, /<strong>Owner<\/strong>/);
+    assert.match(content, /<em>Review<\/em>/);
+    assert.match(content, /<code>a &lt; b<\/code>/);
+    assert.match(content, /<pre [^>]*><code>  echo .*&lt;tag&gt;/);
+    assert.ok(content.includes('href="https://example.test/guide"'));
+    assert.doesNotMatch(renderToStaticMarkup(createElement(DecisionContent, { body: "Plain" })), /<h3/);
+
     const render = (overrides = {}) => renderToStaticMarkup(createElement(DecisionButtons, {
       messageId: "test-message", dateTime: new Intl.DateTimeFormat(),
       decision: {

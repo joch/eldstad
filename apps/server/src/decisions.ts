@@ -3,13 +3,13 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ChatStore } from "./store.js";
 import { RequestError } from "./request-error.js";
 
-export type DecisionSpec = Pick<MessageDecision, "choices" | "expiresAt"> & { actorId: string };
+export type DecisionSpec = Pick<MessageDecision, "choices" | "expiresAt" | "heading"> & { actorId: string };
 export type DecisionRecord = DecisionSpec & { choiceId: string | null; decidedAt: string | null; revoked: boolean };
 
 export function decisionView(record: DecisionRecord, viewer?: string, now = Date.now()): MessageDecision {
   const { choices, expiresAt, choiceId } = record;
   const state = choiceId ? "resolved" : record.revoked ? "revoked" : Date.parse(expiresAt) <= now ? "expired" : "pending";
-  return { choices, expiresAt, state, choiceId, canDecide: state === "pending" && viewer === record.actorId };
+  return { ...(record.heading && { heading: record.heading }), choices, expiresAt, state, choiceId, canDecide: state === "pending" && viewer === record.actorId };
 }
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
@@ -28,7 +28,11 @@ function choiceKey(value: unknown) {
   return value;
 }
 function parseDecision(body: unknown) {
-  const { requestId, text, actorId, expiresAt, choices } = fields(body, ["requestId", "text", "actorId", "expiresAt", "choices"]);
+  const keys = ["requestId", "text", "actorId", "expiresAt", "choices"];
+  if (body && Object.hasOwn(body, "heading")) keys.push("heading");
+  const { requestId, heading, text, actorId, expiresAt, choices } = fields(body, keys);
+  if (heading !== undefined && (typeof heading !== "string" || !heading || heading.trim() !== heading ||
+      heading.length > 120 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(heading))) invalid();
   if (typeof text !== "string" || !text.trim() || text.length > 2000 || /[\p{Cc}\p{Cf}]/u.test(text.replaceAll("\n", "")) ||
       typeof actorId !== "string" || !actorId || actorId.length > 256 || actorId.includes("\0") ||
       typeof expiresAt !== "string" || !Number.isFinite(Date.parse(expiresAt)) || new Date(expiresAt).toISOString() !== expiresAt ||
@@ -41,7 +45,7 @@ function parseDecision(body: unknown) {
   });
   if (new Set(buttons.map(b => b.id)).size !== buttons.length ||
       new Set(buttons.map(b => b.label)).size !== buttons.length) invalid();
-  return { requestId: identifier(requestId), text, spec: { actorId, expiresAt, choices: buttons } };
+  return { requestId: identifier(requestId), text, spec: { ...(heading && { heading }), actorId, expiresAt, choices: buttons } };
 }
 
 function credential(request: FastifyRequest) {

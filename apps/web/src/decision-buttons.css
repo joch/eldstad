@@ -1,3 +1,15 @@
+.decision-content h3 {
+  margin: 0 0 4px;
+  font-size: 1em;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.decision-content .message-code-block {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .decision-buttons {
   margin-block-start: 8px;
   color: var(--quiet);

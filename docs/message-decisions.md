@@ -12,7 +12,8 @@ Send JSON to `POST /api/integrations/<id>/decisions`. Generate a fresh request U
 {
   "requestId": "59d42b55-3db7-4807-90ba-a87ff68fa690",
   "actorId": "fictionalMemberId",
-  "text": "Allow Mira to restart the build worker on violet.test?",
+  "heading": "Service restart",
+  "text": "**Requested by** Mira Chen\n**Host** `violet.test` · **Run as** `root`\n```\nsystemctl restart preview-worker.service\n```",
   "expiresAt": "2030-01-01T10:01:00.000Z",
   "choices": [
     { "id": "approve", "label": "Approve once", "style": "primary" },
@@ -21,7 +22,9 @@ Send JSON to `POST /api/integrations/<id>/decisions`. Generate a fresh request U
 }
 ```
 
-Text is plain and limited to 2,000 characters. Supply 2–5 choices with unique labels (1–48 characters), unique IDs (1–40 ASCII letters, digits, underscores or hyphens) and style `default`, `primary` or `danger`. Styles have no execution semantics. Identical retries return the existing result. Changing any input for the same webhook and request ID returns 409. Never reuse IDs, including after a channel is deleted.
+The optional `heading` is one plain line of up to 120 characters. Required `text` supports up to 2,000 characters and uses the same Markdown subset as ordinary chat messages. Use **bold**, *italics*, links, inline code and triple-backtick code fences. Line breaks are preserved and long code lines wrap on small screens. HTML is displayed literally. Escape untrusted input before composing Markdown and ensure dynamic values cannot close a code fence. Redact sensitive values before sending them.
+
+The `choices` array defines the action buttons. Supply 2–5 choices with unique labels (1–48 characters), unique IDs (1–40 ASCII letters, digits, underscores or hyphens) and style `default`, `primary` or `danger`. Styles have no execution semantics. Identical retries return the existing result. Changing any input for the same webhook and request ID returns 409. Never reuse IDs, including after a channel is deleted.
 
 ## Read or cancel
 

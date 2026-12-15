@@ -5645,11 +5645,12 @@ export class ChatStore {
       let messageId = previous?.id;
       if (typeof operation === "object") {
         const { text, spec } = operation;
-        if (text.includes(secret) || spec.choices.some(choice => choice.label.includes(secret))) {
+        if (text.includes(secret) || spec.heading?.includes(secret) || spec.choices.some(choice => choice.label.includes(secret))) {
           throw new RequestError(400, "Invalid decision request.");
         }
         if (previous) {
-          if (!record || previous.body !== text || record.actorId !== spec.actorId || record.expiresAt !== spec.expiresAt ||
+          if (!record || previous.body !== text || record.heading !== spec.heading ||
+              record.actorId !== spec.actorId || record.expiresAt !== spec.expiresAt ||
               !isDeepStrictEqual(record.choices, spec.choices)) throw new RequestError(409, "idempotency_conflict");
         } else {
           await this.memberChannel(transaction, spec.actorId, webhook.channel_id);
