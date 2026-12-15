@@ -186,6 +186,18 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                     .section-title:has(> .eldstad-native-workspace-switcher) > h1 {
                         min-width: 0;
                     }
+                    /* Share the account footer without reducing either control's hit area. */
+                    .account:has(> .eldstad-native-rail-toggle) {
+                        display: grid;
+                        grid-template-columns: 44px minmax(0, 1fr);
+                        align-items: center;
+                        padding-inline-start: 0;
+                    }
+                    .account:has(> .eldstad-native-rail-toggle) .account-name {
+                        min-height: 44px;
+                        padding-inline-start: 0;
+                        gap: 6px;
+                    }
                     .eldstad-native-workspace-switcher {
                         display: grid;
                         place-items: center start;
@@ -225,6 +237,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                 // Keep a full-size tap target around the small handle above the tabs.
                 const railToggle = document.createElement("button");
                 railToggle.type = "button";
+                railToggle.className = "eldstad-native-rail-toggle";
                 Object.assign(railToggle.style, {
                     position: "fixed", zIndex: "3", display: "grid", placeItems: "center start",
                     flex: "none", width: "44px", height: "44px", padding: "0", border: "0", background: "transparent",
@@ -277,7 +290,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
                         header?.querySelector(":scope > :is(.brand-mark, .workspace-logo-image)")
                     ].filter(Boolean);
                     if (account) {
-                        if (railToggle.nextElementSibling !== account) account.before(railToggle);
+                        if (railToggle.parentElement !== account) account.prepend(railToggle);
                         railToggle.style.position = "relative";
                         railToggle.style.left = "";
                         railToggle.style.bottom = "";

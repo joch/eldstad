@@ -118,5 +118,5 @@
 @media (min-width: 681px) and (pointer: fine) {
   .workspace :is(.rail-header, .section-header) { min-height: 52px; padding-block: 5px; }
   .rail-search { min-height: 32px; }
-  .rail :is(.channel-entry, .rail-channel-group-toggle) { min-height: 30px; padding-block: 3px; }
+  .rail .channel-entry { min-height: 30px; padding-block: 3px; }
 }

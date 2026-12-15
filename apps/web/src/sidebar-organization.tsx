@@ -60,11 +60,13 @@ function ChannelGroup({ group, rows, collapsed, selectedKey, currentRef, onToggl
     && rows.has(selectedKey) && !visible.includes(selectedKey);
   const visibleRows = visible.map((key) => <Fragment key={key}>{rows.get(key)?.content}</Fragment>);
   return <div className="rail-channel-group">
-    <button type="button" aria-expanded={!collapsed} aria-controls={panelId} ref={hidesCurrent ? currentRef : undefined}
-      className="rail-channel-group-toggle" data-current={hidesCurrent || undefined} onClick={() => onToggle(group.id)}>
-      <ChatIcon name="chevronDown" /><span className="channel-label" title={group.name}>{group.name}</span>
-      {hidesCurrent && <span className="sr-only">Current channel in this group</span>}
-    </button>
+    <h3>
+      <button type="button" aria-expanded={!collapsed} aria-controls={panelId} ref={hidesCurrent ? currentRef : undefined}
+        className="rail-channel-group-toggle" data-current={hidesCurrent || undefined} onClick={() => onToggle(group.id)}>
+        <span className="channel-label" title={group.name}>{group.name}</span><ChatIcon name="chevronDown" />
+        {hidesCurrent && <span className="sr-only">Current channel in this group</span>}
+      </button>
+    </h3>
     <div className="rail-channel-group-rows" id={panelId} hidden={collapsed}>
       {!collapsed && (visible.length ? visibleRows : <p>No channels</p>)}
     </div>
