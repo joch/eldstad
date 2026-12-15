@@ -161,3 +161,62 @@
   .personal-agent-context button { width: 44px; height: 44px; }
   .personal-agent-preview :is(.primary, .secondary), .personal-agent-composer .personal-agent-ask { min-height: 44px; }
 }
+
+/* Center the writing surface without moving the scrollbar away from the edge. */
+.personal-agent-page { --agent-column: 780px; }
+.personal-agent-history > :is(.day-divider, .personal-agent-exchange),
+.personal-task-chat > .personal-agent-composer {
+  max-inline-size: var(--agent-column);
+  margin-inline: auto;
+}
+.personal-task-chat > .personal-agent-composer {
+  inline-size: calc(100% - 2 * var(--conversation-gutter, 16px));
+}
+.personal-task-chat .composer-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+.personal-task-chat .composer-row .reference-field { grid-column: 1; }
+.personal-task-chat .composer-row .send { grid-column: 2; grid-row: 1; }
+
+.personal-agent-welcome {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 8px;
+  max-width: 380px;
+  margin: clamp(16px, 16dvh, 180px) auto 0;
+  text-wrap: balance;
+}
+.personal-agent-welcome h2 { font-size: 20px; letter-spacing: -.025em; line-height: 1.3; }
+.personal-agent-welcome p { color: var(--quiet); font-size: 14px; }
+
+.personal-agent-exchange > .message {
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  margin-block-end: 12px;
+}
+.personal-agent-exchange > .message > .avatar { width: 28px; height: 28px; border-radius: 8px; }
+.personal-agent-exchange .personal-agent-avatar .chat-icon { width: 17px; height: 17px; }
+.personal-agent-exchange + .personal-agent-exchange { margin-block-start: 22px; }
+.personal-agent-exchange .message-content > .message-text { max-inline-size: none; }
+.personal-agent-exchange .agent-markdown :is(h1, h2, h3) { font-weight: 650; letter-spacing: -.015em; }
+.personal-agent-exchange .agent-markdown li::marker { color: var(--quiet); font-weight: 600; }
+.personal-agent-exchange .agent-markdown li > p { margin-block: 4px; }
+.personal-agent-exchange .agent-markdown .message-code-block { padding: 10px 12px; border-radius: 9px; }
+.personal-agent-exchange .personal-agent-status:is([data-status="queued"], [data-status="running"])::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+.personal-agent-exchange .personal-agent-status[data-status="waiting_approval"] {
+  color: var(--accent);
+  font-weight: 550;
+}
+.personal-agent-exchange .personal-agent-status[data-status="failed"] { color: var(--danger); }
+.personal-agent-exchange .personal-agent-run-actions:not(:empty) { margin-block-start: 6px; }
