@@ -50,7 +50,9 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
   const own = agent ? owner?.id === ownId : message.author.id === ownId;
   const canEdit = onSaveEdit && canChangeMessage(message, ownId);
   const editedLabel = content.editedAt && dateTime.format(new Date(content.editedAt));
-  const sentTime = time.format(new Date(message.createdAt));
+  const sentAt = new Date(message.createdAt);
+  const sentTime = time.format(sentAt);
+  const sentTimestamp = dateTime.format(sentAt);
   const compact = continuation && !editing;
   const avatar = <Avatar name={message.author.name} avatarId={message.author.avatarId} own={own} kind={message.author.kind} />;
 
@@ -84,7 +86,7 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
   return (
     <article className="message" id={anchor} tabIndex={anchor ? -1 : undefined} ref={article}
       data-continuation={compact || undefined} data-thread-open={threadOpen || undefined}>
-      {compact ? <time className="message-continuation-time" dateTime={message.createdAt} aria-hidden="true">{sentTime}</time>
+      {compact ? <time className="message-continuation-time" dateTime={message.createdAt} title={sentTimestamp} aria-hidden="true">{sentTime}</time>
         : integration || system ? avatar : <button type="button" className="profile-avatar-trigger" aria-haspopup="dialog"
           aria-label={`View profile for ${message.author.name}`} onClick={({ currentTarget }) => onOpenProfile(message.author, currentTarget)}>
           {avatar}
@@ -99,7 +101,7 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
             {agent && <span className="integration-label agent-label">Agent</span>}
             <GuestAuthorLabels author={message.author} />
             {content.steeredAgent && <span className="integration-label agent-label">Steered agent</span>}
-            <time dateTime={message.createdAt}>{sentTime}</time>
+            <time dateTime={message.createdAt} title={sentTimestamp}>{sentTime}</time>
             {editedLabel && <time className="message-edited" dateTime={content.editedAt} title={`Edited ${editedLabel}`}>
               Edited<span className="sr-only"> {editedLabel}</span>
             </time>}
