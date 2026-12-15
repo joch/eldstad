@@ -6,6 +6,7 @@ import type {
   ScheduledChannelAgentRunErrorCode, SlackMessageContent, WorkspaceMember, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { ColumnType, Generated, Kysely } from "kysely";
+import type { DecisionRecord } from "./decisions.js";
 import type { ApprovalRecord } from "./mcp-agent-approval-store.js";
 import type { SignInMethod } from "./sign-in-methods.js";
 
@@ -63,6 +64,8 @@ type MessageRow = {
   idempotency_key: string;
   webhook_id: string | null;
   slack_content: SlackMessageContent | null;
+  decision: Generated<DecisionRecord | null>;
+  decision_request_id: Generated<string | null>;
   webhook_delivery_key: string | null;
   channel_share_id: string | null;
   federation_grant_id: Generated<string | null>;

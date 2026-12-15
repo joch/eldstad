@@ -2,8 +2,10 @@ import type { ChatAttachment, ChatAuthor, ChatHandoff, ChatMessage, ChatPerson, 
 import { type Expression, sql } from "kysely";
 import type { BuiltInAgentMessage } from "./built-in-agent-runtime.js";
 import type { AttachmentRow, Database, MessageReferenceRow } from "./database-schema.js";
+import { decisionView, type DecisionRecord } from "./decisions.js";
 
 export type MessageRecord = {
+  decision?: DecisionRecord | null;
   id: string;
   body: string;
   forum_title?: string | null;
@@ -69,6 +71,7 @@ export function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: Chat
     sequence: cursorOf(row.sequence),
     threadId: row.thread_id,
     ...(row.steered_agent && !row.deleted_at && { steeredAgent: true as const }),
+    ...(row.decision && !row.deleted_at && { decision: decisionView(row.decision) }),
     ...(row.slack_content && { slack: row.slack_content }),
     ...(handoff && { handoff }),
   };

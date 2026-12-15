@@ -58,6 +58,7 @@ import { unavailable } from "./request-error.js";
 import { registerSearchRoutes } from "./search.js";
 import { connect, migrate, RequestError, type ChannelLinkKind, type ChatStore } from "./store.js";
 import { readPushConfig, registerPushRoutes, runPushWorker } from "./web-push.js";
+import { registerDecisions } from "./decisions.js";
 import { registerIncomingWebhooks, webhookUrl } from "./webhooks.js";
 import { registerWorkspaceRoutes } from "./workspace.js";
 import { readWorkspacePushRelayUrl, WorkspacePushRelay } from "./workspace-push-relay.js";
@@ -537,6 +538,7 @@ async function serve(config: Config): Promise<void> {
     return reply.code(204).send();
   });
   registerIncomingWebhooks(app, store);
+  registerDecisions(app, store, requireUser);
   registerActivityRoutes(app, store, requireUser, personalAgents, limitChatRead);
   registerAgentOAuthRoutes(app, pool, store, agentOAuth, config.origin, requireUser);
   registerAgentRoutes(app, store, config.origin, requireUser, agentEvents, agentOAuth, emitTyping);

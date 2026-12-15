@@ -852,7 +852,17 @@ export function carryMessageReferences<Reference extends MessageReference>(
   });
 }
 
+export interface MessageDecision {
+  heading?: string;
+  choices: { id: string; label: string; style: "primary" | "danger" | "default" }[];
+  expiresAt: string;
+  state: "pending" | "resolved" | "expired" | "revoked";
+  choiceId: string | null;
+  canDecide: boolean;
+}
+
 export interface ChatMessage {
+  decision?: MessageDecision;
   id: string;
   author: ChatAuthor;
   body: string;

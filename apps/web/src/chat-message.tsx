@@ -7,6 +7,7 @@ import { Avatar } from "./avatar";
 import { ChatIcon } from "./chat-icons";
 import { GuestAuthorLabels } from "./guest-chat";
 import { HandoffCard } from "./handoff-card";
+import { DecisionButtons, DecisionContent } from "./decision-buttons";
 import { MessageEditor } from "./message-editor";
 import { MessageLinkPreview } from "./message-link-preview";
 import { MessageText } from "./message-text";
@@ -72,6 +73,7 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
       closeEditor();
     }} />
     : message.handoff ? <HandoffCard handoff={message.handoff} ownId={ownId} publicOrigin={publicOrigin} />
+    : integration && message.decision ? <DecisionContent heading={message.decision.heading} body={message.body} />
     : message.slack ? <SlackMessage content={message.slack} fallback={message.body} />
     : system ? <div className="message-text"><div className="message-copy">{content.body}</div></div>
     : content.body ? <MessageText body={content.body} references={content.references} onOpenChannel={onOpenChannel}
@@ -112,6 +114,8 @@ export function Message({ message, ownId, publicOrigin, attachmentChannelId, anc
             title={`Edited ${editedLabel}`} aria-hidden="true">Edited</time>}
         </div>
         {body && attachments}
+        {integration && message.decision && <DecisionButtons key={message.id} messageId={message.id}
+          decision={message.decision} dateTime={dateTime} onSessionExpired={onSessionExpired} />}
         {attachmentChannelId && !editing && !integration && !agent && !system && !message.slack && !message.handoff
           && !message.author.workspaceName && !message.author.guest && !message.linkPreviewRemoved && !content.linkPreviewRemoved && content.body &&
           <MessageLinkPreview channelId={attachmentChannelId} messageId={message.id} body={content.body}
