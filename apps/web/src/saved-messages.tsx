@@ -57,13 +57,13 @@ export function SavedMessages({ messages, status, onRetry, onOpen, onRemove, rem
               own={!author.workspaceName && (author.owner?.id ?? author.id) === ownId} kind={author.kind} />
             <span className="saved-message-copy">
               <span className="saved-message-heading">
-                <strong title={conversation}>{conversation}</strong>
+                <span className="saved-message-byline">
+                  <strong title={author.name}>{author.name}</strong>
+                  <GuestAuthorLabels author={author} />
+                  <span title={conversation}>{direct && channelName === author.name ? "DM" : conversation}</span>
+                  {threadId && <small>Thread reply</small>}
+                </span>
                 <time dateTime={savedAt}><span className="sr-only">Saved </span>{formattedDate}</time>
-              </span>
-              <span className="saved-message-byline">
-                <span title={author.name}>{author.name}</span>
-                <GuestAuthorLabels author={author} />
-                {threadId && <small><span aria-hidden="true">·</span> Thread reply</small>}
               </span>
               <span className="saved-message-preview">{preview || "Attachment"}</span>
             </span>

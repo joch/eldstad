@@ -17,7 +17,7 @@
   width: min(100%, var(--activity-width));
   min-height: 0;
   margin-inline: auto;
-  padding: clamp(18px, 3vw, 32px) var(--activity-gutter) 24px;
+  padding: clamp(12px, 2vw, 20px) var(--activity-gutter) 24px;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-color: var(--hair) transparent;
@@ -26,12 +26,12 @@
 .activity-inbox {
   display: grid;
   align-content: start;
-  gap: 24px;
+  gap: 16px;
 }
 
 @media (max-width: 680px), (pointer: coarse) and (orientation: landscape) and (max-height: 480px) and ((max-device-width: 480px) or (max-device-height: 480px)) {
   .activity { --activity-gutter: 14px; }
-  :is(.activity-inbox, .saved-messages) { padding-block-start: 16px; }
+  :is(.activity-inbox, .saved-messages) { padding-block-start: 12px; }
 }
 
 .mention-notifications {

@@ -14,8 +14,8 @@
   align-items: start;
   gap: 10px;
   width: 100%;
-  min-height: 65px;
-  padding: 10px 8px;
+  min-height: 56px;
+  padding: 8px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -25,21 +25,20 @@
 }
 
 .saved-message-open .avatar { width: 32px; height: 32px; border-radius: 8px; }
-.saved-message-copy { display: grid; gap: 3px; min-width: 0; }
+.saved-message-copy { display: grid; gap: 2px; min-width: 0; }
 .saved-message-heading, .saved-message-byline { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-.saved-message-heading { justify-content: space-between; font-size: 14px; }
-.saved-message-heading strong { font-weight: 650; }
-.saved-message-heading strong, .saved-message-byline > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.saved-message-heading time, .saved-message-byline small { flex: none; color: var(--quiet); font-size: 12px; }
-.saved-message-byline { flex-wrap: wrap; color: var(--quiet); font-size: 12px; }
-.saved-message-byline small > span { margin-inline-end: 3px; }
+.saved-message-heading { justify-content: space-between; color: var(--quiet); font-size: 12px; }
+.saved-message-heading time { flex: none; font-variant-numeric: tabular-nums; }
+.saved-message-byline { flex-wrap: wrap; row-gap: 2px; overflow-wrap: anywhere; }
+.saved-message-byline strong { color: var(--ink); font-size: 14px; line-height: 1.35; font-weight: 650; }
+.saved-message-byline small { font-size: inherit; }
 
 .saved-message-preview {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  color: var(--ink);
+  color: var(--quiet);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
@@ -49,7 +48,7 @@
   place-items: center;
   width: 36px;
   height: 36px;
-  margin-block-start: 4px;
+  align-self: center;
   padding: 0;
   border: 0;
   border-radius: 8px;
