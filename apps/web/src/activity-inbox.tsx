@@ -108,13 +108,15 @@ export function ActivityInbox({ threads, mentions, handoffs, scheduledTasks, age
             own={!author.workspaceName && (author.owner?.id ?? author.id) === ownId} kind={author.kind} />
             : <span className="activity-feed-agent" aria-hidden="true"><ChatIcon name="sparkles" /></span>}
           <span className="activity-feed-copy">
-            <span className="activity-feed-title">{headline}</span>
+            <span className="activity-feed-heading">
+              <span className="activity-feed-title">{headline}</span>
+              <span className="activity-feed-meta">
+                {unread && <span className="activity-feed-dot" aria-hidden="true" />}
+                <time dateTime={createdAt}>{activityTime(createdAt, now, yesterday, time)}</time>
+              </span>
+            </span>
             {preview && <span className="activity-feed-preview">{preview}</span>}
             {status && <span className="activity-feed-status">{status}</span>}
-          </span>
-          <span className="activity-feed-meta">
-            <time dateTime={createdAt}>{activityTime(createdAt, now, yesterday, time)}</time>
-            {unread && <span className="activity-feed-dot" aria-hidden="true" />}
           </span>
         </button>
       </li>)}

@@ -11,7 +11,7 @@ import { emptySearchFilters, searchDateOptions, searchRequestFilters } from "./s
 import type { SearchFilters } from "./search-filters";
 import { destinationKey, findDestinations, normalizeSearchText } from "./search-destinations";
 import type { SearchDestination } from "./search-destinations";
-import { useTimeFormatters } from "./time-format";
+import { useLocalCalendarDays, useTimeFormatters } from "./time-format";
 
 type SearchState = { key: string } & (
   { response: ChatSearchResponse; error?: never } | { response?: never; error: string }
@@ -44,7 +44,7 @@ export function Search({ channels, targets, recentKeys, currentKey, drafts = [],
   onOpenProfile?: (person: ChatPerson, opener: HTMLElement) => void;
   onSessionExpired: () => void;
 }) {
-  const { dateTime } = useTimeFormatters();
+  const { today } = useLocalCalendarDays();
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -433,7 +433,7 @@ export function Search({ channels, targets, recentKeys, currentKey, drafts = [],
             <p className="search-group-label" aria-hidden="true">{label}</p>
             {entries.map((option) => {
               if (option.message) return <SearchResult key={option.key} id={optionId(option)} result={option.message}
-                query={query} active={option === active} dateTime={dateTime} onOpen={() => void open(option)} />;
+                query={query} active={option === active} today={today} onOpen={() => void open(option)} />;
               const selectedRecipient = Boolean(option.destination && selectedRecipients.includes(option.destination.id));
               return <button key={option.key} type="button" className="search-destination" id={optionId(option)} role="option"
                 aria-selected={directMode ? selectedRecipient : option === active}
@@ -491,8 +491,8 @@ function Destination({ result, openProfiles }: { result: SearchDestination; open
       : <span className="search-destination-icon" aria-hidden="true">{result.kind === "shared" || result.federated ? <ChatIcon name="link" />
         : <ChatIcon name={result.forum ? "messages" : "conversation"} />}</span>}
     <span className="search-destination-name">{result.name}</span>
-    {result.unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
     {detail && <span className="search-destination-detail">{detail}</span>}
+    {result.unread && <span className="unread-dot"><span className="sr-only">Unread messages</span></span>}
   </>;
 }
 
@@ -513,9 +513,12 @@ function filenameHighlights(filename: string, query: string) {
     terms.has(word.toLowerCase()) ? [{ start: index, end: index + word.length }] : []);
 }
 
-function SearchResult({ id, result, query, active, dateTime, onOpen }: {
-  id: string; result: ChatSearchResult; query: string; active: boolean; dateTime: Intl.DateTimeFormat; onOpen: () => void;
+function SearchResult({ id, result, query, active, today, onOpen }: {
+  id: string; result: ChatSearchResult; query: string; active: boolean; today: string; onOpen: () => void;
 }) {
+  const { dateTime, time } = useTimeFormatters();
+  const created = new Date(result.createdAt);
+  const timestamp = dateTime.format(created);
   const filenames = result.attachmentFilenames ?? result.matchedFilenames ?? [];
   return (
     <a className="search-result" id={id} role="option" tabIndex={-1} aria-selected={active}
@@ -530,7 +533,9 @@ function SearchResult({ id, result, query, active, dateTime, onOpen }: {
           <strong>{result.authorName}</strong>
           <span>{result.direct ? result.channelName : "#" + result.channelName}</span>
           {result.threadId && <span>Thread reply</span>}
-          <time dateTime={result.createdAt}>{dateTime.format(new Date(result.createdAt))}</time>
+          <time dateTime={result.createdAt} title={timestamp} aria-label={timestamp}>
+            {created.toDateString() === today ? time.format(created) : timestamp}
+          </time>
         </span>
         {result.snippet && <span className="search-result-snippet">{highlightedText(result.snippet, result.snippetMatches)}</span>}
         {filenames.length > 0 && <span className="search-result-files"><ChatIcon name="file" />

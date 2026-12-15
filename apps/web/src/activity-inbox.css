@@ -8,14 +8,23 @@
   font-weight: 650;
 }
 
-.activity-feed-total { color: var(--accent); font-variant-numeric: tabular-nums; }
+.activity-feed-total:not(:empty) {
+  min-inline-size: 18px;
+  padding-inline: 5px;
+  border-radius: 9px;
+  background: var(--heat-wash);
+  color: var(--accent);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
 
 .activity-feed-list { margin: 0; padding: 0; list-style: none; }
 .activity-feed-list li + li { border-block-start: 1px solid var(--divider); }
 
 .activity-feed-row {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto;
+  grid-template-columns: 32px minmax(0, 1fr);
   align-items: start;
   gap: 10px;
   width: 100%;
@@ -44,7 +53,8 @@
   overflow-wrap: anywhere;
 }
 
-.activity-feed-title { font-size: 14px; line-height: 1.35; font-weight: 500; }
+.activity-feed-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.activity-feed-title { min-width: 0; font-size: 14px; line-height: 1.35; font-weight: 500; }
 .activity-feed-row[data-unread="true"] .activity-feed-title { font-weight: 650; }
 
 .activity-feed-preview {
@@ -59,10 +69,10 @@
 .activity-feed-status { color: var(--quiet); font-size: 12px; }
 
 .activity-feed-meta {
-  display: grid;
-  justify-items: end;
-  gap: 5px;
-  padding-block-start: 1px;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
   color: var(--quiet);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
