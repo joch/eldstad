@@ -72,7 +72,7 @@ function PersonalAgentReply({ run, onDecision, onRevise, onRunChange }: { run: P
       {run.sources?.map(({ href, label }) => <li key={href}><SafeLink href={href} text={label} /></li>)}
     </ul>}
   </> : <>
-    <p className="personal-agent-status" role="status">{runStatus(run)}</p>
+    <p className="personal-agent-status" data-status={run.status} role="status">{runStatus(run)}</p>
     <div className="personal-agent-buttons personal-agent-run-actions">
       {run.status === "waiting_approval" && run.approval &&
         <ReviewAgentAction key={run.approval.id} approval={run.approval} disabled={pending !== undefined}
@@ -442,7 +442,11 @@ export function PersonalAgentPage({ agent, user, focusRun, sidebar, headingRef, 
             const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
             stickToBottom.current = scrollHeight - scrollTop - clientHeight < 40;
           }}>
-          {!runs.length && <p className="empty">Start with a question about your workspace.</p>}
+          {!runs.length && <div className="personal-agent-welcome">
+            <AgentAvatar />
+            <h2>What would you like to work on?</h2>
+            <p>Ask for a summary of a conversation, a draft reply or a plan for your next meeting.</p>
+          </div>}
           {runs.map((run, index) => <Fragment key={run.id}>
             {(index === 0 || date(runs[index - 1].createdAt) !== date(run.createdAt)) && <div className="day-divider">{date(run.createdAt)}</div>}
             <AgentExchange run={run} user={user} name={name} originLink={originLink} onOpenTask={openTasks}

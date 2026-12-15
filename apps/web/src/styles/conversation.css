@@ -60,6 +60,9 @@
   margin-block-end: 14px;
 }
 
+.conversation-timeline .timeline { padding-block-start: 10px; }
+.conversation-timeline :is(.day-divider, .unread-line, .thread-reply-divider) { margin-block: 0 6px; }
+
 .conversation-timeline .message {
   position: relative;
   margin-inline: -8px;
@@ -67,19 +70,29 @@
   border-radius: 7px;
   scroll-margin-block: 16px;
 }
-.conversation-timeline .timeline > .message { margin-block-end: 7px; }
+.conversation-timeline .timeline > .message { margin-block-end: 3px; }
 .conversation-timeline .timeline > .message:has(+ .message[data-continuation]) {
   margin-block-end: 0;
   padding-block-end: 3px;
 }
-.conversation-timeline .message[data-continuation] { padding-block: 3px; }
+.conversation-timeline .message[data-continuation] { padding-block: 1px; }
+
+@media (min-width: 681px) and (pointer: fine) {
+  .workspace .channel:has(> .conversation-timeline) { --conversation-gutter: clamp(16px, 1.8vw, 24px); }
+  .conversation-timeline .message:not([data-continuation]) { padding-block: 3px; }
+}
+
+@media (max-width: 680px) {
+  .workspace .channel:has(> .conversation-timeline) .room-header,
+  .workspace .thread-header:not([data-forum-post]) { min-height: 54px; padding-block: 4px; }
+}
 
 @media (hover: hover) and (pointer: fine) {
   .conversation-timeline .message:hover { background: var(--hover); }
 }
 .conversation-timeline .message:focus-visible { background: var(--hover); outline-offset: -2px; }
 .message[data-thread-open],
-.conversation-timeline .message[data-thread-open]:is(:hover, :focus-visible) { background: var(--navigation-selected); }
+.conversation-timeline .message[data-thread-open]:is(:hover, :focus-visible) { background: var(--selected); }
 .message[data-continuation] .message-content { grid-column: 2; }
 .message[data-continuation] .message-body { margin-block-start: 0; }
 .message-content:has(> .message-body > .message-text):not(:has(> .message-pin-label, > .agent-owner, .message-code-block, .agent-markdown)) {
@@ -87,7 +100,7 @@
 
   & > .message-header { display: contents; }
   & > .message-header > .message-byline:not(.sr-only) {
-    min-block-size: 24px;
+    min-block-size: 21px;
     align-content: center;
   }
   & > .message-header > .message-controls {
@@ -380,6 +393,12 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
   background: var(--selected);
 }
 @media (min-width: 681px) and (hover: hover) and (pointer: fine) {
+  /* Keep the same footprint on hover so long messages never reflow under the pointer. */
+  .conversation-timeline .message-controls {
+    border-radius: 6px;
+    background: var(--surface);
+    box-shadow: 0 0 0 1px var(--divider), 0 2px 6px light-dark(#3827190d, #0003);
+  }
   .message:not(:hover):not(:focus-within) .message-controls:not(:has(details[open])) { opacity: 0; }
 }
 @media (max-width: 680px), (pointer: coarse) {
@@ -466,7 +485,7 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 }
 
 .text-button:hover:not(:disabled) { background: var(--selected); }
-.thread-trigger:hover, .thread-trigger[aria-expanded="true"] { background: var(--navigation-selected); }
+.thread-trigger:hover, .thread-trigger[aria-expanded="true"] { background: var(--selected); }
 
 .thread-trigger {
   display: inline-flex;
@@ -484,7 +503,7 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 .message-thread-details > .reaction-list { flex: none; max-inline-size: 100%; }
 .thread-reply-people { display: inline-flex; align-items: center; gap: 2px; }
 .thread-reply-people .avatar { width: 19px; height: 19px; border-radius: 50%; font-size: 10px; }
-.thread-reply-time { color: var(--quiet); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.thread-reply-time { color: var(--quiet); font-size: 11px; font-weight: 400; }
 
 .new-count { color: var(--accent); font-size: 11px; font-weight: 550; white-space: nowrap; }
 .new-count::before { margin-inline-end: 4px; content: "·"; }

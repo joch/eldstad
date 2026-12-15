@@ -68,33 +68,33 @@
   .workspace.mobile-home { background: var(--navigation-surface); }
   .mobile-home .mobile-list {
     --hover: var(--navigation-hover);
-    --selected: var(--navigation-selected);
   }
   .mobile-home .mobile-list-header {
     gap: 10px;
-    min-height: 64px;
+    min-height: 54px;
+    padding-block: 4px;
     border-color: var(--navigation-divider);
     background: var(--navigation-surface);
   }
   .mobile-home .mobile-list-header :is(.brand-mark, .workspace-logo-image) { width: 28px; height: 28px; }
   .mobile-home .mobile-list-header h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-home .mobile-list-scroll {
-    padding-inline: 10px;
+    padding: 6px 10px 12px;
     scrollbar-width: thin;
   }
-  .mobile-home .channel-nav { margin-block: 0 12px; }
-  .mobile-home-shortcuts {
+  .mobile-home .channel-nav { margin-block: 0 6px; }
+  .mobile-home .mobile-home-shortcuts {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
-    gap: 8px;
+    gap: 6px;
   }
-  .mobile-home-shortcuts .channel-entry {
-    border-radius: 13px;
+  .mobile-home .mobile-home-shortcuts .channel-entry {
+    border-radius: 8px;
     background: var(--composer-surface);
     font-weight: 550;
   }
-  .mobile-home-shortcuts .channel-entry:active { background: var(--selected); }
+  .mobile-home .mobile-home-shortcuts .channel-entry:active { background: var(--selected); }
   .mobile-home .channel-nav-heading h2 { margin-inline-start: 9px; font-size: 13px; }
-  .mobile-home .channel-nav-heading:not(:has(button)) { min-height: 34px; }
+  .mobile-home .channel-nav-heading:not(:has(button)) { min-height: 30px; }
   .mobile-list-scroll .channel-entry { color: var(--ink); font-size: 15px; }
 
   .mobile-unread-channels .unread-toggle { min-height: 44px; padding-inline: 9px; }
@@ -155,7 +155,8 @@
     border-radius: 7px;
   }
   .mobile-navigation button[aria-current="page"] .mobile-navigation-icon {
-    background: var(--navigation-selected);
+    background: var(--selected);
+    color: var(--accent);
   }
   .mobile-navigation-icon .chat-icon { width: 20px; height: 20px; }
   .mobile-navigation-icon .activity-badge {

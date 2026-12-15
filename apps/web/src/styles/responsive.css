@@ -106,3 +106,17 @@
   .thread-header { min-height: 52px; gap: 8px; padding-block: 4px; }
   .connection.thread-connecting, .thread-header .section-title > p { display: none; }
 }
+
+/* Keep the workspace and conversation headers aligned above the phone breakpoint. */
+@media (min-width: 681px) {
+  .workspace :is(.rail-header, .section-header) {
+    min-height: 54px;
+    padding-block: 4px;
+  }
+}
+
+@media (min-width: 681px) and (pointer: fine) {
+  .workspace :is(.rail-header, .section-header) { min-height: 52px; padding-block: 5px; }
+  .rail-search { min-height: 32px; }
+  .rail :is(.channel-entry, .rail-channel-group-toggle) { min-height: 30px; padding-block: 3px; }
+}

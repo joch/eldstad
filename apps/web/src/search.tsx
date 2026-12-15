@@ -104,6 +104,10 @@ export function Search({ channels, targets, recentKeys, currentKey, drafts = [],
   const active = options.find((option) => option.key === selectedKey) ?? options[0];
   const optionId = (option: SearchOption) => id + "-" + option.key;
   const activeId = active && optionId(active);
+  const enterLabel = active?.message ? "Open message" : active?.draft ? "Resume draft"
+    : active?.destination?.kind === "person" && !active.destination.conversationId
+      ? onOpenProfile ? "View profile" : "Message"
+      : "Open conversation";
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -341,16 +345,16 @@ export function Search({ channels, targets, recentKeys, currentKey, drafts = [],
       }}
       onKeyDown={handleKeys}
       onClick={(event) => { if (event.target === event.currentTarget) { if (pendingFilters) closeFilters(); else onClose(); } }}>
-      <div className="search-controls" hidden={Boolean(pendingFilters)}>
+      <div className="search-controls" data-palette={!directMode || undefined} hidden={Boolean(pendingFilters)}>
         <header className="search-header">
-          <h2 id={id + "-title"}>{directMode ? "New direct message" : "Search"}</h2>
-          <button type="button" className="icon-button" aria-label="Close search" onClick={onClose}><ChatIcon name="close" /></button>
+          <h2 className={directMode ? undefined : "sr-only"} id={id + "-title"}>{directMode ? "New direct message" : "Search"}</h2>
+          <button type="button" className="icon-button" aria-label="Close search" title="Close search" onClick={onClose}><ChatIcon name="close" /></button>
         </header>
         <div className="search-input-row">
           <ChatIcon name="search" />
           <input ref={input} type="search" role="combobox" aria-label={directMode ? "Find teammates" : "Search people, channels, drafts, messages and files"}
             aria-autocomplete="list" aria-controls={id + "-results"} aria-expanded={options.length > 0}
-            aria-activedescendant={activeId} placeholder={directMode ? "Find teammates" : "People, channels, drafts, messages, files"}
+            aria-activedescendant={activeId} placeholder={directMode ? "Find teammates" : "Search workspace"}
             enterKeyHint={directMode ? "done" : "search"}
             autoComplete="off" maxLength={200} value={text} readOnly={opening} onChange={(event) => {
               const value = event.currentTarget.value;
@@ -457,7 +461,7 @@ export function Search({ channels, targets, recentKeys, currentKey, drafts = [],
         {openError && <p className="search-error" role="alert">{openError}</p>}
       </div>
       {!directMode && !pendingFilters && !quickFilter && options.length > 0 && <footer className="search-keys" aria-hidden="true">
-        <span><kbd>↑</kbd> <kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> Open</span><span><kbd>Esc</kbd> Close</span>
+        <span><kbd>↑</kbd> <kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> {enterLabel}</span><span><kbd>Esc</kbd> Close</span>
       </footer>}
       {directMode && <footer className="dm-picker-footer">
         {Boolean(initialRecipients?.length) && <p>Changing the participants opens a separate conversation.</p>}

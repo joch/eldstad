@@ -166,7 +166,7 @@ export function SettingsDialog<Id extends string>({
           <h2 id={`${id}-title`}>{title}</h2>
           {subtitle && <p>{subtitle}</p>}
         </div>
-        <button type="button" className="icon-button" aria-label={closeLabel} autoFocus disabled={pending} onClick={onClose}>
+        <button type="button" className="icon-button" aria-label={closeLabel} title={closeLabel} autoFocus disabled={pending} onClick={onClose}>
           <ChatIcon name="close" />
         </button>
       </div>

@@ -273,3 +273,21 @@ button:disabled { cursor: default; opacity: .6; }
   .gate { align-items: start; padding-block-start: max(42px, var(--safe-area-top)); }
   .sign-in { padding-inline: 0; border: 0; background: transparent; }
 }
+
+/* Keep focus immediate and avoid moving controls under the pointer. */
+@media (prefers-reduced-motion: no-preference) {
+  :where(.channel-entry, .rail-search, .account-name, .icon-button, .settings-tabs button,
+    .message-menu-items button, .message-action, .thread-trigger, .activity-feed-row, .saved-message-open,
+    .search-destination, .search-result, .mobile-navigation-icon, .composer-box, .send) {
+    transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+  }
+
+  :where(.message-menu-items, .search-dialog[open], .settings-dialog[open]) {
+    animation: surface-appear 120ms ease-out;
+  }
+}
+
+@keyframes surface-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

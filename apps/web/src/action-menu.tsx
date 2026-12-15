@@ -73,7 +73,7 @@ export function ActionMenu({ kind, children, openerRef, trigger, triggerLabel }:
         event.stopPropagation();
         close(true);
       }}>
-      <summary className={menu.trigger} aria-label={triggerLabel ?? menu.label} ref={summary}>
+      <summary className={menu.trigger} aria-label={triggerLabel ?? menu.label} title={triggerLabel ?? menu.label} ref={summary}>
         {trigger ?? <ChatIcon name={menu.icon} />}
       </summary>
       {open && <div className={menu.panel} ref={panel} role="group" aria-label={menu.label}>

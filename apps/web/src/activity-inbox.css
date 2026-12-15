@@ -2,7 +2,7 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-block-end: 6px;
+  margin-block-end: 4px;
   padding-inline: 8px;
   font-size: 13px;
   font-weight: 650;
@@ -19,8 +19,8 @@
   align-items: start;
   gap: 10px;
   width: 100%;
-  min-height: 62px;
-  padding: 10px 8px;
+  min-height: 56px;
+  padding: 8px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -39,7 +39,7 @@
 
 .activity-feed-copy {
   display: grid;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
