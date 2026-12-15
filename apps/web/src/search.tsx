@@ -348,13 +348,13 @@ export function Search({ channels, targets, recentKeys, currentKey, drafts = [],
       <div className="search-controls" data-palette={!directMode || undefined} hidden={Boolean(pendingFilters)}>
         <header className="search-header">
           <h2 className={directMode ? undefined : "sr-only"} id={id + "-title"}>{directMode ? "New direct message" : "Search"}</h2>
-          <button type="button" className="icon-button" aria-label="Close search" onClick={onClose}><ChatIcon name="close" /></button>
+          <button type="button" className="icon-button" aria-label="Close search" title="Close search" onClick={onClose}><ChatIcon name="close" /></button>
         </header>
         <div className="search-input-row">
           <ChatIcon name="search" />
           <input ref={input} type="search" role="combobox" aria-label={directMode ? "Find teammates" : "Search people, channels, drafts, messages and files"}
             aria-autocomplete="list" aria-controls={id + "-results"} aria-expanded={options.length > 0}
-            aria-activedescendant={activeId} placeholder={directMode ? "Find teammates" : "People, channels, drafts, messages, files"}
+            aria-activedescendant={activeId} placeholder={directMode ? "Find teammates" : "Search workspace"}
             enterKeyHint={directMode ? "done" : "search"}
             autoComplete="off" maxLength={200} value={text} readOnly={opening} onChange={(event) => {
               const value = event.currentTarget.value;

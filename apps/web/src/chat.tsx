@@ -1742,7 +1742,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             {hasChannelDetail && !topicOnOwnRow && <ChannelTopicText text={channel.description} context={sharingLabel} preview />}
           </div>
           {!forumChannel && renderSearchButton("channel")}
-          {!direct && <button type="button" className="icon-button" aria-label="Channel details" aria-haspopup="dialog"
+          {!direct && <button type="button" className="icon-button" aria-label="Channel details" title="Channel details" aria-haspopup="dialog"
             disabled={!canOpenDetails} ref={channelDetailsButton} onClick={() => setDetailsRoute(route)}><ChatIcon name="info" /></button>}
           {!direct && <div className="channel-actions">
             <ActionMenu key={channel.id} kind="channel" openerRef={channelMenuButton}>{(close) => <>
@@ -1913,7 +1913,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                         { error: "Could not update this post. Try again." });
                     }}><ChatIcon name={parentMessage.forumClosed ? "reply" : "lock"} /> {parentMessage.forumClosed ? "Reopen post" : "Close post"}</button>}
                 </>}</ActionMenu>}
-                <button type="button" className="icon-button desktop-only" aria-label="Close thread" onClick={closeThread}><ChatIcon name="close" /></button>
+                <button type="button" className="icon-button desktop-only" aria-label="Close thread" title="Close thread" onClick={closeThread}><ChatIcon name="close" /></button>
               </div>
             </header>
             {Boolean(parentMessage.forumTags?.length || parentMessage.forumClosed || (forumChannel && parentMessage.pinnedAt)) && <div className="thread-forum-details">

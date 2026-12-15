@@ -354,6 +354,7 @@
   line-height: 1;
 }
 
+details[open] > .channel-menu-trigger.icon-button { color: var(--accent); background: var(--selected); }
 .icon-button:hover { color: var(--ink); background: var(--hover); }
 .chat-icon { display: block; width: 16px; height: 16px; flex: none; }
 .icon-button .chat-icon { width: 17px; height: 17px; }
