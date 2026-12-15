@@ -1477,7 +1477,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const typing = selectedLocalId && !sharedWith && (!newForumPost || canPost) ? {
       channelId, threadId: parent, live: workspaceLive, ownId: user.id, canPublish: local.supportsTyping,
     } : undefined;
-    if (parent === null && !canPost) return <Fragment key={channelId}>
+    if (parent === null && !canPost) return <Fragment key={`posting-notice:${channelId}`}>
       <p className="channel-posting-notice">
         Only the channel owner, workspace owners and admins can start new posts. You can still {sharedLink ? "reply in threads" : "react and reply in threads"}.
       </p>
@@ -1771,7 +1771,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           </div>}
           {topicOnOwnRow && <ChannelTopicText text={channel.description} context={sharingLabel} className="room-header-topic" preview />}
         </header>
-        <ChannelActionRibbon key={channel.id} actions={workflowActions.filter(({ placement }) => placement === "header")} disabled={status !== "online"}
+        <ChannelActionRibbon key={`actions:${channel.id}`} actions={workflowActions.filter(({ placement }) => placement === "header")} disabled={status !== "online"}
           onSelect={(action, opener) => openWorkflowDialog({ kind: "start", workflowId: action.id }, opener)} />
         {offlineNotice && <div className="connection"><span aria-hidden="true">{offlineNotice}</span>
           <button type="button" className="text-button" onClick={refresh}>Retry</button>
