@@ -106,3 +106,38 @@
   .thread-header { min-height: 52px; gap: 8px; padding-block: 4px; }
   .connection.thread-connecting, .thread-header .section-title > p { display: none; }
 }
+
+/* Match the two header baselines and keep touch layouts at their full target size. */
+@media (min-width: 681px) and (pointer: fine) {
+  .workspace :is(.rail-header, .section-header) {
+    min-height: 52px;
+    padding-block: 5px;
+  }
+
+  .rail {
+    --selected: var(--theme-selected);
+  }
+
+  .rail-search {
+    min-height: 32px;
+    gap: 8px;
+    margin-block-start: 8px;
+    padding-inline: 9px;
+    border-radius: 8px;
+  }
+
+  .rail-scroll { gap: 10px; padding-block: 5px 10px; }
+  .rail :is(.channel-nav, .rail-channel-group-rows) { row-gap: 0; }
+  .rail :is(.channel-entry, .rail-channel-group-toggle) {
+    min-height: 30px;
+    padding-block: 3px;
+    gap: 7px;
+    border-radius: 6px;
+  }
+  .rail .rail-channel-group-toggle { padding-inline: 9px; }
+  .rail .rail-channel-group-toggle .chat-icon { width: 20px; }
+  .rail .channel-entry:not([aria-current]):not([data-unread]):not(:hover) {
+    color: color-mix(in srgb, var(--ink) 70%, var(--quiet));
+  }
+  .rail .channel-entry[data-unread] .channel-entry-mark { color: var(--ink); }
+}
