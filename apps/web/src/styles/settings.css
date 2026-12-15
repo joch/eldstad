@@ -683,8 +683,8 @@
 }
 
 @media (max-width: 680px), (pointer: coarse) {
-  :is(.webhook-input-row, .agent-input-row, .members-input-row, .agent-channel-search) input,
   .settings-header .icon-button { min-width: 44px; min-height: 44px; }
+  :is(.webhook-input-row, .agent-input-row, .members-input-row, .agent-channel-search) input,
   .agent-name-field,
   .channel-form :is(input, textarea, select) { min-height: 44px; font-size: 16px; }
   :is(.webhook-list, .agent-list, .members-list, .settings-tabs, .profile-avatar-buttons, .workspace-logo-buttons, .profile-name-form) button,
