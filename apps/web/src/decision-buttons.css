@@ -1,0 +1,30 @@
+.decision-buttons {
+  margin-block-start: 8px;
+  color: var(--quiet);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.decision-buttons [role="group"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-end: 5px;
+}
+
+.decision-buttons button {
+  min-height: 44px;
+  max-width: 100%;
+  white-space: normal;
+  font-size: 14px;
+}
+
+.decision-buttons strong,
+.decision-buttons .secondary { color: var(--ink); }
+
+.decision-buttons [data-style="danger"] {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--surface));
+}
+
+.decision-buttons [data-style="danger"]:enabled:hover { background: var(--danger-wash); }

@@ -352,6 +352,10 @@ Sign in as Johnny, the demo channel owner, and choose **Webhooks** in **Channel 
 
 To migrate an existing webhook, change the path to `/api/hooks/incoming/<id>/<secret>` in your alerting tool, keeping the ID, secret, and any query parameters. If you need a fresh URL, rotate the webhook in **Channel settings** and copy the new URL to every sender that uses it. Both previous paths return `404`.
 
+### Interactive buttons
+
+Use [in-chat decisions](docs/message-decisions.md) to let a designated member answer a request on mobile or desktop. The sender can poll for the authenticated result using its webhook credential. Slack URL buttons and Discord payloads keep their existing behavior.
+
 ### Slack payloads
 
 Send a POST with a JSON object or a URL-encoded `payload` field. Eldstad supports Slack-style message text, legacy attachments, and Block Kit headers, sections, fields, context, dividers, and URL buttons. For images, send a Block Kit `image` block, an image in a section's `accessory` or a context block's `elements`, or a legacy attachment with `image_url` or `thumb_url`.

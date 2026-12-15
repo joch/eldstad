@@ -35,6 +35,7 @@ import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCh
   type ApprovalCheckpoint, type ApprovalDecision } from "./mcp-agent-approval-store.js";
 import type { RasterImage } from "./raster-image.js";
 import { ManagedFederationError, requireFederationPeerOrigin, type FederationPeerIdentity } from "./managed-federation-transport.js";
+import { decisionView, type DecisionSpec } from "./decisions.js";
 import { RequestError, unavailable } from "./request-error.js";
 import type { SignInCapabilities, SignInMethod, SignInMethods } from "./sign-in-methods.js";
 import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store-access.js";
@@ -3781,7 +3782,7 @@ export class ChatStore {
     await transaction.updateTable("messages").set({
       body: "", forum_title: null, original_forum_title_digest: null,
       forum_closed: sql<boolean>`forum_title is not null or forum_closed`, original_forum_tag_ids: [],
-      slack_content: null, deleted_at: sql<Date>`clock_timestamp()`, pinned_at: null,
+      slack_content: null, decision: null, deleted_at: sql<Date>`clock_timestamp()`, pinned_at: null,
       edited_at: null, edit_version: 0, original_body_digest: null, original_reference_digest: null,
     }).where("channel_id", "=", channelId).where("id", "=", messageId).execute();
     await transaction.deleteFrom("message_forum_tags").where("channel_id", "=", channelId).where("message_id", "=", messageId).execute();
@@ -5607,6 +5608,7 @@ export class ChatStore {
         .where("deleted_at", "is", null)
         .returning(["id", "name", "created_at", "rotated_at"]).executeTakeFirst();
       if (!row) throw new RequestError(404, "Webhook not found.");
+      await this.revokeWebhookDecisions(transaction, webhookId);
       return { webhook: webhookOf(row), secret };
     });
   }
@@ -5621,30 +5623,112 @@ export class ChatStore {
         .where("id", "=", webhookId).where("channel_id", "=", membership.channel_id)
         .returning("id").executeTakeFirst();
       if (!row) throw new RequestError(404, "Webhook not found.");
+      await this.revokeWebhookDecisions(transaction, webhookId);
     });
   }
 
-  async postWebhook(webhookId: string, secret: string, input: WebhookPost): Promise<string> {
-    const digest = digestSecret(secret);
-    return this.db.transaction().execute(async (transaction) => {
-      const webhook = await transaction.selectFrom("channel_webhooks").select(["channel_id", "secret_digest"])
-        .where("id", "=", webhookId).where("deleted_at", "is", null).executeTakeFirst();
-      if (!webhook?.secret_digest || !timingSafeEqual(Buffer.from(webhook.secret_digest, "hex"), Buffer.from(digest, "hex"))) {
-        throw new RequestError(403, "invalid_token");
+  // Called under the same channel lock as posting, credential rotation and clicks.
+  private async revokeWebhookDecisions(transaction: Database, webhookId: string) {
+    await transaction.updateTable("messages")
+      .set({ decision: sql`decision || '{"revoked":true}'::jsonb` })
+      .where("webhook_id", "=", webhookId).where("decision_request_id", "is not", null)
+      .where(sql<boolean>`decision->>'choiceId' is null and (decision->>'expiresAt')::timestamptz > clock_timestamp()`).execute();
+  }
+
+  async integrationDecision(webhookId: string, secret: string, requestId: string,
+    operation: "read" | "revoke" | { text: string; spec: DecisionSpec }) {
+    return this.db.transaction().execute(async transaction => {
+      const webhook = await this.lockWebhook(transaction, webhookId, secret);
+      const previous = await transaction.selectFrom("messages").select(["id", "body", "decision", "deleted_at"])
+        .where("webhook_id", "=", webhookId).where("decision_request_id", "=", requestId).executeTakeFirst();
+      let record = previous?.decision;
+      let messageId = previous?.id;
+      if (typeof operation === "object") {
+        const { text, spec } = operation;
+        if (text.includes(secret) || spec.choices.some(choice => choice.label.includes(secret))) {
+          throw new RequestError(400, "Invalid decision request.");
+        }
+        if (previous) {
+          if (!record || previous.body !== text || record.actorId !== spec.actorId || record.expiresAt !== spec.expiresAt ||
+              !isDeepStrictEqual(record.choices, spec.choices)) throw new RequestError(409, "idempotency_conflict");
+        } else {
+          await this.memberChannel(transaction, spec.actorId, webhook.channel_id);
+          const ttl = Date.parse(spec.expiresAt) - Date.now();
+          if (ttl <= 0 || ttl > 86400000) throw new RequestError(400, "Invalid deadline.");
+          record = { ...spec, choiceId: null, decidedAt: null, revoked: false };
+          const sequence = await this.nextSequence(transaction, webhook.channel_id);
+          const message = await transaction.insertInto("messages").values({
+            channel_id: webhook.channel_id, webhook_id: webhookId, author_id: null, body: text,
+            slack_content: { text: [{ type: "text", text }], cards: [] }, idempotency_key: randomUUID(),
+            decision_request_id: requestId, decision: record, thread_id: null, sequence,
+          }).returning("id").executeTakeFirstOrThrow();
+          messageId = message.id;
+          await this.recordPost(transaction, webhook.channel_id, sequence, messageId);
+        }
       }
+      if (!record || !messageId || previous?.deleted_at) throw unavailable();
+      if (operation === "revoke" && decisionView(record).state === "pending") {
+        record = { ...record, revoked: true };
+        await transaction.updateTable("messages").set({ decision: record }).where("id", "=", messageId).execute();
+      }
+      const { state, choiceId, expiresAt } = decisionView(record);
+      return { requestId, messageId, state, choiceId, expiresAt, actorId: choiceId ? record.actorId : null, decidedAt: record.decidedAt };
+    });
+  }
 
-      // Credential changes and delivery share the channel lock. Recheck authorization after acquiring it.
-      const channel = await this.lockChannel(transaction, webhook.channel_id).catch((error: unknown) => {
-        if (error instanceof RequestError && error.statusCode === 404) throw new RequestError(403, "invalid_token");
-        throw error;
-      });
-      const current = await transaction.selectFrom("channel_webhooks").select("id")
-        .where("id", "=", webhookId).where("secret_digest", "=", digest).where("deleted_at", "is", null).executeTakeFirst();
-      if (!current) throw new RequestError(403, "invalid_token");
-      const workspace = await transaction.selectFrom("workspaces").select("community_mode").where("id", "=", channel.workspace_id).executeTakeFirstOrThrow();
-      if (workspace.community_mode) throw new RequestError(403, "invalid_token");
-      if (channel.archived_at) throw new RequestError(409, "channel_archived");
+  async messageDecision(userId: string, messageId: string, choiceId?: string) {
+    return this.db.transaction().execute(async transaction => {
+      const target = await transaction.selectFrom("messages").select("channel_id")
+        .where("id", "=", messageId).where("decision_request_id", "is not", null).executeTakeFirst();
+      if (!target) throw unavailable();
+      if (choiceId) await this.lockChannel(transaction, target.channel_id);
+      const access = this.visibleChannelMemberships(transaction).where("membership.user_id", "=", userId)
+        .where("channel.id", "=", target.channel_id).where("channel.archived_at", "is", null)
+        .where("workspace.community_mode", "=", false).select("channel.id");
+      if (!await (choiceId ? access.forShare() : access).executeTakeFirst()) throw unavailable();
+      const row = await transaction.selectFrom("messages").select("decision")
+        .where("id", "=", messageId).where("deleted_at", "is", null).executeTakeFirst();
+      const record = row?.decision;
+      if (!record) throw unavailable();
+      if (!choiceId) return decisionView(record, userId);
+      if (record.actorId !== userId) throw new RequestError(403, "This request belongs to another member.");
+      if (!record.choices.some(choice => choice.id === choiceId)) throw new RequestError(400, "Unknown choice.");
+      // Check wall time at the write, never transaction start (a click may have waited on a lock).
+      const result = await transaction.updateTable("messages")
+        .set({ decision: sql`decision || jsonb_build_object('choiceId', ${choiceId}::text, 'decidedAt', statement_timestamp())` })
+        .where("id", "=", messageId).where("deleted_at", "is", null)
+        .where(sql<boolean>`decision->>'choiceId' is null and decision->>'revoked' = 'false'
+          and (decision->>'expiresAt')::timestamptz > clock_timestamp()`)
+        .returning("decision").executeTakeFirst();
+      if (!result?.decision) throw new RequestError(409, "This request is closed.");
+      return decisionView(result.decision, userId);
+    });
+  }
 
+  private async lockWebhook(transaction: Database, webhookId: string, secret: string) {
+    const digest = digestSecret(secret);
+    const webhook = await transaction.selectFrom("channel_webhooks").select(["channel_id", "secret_digest"])
+      .where("id", "=", webhookId).where("deleted_at", "is", null).executeTakeFirst();
+    if (!webhook?.secret_digest || !timingSafeEqual(Buffer.from(webhook.secret_digest, "hex"), Buffer.from(digest, "hex"))) {
+      throw new RequestError(403, "invalid_token");
+    }
+    // Credential changes and delivery share the channel lock. Recheck authorization after acquiring it.
+    const channel = await this.lockChannel(transaction, webhook.channel_id).catch((error: unknown) => {
+      if (error instanceof RequestError && error.statusCode === 404) throw new RequestError(403, "invalid_token");
+      throw error;
+    });
+    const current = await transaction.selectFrom("channel_webhooks").select("id")
+      .where("id", "=", webhookId).where("secret_digest", "=", digest).where("deleted_at", "is", null).executeTakeFirst();
+    if (!current) throw new RequestError(403, "invalid_token");
+    const workspace = await transaction.selectFrom("workspaces").select("community_mode").where("id", "=", channel.workspace_id).executeTakeFirstOrThrow();
+    if (workspace.community_mode) throw new RequestError(403, "invalid_token");
+    if (channel.archived_at) throw new RequestError(409, "channel_archived");
+    return { channel_id: webhook.channel_id };
+  }
+
+  async postWebhook(webhookId: string, secret: string, input: WebhookPost): Promise<string> {
+    return this.db.transaction().execute(async (transaction) => {
+      const webhook = await this.lockWebhook(transaction, webhookId, secret);
       if (input.deliveryKey !== null) {
         const previous = await transaction.selectFrom("messages").select(["id", "body", "slack_content"])
           .where("webhook_id", "=", webhookId).where("webhook_delivery_key", "=", input.deliveryKey).executeTakeFirst();
