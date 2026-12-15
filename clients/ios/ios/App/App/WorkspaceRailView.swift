@@ -41,7 +41,6 @@ final class WorkspaceRailView: UIView {
     }
 
     static let width: CGFloat = 66
-    fileprivate static let captionFont = UIFont.systemFont(ofSize: 10, weight: .semibold)
 
     var onSelect: ((UUID) -> Void)?
     var onManage: (() -> Void)?
@@ -157,7 +156,6 @@ final class WorkspaceRailView: UIView {
         guard self.compact != compact else { return }
         self.compact = compact
         stack.directionalLayoutMargins.top = compact ? 3 : 8
-        for button in buttons.values { button.setCompact(compact) }
         shouldRevealSelection = true
         setNeedsLayout()
     }
@@ -171,8 +169,18 @@ final class WorkspaceRailView: UIView {
             unreadActivityCounts = unreadActivityCounts.filter { itemIDs.contains($0.key) }
             self.selectedID = nil
 
+            // Reserve a distinct fallback even while workspace logos are loading.
+            var monograms = Set<String>()
             for (index, item) in items.enumerated() {
-                let button = WorkspaceRailButton(item: item, compact: compact)
+                let initials = item.name.split(whereSeparator: \.isWhitespace).prefix(2).compactMap(\.first)
+                    .map(String.init).joined().localizedUppercase
+                var monogram = initials
+                var suffix = 2
+                while !monograms.insert(monogram).inserted {
+                    monogram = "\(initials)\(suffix)"
+                    suffix += 1
+                }
+                let button = WorkspaceRailButton(item: item, initials: monogram)
                 button.setLogo(WorkspaceRailLogos.image(for: item.id))
                 button.setUnreadActivityCount(unreadActivityCounts[item.id])
                 button.addAction(UIAction { [weak self] _ in self?.onSelect?(item.id) }, for: .primaryActionTriggered)
@@ -230,14 +238,11 @@ final class WorkspaceRailView: UIView {
 private final class WorkspaceRailButton: UIButton {
     private let monogram = UILabel()
     private let logoView = UIImageView()
-    private let caption = UILabel()
     private let selectionMark = UIView()
     private let unreadBadge = UIView()
     private let origin: String
-    private lazy var minimumHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 62)
-    private lazy var monogramWidth = monogram.widthAnchor.constraint(equalToConstant: 36)
 
-    init(item: WorkspaceRailView.Item, compact: Bool) {
+    init(item: WorkspaceRailView.Item, initials: String) {
         origin = item.origin
         super.init(frame: .zero)
         isPointerInteractionEnabled = true
@@ -245,8 +250,19 @@ private final class WorkspaceRailButton: UIButton {
         accessibilityLabel = "Switch to \(item.name)"
         accessibilityValue = item.origin
 
-        monogram.text = item.name.split(whereSeparator: \.isWhitespace).prefix(2).compactMap(\.first)
-            .map(String.init).joined().localizedUppercase
+        let identity = "\(item.name)\n\(item.origin)"
+        toolTip = identity
+        menu = UIMenu(title: identity, children: [
+            UIAction(title: "Switch workspace") { [weak self] _ in
+                self?.sendActions(for: .primaryActionTriggered)
+            }
+        ])
+
+        monogram.translatesAutoresizingMaskIntoConstraints = false
+        monogram.isAccessibilityElement = false
+        monogram.font = .systemFont(ofSize: 16, weight: .semibold)
+        monogram.layer.cornerRadius = 12
+        monogram.text = initials
         monogram.textAlignment = .center
         monogram.adjustsFontSizeToFitWidth = true
         monogram.minimumScaleFactor = 0.6
@@ -256,26 +272,14 @@ private final class WorkspaceRailButton: UIButton {
         logoView.contentMode = .scaleAspectFit
         monogram.addSubview(logoView)
 
-        caption.text = item.name
-        caption.textAlignment = .center
-        caption.font = WorkspaceRailView.captionFont
-        caption.lineBreakMode = .byTruncatingTail
-
         selectionMark.translatesAutoresizingMaskIntoConstraints = false
         selectionMark.backgroundColor = WorkspaceRailColor.ink
         selectionMark.layer.cornerRadius = 1.5
         selectionMark.isUserInteractionEnabled = false
         selectionMark.isAccessibilityElement = false
 
-        let labels = UIStackView(arrangedSubviews: [monogram, caption])
-        labels.translatesAutoresizingMaskIntoConstraints = false
-        labels.axis = .vertical
-        labels.alignment = .center
-        labels.spacing = 4
-        labels.isUserInteractionEnabled = false
-        labels.accessibilityElementsHidden = true
         addSubview(selectionMark)
-        addSubview(labels)
+        addSubview(monogram)
 
         unreadBadge.translatesAutoresizingMaskIntoConstraints = false
         unreadBadge.backgroundColor = WorkspaceRailColor.paper
@@ -289,20 +293,16 @@ private final class WorkspaceRailButton: UIButton {
         unreadBadge.addSubview(unreadDot)
         addSubview(unreadBadge)
 
-        setCompact(compact)
         NSLayoutConstraint.activate([
-            minimumHeight,
-            labels.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            labels.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
-            labels.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-            labels.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
-            monogramWidth,
+            heightAnchor.constraint(equalToConstant: 50),
+            monogram.centerXAnchor.constraint(equalTo: centerXAnchor),
+            monogram.centerYAnchor.constraint(equalTo: centerYAnchor),
+            monogram.widthAnchor.constraint(equalToConstant: 40),
             monogram.heightAnchor.constraint(equalTo: monogram.widthAnchor),
             logoView.leadingAnchor.constraint(equalTo: monogram.leadingAnchor),
             logoView.trailingAnchor.constraint(equalTo: monogram.trailingAnchor),
             logoView.topAnchor.constraint(equalTo: monogram.topAnchor),
             logoView.bottomAnchor.constraint(equalTo: monogram.bottomAnchor),
-            caption.widthAnchor.constraint(equalTo: labels.widthAnchor),
             selectionMark.leadingAnchor.constraint(equalTo: leadingAnchor),
             selectionMark.centerYAnchor.constraint(equalTo: monogram.centerYAnchor),
             selectionMark.widthAnchor.constraint(equalToConstant: 3),
@@ -321,15 +321,7 @@ private final class WorkspaceRailButton: UIButton {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("Use init(item:compact:).")
-    }
-
-    func setCompact(_ compact: Bool) {
-        caption.isHidden = compact
-        minimumHeight.constant = compact ? 50 : 62
-        monogramWidth.constant = compact ? 40 : 36
-        monogram.font = .systemFont(ofSize: compact ? 16 : 15, weight: .semibold)
-        monogram.layer.cornerRadius = compact ? 12 : 10
+        fatalError("Use init(item:initials:).")
     }
 
     override var isSelected: Bool {
@@ -359,7 +351,6 @@ private final class WorkspaceRailButton: UIButton {
         selectionMark.isHidden = !isSelected
         monogram.backgroundColor = isSelected ? WorkspaceRailColor.selected : WorkspaceRailColor.neutral
         monogram.textColor = logoView.image == nil ? (isSelected ? WorkspaceRailColor.ink : WorkspaceRailColor.quiet) : .clear
-        caption.textColor = isSelected ? WorkspaceRailColor.ink : WorkspaceRailColor.quiet
         accessibilityTraits = isSelected ? [.button, .selected] : [.button]
     }
 }
