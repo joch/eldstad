@@ -130,19 +130,37 @@ textarea.has-reference-preview::selection { color: transparent; background: colo
   min-width: 0;
 }
 .composer-row > .formatted-reference { display: contents; }
-.composer-row > .formatted-reference > .attachment-picker { grid-column: 1; grid-row: 1; }
 .composer-row .reference-field { grid-column: 2; grid-row: 1; }
-.composer-row .composer-emoji-trigger { grid-column: 3; }
-.composer-row .composer-format-trigger { grid-column: 4; }
 .composer-row .send { grid-column: -2; margin-inline-start: 0; }
 
+/* Normal chat keeps its controls inline. Narrow panes and the wider Publish
+   action need a second row to leave enough room for the draft. */
+.composer-row:has(> .formatted-reference) {
+  grid-template-areas: "attach draft emoji format send";
+  --stacked-composer: "draft draft draft draft draft"
+                      "attach emoji format . send" / auto var(--emoji-slot, auto) auto minmax(0, 1fr) auto;
+}
+.composer-row > .formatted-reference > .attachment-picker { grid-area: attach; }
+.composer-row > .formatted-reference > .reference-field { grid-area: draft; }
+.composer-row .composer-emoji-trigger { grid-area: emoji; }
+.composer-row .composer-format-trigger { grid-area: format; }
+.composer-row > .formatted-reference ~ .send { grid-area: send; }
+
+@media (max-width: 680px), (pointer: coarse) {
+  .composer-box:has(.formatted-reference) { padding: 3px; }
+  .composer-row:has(.formatted-reference) {
+    /* Keep Format under the finger when blurring the textarea restores emoji. */
+    --emoji-slot: 44px;
+    column-gap: 1px;
+  }
+  .composer-row:has(.formatted-reference) .reference-field { align-self: center; }
+}
+@container (max-width: 300px) {
+  .composer-row:has(> .formatted-reference) { grid-template: var(--stacked-composer); align-items: center; }
+}
 @container (max-width: 390px) {
-  .composer-row { grid-template-columns: repeat(3, auto) minmax(0, 1fr) auto; align-items: center; }
-  .composer-row .reference-field { grid-column: 1 / -1; }
-  .composer-row .composer-emoji-trigger { grid-column: 2; }
-  .composer-row .composer-format-trigger { grid-column: 3; }
-  .composer-row > .formatted-reference > .attachment-picker,
-  .composer-row :is(.composer-emoji-trigger, .composer-format-trigger, .send) { grid-row: 2; }
+  #forum-new-post .composer-row { grid-template: var(--stacked-composer); align-items: center; }
+  .personal-agent-composer:has(.personal-agent-ask) .reference-field { grid-column: 1 / -1; }
 }
 
 .attachment-picker { position: relative; }
