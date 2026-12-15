@@ -61,7 +61,6 @@
   container: rail / inline-size;
   --rail-gutter: 10px;
   --hover: var(--navigation-hover);
-  --selected: var(--navigation-selected);
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -106,14 +105,14 @@
 .rail-search {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-height: 38px;
   min-width: 0;
   flex: none;
-  margin: 12px var(--rail-gutter) 0;
-  padding-inline: 10px;
+  margin: 8px var(--rail-gutter) 0;
+  padding-inline: 9px;
   border: 1px solid var(--navigation-divider);
-  border-radius: 12px;
+  border-radius: 8px;
   background: var(--composer-surface);
   color: var(--quiet);
   font-size: 14px;
@@ -127,9 +126,9 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
   min-height: 0;
-  padding: 7px var(--rail-gutter) 14px;
+  padding: 5px var(--rail-gutter) 10px;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -171,6 +170,16 @@
 .channel-entry[aria-current="page"] .channel-entry-mark { color: var(--accent); }
 .channel-entry-mark { display: grid; flex: none; place-items: center; inline-size: 20px; color: var(--quiet); }
 .channel-entry-mark .chat-icon { width: 16px; height: 16px; }
+
+:is(.rail, .mobile-home) :is(.channel-nav, .rail-channel-group-rows) { row-gap: 0; }
+:is(.rail, .mobile-home) :is(.channel-entry, .rail-channel-group-toggle) { gap: 7px; border-radius: 6px; }
+:is(.rail, .mobile-home) .rail-channel-group-toggle { padding-inline: 9px; }
+:is(.rail, .mobile-home) .rail-channel-group-toggle .chat-icon { width: 20px; }
+:is(.rail, .mobile-home) .channel-entry:not([aria-current]):not([data-unread]):not(:hover) {
+  color: color-mix(in srgb, var(--ink) 70%, var(--quiet));
+}
+:is(.rail, .mobile-home) .channel-entry[data-unread] .channel-entry-mark { color: var(--ink); }
+
 .rail .direct-message-entry .avatar { width: 20px; height: 20px; border-radius: 6px; font-size: 10px; }
 .direct-message-entry .avatar-group .chat-icon { width: 14px; height: 14px; }
 .private-lock { position: relative; width: 10px; height: 8px; flex: none; border: 1px solid currentColor; border-radius: 2px; margin-top: 3px; }
