@@ -29,7 +29,13 @@ Before uploading, verify that `EldstadNotificationPreviewKeychainGroup` in the b
 
 Before a Mac release, verify migration from the iPad app on Apple silicon, including saved workspaces and sign-in state. In the signed Mac build, verify a real mention, an opted-in message preview, and opening the matching thread with the app both running and quit.
 
-The client supports same-origin sign-in, such as a workspace password. Google and company SSO need a browser sign-in handoff back to the app.
+## Google sign-in
+
+Paste the workspace address or a full Eldstad invitation link (`/join#eld_link_…` or `/join#eld_inv_…`) into the picker. An invitation opens the matching workspace even if it is already saved. The picker saves only the workspace details. Paste the link again if you leave before joining.
+
+Select **Continue with Google** to open the system authentication browser. After choosing an account, you return to the same workspace. Cancelling leaves the form available for another attempt. The app requests an ephemeral browser session. Only the initiating workspace page has the verifier needed to redeem the one-time callback code.
+
+This requires an updated workspace server and web client with Google enabled. Google still redirects to the server's usual HTTPS callback. No new Google redirect URI or per-workspace app registration is required. Company SSO remains unsupported in the app.
 
 ## Native mention notifications
 

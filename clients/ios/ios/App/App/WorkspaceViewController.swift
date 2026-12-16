@@ -1,3 +1,4 @@
+import AuthenticationServices
 import UIKit
 import WebKit
 import OSLog
@@ -7,6 +8,7 @@ enum WorkspaceSurface: String {
 }
 
 final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    private lazy var google = GoogleBrowser(controller: self)
     var onWorkspaceState: ((WorkspaceSurface, String?, CGFloat?) -> Void)?
     var onToggleRail: (() -> Void)?
     var onWorkspaceLogo: ((Data?) -> Void)?
@@ -427,6 +429,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         self.webView = webView
         pushSubscription = WorkspacePushSubscription(workspaceID: workspaceID, origin: origin, webView: webView)
         super.init(nibName: nil, bundle: nil)
+        configuration.userContentController.addScriptMessageHandler(google, contentWorld: .page, name: "eldstadGoogle")
         configuration.userContentController.add(WorkspaceStateObserver(controller: self),
                                                 contentWorld: .defaultClient, name: "workspaceState")
     }
@@ -473,6 +476,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         if parent == nil {
             navigationTimeout?.cancel()
             navigationTimeout = nil
+            google.cancel()
             cancelDownload()
         }
     }
@@ -480,6 +484,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         if isBeingDismissed || parent?.isBeingDismissed == true || navigationController?.isBeingDismissed == true {
+            google.cancel()
             cancelDownload()
         }
     }
@@ -494,6 +499,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     private func beginNavigation(_ navigation: WKNavigation, to url: URL) {
+        google.cancel()
         seenNavigations.add(navigation)
         pendingNavigation = WorkspaceNavigation(navigation: navigation, destination: url)
         if documentToken == nil { showLoadingWorkspace() }
@@ -590,6 +596,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        google.cancel()
         Self.recoveryLog.notice("Workspace web content process terminated")
         let retryURL = pendingNavigation?.destination ?? lastWorkspaceURL
         finishNavigation()
@@ -1088,5 +1095,69 @@ private final class WorkspaceStateObserver: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         controller?.reportWorkspaceState(message)
+    }
+}
+
+extension WorkspaceViewController {
+    @MainActor private final class GoogleBrowser: NSObject, WKScriptMessageHandlerWithReply, ASWebAuthenticationPresentationContextProviding {
+        private weak var controller: WorkspaceViewController?
+        private var session: ASWebAuthenticationSession?
+        private var attempt: UUID?
+        private var reply: ((Any?, String?) -> Void)?
+
+        init(controller: WorkspaceViewController) {
+            self.controller = controller
+        }
+
+        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+            controller?.viewIfLoaded?.window ?? ASPresentationAnchor()
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                                   replyHandler: @escaping (Any?, String?) -> Void) {
+            guard session == nil, let controller, controller.viewIfLoaded?.window != nil,
+                  message.webView === controller.webView, message.frameInfo.isMainFrame,
+                  let source = message.frameInfo.request.url, controller.origin.contains(source),
+                  let current = controller.webView.url, controller.origin.contains(current),
+                  controller.pendingNavigation == nil,
+                  let body = message.body as? [String: String],
+                  let state = body["state"], WorkspaceOrigin.validGoogleToken(state),
+                  let address = body["url"], let url = controller.origin.googleBrowserURL(address)
+            else {
+                replyHandler(["error": "failed"], nil)
+                return
+            }
+            let id = UUID()
+            let browser = ASWebAuthenticationSession(url: url, callbackURLScheme: "cloud.eldstad.app") { [weak self] url, error in
+                Task { @MainActor in
+                    guard let self, self.attempt == id else { return }
+                    if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+                        self.finish(["error": "cancelled"])
+                    } else {
+                        self.finish(WorkspaceOrigin.googleResult(error == nil ? url : nil, state: state))
+                    }
+                }
+            }
+            attempt = id
+            session = browser
+            reply = replyHandler
+            browser.presentationContextProvider = self
+            browser.prefersEphemeralWebBrowserSession = true
+            if !browser.start() { finish(["error": "failed"]) }
+        }
+
+        func cancel() {
+            guard let session else { return }
+            finish(["error": "cancelled"])
+            session.cancel()
+        }
+
+        private func finish(_ result: [String: String]) {
+            let handler = reply
+            attempt = nil
+            session = nil
+            reply = nil
+            handler?(result, nil)
+        }
     }
 }

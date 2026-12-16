@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, messageForError } from "./api";
+import { continueInBrowser, googleBrowser } from "./native-google";
 import type { GoogleAuthInput } from "./api";
 
 type GoogleIntent = GoogleAuthInput["intent"];
@@ -61,9 +62,19 @@ export function GoogleAction({ intent, token, challengeToken, callbackError, dis
       const input = intent === "join" ? { intent, token, challengeToken } : {
         intent, returnTo: location.pathname + location.search,
       };
-      const { url } = await api.startGoogle(input, controller.signal);
+      const browser = googleBrowser();
+      const result = browser ? await continueInBrowser(browser, controller.signal,
+        (native) => api.startGoogle({ ...input, native }, controller.signal),
+        (proof) => api.exchangeGoogle(proof, controller.signal)) : await api.startGoogle(input, controller.signal);
       controller.signal.throwIfAborted();
-      window.location.assign(url);
+      if ("error" in result) {
+        setError(result.error === "cancelled" ? "" : googleErrorMessage(result.error, intent));
+        request.current = null;
+        setPending(false);
+        onPendingChange(false);
+        return;
+      }
+      window.location.assign(result.url);
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (intent === "link" && cause instanceof ApiError && cause.status === 401) onSessionExpired?.();

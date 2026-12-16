@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   applyServerWorkspaceName, notificationDestination, readWorkspaces, renameWorkspace, resolveLaunchWorkspace,
-  verifyNewWorkspace, workspaceAddress, workspaceMonogram,
+  verifyWorkspaceEntry, verifyNewWorkspace, workspaceAddress, workspaceMonogram,
 } from "./workspaces.js";
 
 const legacy = { id: "2ebaf550-596b-4dd0-a583-9b87f4cba66b", origin: "http://localhost:4178", name: "Eldstad A" };
@@ -133,4 +133,18 @@ test("picker initials match the first two words on the native rail", () => {
   assert.equal(workspaceMonogram("  design   studio  team "), "DS");
   assert.equal(workspaceMonogram("localhost:4972"), "L");
   assert.equal(workspaceMonogram("👩🏽‍💻 Lab"), "👩🏽‍💻L");
+});
+
+test("invite fragments reach only the requested workspace and never the saved list or probe", async () => {
+  const path = "/join#eld_link_" + "a".repeat(43);
+  const verify = async ({ url }) => {
+    assert.equal(url, first.origin);
+    return { origin: first.origin };
+  };
+  const entry = await verifyWorkspaceEntry([], first.origin + path, verify);
+  assert.equal(entry.path, path);
+  assert.ok(!JSON.stringify(entry.workspace).includes("eld_link_"));
+  assert.deepEqual(await verifyWorkspaceEntry([first], first.origin + path, verify), { workspace: first, path });
+  await assert.rejects(verifyWorkspaceEntry([], first.origin + path, async () => ({ origin: second.origin })));
+  await assert.rejects(verifyWorkspaceEntry([], first.origin + path + "?", verify), /invitation/);
 });

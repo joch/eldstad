@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { get } from "node:http";
@@ -99,7 +99,7 @@ async function callbackRequest(url, headers) {
 
 test("Google OAuth signs in linked members and enforces workspace signup and invite rules", {
   skip: !databaseSetting && "Set ELDSTAD_GOOGLE_TEST_DATABASE_URL to a fresh disposable PostgreSQL database on loopback.",
-  timeout: 90_000,
+  timeout: 120_000,
 }, async (t) => {
   const database = new URL(databaseSetting);
   assert.match(database.protocol, /^postgres(?:ql)?:$/);
@@ -260,6 +260,63 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
 
   const inviteLink = () => request("/api/workspace/invite-links", post({ expiresInDays: 1, maxJoins: 1 }, ownerCookie), 201)
     .then((response) => response.json());
+  async function nativeFlow(input, identity) {
+    const verifier = secret();
+    const state = secret();
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const startResponse = await request(startPath, { ...post({ ...input, native: { state, challenge } }), retry: true }, 200);
+    const launch = new URL((await startResponse.json()).url);
+    assert.equal(launch.origin, origin);
+    assert.equal(launch.pathname, "/api/auth/google/browser");
+    assert.deepEqual([...launch.searchParams.keys()], ["ticket"]);
+    const browser = await request(launch.pathname + launch.search, {}, 302);
+    await request(launch.pathname + launch.search, {}, 400);
+    const consent = new URL(browser.headers.get("location"));
+    assert.equal(consent.origin, "https://accounts.google.com");
+    const googleCode = Buffer.from(JSON.stringify({ claims: identity, challenge: consent.searchParams.get("code_challenge"),
+      nonce: consent.searchParams.get("nonce") })).toString("base64url");
+    const params = new URLSearchParams({ state: consent.searchParams.get("state"),
+      ...identity ? { code: googleCode } : { error: "access_denied" } });
+    const callback = await callbackRequest(origin + "/api/auth/callback/google?" + params, {
+      ...googleNavigation, Cookie: cookiesFrom(browser),
+    });
+    const result = new URL(callback.headers.get("location"));
+    assert.equal(result.protocol + "//" + result.host + result.pathname, "cloud.eldstad.app://google/callback");
+    assert.equal(result.searchParams.get("state"), state);
+    if (!identity) {
+      assert.equal(result.searchParams.get("error"), "cancelled");
+      assert.equal(result.searchParams.has("code"), false);
+      return;
+    }
+    assert.deepEqual([...result.searchParams.keys()].sort(), ["code", "state"]);
+    const code = result.searchParams.get("code");
+    assert.match(code, /^[a-zA-Z0-9_-]{43}$/);
+    assert.equal((await session(cookiesFrom(callback, cookiesFrom(browser)))).user, null);
+    return (expected, proof = verifier) => request("/api/auth/google/exchange",
+      post({ code, verifier: proof }, cookiesFrom(startResponse)), expected);
+  }
+
+  await updateSignInPolicy({ google: true, passkey: false, password: false, companySso: false });
+  assert.equal((await session()).passwordSignIn, false);
+  const nativeInvite = await inviteLink();
+  const nativeMember = profile("native@gmail.com");
+  await nativeFlow({ intent: "signin" });
+  const redeem = await nativeFlow({ intent: "join", token: new URL(nativeInvite.url).hash.slice(1) }, nativeMember);
+  await redeem(400, secret());
+  const joined = await redeem(200);
+  assert.deepEqual(await joined.json(), { url: "/" });
+  assert.equal((await session(cookiesFrom(joined))).user.email, nativeMember.email);
+  await redeem(400);
+  const returning = await nativeFlow({ intent: "signin", returnTo: channelRoute }, nativeMember);
+  const existingMember = await returning(200);
+  assert.deepEqual(await existingMember.json(), { url: channelRoute });
+  assert.equal((await session(cookiesFrom(existingMember))).user.email, nativeMember.email);
+  const unknown = await nativeFlow({ intent: "signin" }, profile("unknown@gmail.com"));
+  const rejected = await unknown(200);
+  assert.equal((await rejected.json()).error, "link_required");
+  assert.equal((await session(cookiesFrom(rejected))).user, null);
+  await updateSignInPolicy(allowed);
+
   const revoked = await inviteLink();
   const revokedFlow = await start({ intent: "join", token: new URL(revoked.url).hash.slice(1) });
   await request(`/api/workspace/invite-links/${revoked.link.id}`, { method: "DELETE", cookie: ownerCookie }, 204);
@@ -317,10 +374,10 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
 
   const accountRows = await pool.query(`select person.email, account."accessToken", account."refreshToken", account."idToken"
     from account join "user" as person on person.id = account."userId" where account."providerId" = 'google' order by person.email`);
-  assert.equal(accountRows.rowCount, 5, "Only successful linking or admission persists a Google identity");
+  assert.equal(accountRows.rowCount, 6, "Only successful linking or admission persists a Google identity");
   for (const { accessToken, refreshToken, idToken } of accountRows.rows) assert.deepEqual([accessToken, refreshToken, idToken], [null, null, null]);
   const users = await pool.query('select email from "user"');
-  assert.equal(users.rowCount, 5, "Rejected callbacks leave no orphaned workspace accounts");
+  assert.equal(users.rowCount, 6, "Rejected callbacks leave no orphaned workspace accounts");
 
   const privateChannel = await (await request("/api/chat/channels", post({ name: "guest-review", visibility: "private" }, ownerCookie), 201)).json();
   const guestAccessPath = `/api/chat/channels/${privateChannel.channel.id}/guest-access`;

@@ -61,3 +61,36 @@ struct WorkspaceOrigin {
         scheme == "https" ? 443 : 80
     }
 }
+
+extension WorkspaceOrigin {
+    func invitationURL(_ path: String) -> URL? {
+        guard path.range(of: #"^/join#eld_(link|inv)_[A-Za-z0-9_-]{43}\z"#, options: .regularExpression) != nil
+        else { return nil }
+        return URL(string: path, relativeTo: url)?.absoluteURL
+    }
+
+    static func validGoogleToken(_ value: String) -> Bool {
+        value.range(of: #"^[A-Za-z0-9_-]{43}\z"#, options: .regularExpression) != nil
+    }
+
+    func googleBrowserURL(_ value: String) -> URL? {
+        let prefix = url.absoluteString + "/api/auth/google/browser?ticket="
+        guard value.hasPrefix(prefix), Self.validGoogleToken(String(value.dropFirst(prefix.count))) else { return nil }
+        return URL(string: value)
+    }
+
+    static func googleResult(_ callback: URL?, state: String) -> [String: String] {
+        let prefix = "cloud.eldstad.app://google/callback?state=\(state)&"
+        let failure = ["error": "failed"]
+        guard let value = callback?.absoluteString, value.hasPrefix(prefix) else { return failure }
+        let result = String(value.dropFirst(prefix.count))
+        if result.hasPrefix("code=") {
+            let code = String(result.dropFirst(5))
+            if validGoogleToken(code) { return ["code": code] }
+        }
+        if result.range(of: #"^error=[a-z0-9_]{1,64}\z"#, options: .regularExpression) != nil {
+            return ["error": String(result.dropFirst(6))]
+        }
+        return failure
+    }
+}

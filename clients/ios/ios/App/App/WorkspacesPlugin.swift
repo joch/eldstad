@@ -233,8 +233,8 @@ final class WorkspacesPlugin: CAPPlugin, CAPBridgedPlugin {
         let path = call.getString("path")
         let destination: URL
         if let path {
-            guard let message = workspace.origin.notificationURL(path) else {
-                call.reject("This notification has an invalid message link.")
+            guard let message = workspace.origin.notificationURL(path) ?? workspace.origin.invitationURL(path) else {
+                call.reject("This workspace link is invalid.")
                 return
             }
             destination = message
@@ -247,7 +247,7 @@ final class WorkspacesPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("Couldn’t open this workspace. Try again.")
                 return
             }
-            if path != nil,
+            if path != nil, destination.fragment == nil,
                let navigation = parent.presentedViewController as? UINavigationController,
                let browser = navigation.topViewController as? WorkspaceBrowserController,
                browser.show(id, destination: destination) {

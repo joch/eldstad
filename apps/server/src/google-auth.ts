@@ -3,7 +3,9 @@ import type { Account, BetterAuthOptions } from "better-auth";
 import { addOAuthServerContext, APIError, createAuthMiddleware, getOAuthState } from "better-auth/api";
 import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { ChatUser } from "@eldstad/protocol";
+import { googleNonce, nativeGoogle } from "./native-google.js";
+import type { Pool } from "pg";
+import type { ChatUser, NativeGoogleStart, NativeGoogleResult } from "@eldstad/protocol";
 import { chatReturnDestination } from "./public-origin.js";
 import { browserSignInMethod } from "./sign-in-methods.js";
 import type { SignupChallenge } from "./signup-challenge.js";
@@ -84,7 +86,7 @@ export function isGoogleCallback(request: FastifyRequest) {
   return request.method === "GET" && request.url.split("?", 1)[0] === callbackPath;
 }
 
-type GoogleStart = { intent: "signin" | "join" | "link"; token?: string; returnTo?: string; challengeToken?: string };
+type GoogleStart = { native?: NativeGoogleStart; intent: "signin" | "join" | "link"; token?: string; returnTo?: string; challengeToken?: string };
 type AuthHandler = { handler: (request: Request) => Promise<Response> };
 
 function redirectForCallback(location: string | null, origin: string): string {
@@ -107,7 +109,7 @@ function forwardCookies(response: Response, reply: FastifyReply) {
   if (cookies.length) reply.header("Set-Cookie", cookies);
 }
 
-export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, store: ChatStore, origin: string, enabled: boolean,
+export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, store: ChatStore, origin: string, enabled: boolean, pool: Pool,
   currentUser: (request: FastifyRequest) => Promise<ChatUser | null>, signupChallenge?: SignupChallenge) {
   app.get("/api/auth/google/status", async (request) => {
     const user = await currentUser(request);
@@ -120,6 +122,8 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
   app.post<{ Body: GoogleStart }>("/api/auth/google/start", {
     bodyLimit: 4_096,
     schema: { body: { type: "object", required: ["intent"], additionalProperties: false, properties: {
+      native: { type: "object", required: ["state", "challenge"], additionalProperties: false,
+        properties: { state: googleNonce, challenge: googleNonce } },
       intent: { type: "string", enum: ["signin", "join", "link"] },
       token: { type: "string", pattern: invitePattern.source },
       returnTo: { type: "string", maxLength: 2_048 },
@@ -163,15 +167,30 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
     }
     const { url } = await response.json() as { url: string };
     forwardCookies(response, reply);
-    return { url };
+    return request.body.native ? native.start(url, request.body.native, user?.id) : { url };
+  });
+
+  async function complete(request: FastifyRequest, reply: FastifyReply, callback: string) {
+    if (!await store.allowsSignInMethod("google")) return "/?googleError=1";
+    const headers = fromNodeHeaders(request.headers);
+    headers.delete("content-length");
+    headers.delete("content-type");
+    const authRequest = new Request(new URL(callback, origin), { headers });
+    const response = await browserSignInMethod.run("google", () => auth.handler(authRequest));
+    forwardCookies(response, reply);
+    return redirectForCallback(response.headers.get("Location"), origin);
+  }
+
+  const native = nativeGoogle(app, pool, origin, async (request, reply, callback, userId): Promise<NativeGoogleResult> => {
+    if ((await currentUser(request))?.id !== userId) return { error: "failed" };
+    const url = await complete(request, reply, callback);
+    const error = new URL(url, origin).searchParams.get("googleError");
+    return error ? { error } : { url };
   });
 
   app.get(callbackPath, async (request, reply) => {
     reply.header("Referrer-Policy", "no-referrer");
-    if (!await store.allowsSignInMethod("google")) return reply.redirect("/?googleError=1");
-    const authRequest = new Request(new URL(request.url, origin), { headers: fromNodeHeaders(request.headers) });
-    const response = await browserSignInMethod.run("google", () => auth.handler(authRequest));
-    forwardCookies(response, reply);
-    return reply.redirect(redirectForCallback(response.headers.get("Location"), origin));
+    if (await native.callback(request, reply)) return reply;
+    return reply.redirect(await complete(request, reply, request.url));
   });
 }
