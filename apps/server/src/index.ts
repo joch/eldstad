@@ -413,7 +413,7 @@ async function serve(config: Config): Promise<void> {
   registerBrowserSecurity(app, store, requireBrowserSession, authHandler,
     { passkeys: Boolean(config.passkeys), google: Boolean(config.google) });
   registerPasswordTwoFactor(app, store, requireBrowserSession, async (request) => Boolean(await currentSession(request)), authHandler, !config.demo);
-  registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), currentUser, config.signupChallenge);
+  registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), pool, currentUser, config.signupChallenge);
   const signInCapabilities = { passkey: Boolean(config.passkeys), google: Boolean(config.google) };
   if (!config.demo) registerCompanyOidc(app, store, { ...config, ...signInCapabilities }, requireBrowserSession, authHandler);
   // Keep native workspace probes and background reads from extending idle sessions.

@@ -1,4 +1,5 @@
 import type {
+  NativeGoogleStart, NativeGoogleExchange, NativeGoogleResult,
   ChannelMemberChoice, ChannelPushPreferences, ChannelSettingsInput, ChannelWebhook, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, CreateChannelInput,
   ChannelPeople, ChatActivitySummary, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatTypingInput, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
@@ -290,7 +291,9 @@ export const api = {
   verifyTwoFactor: (code: string, recovery: boolean) => post(`${twoFactorPath}/${recovery ? "verify-backup-code" : "verify-totp"}`, { code }),
   replaceRecoveryCodes: (password: string) => post<{ backupCodes: string[] }>(`${twoFactorPath}/generate-backup-codes`, { password }),
   disableTwoFactor: (password: string) => post<{ status: true }>(`${twoFactorPath}/disable`, { password }),
-  startGoogle: (input: GoogleAuthInput, signal: AbortSignal) => post<{ url: string }>("/api/auth/google/start", input, signal),
+  exchangeGoogle: (input: NativeGoogleExchange, signal: AbortSignal) =>
+    post<NativeGoogleResult>("/api/auth/google/exchange", input, signal),
+  startGoogle: (input: GoogleAuthInput & { native?: NativeGoogleStart }, signal: AbortSignal) => post<{ url: string }>("/api/auth/google/start", input, signal),
   googleStatus: (signal: AbortSignal) => request<{ available: boolean; linked: boolean }>("/api/auth/google/status", { signal }),
   startCompanySso: (input: CompanySsoInput, signal: AbortSignal) => post<{ url: string }>(`${companySsoPath}/start`, input, signal),
   companySsoStatus: (signal: AbortSignal) => request<{ available: boolean; linked: boolean; name?: string }>(`${companySsoPath}/status`, { signal }),

@@ -61,6 +61,21 @@ function workspaceId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
+// Keep the fragment out of both the server probe and the saved workspace record.
+export async function verifyWorkspaceEntry(workspaces, address, verify) {
+  const input = workspaceAddress(address);
+  if (!input.includes("#")) return { workspace: await verifyNewWorkspace(workspaces, input, verify) };
+  const url = parseUrl(input);
+  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || url.search
+      || !/^\/join\/?$/.test(url.pathname) || !/^#eld_(link|inv)_[A-Za-z0-9_-]{43}$/.test(url.hash)) {
+    throw new Error("Enter a workspace address or a valid invitation link.");
+  }
+  const workspace = workspaces.find((entry) => entry.origin === url.origin)
+    ?? await verifyNewWorkspace(workspaces, url.origin, verify);
+  if (workspace.origin !== url.origin) throw new Error("The invitation workspace could not be verified.");
+  return { workspace, path: "/join" + url.hash };
+}
+
 export async function verifyNewWorkspace(workspaces, address, verify) {
   const input = workspaceAddress(address);
   if (!input) throw new Error("Enter a workspace address.");

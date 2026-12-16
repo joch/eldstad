@@ -23,3 +23,25 @@ for var info in [direct, relay] {
     precondition(NotificationSound.emberName(for: info, preference: .ember) == nil)
 }
 precondition(NotificationSound.emberName(for: ["aps": aps], preference: .ember) == nil)
+
+let workspace = WorkspaceOrigin("https://chat.example.org")!
+let state = String(repeating: "a", count: 43)
+let code = String(repeating: "b", count: 43)
+let start = "https://chat.example.org/api/auth/google/browser?ticket=\(code)"
+precondition(workspace.googleBrowserURL(start) != nil)
+for invalid in [start + "&next=evil", start + "#", start.replacingOccurrences(of: ".org/", with: ".org:444/"),
+                start.replacingOccurrences(of: ".org/", with: ".org.evil/")] {
+    precondition(workspace.googleBrowserURL(invalid) == nil)
+}
+let callback = "cloud.eldstad.app://google/callback?state=\(state)&"
+precondition(WorkspaceOrigin.googleResult(URL(string: callback + "code=" + code), state: state) == ["code": code])
+precondition(WorkspaceOrigin.googleResult(URL(string: callback + "error=denied"), state: state) == ["error": "denied"])
+for invalid in [callback + "code=" + code + "&state=" + state, callback + "code=short",
+                callback.replacingOccurrences(of: state, with: code) + "code=" + code,
+                callback.replacingOccurrences(of: "//google", with: "//other") + "code=" + code] {
+    precondition(WorkspaceOrigin.googleResult(URL(string: invalid), state: state) == ["error": "failed"])
+}
+let invite = "/join#eld_link_" + state
+precondition(workspace.invitationURL(invite)?.absoluteString == "https://chat.example.org" + invite)
+precondition(workspace.invitationURL("//evil.org" + invite) == nil)
+precondition(workspace.notificationURL(invite) == nil)

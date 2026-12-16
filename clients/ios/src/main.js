@@ -2,7 +2,7 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import { PushNotifications } from "@capacitor/push-notifications";
 import {
   applyServerWorkspaceName, notificationDestination, readWorkspaces, renameWorkspace, resolveLaunchWorkspace,
-  verifyNewWorkspace, workspaceMonogram, workspaceStorageKey,
+  verifyWorkspaceEntry, workspaceMonogram, workspaceStorageKey,
 } from "./workspaces.js";
 import "./styles.css";
 
@@ -160,11 +160,11 @@ form.addEventListener("submit", async (event) => {
   addButton.textContent = "Checking address…";
   status.textContent = addButton.textContent;
   const added = await runOperation(formError, "Could not verify this workspace.", async () => {
-    const workspace = await verifyNewWorkspace(workspaces, address.value, (input) => nativeWorkspaces.verify(input));
-    saveWorkspaces([...workspaces, workspace]);
+    const { workspace, path } = await verifyWorkspaceEntry(workspaces, address.value, (input) => nativeWorkspaces.verify(input));
+    if (!workspaces.includes(workspace)) saveWorkspaces([...workspaces, workspace]);
     form.reset();
-    status.textContent = `${workspace.name} was added.`;
-    return workspace;
+    status.textContent = `Opening ${workspace.name}…`;
+    return { ...workspace, path };
   });
   // A notification tapped during verification may already be opening another workspace.
   if (busy) return;

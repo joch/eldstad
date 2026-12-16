@@ -1253,3 +1253,7 @@ export interface MessageLinkPreviewData {
   hasImage?: boolean;
   kind?: "video";
 }
+
+export type NativeGoogleStart = { state: string; challenge: string };
+export type NativeGoogleExchange = { code: string; verifier: string };
+export type NativeGoogleResult = { url: string } | { error: string };
