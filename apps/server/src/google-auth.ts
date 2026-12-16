@@ -8,6 +8,7 @@ import type { Pool } from "pg";
 import type { ChatUser, NativeGoogleStart, NativeGoogleResult } from "@eldstad/protocol";
 import { chatReturnDestination } from "./public-origin.js";
 import { browserSignInMethod } from "./sign-in-methods.js";
+import { normalizeSignupDomain } from "./signup-domains.js";
 import type { SignupChallenge } from "./signup-challenge.js";
 import { guestInvitePattern, RequestError, SignupDomainError, type ChatStore } from "./store.js";
 
@@ -18,9 +19,12 @@ const invitePattern = /^eld_(?:inv|link|guest)_[A-Za-z0-9_-]{43}$/;
 export function readGoogleConfig(env: NodeJS.ProcessEnv) {
   const clientId = env.ELDSTAD_GOOGLE_CLIENT_ID?.trim();
   const clientSecret = env.ELDSTAD_GOOGLE_CLIENT_SECRET?.trim();
-  if (!clientId && !clientSecret) return undefined;
+  const domain = env.ELDSTAD_GOOGLE_ALLOWED_DOMAIN?.trim();
+  const hd = domain ? normalizeSignupDomain(domain) : undefined;
+  if (domain && !hd) throw new Error("Set ELDSTAD_GOOGLE_ALLOWED_DOMAIN to a single Google Workspace domain.");
+  if (!clientId && !clientSecret && !hd) return undefined;
   if (!clientId || !clientSecret) throw new Error("Set both ELDSTAD_GOOGLE_CLIENT_ID and ELDSTAD_GOOGLE_CLIENT_SECRET.");
-  return { clientId, clientSecret };
+  return { clientId, clientSecret, hd };
 }
 
 async function omitGoogleTokens<T extends Partial<Account>>(account: T) {
@@ -47,6 +51,13 @@ export function googleAuthOptions(config: NonNullable<ReturnType<typeof readGoog
           || (typeof hd === "string" && hd.length > 0)),
       }),
       async getAccountFields(_tokens, profile) {
+        // Better Auth checks the ID token's hd. Secondary addresses can still
+        // differ, so check the verified email before all three OAuth intents.
+        const email = profile.email?.trim().toLowerCase();
+        const validEmail = email && email.length <= 254 && /^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+$/u.test(email);
+        if (config.hd && (profile.emailVerified !== true || !validEmail || !email.endsWith("@" + config.hd))) {
+          throw new APIError("FORBIDDEN", { code: "domain_not_allowed" });
+        }
         if (!await store.allowsSignInMethod("google")) throw new APIError("FORBIDDEN", { code: "join_unavailable" });
         const oauth = await getOAuthState();
         if (oauth?.link && !await store.hasActiveWorkspaceMembership(oauth.link.userId)) {
@@ -54,9 +65,7 @@ export function googleAuthOptions(config: NonNullable<ReturnType<typeof readGoog
         }
         const join = oauth?.serverContext?.googleJoin as { token?: string } | undefined;
         if (!join) return undefined;
-        const email = profile.email?.trim().toLowerCase();
-        if (!("googleOwnsEmail" in profile) || profile.googleOwnsEmail !== true
-            || !email || email.length > 254 || !/^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+$/u.test(email)) {
+        if (!("googleOwnsEmail" in profile) || profile.googleOwnsEmail !== true || !validEmail) {
           throw new APIError("FORBIDDEN", { code: "email_unverified" });
         }
         const googleSubject = "googleSubject" in profile && profile.googleSubject;

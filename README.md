@@ -185,6 +185,8 @@ Create a [Google OAuth web application client](https://better-auth.com/docs/auth
 | `ELDSTAD_GOOGLE_CLIENT_ID` | The OAuth web client ID |
 | `ELDSTAD_GOOGLE_CLIENT_SECRET` | The OAuth web client secret |
 
+Optionally set `ELDSTAD_GOOGLE_ALLOWED_DOMAIN=example.com` to require both a matching Google Workspace hosted domain and a verified email on that exact domain for Google sign-in, linking, and joining by any invitation. Subdomains and secondary email domains do not match. Leave it empty to allow other Google accounts. Before enabling it, confirm that an owner has a matching account. This setting leaves existing sessions and other sign-in methods unchanged. For a Google-only private team, connect the owner’s Google account, test sign-in, disable other methods, and keep **Invite only** enabled.
+
 Existing members can sign in as usual and choose **Settings → Security → Connect Google** using a Google account with the same email. New members can choose **Continue with Google** on an invitation or the open signup page and use a verified Gmail or Google Workspace address. An email-bound invite requires the same address as the invitation. Password sign-in is also available for members with a password.
 
 ### Choose which sign-in methods members can use
