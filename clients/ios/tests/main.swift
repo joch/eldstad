@@ -34,9 +34,18 @@ for invalid in [start + "&next=evil", start + "#", start.replacingOccurrences(of
     precondition(workspace.googleBrowserURL(invalid) == nil)
 }
 let callback = "cloud.eldstad.app://google/callback?state=\(state)&"
-precondition(WorkspaceOrigin.googleResult(URL(string: callback + "code=" + code), state: state) == ["code": code])
+// AuthenticationServices may carry an empty fragment across redirects.
+for valid in [callback + "code=" + code, callback + "code=" + code + "#",
+              "cloud.eldstad.app://google/callback?code=\(code)&state=\(state)"] {
+    precondition(WorkspaceOrigin.googleResult(URL(string: valid), state: state) == ["code": code])
+}
 precondition(WorkspaceOrigin.googleResult(URL(string: callback + "error=denied"), state: state) == ["error": "denied"])
-for invalid in [callback + "code=" + code + "&state=" + state, callback + "code=short",
+for invalid in [callback + "code=" + code + "&error=denied", callback + "code=" + code + "&code=" + code,
+                callback + "code=" + code + "#extra", callback + "code=" + code + "&extra=1",
+                callback.replacingOccurrences(of: "//google", with: "//user@google") + "code=" + code,
+                callback.replacingOccurrences(of: "//google", with: "//google:443") + "code=" + code,
+                callback.replacingOccurrences(of: "/callback?", with: "/other?") + "code=" + code,
+                callback + "code=" + code + "&state=" + state, callback + "code=short",
                 callback.replacingOccurrences(of: state, with: code) + "code=" + code,
                 callback.replacingOccurrences(of: "//google", with: "//other") + "code=" + code] {
     precondition(WorkspaceOrigin.googleResult(URL(string: invalid), state: state) == ["error": "failed"])
