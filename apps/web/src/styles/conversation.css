@@ -60,6 +60,7 @@
   margin-block-end: 14px;
 }
 
+.timeline-content { display: flow-root; }
 .conversation-timeline .timeline { padding-block-start: 10px; }
 .conversation-timeline :is(.day-divider, .unread-line, .thread-reply-divider) { margin-block: 0 6px; }
 
@@ -70,8 +71,8 @@
   border-radius: 7px;
   scroll-margin-block: 16px;
 }
-.conversation-timeline .timeline > .message { margin-block-end: 3px; }
-.conversation-timeline .timeline > .message:has(+ .message[data-continuation]) {
+.conversation-timeline .timeline-content > .message { margin-block-end: 3px; }
+.conversation-timeline .timeline-content > .message:has(+ .message[data-continuation]) {
   margin-block-end: 0;
   padding-block-end: 3px;
 }

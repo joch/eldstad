@@ -192,7 +192,7 @@ export function Timeline({
       if (!element.clientHeight) return;
       if (distanceFromTimelineEnd(element) < 64) return onPositionChange(undefined);
       const top = element.getBoundingClientRect().top;
-      const anchor = Array.from(element.children).find((child) => child.tagName === "ARTICLE" && child.id && child.getBoundingClientRect().bottom > top);
+      const anchor = Array.from(element.querySelectorAll(":scope > .timeline-content > article[id]")).find((child) => child.getBoundingClientRect().bottom > top);
       if (anchor) onPositionChange({ anchorId: anchor.id, offset: Math.round(anchor.getBoundingClientRect().top - top) });
     };
     const scroll = () => {
@@ -248,7 +248,7 @@ export function Timeline({
       if (element.clientHeight) stickToEnd.current = distanceFromTimelineEnd(element) < 64;
       updateJump(element);
     });
-  }, [updateJump]);
+  }, [lastMessage, updateJump]);
 
   const checkReadPosition = useEffectEvent((element: HTMLDivElement) => {
     const progress = readProgress.current;
@@ -339,61 +339,58 @@ export function Timeline({
         <ChatIcon name="chevronDown" /> Jump to latest
       </button>}
       <div className="timeline" ref={list} role="log" tabIndex={-1} aria-label={scope === "channel" ? "Channel messages" : "Thread replies"}
-        aria-busy={history?.busy}
-        onLoad={({ currentTarget, target }) => {
-          if (!(target instanceof HTMLImageElement)) return;
-          if (stickToEnd.current) currentTarget.scrollTop = currentTarget.scrollHeight;
-          updateJump(currentTarget);
-        }}>
-        {threadParent && <>
-          <div className="thread-parent">{threadParent}</div>
-          {totalReplies > 0 && <div className="thread-reply-divider">{totalReplies} {totalReplies === 1 ? "reply" : "replies"}</div>}
-        </>}
-        {history?.earlier && <div className="timeline-history">
-          <button type="button" className="text-button" disabled={history.busy}
-            onClick={(event) => loadHistory("before", event.currentTarget)}>Load earlier {scope === "thread" ? "replies" : "messages"}</button>
-        </div>}
-        {history?.error && <p className="timeline-history form-error" role="alert">Could not load more history. Try again.</p>}
-        {messages.length === 0 && pending.length === 0 && !history?.earlier && !history?.newer && (
-          typeof emptyLabel === "string" ? <p className="empty">{emptyLabel}</p> : emptyLabel
-        )}
-        {messages.map((message, index) => {
-          const date = new Date(message.createdAt);
-          const previous = messages[index - 1];
-          const day = date.toDateString();
-          const newDay = scope === "channel" && day !== (previous && new Date(previous.createdAt).toDateString());
-          const relativeDay = newDay ? relativeCalendarDay(day, calendarDays) : undefined;
-          const dayLabel = newDay ? relativeDay === undefined ? formatDate.format(date) : relativeDate(relativeDay) : undefined;
-          const unread = message.id === firstUnread;
-          const threadOpen = message.id === activeThreadId;
-          const continuation = !unread && !threadOpen && previous?.id !== activeThreadId && continuesMessageGroup(previous, message);
-          return (
-            <Fragment key={message.id}>
-              {dayLabel && !unread && <div className="day-divider">{dayLabel}</div>}
-              {unread && (
-                <div className="unread-line">
-                  <span>Unread</span>{dayLabel && <span className="unread-date">{dayLabel}</span>}
-                  <button type="button" className="text-button" aria-label={`Mark ${scope} as read`} disabled={markingRead}
-                    onClick={() => { if (lastSequence !== undefined) onRead(lastSequence); }}>Mark read</button>
-                </div>
-              )}
-              <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
-                controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit}
-                onRemoveLinkPreview={onRemoveLinkPreview} onOpenChannel={onOpenChannel}
-                onOpenProfile={onOpenProfile} onSessionExpired={onSessionExpired} continuation={continuation} threadOpen={threadOpen}>
-                {renderActions?.(message)}
-              </Message>
-            </Fragment>
-          );
-        })}
-        {pending.map((entry) => (
-          <QueuedMessage key={entry.idempotencyKey} entry={entry} offline={sharedOffline}
-            orphanedReply={scope === "channel" && entry.threadId !== null} onRetry={onRetryDelivery} />
-        ))}
-        {history?.newer && <div className="timeline-history">
-          <button type="button" className="text-button" disabled={history.busy}
-            onClick={(event) => loadHistory("after", event.currentTarget)}>Load newer {scope === "thread" ? "replies" : "messages"}</button>
-        </div>}
+        aria-busy={history?.busy}>
+        <div className="timeline-content">
+          {threadParent && <>
+            <div className="thread-parent">{threadParent}</div>
+            {totalReplies > 0 && <div className="thread-reply-divider">{totalReplies} {totalReplies === 1 ? "reply" : "replies"}</div>}
+          </>}
+          {history?.earlier && <div className="timeline-history">
+            <button type="button" className="text-button" disabled={history.busy}
+              onClick={(event) => loadHistory("before", event.currentTarget)}>Load earlier {scope === "thread" ? "replies" : "messages"}</button>
+          </div>}
+          {history?.error && <p className="timeline-history form-error" role="alert">Could not load more history. Try again.</p>}
+          {messages.length === 0 && pending.length === 0 && !history?.earlier && !history?.newer && (
+            typeof emptyLabel === "string" ? <p className="empty">{emptyLabel}</p> : emptyLabel
+          )}
+          {messages.map((message, index) => {
+            const date = new Date(message.createdAt);
+            const previous = messages[index - 1];
+            const day = date.toDateString();
+            const newDay = scope === "channel" && day !== (previous && new Date(previous.createdAt).toDateString());
+            const relativeDay = newDay ? relativeCalendarDay(day, calendarDays) : undefined;
+            const dayLabel = newDay ? relativeDay === undefined ? formatDate.format(date) : relativeDate(relativeDay) : undefined;
+            const unread = message.id === firstUnread;
+            const threadOpen = message.id === activeThreadId;
+            const continuation = !unread && !threadOpen && previous?.id !== activeThreadId && continuesMessageGroup(previous, message);
+            return (
+              <Fragment key={message.id}>
+                {dayLabel && !unread && <div className="day-divider">{dayLabel}</div>}
+                {unread && (
+                  <div className="unread-line">
+                    <span>Unread</span>{dayLabel && <span className="unread-date">{dayLabel}</span>}
+                    <button type="button" className="text-button" aria-label={`Mark ${scope} as read`} disabled={markingRead}
+                      onClick={() => { if (lastSequence !== undefined) onRead(lastSequence); }}>Mark read</button>
+                  </div>
+                )}
+                <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
+                  controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit}
+                  onRemoveLinkPreview={onRemoveLinkPreview} onOpenChannel={onOpenChannel}
+                  onOpenProfile={onOpenProfile} onSessionExpired={onSessionExpired} continuation={continuation} threadOpen={threadOpen}>
+                  {renderActions?.(message)}
+                </Message>
+              </Fragment>
+            );
+          })}
+          {pending.map((entry) => (
+            <QueuedMessage key={entry.idempotencyKey} entry={entry} offline={sharedOffline}
+              orphanedReply={scope === "channel" && entry.threadId !== null} onRetry={onRetryDelivery} />
+          ))}
+          {history?.newer && <div className="timeline-history">
+            <button type="button" className="text-button" disabled={history.busy}
+              onClick={(event) => loadHistory("after", event.currentTarget)}>Load newer {scope === "thread" ? "replies" : "messages"}</button>
+          </div>}
+        </div>
       </div>
     </div>
   );

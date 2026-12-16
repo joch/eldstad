@@ -38,25 +38,32 @@ export function distanceFromTimelineEnd(element: HTMLElement) {
 
 export function observeTimelineViewport(element: HTMLElement, onChange: () => void) {
   let height = element.clientHeight;
+  let contentHeight = element.scrollHeight;
   let atEnd = height > 0 && distanceFromTimelineEnd(element) <= 2;
 
   function onScroll() {
     // Layout can dispatch a scroll event before ResizeObserver delivers the new height.
-    if (!height || element.clientHeight !== height) return;
+    if (!height || element.clientHeight !== height || element.scrollHeight !== contentHeight) return;
     atEnd = distanceFromTimelineEnd(element) <= 2;
     onChange();
   }
 
   const observer = new ResizeObserver(() => {
     const nextHeight = element.clientHeight;
-    if (nextHeight && nextHeight !== height) {
-      if (atEnd) element.scrollTop = element.scrollHeight;
+    const nextContentHeight = element.scrollHeight;
+    if (nextHeight && (nextHeight !== height || nextContentHeight !== contentHeight)) {
+      // A user scroll or permalink can move away before its scroll event arrives.
+      const movedUp = element.scrollTop < contentHeight - height - 2;
+      if (atEnd && (!height || !movedUp)) element.scrollTop = nextContentHeight;
       atEnd = distanceFromTimelineEnd(element) <= 2;
     }
     height = nextHeight;
+    contentHeight = nextContentHeight;
     onChange();
   });
   observer.observe(element);
+  // Link cards and images can resize the messages without resizing the scrollport.
+  if (element.firstElementChild) observer.observe(element.firstElementChild);
   element.addEventListener("scroll", onScroll, { passive: true });
   return () => {
     observer.disconnect();

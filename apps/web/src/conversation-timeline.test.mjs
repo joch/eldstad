@@ -43,7 +43,9 @@ test("uses the latest nondeleted reply and up to three distinct visible authors"
 });
 
 function timelineViewport(t, distanceFromEnd) {
-  const timeline = Object.assign(new EventTarget(), { clientHeight: 600, scrollHeight: 1800 });
+  const content = {};
+  const observed = new Set();
+  const timeline = Object.assign(new EventTarget(), { clientHeight: 600, scrollHeight: 1800, firstElementChild: content });
   let scrollTop = 1200 - distanceFromEnd;
   Object.defineProperty(timeline, "scrollTop", {
     get: () => scrollTop,
@@ -53,7 +55,7 @@ function timelineViewport(t, distanceFromEnd) {
   const previousObserver = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class {
     constructor(callback) { notifyResize = callback; }
-    observe(element) { assert.equal(element, timeline); }
+    observe(element) { observed.add(element); }
     disconnect() { notifyResize = undefined; }
   };
   t.after(() => {
@@ -66,6 +68,7 @@ function timelineViewport(t, distanceFromEnd) {
   return {
     timeline, changed,
     resize(height, scrollBeforeResize = false) {
+      assert.ok(observed.has(height === timeline.clientHeight ? content : timeline));
       timeline.clientHeight = height;
       if (scrollBeforeResize) timeline.dispatchEvent(new Event("scroll"));
       notifyResize();
@@ -104,4 +107,37 @@ test("does not scroll on the initial observation or while the timeline is hidden
   resize(0, true);
   resize(350);
   assert.equal(timeline.scrollTop, 500);
+});
+
+test("keeps a reopened channel at latest as cached cards and images settle", (t) => {
+  const { timeline, resize } = timelineViewport(t, 0);
+  timeline.scrollHeight += 180;
+  timeline.dispatchEvent(new Event("scroll")); // queued by initial positioning
+  resize(600);
+  assert.equal(timeline.scrollTop, 1380);
+  timeline.scrollHeight += 240;
+  resize(600);
+  assert.equal(timeline.scrollTop, 1620);
+});
+
+test("late content respects a small scroll up and a pending permalink jump", (t) => {
+  const { timeline, resize } = timelineViewport(t, 0);
+  timeline.scrollTop -= 35;
+  timeline.dispatchEvent(new Event("scroll"));
+  timeline.scrollHeight += 200;
+  resize(600);
+  assert.equal(timeline.scrollTop, 1165);
+  timeline.scrollTop = 1400;
+  timeline.dispatchEvent(new Event("scroll"));
+  timeline.scrollTop = 230; // target focused before the scroll event arrives
+  timeline.scrollHeight += 200;
+  resize(600);
+  assert.equal(timeline.scrollTop, 230);
+});
+
+test("late cards leave an initial unread marker above the end in place", (t) => {
+  const { timeline, resize } = timelineViewport(t, 480);
+  timeline.scrollHeight += 180;
+  resize(600);
+  assert.equal(timeline.scrollTop, 720);
 });
