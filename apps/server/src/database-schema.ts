@@ -65,6 +65,7 @@ type MessageRow = {
   webhook_id: string | null;
   slack_content: SlackMessageContent | null;
   decision: Generated<DecisionRecord | null>;
+  live_request_id: Generated<string | null>;
   decision_request_id: Generated<string | null>;
   webhook_delivery_key: string | null;
   channel_share_id: string | null;

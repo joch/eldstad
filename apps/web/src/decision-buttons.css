@@ -40,3 +40,37 @@
 }
 
 .decision-buttons [data-style="danger"]:enabled:hover { background: var(--danger-wash); }
+
+.decision-live {
+  margin-block-start: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+
+.decision-live > div:first-of-type,
+.decision-history code,
+.decision-history span {
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+
+.decision-history {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  padding: 10px 0 0;
+  margin: 10px 0 0;
+  border-top: 1px solid var(--hair);
+  font-size: 13px;
+}
+
+.decision-history li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.decision-history span { color: var(--quiet); }

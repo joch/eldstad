@@ -21,7 +21,14 @@ export function DecisionButtons({ messageId, decision, dateTime, onSessionExpire
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [error, setError] = useState("");
   const expireSession = useEffectEvent(onSessionExpired);
-  const current = decision.state === "pending" && snapshot ? snapshot : decision;
+  const original = decision.state === "pending" && snapshot ? snapshot : decision;
+  const incoming = decision.live;
+  const polled = snapshot?.live;
+  // A poll can race a chat update. Terminal choices and longer histories win independently.
+  const same = incoming && incoming.requestId === polled?.requestId;
+  const live = same && incoming.state === "pending" && polled ? polled : incoming ?? polled;
+  const events = same && polled && polled.events.length > incoming.events.length ? polled.events : incoming?.events ?? polled?.events;
+  const current = live ?? original;
   const framed = typeof window !== "undefined" && window.top !== window.self;
   const pending = current.state === "pending" && !framed;
 
@@ -50,7 +57,7 @@ export function DecisionButtons({ messageId, decision, dateTime, onSessionExpire
     void refresh();
     const stop = startPeriodicPoll(refresh, () => {
       // Recheck at the deadline, but let the server settle any clock skew.
-      const remaining = Date.parse(decision.expiresAt) - Date.now();
+      const remaining = Date.parse(current.expiresAt) - Date.now();
       return remaining > 0 ? Math.min(remaining + 50, nextPollDelay(5000)) : nextPollDelay(5000);
     });
     document.addEventListener("visibilitychange", refresh);
@@ -59,13 +66,13 @@ export function DecisionButtons({ messageId, decision, dateTime, onSessionExpire
       stop();
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [path, pending, saving, decision.expiresAt]);
+  }, [path, pending, saving, current.expiresAt]);
 
   async function choose(choiceId: string) {
     setSaving(true);
     setUnconfirmed(false);
     try {
-      setSnapshot(await post<MessageDecision>(path, { choiceId }, AbortSignal.timeout(10000)));
+      setSnapshot(await post<MessageDecision>(path, { choiceId, requestId: live?.requestId }, AbortSignal.timeout(10000)));
       setError("");
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) return onSessionExpired();
@@ -76,25 +83,46 @@ export function DecisionButtons({ messageId, decision, dateTime, onSessionExpire
     }
   }
 
+  const recorded = original.choices.find(choice => choice.id === original.choiceId);
   const selected = current.choices.find(choice => choice.id === current.choiceId);
-  return <div className="decision-buttons">
-    {pending && current.canDecide && <div role="group" aria-label="Choose a response">
-      {current.choices.map(choice =>
-        <button key={choice.id} type="button" className={choice.style === "primary" ? "primary" : "secondary"}
-          data-style={choice.style} disabled={saving || Boolean(error)} onClick={() => choose(choice.id)}>
-          {choice.label}
-        </button>)}
-    </div>}
-    <p role="status">
-      {current.state === "resolved" ? <>Recorded · <strong>{selected?.label}</strong></>
-        : current.state === "expired" ? "Request expired"
-        : current.state === "revoked" ? "Request revoked"
-        : framed ? "Open Eldstad directly to respond."
-        : saving ? "Recording choice…"
-        : error ? error
-        : unconfirmed && current.canDecide ? "No choice recorded yet. Try again."
-        : <>{!current.canDecide && "Awaiting response · "}Expires <time dateTime={current.expiresAt}>
-          {dateTime.format(new Date(current.expiresAt))}</time></>}
-    </p>
-  </div>;
+  return <>
+    {live && <div className="decision-buttons"><p>Recorded · <strong>{recorded?.label}</strong></p></div>}
+    <div className={live ? "decision-live" : undefined}>
+      {live && <>
+        {live.heading && <strong>{live.heading}</strong>}
+        <div>{live.text}</div>
+      </>}
+      <div className="decision-buttons">
+        {pending && current.canDecide && <div role="group" aria-label="Choose a response">
+          {current.choices.map(choice =>
+            <button key={choice.id} type="button" className={choice.style === "primary" ? "primary" : "secondary"}
+              data-style={choice.style} disabled={saving || Boolean(error)} onClick={() => choose(choice.id)}>
+              {choice.label}
+            </button>)}
+        </div>}
+        <p role="status">
+          {current.state === "resolved" ? <>{live ? "Window ended" : "Recorded"} · <strong>{selected?.label}</strong></>
+            : current.state === "expired" ? (live ? "Window expired" : "Request expired")
+            : current.state === "revoked" ? (live ? "Window closed" : "Request revoked")
+            : framed ? "Open Eldstad directly to respond."
+            : saving ? "Recording choice…"
+            : error ? error
+            : unconfirmed && current.canDecide ? "No choice recorded yet. Try again."
+            : <>{!current.canDecide && "Awaiting response · "}Expires <time dateTime={current.expiresAt}>
+              {dateTime.format(new Date(current.expiresAt))}</time></>}
+        </p>
+      </div>
+      {events && events.length > 0 && <ExecutionHistory events={events} />}
+    </div>
+  </>;
+}
+
+function ExecutionHistory({ events }: { events: NonNullable<MessageDecision["live"]>["events"] }) {
+  const exits = new Map(events.filter(event => event.stage === "exit").map(event => [event.eventId, event.text]));
+  return <ol className="decision-history" aria-label="Execution history">
+    {events.map(event => event.stage !== "exit" && <li key={event.eventId}>
+      <code>{event.text}</code>
+      {event.stage === "start" && <span>{exits.get(event.eventId) ?? "Running…"}</span>}
+    </li>)}
+  </ol>;
 }
