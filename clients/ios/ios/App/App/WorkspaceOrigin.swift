@@ -80,16 +80,20 @@ extension WorkspaceOrigin {
     }
 
     static func googleResult(_ callback: URL?, state: String) -> [String: String] {
-        let prefix = "cloud.eldstad.app://google/callback?state=\(state)&"
         let failure = ["error": "failed"]
-        guard let value = callback?.absoluteString, value.hasPrefix(prefix) else { return failure }
-        let result = String(value.dropFirst(prefix.count))
-        if result.hasPrefix("code=") {
-            let code = String(result.dropFirst(5))
-            if validGoogleToken(code) { return ["code": code] }
-        }
-        if result.range(of: #"^error=[a-z0-9_]{1,64}\z"#, options: .regularExpression) != nil {
-            return ["error": String(result.dropFirst(6))]
+        // A browser redirect can carry an empty fragment through to the app.
+        // Match the exact endpoint and validate the two query items independently.
+        guard let callback, callback.absoluteString.hasPrefix("cloud.eldstad.app://google/callback?"),
+              let components = URLComponents(url: callback, resolvingAgainstBaseURL: false),
+              components.fragment?.isEmpty != false,
+              let items = components.queryItems, items.count == 2,
+              items.contains(URLQueryItem(name: "state", value: state)),
+              let result = items.first(where: { $0.name != "state" }), let value = result.value
+        else { return failure }
+
+        if result.name == "code", validGoogleToken(value) { return ["code": value] }
+        if result.name == "error", value.range(of: #"^[a-z0-9_]{1,64}\z"#, options: .regularExpression) != nil {
+            return ["error": value]
         }
         return failure
     }

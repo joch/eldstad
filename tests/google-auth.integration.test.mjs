@@ -202,8 +202,10 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
   checkError(wrongLink, "email_mismatch");
   assert.deepEqual(await status(ownerCookie), { available: true, linked: false });
   const settingsRoute = `${channelRoute}?settings=security`;
-  const linked = await finish(await start({ intent: "link", returnTo: settingsRoute }, ownerCookie), ownerGoogle);
-  assert.equal(linked.redirect.pathname + linked.redirect.search, settingsRoute);
+  const linkGoogle = await nativeFlow({ intent: "link", returnTo: settingsRoute }, ownerGoogle, ownerCookie);
+  assert.deepEqual(await status(ownerCookie), { available: true, linked: false });
+  const linked = await linkGoogle(200);
+  assert.deepEqual(await linked.json(), { url: settingsRoute });
   assert.deepEqual(await status(ownerCookie), { available: true, linked: true });
 
   const ownerSignIn = await start({ intent: "signin", returnTo: channelRoute });
@@ -260,11 +262,11 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
 
   const inviteLink = () => request("/api/workspace/invite-links", post({ expiresInDays: 1, maxJoins: 1 }, ownerCookie), 201)
     .then((response) => response.json());
-  async function nativeFlow(input, identity) {
+  async function nativeFlow(input, identity, appCookie) {
     const verifier = secret();
     const state = secret();
     const challenge = createHash("sha256").update(verifier).digest("base64url");
-    const startResponse = await request(startPath, { ...post({ ...input, native: { state, challenge } }), retry: true }, 200);
+    const startResponse = await request(startPath, { ...post({ ...input, native: { state, challenge } }, appCookie), retry: true }, 200);
     const launch = new URL((await startResponse.json()).url);
     assert.equal(launch.origin, origin);
     assert.equal(launch.pathname, "/api/auth/google/browser");
@@ -283,6 +285,7 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
     const result = new URL(callback.headers.get("location"));
     assert.equal(result.protocol + "//" + result.host + result.pathname, "cloud.eldstad.app://google/callback");
     assert.equal(result.searchParams.get("state"), state);
+    if (identity) assert.equal(result.href, `cloud.eldstad.app://google/callback?state=${state}&code=${result.searchParams.get("code")}`);
     if (!identity) {
       assert.equal(result.searchParams.get("error"), "cancelled");
       assert.equal(result.searchParams.has("code"), false);
@@ -293,7 +296,7 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
     assert.match(code, /^[a-zA-Z0-9_-]{43}$/);
     assert.equal((await session(cookiesFrom(callback, cookiesFrom(browser)))).user, null);
     return (expected, proof = verifier) => request("/api/auth/google/exchange",
-      post({ code, verifier: proof }, cookiesFrom(startResponse)), expected);
+      post({ code, verifier: proof }, cookiesFrom(startResponse, appCookie)), expected);
   }
 
   await updateSignInPolicy({ google: true, passkey: false, password: false, companySso: false });
