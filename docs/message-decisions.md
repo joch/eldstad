@@ -51,3 +51,20 @@ Persist the immutable operation and request ID before posting. Bind the returned
 Fail closed on cancellation, denial, timeout, malformed data, mismatches and transport or API errors. Retry ambiguous creates with the identical payload. For 400 correct the input, for 403 check the credential and workspace policy, for 404 check membership or resource availability, and for 409 check conflicts or channel archival. Do not automatically create a replacement request.
 
 The Eldstad client reads `GET /api/chat/messages/<messageId>/decision` and submits only `{"choiceId":"approve"}` by POST to that path. The server derives the actor from the session and checks current membership and expiry under the channel lock. Replays return 409. Visible clients refresh pending decisions about every five seconds and on return to the app. A failed submission triggers a status check without replaying the click.
+
+## Attach a live window
+
+After verifying the approval, POST to `/api/integrations/<id>/decisions/<parentRequestId>/live` with the same bearer and an ordinary decision body. Use a fresh request UUID, the same actor, and one additional field `parentChoiceId` matching the recorded choice. The producer decides which choice authorizes a window. Supply choices such as “End window” and “End and flag”. Only one child can attach. An identical retry returns its current decision with the original message ID. The original text and choice stay visible. Updates use the channel's message.updated event without creating another message or push.
+
+Poll or DELETE the child by its own request ID. DELETE on a pending window returns revoked and displays “Window closed”. A member choice displays “Window ended” with the selected label. Expiry displays “Window expired”. The producer enforces termination and flagging. Chat clients include the child's requestId alongside choiceId when responding to live controls. The response is the full original decision with a nested live decision, requestId, plain text and events.
+
+POST to `/api/integrations/<id>/decisions/<childRequestId>/events` with the same bearer. For example, send these two JSON bodies separately.
+
+```json
+{"eventId":"4a326b64-a4a0-4ed8-b561-18ff25c77326","stage":"start","text":"whoami"}
+{"eventId":"4a326b64-a4a0-4ed8-b561-18ff25c77326","stage":"exit","text":"Exit 0"}
+```
+
+Use one UUID per invocation. Send a standalone launch-error if launch failed. Only exit may follow start, including after closure. New invocations require a pending window. Identical retries return HTTP 200 with `{"ok":true}`. Conflicting retries and invalid transitions return 409. Send nonblank plain text up to 2000 UTF-16 units without controls except LF or invisible formatting characters. Redact secrets before posting. Keep windows short and low volume since the full history travels with the message.
+
+Run `ELDSTAD_TEST_URL=http://localhost:<isolated-port> node --test tests/decisions.integration.test.mjs` against a disposable demo stack.

@@ -94,6 +94,69 @@ test("private integration decisions bind one authenticated action to one immutab
   assert.equal(otherDevice.canDecide, false);
 
   assert.deepEqual(await json(poll(first), { method: "DELETE", headers }), resolved);
+  await t.test("live controls and execution history stay on the original delivery", async () => {
+    const followup = {
+      ...draft(), parentChoiceId: winner, heading: "Demo window", text: "Window open",
+      choices: [
+        { id: "end", label: "End window", style: "default" },
+        { id: "flag", label: "End and flag", style: "danger" },
+      ],
+    };
+    const attach = (parent, body, status = 200) =>
+      json(poll(parent) + "/live", { method: "POST", headers, body }, status);
+    await attach(first, { ...followup, parentChoiceId: "other" }, 409);
+    await attach(first, { ...followup, actorId: (await json("/api/chat", { cookie: owner })).user.id }, 409);
+    const [child, retry] = await Promise.all([attach(first, followup), attach(first, followup)]);
+    assert.deepEqual(child, retry);
+    assert.equal(child.messageId, first.messageId);
+    assert.equal(child.requestId, followup.requestId);
+    assert.deepEqual(await json(poll(child), { headers }), child);
+    await attach(first, { ...followup, text: "Changed" }, 409);
+    await attach(first, { ...followup, requestId: randomUUID() }, 409);
+    const choose = (target, cookie, requestId, status) => json(action(target), {
+      method: "POST", cookie, body: { choiceId: "end", requestId },
+    }, status);
+    await choose(first, owner, child.requestId, 403);
+    await choose(first, member, randomUUID(), 409);
+    const event = (body, status = 200) => json(poll(child) + "/events", { method: "POST", headers, body }, status);
+    const start = { eventId: randomUUID(), stage: "start", text: "echo '<script>'" };
+    const exit = { ...start, stage: "exit", text: "Exit 0" };
+    const failure = { eventId: randomUUID(), stage: "launch-error", text: "Missing executable" };
+    await event(exit, 409);
+    for (const text of [secret, "x".repeat(2001), "spoof\u202e"]) await event({ ...start, text }, 400);
+    assert.deepEqual(await Promise.all([event(start), event(start)]), [{ ok: true }, { ok: true }]);
+    await event({ ...start, text: "Changed" }, 409);
+    await event(failure);
+    assert.equal((await json(poll(child), { method: "DELETE", headers })).state, "revoked");
+    await choose(first, member, child.requestId, 409);
+    await event({ ...start, eventId: randomUUID() }, 409);
+    await event(exit);
+    await event(exit);
+    await create({ ...draft(), requestId: child.requestId }, 409);
+    await attach(first, { ...followup, requestId: first.requestId }, 409);
+    await event({ ...exit, text: "Changed" }, 409);
+    const { messages } = await json("/api/chat" + scope, { cookie: member });
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].body, input.text);
+    assert.equal(messages[0].decision.choiceId, winner);
+    const { live } = messages[0].decision;
+    assert.equal(live.requestId, child.requestId);
+    assert.equal(live.text, followup.text);
+    assert.equal(live.state, "revoked");
+    assert.deepEqual(live.events, [start, failure, exit]);
+    assert.deepEqual(await json(poll(first), { headers }), resolved);
+
+    const second = await create(draft());
+    assert.equal((await click(second, member, winner)).status, 200);
+    const next = await attach(second, { ...followup, requestId: randomUUID() });
+    await choose(second, member, child.requestId, 409);
+    const updated = await choose(second, member, next.requestId, 200);
+    assert.equal(updated.choiceId, winner);
+    assert.equal(updated.live.choiceId, "end");
+    await choose(second, member, next.requestId, 409);
+    assert.equal((await json(poll(next), { headers })).choiceId, "end");
+  });
+
   const formatted = { ...draft(), heading: "Review draft", text: "**Owner** Mira\n\n```\n  draft < 2\n```" };
   for (const heading of ["", " ", "two\nlines", "x".repeat(121), secret, null, 123]) {
     await create({ ...formatted, heading }, 400);

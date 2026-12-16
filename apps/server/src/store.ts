@@ -35,7 +35,7 @@ import { approvalDraftEditsAreValid, approvalSummary, changedApproval, decidedCh
   type ApprovalCheckpoint, type ApprovalDecision } from "./mcp-agent-approval-store.js";
 import type { RasterImage } from "./raster-image.js";
 import { ManagedFederationError, requireFederationPeerOrigin, type FederationPeerIdentity } from "./managed-federation-transport.js";
-import { decisionView, type DecisionSpec } from "./decisions.js";
+import { decisionView, type DecisionSpec, type DecisionRecord } from "./decisions.js";
 import { RequestError, unavailable } from "./request-error.js";
 import type { SignInCapabilities, SignInMethod, SignInMethods } from "./sign-in-methods.js";
 import { guestMembership, workspaceForRole, type WorkspaceRecord } from "./store-access.js";
@@ -5630,26 +5630,63 @@ export class ChatStore {
   // Called under the same channel lock as posting, credential rotation and clicks.
   private async revokeWebhookDecisions(transaction: Database, webhookId: string) {
     await transaction.updateTable("messages")
+      .set({ decision: sql`jsonb_set(decision, '{live,revoked}', 'true')` })
+      .where("webhook_id", "=", webhookId).where("live_request_id", "is not", null)
+      .where(sql<boolean>`decision->'live'->>'choiceId' is null and (decision->'live'->>'expiresAt')::timestamptz > clock_timestamp()`).execute();
+    await transaction.updateTable("messages")
       .set({ decision: sql`decision || '{"revoked":true}'::jsonb` })
       .where("webhook_id", "=", webhookId).where("decision_request_id", "is not", null)
       .where(sql<boolean>`decision->>'choiceId' is null and (decision->>'expiresAt')::timestamptz > clock_timestamp()`).execute();
   }
 
+  private async decisionUpdated(transaction: Database, channelId: string, messageId: string) {
+    const sequence = await this.nextSequence(transaction, channelId);
+    await transaction.insertInto("channel_events").values({
+      channel_id: channelId, sequence, kind: "message.updated", subject_id: messageId, viewer_id: null,
+    }).execute();
+  }
+
   async integrationDecision(webhookId: string, secret: string, requestId: string,
-    operation: "read" | "revoke" | { text: string; spec: DecisionSpec }) {
+    operation: "read" | "revoke" | { event: import("@eldstad/protocol").DecisionEvent }
+      | { text: string; spec: DecisionSpec; parent?: { id: string; choice: string } }) {
     return this.db.transaction().execute(async transaction => {
       const webhook = await this.lockWebhook(transaction, webhookId, secret);
-      const previous = await transaction.selectFrom("messages").select(["id", "body", "decision", "deleted_at"])
-        .where("webhook_id", "=", webhookId).where("decision_request_id", "=", requestId).executeTakeFirst();
-      let record = previous?.decision;
+      // lockWebhook serializes both ID namespaces, moderation and member clicks.
+      const messages = transaction.selectFrom("messages").select(["id", "body", "decision", "deleted_at", "live_request_id"])
+        .where("webhook_id", "=", webhookId).where("channel_id", "=", webhook.channel_id);
+      const previous = await messages.where(eb => eb.or([
+        eb("decision_request_id", "=", requestId), eb("live_request_id", "=", requestId),
+      ])).executeTakeFirst();
+      const child = previous?.live_request_id === requestId;
+      let record: DecisionRecord | null | undefined = child ? previous?.decision?.live : previous?.decision;
       let messageId = previous?.id;
-      if (typeof operation === "object") {
-        const { text, spec } = operation;
+      function conflict(): never { throw new RequestError(409, "idempotency_conflict"); }
+      if (typeof operation === "object" && "event" in operation) {
+        const live = previous?.decision?.live;
+        if (!child || !live || !previous?.decision) throw unavailable();
+        const { event } = operation;
+        const history = live.events.filter(item => item.eventId === event.eventId);
+        const duplicate = history.find(item => item.stage === event.stage);
+        if (duplicate) {
+          if (duplicate.text !== event.text) conflict();
+        } else {
+          if (event.stage === "exit" ? history[0]?.stage !== "start" :
+              history.length || decisionView(live).state !== "pending") conflict();
+          live.events.push(event);
+          await transaction.updateTable("messages").set({ decision: previous.decision }).where("id", "=", previous.id).execute();
+          await this.decisionUpdated(transaction, webhook.channel_id, previous.id);
+        }
+      } else if (typeof operation === "object") {
+        const { text, spec, parent } = operation;
         if (text.includes(secret) || spec.heading?.includes(secret) || spec.choices.some(choice => choice.label.includes(secret))) {
           throw new RequestError(400, "Invalid decision request.");
         }
+        const original = parent && await messages.where("decision_request_id", "=", parent.id).executeTakeFirst();
+        if (parent && (!original?.decision || original.decision.choiceId !== parent.choice ||
+            original.decision.actorId !== spec.actorId || (original.live_request_id && original.live_request_id !== requestId))) conflict();
+        if (previous && (child !== !!parent || (parent && original?.id !== previous.id))) conflict();
         if (previous) {
-          if (!record || previous.body !== text || record.heading !== spec.heading ||
+          if (!record || (child ? previous.decision?.live?.text : previous.body) !== text || record.heading !== spec.heading ||
               record.actorId !== spec.actorId || record.expiresAt !== spec.expiresAt ||
               !isDeepStrictEqual(record.choices, spec.choices)) throw new RequestError(409, "idempotency_conflict");
         } else {
@@ -5657,27 +5694,36 @@ export class ChatStore {
           const ttl = Date.parse(spec.expiresAt) - Date.now();
           if (ttl <= 0 || ttl > 86400000) throw new RequestError(400, "Invalid deadline.");
           record = { ...spec, choiceId: null, decidedAt: null, revoked: false };
-          const sequence = await this.nextSequence(transaction, webhook.channel_id);
-          const message = await transaction.insertInto("messages").values({
-            channel_id: webhook.channel_id, webhook_id: webhookId, author_id: null, body: text,
-            slack_content: { text: [{ type: "text", text }], cards: [] }, idempotency_key: randomUUID(),
-            decision_request_id: requestId, decision: record, thread_id: null, sequence,
-          }).returning("id").executeTakeFirstOrThrow();
-          messageId = message.id;
-          await this.recordPost(transaction, webhook.channel_id, sequence, messageId);
+          if (original?.decision) {
+            messageId = original.id;
+            original.decision.live = { ...record, requestId, text, events: [] };
+            await transaction.updateTable("messages").set({ decision: original.decision, live_request_id: requestId })
+              .where("id", "=", messageId).execute();
+            await this.decisionUpdated(transaction, webhook.channel_id, messageId);
+          } else {
+            const sequence = await this.nextSequence(transaction, webhook.channel_id);
+            const message = await transaction.insertInto("messages").values({
+              channel_id: webhook.channel_id, webhook_id: webhookId, author_id: null, body: text,
+              slack_content: { text: [{ type: "text", text }], cards: [] }, idempotency_key: randomUUID(),
+              decision_request_id: requestId, decision: record, thread_id: null, sequence,
+            }).returning("id").executeTakeFirstOrThrow();
+            messageId = message.id;
+            await this.recordPost(transaction, webhook.channel_id, sequence, messageId);
+          }
         }
       }
       if (!record || !messageId || previous?.deleted_at) throw unavailable();
       if (operation === "revoke" && decisionView(record).state === "pending") {
-        record = { ...record, revoked: true };
-        await transaction.updateTable("messages").set({ decision: record }).where("id", "=", messageId).execute();
+        record.revoked = true;
+        await transaction.updateTable("messages").set({ decision: previous!.decision }).where("id", "=", messageId).execute();
+        await this.decisionUpdated(transaction, webhook.channel_id, messageId);
       }
       const { state, choiceId, expiresAt } = decisionView(record);
       return { requestId, messageId, state, choiceId, expiresAt, actorId: choiceId ? record.actorId : null, decidedAt: record.decidedAt };
     });
   }
 
-  async messageDecision(userId: string, messageId: string, choiceId?: string) {
+  async messageDecision(userId: string, messageId: string, choiceId?: string, requestId?: string) {
     return this.db.transaction().execute(async transaction => {
       const target = await transaction.selectFrom("messages").select("channel_id")
         .where("id", "=", messageId).where("decision_request_id", "is not", null).executeTakeFirst();
@@ -5692,16 +5738,20 @@ export class ChatStore {
       const record = row?.decision;
       if (!record) throw unavailable();
       if (!choiceId) return decisionView(record, userId);
-      if (record.actorId !== userId) throw new RequestError(403, "This request belongs to another member.");
-      if (!record.choices.some(choice => choice.id === choiceId)) throw new RequestError(400, "Unknown choice.");
-      // Check wall time at the write, never transaction start (a click may have waited on a lock).
+      const active = requestId ? record.live : record;
+      if (!active || (requestId && record.live?.requestId !== requestId)) throw new RequestError(409, "Stale request.");
+      if (active.actorId !== userId) throw new RequestError(403, "This request belongs to another member.");
+      if (!active.choices.some(choice => choice.id === choiceId)) throw new RequestError(400, "Unknown choice.");
+      const targetDecision = requestId ? sql`decision->'live'` : sql`decision`;
+      const updated = sql<DecisionRecord>`(${targetDecision}) || jsonb_build_object('choiceId', ${choiceId}::text, 'decidedAt', statement_timestamp())`;
       const result = await transaction.updateTable("messages")
-        .set({ decision: sql`decision || jsonb_build_object('choiceId', ${choiceId}::text, 'decidedAt', statement_timestamp())` })
+        .set({ decision: requestId ? sql`jsonb_set(decision, '{live}', ${updated})` : updated })
         .where("id", "=", messageId).where("deleted_at", "is", null)
-        .where(sql<boolean>`decision->>'choiceId' is null and decision->>'revoked' = 'false'
-          and (decision->>'expiresAt')::timestamptz > clock_timestamp()`)
+        .where(sql<boolean>`(${targetDecision})->>'choiceId' is null and (${targetDecision})->>'revoked' = 'false'
+          and ((${targetDecision})->>'expiresAt')::timestamptz > clock_timestamp()`)
         .returning("decision").executeTakeFirst();
       if (!result?.decision) throw new RequestError(409, "This request is closed.");
+      await this.decisionUpdated(transaction, target.channel_id, messageId);
       return decisionView(result.decision, userId);
     });
   }

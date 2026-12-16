@@ -852,7 +852,14 @@ export function carryMessageReferences<Reference extends MessageReference>(
   });
 }
 
+export interface DecisionEvent {
+  eventId: string;
+  stage: "start" | "exit" | "launch-error";
+  text: string;
+}
+
 export interface MessageDecision {
+  live?: MessageDecision & { requestId: string; text: string; events: DecisionEvent[] };
   heading?: string;
   choices: { id: string; label: string; style: "primary" | "danger" | "default" }[];
   expiresAt: string;

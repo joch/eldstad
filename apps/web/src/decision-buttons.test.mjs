@@ -32,6 +32,27 @@ test("integration choices stay in chat and only pending, authorized requests hav
         ...overrides,
       },
     }));
+    const live = {
+      requestId: "child", text: "Window <open>", choices: [{ id: "end", label: "End window" }],
+      state: "pending", canDecide: true, expiresAt: "2030-01-01T10:00:00Z",
+      events: [
+        { eventId: "a", stage: "start", text: "echo <script>" },
+        { eventId: "b", stage: "start", text: "sleep 10" },
+        { eventId: "a", stage: "exit", text: "Exit 0" },
+        { eventId: "c", stage: "launch-error", text: "Missing file" },
+      ],
+    };
+    const windowCard = overrides => render({ state: "resolved", choiceId: "yes", live: { ...live, ...overrides } });
+    const active = windowCard({});
+    assert.match(active, /Recorded · <strong>Approve once.*Window &lt;open&gt;.*<button[^>]*>End window/);
+    assert.match(active, /echo &lt;script&gt;.*Exit 0.*sleep 10.*Running.*Missing file/);
+    assert.equal(active.match(/<li>/g)?.length, 3);
+    assert.doesNotMatch(windowCard({ canDecide: false }), /<button/);
+    for (const [state, label] of [["expired", "Window expired"], ["revoked", "Window closed"], ["resolved", "Window ended"]]) {
+      const closed = windowCard({ state, choiceId: "end" });
+      assert.ok(closed.includes(label));
+      assert.doesNotMatch(closed, /<button/);
+    }
     const pending = render();
     assert.match(pending, /<button type="button"[^>]*>Approve once<\/button>/);
     assert.match(pending, /<button type="button"[^>]*>Deny<\/button>/);
