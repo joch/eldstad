@@ -73,7 +73,7 @@ export function SavedMessages({ messages, status, onRetry, onOpen, onRemove, rem
               if (removing.has(messageId)) return;
               removalFocus.current = { messageId, index, button: event.currentTarget };
               onRemove(entry);
-            }}><ChatIcon name="close" /></button>
+            }}><ChatIcon name="bookmark" /></button>
         </li>;
       })}
     </ul> : status === "ready" ? <div className="saved-messages-empty" ref={empty} tabIndex={-1}>

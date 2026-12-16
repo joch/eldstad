@@ -93,6 +93,16 @@
 .conversation-timeline .message:focus-visible { background: var(--hover); outline-offset: -2px; }
 .message[data-thread-open],
 .conversation-timeline .message[data-thread-open]:is(:hover, :focus-visible) { background: var(--selected); }
+.conversation-timeline .message[data-thread-open]::before {
+  content: "";
+  position: absolute;
+  inset-block: 5px;
+  inset-inline-start: 0;
+  inline-size: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
 .message[data-continuation] .message-content { grid-column: 2; }
 .message[data-continuation] .message-body { margin-block-start: 0; }
 .message-content:has(> .message-body > .message-text):not(:has(> .message-pin-label, > .agent-owner, .message-code-block, .agent-markdown)) {
@@ -112,7 +122,13 @@
     padding-block-start: 2px;
   }
 
-  /* Wrap the opening lines around the actions and keep media and follow-ups full width. */
+  /* Only continuations need text to flow around the actions. Keep the 27px
+     desktop toolbar centered on the 21px byline, clear of the first line. */
+  .message:not([data-continuation]) > & > .message-header:has(> .message-controls) {
+    display: flex;
+    margin-block: -3px;
+  }
+  .message:not([data-continuation]) > & > .message-header > .message-controls { margin-inline-start: auto; }
   & > :not(.message-header, .message-body) { clear: both; }
 
   @media (max-width: 680px), (pointer: coarse) {
@@ -120,12 +136,7 @@
       min-block-size: 32px;
     }
     & > .message-header:has(> .message-controls) + .message-body { padding-block-start: 10px; }
-    /* Align actions with the byline so opening lines can use the full width. */
-    .message:not([data-continuation]) > & > .message-header {
-      display: flex;
-      margin-block: -5px;
-    }
-    .message:not([data-continuation]) > & > .message-header > .message-controls { margin-inline-start: auto; }
+    .message:not([data-continuation]) > & > .message-header:has(> .message-controls) { margin-block: -5px; }
     .message:not([data-continuation]) > & > .message-header:has(> .message-controls) + .message-body {
       padding-block-start: 0;
     }
@@ -491,7 +502,9 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 2px 6px;
+  min-width: 0;
+  text-align: start;
   min-height: 29px;
   padding-inline: 6px;
   margin-top: 4px;
@@ -501,12 +514,25 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 .message-thread-details { display: flex; align-items: center; flex-wrap: wrap; gap: 0 7px; clear: both; margin-block-start: 4px; }
 .message-thread-details :is(.reaction-list, .thread-trigger) { margin-block: 0; }
 .message-thread-details > .reaction-list { flex: none; max-inline-size: 100%; }
-.thread-reply-people { display: inline-flex; align-items: center; gap: 2px; }
-.thread-reply-people .avatar { width: 19px; height: 19px; border-radius: 50%; font-size: 10px; }
-.thread-reply-time { color: var(--quiet); font-size: 11px; font-weight: 400; }
+.thread-reply-people { display: inline-flex; align-items: center; }
+.thread-reply-people > span + span { margin-inline-start: -4px; }
+.thread-reply-people .avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--conversation-surface);
+  font-size: 10px;
+}
+.thread-reply-time { color: var(--quiet); font-size: 11px; font-weight: 400; text-wrap: pretty; }
 
 .new-count { color: var(--accent); font-size: 11px; font-weight: 550; white-space: nowrap; }
-.new-count::before { margin-inline-end: 4px; content: "·"; }
+.new-count:not(.thread-delivery-warning) {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--heat);
+  color: var(--button-text);
+  font-variant-numeric: tabular-nums;
+}
 .thread-delivery-warning { color: var(--danger); }
 
 .thread-parent { padding-block-end: 6px; }
@@ -559,18 +585,18 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 .attachment-download-details strong, .draft-attachment-details strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attachment-size { color: var(--quiet); font-size: 11px; }
 
-.timeline:has(> .channel-intro) { display: grid; place-items: center; }
+.timeline:has(> .channel-intro) { display: flex; flex-direction: column; }
 .channel-intro {
   display: grid;
-  justify-items: center;
-  gap: 8px;
-  max-width: 35ch;
-  text-align: center;
+  justify-items: start;
+  gap: 5px;
+  margin-block: auto 8px;
+  max-width: 52ch;
   overflow-wrap: anywhere;
   color: var(--quiet);
   font-size: 14px;
 }
-.channel-intro strong { font-size: 19px; letter-spacing: -.025em; color: var(--ink); }
+.channel-intro strong { font-size: 21px; letter-spacing: -.025em; color: var(--ink); }
 .channel-intro > .chat-icon {
   width: 48px;
   height: 48px;

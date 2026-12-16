@@ -56,12 +56,13 @@
   color: var(--quiet);
 }
 
+.saved-message-remove .chat-icon { color: var(--accent); fill: currentColor; }
 .saved-message :focus-visible { outline-offset: -2px; background: var(--hover); }
 .saved-message-remove[aria-disabled="true"] { opacity: .6; cursor: default; }
 
 @media (hover: hover) {
+  .saved-message-remove:not([aria-disabled="true"]):hover .chat-icon { fill: none; }
   .saved-message-open:hover, .saved-message-remove:not([aria-disabled="true"]):hover { background: var(--hover); }
-  .saved-message-remove:not([aria-disabled="true"]):hover { color: var(--ink); }
 }
 
 .saved-messages-error {

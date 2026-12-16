@@ -10,14 +10,19 @@
   display: flex;
   align-items: flex-start;
   gap: 4px;
-  inline-size: fit-content;
-  max-inline-size: min(100%, 440px);
-  margin-block-start: 8px;
+  container-type: inline-size;
+  inline-size: min(100%, 440px);
+  margin-block-start: 6px;
 }
 
 .icon-button.message-link-preview-remove {
-  inline-size: 44px;
-  block-size: 44px;
+  inline-size: 30px;
+  block-size: 30px;
+  background: transparent;
+  border-color: transparent;
+}
+@media (max-width: 680px), (pointer: coarse) {
+  .icon-button.message-link-preview-remove { inline-size: 44px; block-size: 44px; }
 }
 
 .message-link-preview-remove[aria-disabled="true"] {
@@ -28,14 +33,14 @@
 .message-link-preview {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 9px;
   box-sizing: border-box;
   min-inline-size: 0;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border: 1px solid var(--divider);
-  border-inline-start: 2px solid var(--control-border);
+  border-inline-start: 3px solid color-mix(in srgb, var(--accent) 50%, var(--divider));
   border-radius: 7px;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--panel) 55%, var(--surface));
   color: var(--ink);
   text-decoration: none;
   text-align: start;
@@ -86,16 +91,21 @@
   color: var(--quiet);
   font-size: 13px;
   line-height: 1.4;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
 }
 
 .message-link-preview-thumbnail {
   flex: none;
-  inline-size: clamp(46px, 16vw, 66px);
+  inline-size: clamp(40px, 18%, 64px);
   aspect-ratio: 1;
   border-radius: 5px;
   background: var(--panel);
   object-fit: cover;
+}
+
+/* Let the title use the full line in a narrow split pane, even on a large screen. */
+@container (max-width: 300px) {
+  .message-link-preview > .message-link-preview-thumbnail { display: none; }
 }
 
 .message-link-preview-video {

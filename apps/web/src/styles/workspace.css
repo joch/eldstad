@@ -136,8 +136,9 @@
 }
 .rail-scroll > * { flex: none; }
 .channel-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; min-width: 0; }
-.channel-nav h2 { min-width: 0; margin-inline: 9px 0; color: var(--quiet); font-size: 12px; font-weight: 600; }
-.channel-nav-heading { display: flex; align-items: center; justify-content: space-between; min-height: 30px; }
+.channel-nav h2 { min-width: min-content; margin-inline: 9px 0; color: var(--quiet); font-size: 12px; font-weight: 600; }
+.channel-nav-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 0 4px; min-height: 30px; }
+.channel-nav-heading > :last-child:not(:only-child) { margin-inline-start: auto; }
 .channel-nav-actions { display: flex; align-items: center; }
 .channel-nav-heading .add-channel {
   display: grid;
@@ -147,6 +148,21 @@
   min-height: 30px;
   padding: 0;
   color: var(--quiet);
+}
+
+@container rail (max-width: 165px) {
+  .rail-scroll { padding-inline: 5px; }
+  .channel-nav h2 { margin-inline-start: 6px; }
+  .rail-channel-group-toggle { padding-inline: 6px 2px; font-size: 12px; }
+  .rail-channel-group-toggle .channel-label { -webkit-hyphens: auto; hyphens: auto; }
+  .rail-channel-group-toggle::after { display: none; }
+  .account:has(> .eldstad-native-rail-toggle) .account-name strong { display: none; }
+}
+
+@media (min-width: 681px) and (pointer: fine) {
+  @container rail (max-width: 165px) {
+    .channel-nav-heading .add-channel { min-width: 26px; }
+  }
 }
 
 .channel-entry {
@@ -172,9 +188,7 @@
 .channel-entry-mark .chat-icon { width: 16px; height: 16px; }
 
 :is(.rail, .mobile-home) :is(.channel-nav, .rail-channel-group-rows) { row-gap: 0; }
-:is(.rail, .mobile-home) :is(.channel-entry, .rail-channel-group-toggle) { gap: 7px; border-radius: 6px; }
-:is(.rail, .mobile-home) .rail-channel-group-toggle { padding-inline: 9px; }
-:is(.rail, .mobile-home) .rail-channel-group-toggle .chat-icon { width: 20px; }
+:is(.rail, .mobile-home) .channel-entry { gap: 7px; border-radius: 6px; }
 :is(.rail, .mobile-home) .channel-entry:not([aria-current]):not([data-unread]):not(:hover) {
   color: color-mix(in srgb, var(--ink) 70%, var(--quiet));
 }
@@ -318,6 +332,22 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* Let a narrow split pane keep its full title above the topic. */
+@media (min-width: 681px) {
+  .workspace .room-header { container: room / inline-size; }
+  .workspace .room-header .conversation-title { font-size: 17px; letter-spacing: -.02em; }
+  @container room (min-width: 500px) {
+    .room-header .section-title:has(> p) { display: flex; align-items: center; }
+    .room-header .section-title:has(> p) .conversation-title { flex: none; max-width: 62%; }
+    .room-header .section-title > p {
+      margin: 0;
+      margin-inline-start: 12px;
+      padding-inline-start: 12px;
+      border-inline-start: 1px solid var(--hair);
+    }
+  }
+}
+
 .thread-header { justify-content: space-between; }
 .thread-tools { display: flex; align-items: center; flex: none; gap: 4px; }
 .follow-thread {

@@ -41,6 +41,8 @@ final class WorkspaceRailView: UIView {
     }
 
     static let width: CGFloat = 66
+    // Center the first 50pt tile alongside the 52pt Mac or 54pt tablet header.
+    private static let wideTopInset: CGFloat = ProcessInfo.processInfo.isEldstadRunningOnMac ? 1 : 2
 
     var onSelect: ((UUID) -> Void)?
     var onManage: (() -> Void)?
@@ -77,7 +79,7 @@ final class WorkspaceRailView: UIView {
         stack.axis = .vertical
         stack.spacing = 4
         stack.isLayoutMarginsRelativeArrangement = true
-        stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 6, bottom: 8, trailing: 6)
+        stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: Self.wideTopInset, leading: 6, bottom: 8, trailing: 6)
 
         let trailingDivider = makeDivider()
         let footerDivider = makeDivider()
@@ -88,9 +90,8 @@ final class WorkspaceRailView: UIView {
         addSubview(notifications)
 
         let safeArea = safeAreaLayoutGuide
-        let dividerTop = ProcessInfo.processInfo.isEldstadRunningOnMac ? safeArea.topAnchor : scrollView.topAnchor
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: 8),
+            scrollView.topAnchor.constraint(equalTo: safeArea.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingDivider.leadingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
@@ -101,7 +102,7 @@ final class WorkspaceRailView: UIView {
             stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
 
-            trailingDivider.topAnchor.constraint(equalTo: dividerTop),
+            trailingDivider.topAnchor.constraint(equalTo: safeArea.topAnchor),
             trailingDivider.trailingAnchor.constraint(equalTo: trailingAnchor),
             trailingDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
             trailingDivider.widthAnchor.constraint(equalToConstant: 1),
@@ -131,6 +132,7 @@ final class WorkspaceRailView: UIView {
         let button = UIButton(configuration: .plain(), primaryAction: UIAction { _ in action() })
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityLabel = accessibilityLabel
+        button.toolTip = accessibilityLabel
         button.isPointerInteractionEnabled = true
         button.configurationUpdateHandler = { [weak imageView] button in
             imageView?.alpha = button.isHighlighted ? 0.65 : 1
@@ -155,7 +157,7 @@ final class WorkspaceRailView: UIView {
     func setCompact(_ compact: Bool) {
         guard self.compact != compact else { return }
         self.compact = compact
-        stack.directionalLayoutMargins.top = compact ? 3 : 8
+        stack.directionalLayoutMargins.top = compact ? 11 : Self.wideTopInset
         shouldRevealSelection = true
         setNeedsLayout()
     }

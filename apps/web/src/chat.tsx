@@ -1112,7 +1112,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     const label = openReportCount ? `Moderation, ${openReportCount} open ${openReportCount === 1 ? "report" : "reports"}` : "Moderation";
     return <button type="button" className="channel-entry" aria-label={label} aria-haspopup="dialog" ref={moderationButton}
       onClick={(event) => openSettings({ section: "moderation" }, event.currentTarget)}>
-      <span className="channel-entry-mark"><ChatIcon name="inbox" /></span><span className="channel-label">Moderation</span>
+      <span className="channel-entry-mark"><ChatIcon name="shield" /></span><span className="channel-label">Moderation</span>
       {openReportCount > 0 && <span className="activity-badge" aria-hidden="true" data-count={openReportCount} />}
     </button>;
   }
@@ -1812,7 +1812,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               <strong>{direct ? "Start a conversation" : `Welcome to ${conversationName}`}</strong>
               <p>{sharingLabel || (direct ? `Send your first message to ${conversationName}.`
                 : demo && channel.name === "general" ? "Say hello, then open a private window with the other demo account to reply in a thread."
-                : "Share a quick update or ask the first question. Replies stay together in threads.")}</p>
+                : "Start the conversation with a question or an update.")}</p>
             </div>}
           pending={pendingRoots} sharedOffline={shared.snapshot?.offline}
           onRetryDelivery={sharedLink && canPost ? retrySharedDelivery : undefined}
