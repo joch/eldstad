@@ -330,6 +330,9 @@ export function WorkspaceChannels({
       <button type="button" className="secondary" onClick={() => void run()}>Retry refresh</button>
     </div>}
     {editor?.kind === "create" && directory?.canCreateChannel && groupNameEditor("create", editor.name)}
+    {directory && (ungroupedKeys.length > 0 || !groups.length) && <section className="workspace-channel-group" aria-label="Ungrouped">
+      <GroupHeading name="Ungrouped" />{renderRows(ungroupedKeys, "Ungrouped")}
+    </section>}
     {groups.map((group, index) => {
       const renaming = editor?.kind === "rename" && editor.groupId === group.id;
       const removing = editor?.kind === "remove" && editor.groupId === group.id;
@@ -399,9 +402,6 @@ export function WorkspaceChannels({
         {renderRows(group.channels, group.name)}
       </section>;
     })}
-    {directory && (ungroupedKeys.length > 0 || !groups.length) && <section className="workspace-channel-group" aria-label="Ungrouped">
-      <GroupHeading name="Ungrouped" />{renderRows(ungroupedKeys, "Ungrouped")}
-    </section>}
     {archivedChannels.length > 0 && <section className="workspace-channel-group" aria-label="Archived channels">
       <GroupHeading name="Archived channels" />
       <p className="input-hint workspace-channel-archive-hint">Select a channel to read its history.</p>
