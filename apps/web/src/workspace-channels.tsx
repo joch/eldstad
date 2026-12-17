@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { DragEventHandler, ReactNode } from "react";
 import type { ChatChannel, ChatChannelDirectory, FederationChannel, WorkspaceChannelGroup } from "@eldstad/protocol";
 import { api, ApiError, messageForError } from "./api";
-import { channelGroupKey, maxChannelGroupName } from "./channel-groups";
+import { channelGroupKey, maxChannelGroupName, moveChannelGroup } from "./channel-groups";
 import { ChatIcon } from "./chat-icons";
 import { OptionPicker } from "./search-channel-picker";
 import "./workspace-channels.css";
@@ -14,9 +14,17 @@ type GroupEditor =
   | { kind: "remove"; groupId: string }
   | { kind: "move"; channelKey: string; destinationId: string };
 
-function GroupHeading({ name, actions }: { name: string; actions?: ReactNode }) {
-  return <header className="workspace-channel-group-heading">
-    <h4>{name}</h4>
+function GroupHeading({ name, actions, grip, dropEdge, onDragOver, onDrop }: {
+  name: string;
+  actions?: ReactNode;
+  grip?: ReactNode;
+  dropEdge?: "before" | "after";
+  onDragOver?: DragEventHandler<HTMLElement>;
+  onDrop?: DragEventHandler<HTMLElement>;
+}) {
+  return <header className="workspace-channel-group-heading" data-drop-edge={dropEdge}
+    onDragOver={onDragOver} onDrop={onDrop}>
+    <h4>{grip}{name}</h4>
     {actions}
   </header>;
 }
@@ -43,8 +51,12 @@ export function WorkspaceChannels({
   const [pending, setPending] = useState<"saving" | "refreshing">();
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const dragSource = useRef<{ id: string; expected: string[] }>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; edge: "before" | "after" }>();
 
   const groups = directory?.channelGroups ?? [];
+  const canReorder = (directory?.workspace.role === "owner" || directory?.workspace.role === "admin") && groups.length > 1;
+  const reorderIds = groups.map(({ id }) => id);
   const localChannels = (directory?.channels ?? []).filter((channel) => !channel.direct);
   const archivedChannels = directory?.archivedChannels ?? [];
   const channelRows = new Map<string, ChannelRow>();
@@ -138,6 +150,20 @@ export function WorkspaceChannels({
         onPendingChange(false);
       }
     }
+  }
+
+  function reorder(sourceId: string, targetId: string, expectedGroupIds: string[], focusId?: string, fallbackId?: string) {
+    if (!canReorder || !canChange || editor) return;
+    const groupIds = moveChannelGroup(expectedGroupIds, sourceId, targetId);
+    if (!groupIds) return;
+    opener.current = focusId ? document.getElementById(focusId) as HTMLButtonElement | null : null;
+    const name = groups.find(({ id }) => id === sourceId)?.name;
+    void run({
+      mutate: (signal) => api.reorderChannelGroups({ expectedGroupIds, groupIds }, signal),
+      failure: "Could not reorder the channel groups. Try again.",
+      success: name ? `Moved ${name} to position ${groupIds.indexOf(sourceId) + 1} of ${groupIds.length}.` : "Reordered channel groups.",
+      focusId: fallbackId,
+    });
   }
 
   function groupNameEditor(kind: "create" | "rename", name: string, group?: WorkspaceChannelGroup) {
@@ -282,7 +308,8 @@ export function WorkspaceChannels({
     <header className="workspace-channels-heading">
       <div>
         <h3 id="workspace-channels-heading" ref={heading} tabIndex={-1}>Channels</h3>
-        <p>Open a channel to edit its settings, or move it between sidebar groups.</p>
+        <p>{canReorder ? "Reorder groups here to change the sidebar for everyone. Open a channel to edit its settings."
+          : "Open a channel to edit its settings, or move it between sidebar groups."}</p>
       </div>
       {directory?.canCreateChannel && <div className="workspace-channels-actions">
         <button type="button" className="secondary" disabled={!canChange}
@@ -303,15 +330,59 @@ export function WorkspaceChannels({
       <button type="button" className="secondary" onClick={() => void run()}>Retry refresh</button>
     </div>}
     {editor?.kind === "create" && directory?.canCreateChannel && groupNameEditor("create", editor.name)}
-    {groups.map((group) => {
+    {groups.map((group, index) => {
       const renaming = editor?.kind === "rename" && editor.groupId === group.id;
       const removing = editor?.kind === "remove" && editor.groupId === group.id;
       return <section key={group.id} className="workspace-channel-group" aria-label={group.name}>
-        <GroupHeading name={group.name} actions={group.canManage && <button type="button" className="text-button workspace-channel-action"
-          aria-label={`Rename ${group.name}`} aria-expanded={renaming || removing} disabled={!canChange}
-          onClick={(event) => toggleEditor({ kind: "rename", groupId: group.id, name: group.name }, event.currentTarget, renaming || removing)}>
-          Rename
-        </button>} />
+        <GroupHeading name={group.name}
+          dropEdge={dropTarget?.id === group.id ? dropTarget.edge : undefined}
+          grip={canReorder && <span className="workspace-group-grip" aria-hidden="true" draggable={canChange && !editor}
+            onDragStart={(event) => {
+              if (!canChange || editor) { event.preventDefault(); return; }
+              dragSource.current = { id: group.id, expected: reorderIds };
+              event.dataTransfer.effectAllowed = "move";
+              event.dataTransfer.setData("text/plain", group.name);
+            }}
+            onDragEnd={() => { dragSource.current = null; setDropTarget(undefined); }}>⠿</span>}
+          onDragOver={canReorder ? (event) => {
+            const source = dragSource.current;
+            if (!source || !canChange || editor) return;
+            if (source.id === group.id) { setDropTarget(undefined); return; }
+            const from = source.expected.indexOf(source.id);
+            const to = source.expected.indexOf(group.id);
+            if (from < 0 || to < 0) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+            const edge = from < to ? "after" : "before";
+            setDropTarget((previous) => previous?.id === group.id && previous.edge === edge ? previous : { id: group.id, edge });
+          } : undefined}
+          onDrop={canReorder ? (event) => {
+            const source = dragSource.current;
+            if (!source) return;
+            event.preventDefault();
+            dragSource.current = null;
+            setDropTarget(undefined);
+            reorder(source.id, group.id, source.expected);
+          } : undefined}
+          actions={(canReorder || group.canManage) && <div className="workspace-group-actions">
+            {canReorder && (["up", "down"] as const).map((direction) => {
+              const next = groups[index + (direction === "up" ? -1 : 1)];
+              const buttonId = `${id}-${group.id}-${direction}`;
+              const oppositeId = `${id}-${group.id}-${direction === "up" ? "down" : "up"}`;
+              return <button key={direction} id={buttonId} type="button"
+                className="text-button workspace-channel-action workspace-group-move" data-direction={direction}
+                aria-label={`Move ${group.name} ${direction}`} title={`Move ${direction}`}
+                disabled={!next || !canChange || !!editor}
+                onClick={() => next && reorder(group.id, next.id, reorderIds, buttonId, oppositeId)}>
+                <ChatIcon name="arrowUp" />
+              </button>;
+            })}
+            {group.canManage && <button type="button" className="text-button workspace-channel-action"
+              aria-label={`Rename ${group.name}`} aria-expanded={renaming || removing} disabled={!canChange}
+              onClick={(event) => toggleEditor({ kind: "rename", groupId: group.id, name: group.name }, event.currentTarget, renaming || removing)}>
+              Rename
+            </button>}
+          </div>} />
         {group.canManage && renaming && groupNameEditor("rename", editor.name, group)}
         {group.canManage && removing && <div className="workspace-channel-editor" role="group" aria-label={`Remove ${group.name}`}>
           <p>Remove {group.name}? Its channels will appear under Ungrouped.</p>

@@ -1,5 +1,5 @@
 import { channelKinds, channelPostingPolicies, channelPushModes, forumPostTagLimit, forumPostTitleMaxLength, forumTagNameMaxLength, maxDirectMessageRecipients,
-  type ChannelPushPreferences, type ChannelSettingsInput, type ChatUser, type ConversationLinkKind, type CreateChannelInput, type UpdateForumPostInput } from "@eldstad/protocol";
+  type ChannelPushPreferences, type ChannelSettingsInput, type ChatUser, type ConversationLinkKind, type CreateChannelInput, type ReorderChannelGroupsInput, type UpdateForumPostInput } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ChatReadLimiter } from "./chat-read-limiter.js";
 import { RequestError, type ChatStore } from "./store.js";
@@ -143,6 +143,18 @@ export function registerChannelRoutes(
   }, async (request, reply) => {
     const group = await store.createChannelGroup((await requireUser(request)).id, groupName(request.body.name));
     return reply.code(201).send({ group });
+  });
+  app.put<{ Body: ReorderChannelGroupsInput }>("/api/chat/channel-groups/order", {
+    schema: { body: {
+      type: "object", additionalProperties: false, required: ["expectedGroupIds", "groupIds"],
+      properties: {
+        expectedGroupIds: { type: "array", items: uuid, uniqueItems: true, minItems: 2 },
+        groupIds: { type: "array", items: uuid, uniqueItems: true, minItems: 2 },
+      },
+    } },
+  }, async (request, reply) => {
+    await store.reorderChannelGroups((await requireUser(request)).id, request.body);
+    return reply.code(204).send();
   });
   app.patch<{ Params: ChannelParams; Body: { name: string } }>("/api/chat/channel-groups/:id", {
     schema: { params: channelParams, body: groupNameSchema },

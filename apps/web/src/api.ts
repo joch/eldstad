@@ -3,7 +3,7 @@ import type {
   ChannelMemberChoice, ChannelPushPreferences, ChannelSettingsInput, ChannelWebhook, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, CreateChannelInput,
   ChannelPeople, ChatActivitySummary, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatTypingInput, ChatUser, EditMessageInput, FederationChannel, FederationPending,
   FederationInvitation, FederationManagement, FederationShare, HandoffActivityEntry, MarkReadInput, SendMessageInput,
-  AgentChannelSelection, AgentOAuthConsentDecision, AgentOAuthConsentResponse, AgentOAuthGrant, CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, ManagedAgentDirectory, MentionActivityEntry, MessageReaction, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteInput, WorkspaceInviteLink, WorkspaceInviteResponse, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
+  AgentChannelSelection, AgentOAuthConsentDecision, AgentOAuthConsentResponse, AgentOAuthGrant, CustomWorkspaceRole, ManagedAgentConnection, ManagedAgentCredentials, ManagedAgentDirectory, MentionActivityEntry, MessageReaction, ReorderChannelGroupsInput, SetReactionInput, ThreadActivityEntry, WebhookCredentials, WorkspaceChannelGroup, WorkspaceEmoji, WorkspaceInvite, WorkspaceInviteInput, WorkspaceInviteLink, WorkspaceInviteResponse, WorkspaceJoining, WorkspaceMember, WorkspaceRole, WorkspaceSettings, WorkspaceSignupMode,
 } from "@eldstad/protocol";
 import type { AgentApprovalDraftEdits, AiProvider, AiProviderKind, BuiltInAgentConfig, BuiltInAgentConfigInput, BuiltInAgentConnectorInput, BuiltInAgentConnectorTool, BuiltInAgentProviderInput, BuiltInAgentRun, BuiltInAgentSettings, MessageReferenceChoices, PersonalAgentModelSettings } from "@eldstad/protocol";
 import type { ForumPostPage, ForumTag, UpdateChatPushPreferences, UpdateForumPostInput, UpdateWorkspaceSettingsInput } from "@eldstad/protocol";
@@ -501,6 +501,11 @@ export const api = {
   channelDirectoryState: (signal: AbortSignal) => request<ChatChannelDirectoryState>("/api/chat/channels/state", { signal }),
   createChannelGroup: (name: string, signal: AbortSignal) =>
     post<{ group: WorkspaceChannelGroup }>("/api/chat/channel-groups", { name }, signal),
+  reorderChannelGroups: async (input: ReorderChannelGroupsInput, signal: AbortSignal): Promise<void> => {
+    await requestResponse("/api/chat/channel-groups/order", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
+    });
+  },
   renameChannelGroup: (id: string, name: string, signal: AbortSignal) =>
     request<{ group: WorkspaceChannelGroup }>(`/api/chat/channel-groups/${encodeURIComponent(id)}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }), signal,
