@@ -348,6 +348,11 @@ export interface WorkspaceChannelGroup {
   channels: string[];
 }
 
+export interface ReorderChannelGroupsInput {
+  expectedGroupIds: string[];
+  groupIds: string[];
+}
+
 export interface ChatChannelDirectory {
   workspace: WorkspaceSummary;
   channels: ChatChannel[];

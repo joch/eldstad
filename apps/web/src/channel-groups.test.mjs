@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { channelGroupKey, groupedChannelKeys, parseCollapsedChannelGroupIds, visibleGroupChannelKeys } from "./channel-groups.ts";
+import { channelGroupKey, groupedChannelKeys, moveChannelGroup, parseCollapsedChannelGroupIds, visibleGroupChannelKeys } from "./channel-groups.ts";
 
 test("a collapsed group shows only visible unread channels", () => {
   const unread = channelGroupKey("channel", "one");
@@ -19,4 +19,14 @@ test("personal collapse preferences only accept a list of group IDs", () => {
   assert.deepEqual([...parseCollapsedChannelGroupIds(JSON.stringify(["work", "pals", "work", null, "", { id: "old-group" }]))], ["work", "pals"]);
   assert.equal(parseCollapsedChannelGroupIds("corrupt").size, 0);
   assert.equal(parseCollapsedChannelGroupIds('{"work":true}').size, 0);
+});
+
+test("moving a whole channel group is stable in either direction and leaves inputs untouched", () => {
+  const ids = Object.freeze(["work", "projects", "notifications"]);
+  assert.deepEqual(moveChannelGroup(ids, "notifications", "work"), ["notifications", "work", "projects"]);
+  assert.deepEqual(moveChannelGroup(ids, "work", "notifications"), ["projects", "notifications", "work"]);
+  assert.deepEqual(moveChannelGroup(ids, "projects", "work"), ["projects", "work", "notifications"]);
+  assert.equal(moveChannelGroup(ids, "work", "work"), undefined);
+  assert.equal(moveChannelGroup(ids, "missing", "work"), undefined);
+  assert.equal(moveChannelGroup(ids, "work", "missing"), undefined);
 });

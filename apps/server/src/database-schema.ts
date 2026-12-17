@@ -267,7 +267,7 @@ export interface Tables {
     issued_at: Date;
     expires_at: Date;
   };
-  channel_groups: { id: Generated<string>; workspace_id: string; creator_id: string; name: string };
+  channel_groups: { id: Generated<string>; workspace_id: string; creator_id: string; name: string; sidebar_position: number };
   federation_relationships: {
     id: string; workspace_id: string; side: "host" | "partner"; channel_id: string | null; peer_installation_id: string;
     peer_origin: string; peer_name: string; expires_at: Date;

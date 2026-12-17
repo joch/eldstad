@@ -58,6 +58,44 @@ async function subscribe(cookie, channelId, after) {
   };
 }
 
+test("owners can reorder channel groups for everyone without changing their membership", async (t) => {
+  const [owner, member] = await signInDemo();
+  const base = `${chat}/channel-groups`;
+  const groupIds = async (cookie) => (await json(directory, { cookie })).channelGroups.map(({ id }) => id);
+  const reorder = async (cookie, expectedGroupIds, groupIds, status) => {
+    const response = await request(`${base}/order`, { method: "PUT", cookie, body: { expectedGroupIds, groupIds } });
+    assert.equal(response.status, status);
+  };
+  const existing = await groupIds(owner);
+  const suffix = randomUUID().slice(0, 8);
+  const created = [];
+  t.after(async () => {
+    for (const id of created) assert.equal((await request(`${base}/${id}`, { method: "DELETE", cookie: owner })).status, 204);
+  });
+  const create = async (name) => {
+    const { group } = await json(base, { method: "POST", cookie: owner, body: { name: `${name}-${suffix}` } }, 201);
+    created.push(group.id);
+    return group.id;
+  };
+  const work = await create("work");
+  const notices = await create("notifications");
+  const original = [...existing, work, notices];
+  const next = [notices, ...existing, work];
+  assert.deepEqual(await groupIds(owner), original, "new groups are appended, not alphabetized");
+  await reorder(undefined, original, next, 401);
+  await reorder(member, original, next, 403);
+  await reorder(owner, original, [randomUUID(), ...next.slice(1)], 400);
+  await reorder(owner, original, [work, ...next.slice(1)], 400);
+  assert.deepEqual(await groupIds(member), original);
+  await reorder(owner, original, next, 204);
+  assert.deepEqual(await groupIds(owner), next);
+  assert.deepEqual(await groupIds(member), next, "a different user's directory uses the same order");
+  await reorder(owner, original, next, 409);
+  await reorder(owner, next, next, 204);
+  await json(`${base}/${notices}`, { method: "PATCH", cookie: owner, body: { name: `z-notices-${suffix}` } });
+  assert.deepEqual(await groupIds(member), next, "renaming a group preserves its position");
+});
+
 test("channel readers can see only the people with active access", async () => {
   const [owner, member] = await signInDemo();
   const [home, teammate] = await Promise.all([snapshot(owner), snapshot(member)]);

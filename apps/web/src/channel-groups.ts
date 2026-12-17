@@ -25,3 +25,14 @@ export function parseCollapsedChannelGroupIds(value: string | null): Set<string>
   } catch { /* Ignore preferences that cannot be decoded. */ }
   return new Set();
 }
+
+// Match the adjacent buttons: a moved group takes the target group's position.
+export function moveChannelGroup(ids: readonly string[], sourceId: string, targetId: string): string[] | undefined {
+  const from = ids.indexOf(sourceId);
+  const to = ids.indexOf(targetId);
+  if (from < 0 || to < 0 || from === to) return;
+  const ordered = [...ids];
+  ordered.splice(from, 1);
+  ordered.splice(to, 0, sourceId);
+  return ordered;
+}

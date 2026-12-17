@@ -12,7 +12,7 @@ import type {
   ChatChannelDelta, ChatHandoff, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatSearchResponse, ChatSnapshot, ChatThreadHistory, ChatUser, ComposerDraftContent, CreateChannelInput, FederationShare, MarkReadInput, MessageReaction, MessageReactionEmoji,
   MessageReactionPeople,
   EditMessageInput, HandoffActivityEntry, MentionActivityEntry, MessageReference, MessageReferenceChoices, SavedMessage, SendMessageInput, SetReactionInput, SlackMessageContent, SyncedComposerDraft,
-  CustomWorkspaceRole, MemberProfile, ProfileDetails, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
+  CustomWorkspaceRole, MemberProfile, ProfileDetails, ReorderChannelGroupsInput, ThreadActivityEntry, WorkspaceChannelGroup, WorkspaceInvite, WorkspaceInviteLink, WorkspaceMember, WorkspaceRole,
   WorkspaceEmoji, WorkspaceSettings, WorkspaceSignupMode, WorkspaceSummary,
   CommunityPolicyKind, WorkspaceCommunityJoinSettings,
   ModerationReportInput, ModerationReportStatus, ModerationResolutionInput,
@@ -1465,7 +1465,7 @@ export class ChatStore {
         ) as rooms order by rooms.name, rooms.key
       )`.as("channels"));
     if (groupId) groups = groups.where("g.id", "=", groupId);
-    return groups.orderBy(sql`lower(g.name)`).orderBy("g.id");
+    return groups.orderBy("g.sidebar_position").orderBy("g.id");
   }
 
   private async requireGroupManager(database: Database, userId: string, workspace: WorkspaceRecord, groupId: string) {
@@ -1483,10 +1483,39 @@ export class ChatStore {
       if (!canCreateChannel(workspace.role, workspace.channel_creation_policy, workspace.community_mode)) {
         throw new RequestError(403, "Your workspace role cannot create channel groups.");
       }
-      const group = await transaction.insertInto("channel_groups").values({ workspace_id: workspace.id, creator_id: userId, name })
+      const { position } = await transaction.selectFrom("channel_groups")
+        .where("workspace_id", "=", workspace.id)
+        .select(sql<number>`coalesce(max(sidebar_position), 0) + 1`.as("position")).executeTakeFirstOrThrow();
+      const group = await transaction.insertInto("channel_groups")
+        .values({ workspace_id: workspace.id, creator_id: userId, name, sidebar_position: position })
         .returning(["id", "name"]).executeTakeFirstOrThrow();
       return { ...group, canManage: true, channels: [] };
     }).catch(handleGroupNameConflict);
+  }
+
+  async reorderChannelGroups(userId: string, input: ReorderChannelGroupsInput): Promise<void> {
+    await this.db.transaction().execute(async (transaction) => {
+      const workspace = await workspaceForRole(transaction, userId, "admin", { lock: true, allowDemo: true });
+      const groups = await transaction.selectFrom("channel_groups").select("id")
+        .where("workspace_id", "=", workspace.id).orderBy("sidebar_position").orderBy("id").execute();
+      const current = groups.map(({ id }) => id);
+      const expected = input.expectedGroupIds.map((id) => id.toLowerCase());
+      if (!isDeepStrictEqual(current, expected)) {
+        throw new RequestError(409, "The group order changed. Try moving the group again.");
+      }
+      const next = input.groupIds.map((id) => id.toLowerCase());
+      const requested = new Set(next);
+      if (next.length !== current.length || requested.size !== current.length || !current.every((id) => requested.has(id))) {
+        throw new RequestError(400, "Include each workspace channel group exactly once.");
+      }
+      if (isDeepStrictEqual(current, next)) return;
+
+      // Update only changed rows; the existing directory trigger refreshes all workspace clients.
+      await sql`update channel_groups as g set sidebar_position = ordered.position::integer
+        from unnest(${next}::uuid[]) with ordinality as ordered(id, position)
+        where g.workspace_id = ${workspace.id} and g.id = ordered.id
+          and g.sidebar_position is distinct from ordered.position::integer`.execute(transaction);
+    });
   }
 
   async renameChannelGroup(userId: string, groupId: string, name: string): Promise<WorkspaceChannelGroup> {
