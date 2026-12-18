@@ -136,3 +136,29 @@ test("uploads retry safely, are channel-scoped, and can be discarded before send
   assert.equal((await upload(owner, channelId, randomUUID(), "", PNG)).status, 400);
   assert.equal((await upload(owner, channelId, randomUUID(), "too-large.bin", Buffer.alloc(20 * 1024 * 1024 + 1))).status, 413);
 });
+
+test("video previews support private playback and seeking only after publication", async () => {
+  // One black 16x16 VP8 frame in a WebM container.
+  const clip = Buffer.from("GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIG7TbuMU6uEElTDZ1OsggEI7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmlSrXsYMPQkBNgIRMYXZmV0GETGF2ZhZUrmvIrgEAAAAAAAA/14EBc8WIAAAAAAAAAAGcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QCYloA4JCwgRC6gRCagQJVsIRVuYEBElTDZ6xzc6ljwItjxYgAAAAAAAAAAWfImEWjh0VOQ09ERVJEh4tMYXZjIGxpYnZweB9DtnWo54EAo6OBAACAEAIAnQEqEAAQAABHCIWFiIWEiAICAAwNYAD+/6tQgA==", "base64");
+  const [cookie, outsider] = await signInDemo();
+  const channelId = await createChannel(cookie, "private");
+  const id = randomUUID();
+  const path = filePath(channelId, id);
+  const preview = path + "/preview";
+  const headers = { Range: "bytes=0-1" };
+  const disguised = await uploaded(cookie, channelId, randomUUID(), "fake.mp4", Buffer.from("plain text"));
+  assert.equal(disguised.preview, false);
+  const video = await uploaded(cookie, channelId, id, "clip.webm", clip);
+  assert.equal(video.contentType, "video/webm");
+  assert.equal(video.preview, true);
+  assert.equal((await request(preview, { cookie, headers })).status, 404);
+  const { message: sent } = await json(sendPath(channelId), { cookie, method: "POST", body: message("", null, [id]) });
+  assert.deepEqual(sent.attachments, [video]);
+  assert.equal((await request(preview, { cookie: outsider, headers })).status, 404);
+  const response = await request(preview, { cookie, headers });
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get("content-range"), "bytes 0-1/" + clip.length);
+  assert.equal(response.headers.get("content-type"), "video/webm");
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), clip.subarray(0, 2));
+  assert.deepEqual(Buffer.from(await (await request(path, { cookie })).arrayBuffer()), clip);
+});

@@ -135,7 +135,7 @@
 .guest-message-thread { display: inline-block; margin-block-start: 5px; }
 
 .guest-message .message-attachments li { max-width: min(100%, 300px); }
-.guest-message .message-attachment-preview img { max-height: 205px; }
+.guest-message .message-attachment-preview img, .guest-message video.message-attachment-preview { max-height: 205px; }
 
 .guest-composer {
   padding: 12px var(--guest-content-gutter);

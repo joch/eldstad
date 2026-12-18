@@ -568,6 +568,12 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
   border: 0;
   border-radius: 0;
 }
+video.message-attachment-preview {
+  width: 420px;
+  max-width: 100%;
+  max-height: min(40dvh, 320px);
+  background: black;
+}
 .message-attachment-preview img {
   display: block;
   width: auto;
