@@ -62,7 +62,9 @@ test("editing a reply updates other readers without changing order, read state, 
   assert.ok(Date.parse(edited.editedAt) >= Date.parse(reply.createdAt));
   for (const key of ["id", "threadId", "sequence", "createdAt"]) assert.equal(edited[key], reply[key]);
   assert.equal(after.readPositions[root.id], reply.sequence);
-  assert.deepEqual(after.messages.find(({ id }) => id === reply.id), edited);
+  const { clientSendId, ...publicEdit } = edited;
+  assert.equal(clientSendId, original.idempotencyKey);
+  assert.deepEqual(after.messages.find(({ id }) => id === reply.id), publicEdit);
 
   assert.deepEqual((await change(member, id, reply.id, body, 0)).message, edited, "replaying a successful edit is harmless");
   assert.deepEqual((await change(member, id, reply.id, body, 1)).message, edited, "no-op does not change the edit marker");

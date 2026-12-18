@@ -641,7 +641,7 @@ export const api = {
   removeMessageLinkPreview: async (channelId: string, messageId: string, editVersion: number): Promise<void> => {
     await requestResponse(messageLinkPreviewPath(channelId, messageId, editVersion), { method: "DELETE" });
   },
-  send: (channelId: string, input: SendMessageInput) => post<{ message: ChatMessage }>(inChannel("/api/chat/messages", channelId), input),
+  send: (channelId: string, input: SendMessageInput, signal?: AbortSignal) => post<{ message: ChatMessage }>(inChannel("/api/chat/messages", channelId), input, signal),
   editMessage: (channelId: string, messageId: string, input: EditMessageInput) =>
     request<{ message: ChatMessage }>(`${channelPath(channelId)}/messages/${encodeURIComponent(messageId)}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),

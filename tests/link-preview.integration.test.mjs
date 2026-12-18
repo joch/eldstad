@@ -72,8 +72,9 @@ test("authors can remove a link preview from the channel or a reply without edit
   assert.deepEqual((await Promise.all([remove(root.id, 0, author), remove(root.id, 0, author)])).map(({ status }) => status), [204, 204]);
   assert.equal((await remove(reply.id, 1, author)).status, 204);
 
-  const expectedRoot = { ...root, linkPreviewRemoved: true };
-  const expectedReply = { ...editedReply, linkPreviewRemoved: true };
+  const { clientSendId, ...expectedRoot } = { ...root, linkPreviewRemoved: true };
+  const { clientSendId: replySendId, ...expectedReply } = { ...editedReply, linkPreviewRemoved: true };
+  assert.equal(replySendId, reply.clientSendId);
   const changed = await json(scoped("changes", { after: before.cursor }), { cookie: owner });
   assert.equal(changed.cursor, before.cursor + 2, "each removal emits one update even if retried concurrently");
   assert.deepEqual(changed.created, []);
@@ -86,7 +87,7 @@ test("authors can remove a link preview from the channel or a reply without edit
   assert.deepEqual(thread.root, expectedRoot);
   assert.deepEqual(thread.page.messages, [expectedReply]);
   assert.equal(thread.summary.replyCount, 1);
-  assert.deepEqual(await send(original), expectedRoot, "replaying a send preserves the suppression");
+  assert.deepEqual(await send(original), { ...expectedRoot, clientSendId }, "replaying a send preserves the suppression");
   assert.deepEqual(expectedRoot.attachments, [attachment]);
   assert.equal(await (await request(attachmentPath, { cookie: owner })).text(), "The attachment survives");
 

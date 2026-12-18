@@ -52,6 +52,8 @@ test("two demo accounts can catch up, retry a send, and read channel and thread 
   const [first, retried] = await Promise.all([send(input), send(input)]);
   const root = first.message;
   assert.equal(retried.message.id, root.id);
+  assert.equal(root.clientSendId, input.idempotencyKey);
+  assert.equal(retried.message.clientSendId, input.idempotencyKey);
   assert.equal(retried.message.sequence, root.sequence);
   assert.equal(root.author.id, johnnySession.user.id);
   assert.equal((await request(messagesUrl, {
