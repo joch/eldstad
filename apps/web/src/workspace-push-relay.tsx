@@ -5,7 +5,7 @@ import { api, ApiError, messageForError } from "./api";
 type Action = "check" | "claim" | "disconnect";
 
 const statusMessage: Record<NativePushRelayStatus["status"], string> = {
-  disconnected: "Connect this workspace so members can receive mentions in the official Eldstad app.",
+  disconnected: "Connect to Eldstad Dash to enable notifications in the official app. Connecting shares this workspace’s address with Dash.",
   pending: "Native push is pending Eldstad approval.",
   connected: "Connected. Members can turn on Alerts in the Eldstad app.",
   unavailable: "App notification setup is unavailable on this instance.",
@@ -131,7 +131,7 @@ export function WorkspacePushRelayControls({ relay, canDisconnect = false }: {
       </a>}
       {connectAvailable && <button type="button" className={dashboardUrl ? "secondary" : "primary"} disabled={Boolean(pending)}
         onClick={() => void run("claim")}>{pending === "claim" ? "Preparing dashboard link…" : dashboardUrl ? "Get a new link"
-          : status === "connected" ? "Manage in Eldstad dashboard" : "Connect to Eldstad services"}</button>}
+          : status === "connected" ? "Manage in Eldstad dashboard" : "Connect to Dash"}</button>}
       {checkAvailable && <button type="button" className="secondary" disabled={Boolean(pending)}
         onClick={() => void run("check")}>{pending === "check" ? "Checking…" : "Check status"}</button>}
       {disconnectAvailable && <button type="button" className="text-button" disabled={Boolean(pending)}

@@ -4,12 +4,18 @@ The official Eldstad app can receive mention alerts from a self-hosted workspace
 
 ## Connect your workspace
 
-1. Set `ELDSTAD_PUSH_RELAY_URL=https://dash.eldstad.cloud` in the workspace server environment and apply the change. For a Compose deployment, add the setting to `.env.workspace` and recreate the app service with your usual Compose files and project name. The workspace needs outbound HTTPS access to `dash.eldstad.cloud`. A private or VPN-only workspace can use Dash as long as members can reach the workspace from their devices.
-2. Sign in as a workspace owner. Choose **Connect to Eldstad services** during workspace setup or under **Settings → Workspace → Notifications**. Choose **Open Eldstad dashboard** to open the connection link. You can also skip this step during setup and return to it later.
-3. If you’re new to Dash, choose **Create a free account**, request a verification email, then open its link and create your account. Sign in if you already have a Dash account and verify your email if prompted. Return to the connection tab, check that the workspace address matches yours, and choose **Connect instance**. If the connection tab is gone or the link has expired, return to your workspace and choose **Get a new link** or **Connect to Eldstad services**.
+1. Make sure the workspace can reach `https://dash.eldstad.cloud` over outbound HTTPS. Eldstad includes this address by default. Opening setup or settings on an unconnected workspace makes no request to Dash. Choosing **Connect to Dash** sends the workspace address to Dash and starts enrollment. A private or VPN-only workspace can use Dash as long as members can reach the workspace from their devices.
+2. Sign in as a workspace owner. Choose **Connect to Dash** during workspace setup or under **Settings → Workspace → Notifications**. Choose **Open Eldstad dashboard** to open the connection link. You can also skip this step during setup and return to it later.
+3. If you’re new to Dash, choose **Create a free account**, request a verification email, then open its link and create your account. Sign in if you already have a Dash account and verify your email if prompted. Return to the connection tab, check that the workspace address matches yours, and choose **Connect instance**. If the connection tab is gone or the link has expired, return to your workspace and choose **Get a new link** or **Connect to Dash**.
 4. Back in the workspace, choose **Check status** to confirm it shows **Connected**. You can see the connection in [Dash](https://dash.eldstad.cloud) and disconnect it there or in the workspace’s notification settings. Disconnecting stops native alerts for all members of that workspace.
 
-Dash connects eligible workspaces automatically after the owner verifies their email. Dash limits how many workspaces each owner can connect and how many new workspaces can connect each day. Reconnecting after an operator revocation can require review. If the **Notifications** section is missing, check that you’re signed in as an owner and that `ELDSTAD_PUSH_RELAY_URL` reached the running app service.
+Dash connects eligible workspaces automatically after the owner verifies their email. Dash limits how many workspaces each owner can connect and how many new workspaces can connect each day. Reconnecting after an operator revocation can require review. If the **Notifications** section is missing, check that you’re signed in as an owner on a non-demo workspace and that the operator has enabled Dash setup.
+
+### Operator controls
+
+To hide Dash setup and suspend workspace requests to Dash, set `ELDSTAD_DISABLE_DASH=true` in the server environment and restart the app. For Compose, set it in `.env.workspace` and recreate the app service with your usual Compose files and project name. This also suspends Dash invitation email. Local SMTP, Web Push and direct APNs keep their own settings.
+
+The opt-out takes precedence over `ELDSTAD_PUSH_RELAY_URL`. Existing installations can keep the official URL or remove it. With the same workspace origin and session secret, previously requested enrollments resume automatically, including pending retries. Disabling Dash leaves the enrollment in place. To revoke it, disconnect before disabling Dash. Device registrations can expire while disabled.
 
 Keep your workspace session secret stable when restoring the same instance because it protects the stored relay credential. A copy at a different origin must connect separately.
 
