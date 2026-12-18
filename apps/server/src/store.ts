@@ -188,6 +188,13 @@ type SharedGrant = {
 type FederatedPost = SendMessageInput & { author: { id: string; name: string } };
 type AttachmentInput = Pick<AttachmentRow, "id" | "file_name" | "size" | "content_type" | "digest">;
 
+// Live batches share the projected messages across readers. Add private fields only to a viewer's copy.
+function forChatViewer(message: ChatMessage, row: AttributedMessage | undefined, userId: string, reactions?: MessageReaction[]) {
+  const ownSend = row?.id === message.id && row.author_id === userId && !row.is_guest && !message.deleted;
+  if (!ownSend && !reactions) return message;
+  return { ...message, ...(ownSend && { clientSendId: row.idempotency_key }), ...(reactions && { reactions }) };
+}
+
 function groupMessageRows<Row extends { message_id: string }>(rows: Row[]) {
   const groups = new Map<string, Row[]>();
   for (const row of rows) {
@@ -2832,9 +2839,9 @@ export class ChatStore {
     const reactionRows = await selectReactions(database, channel.id, userId)
       .$if(!wholeChannel, (query) => query.where("reaction.message_id", "in", rows.map(({ id }) => id))).execute();
     const reactions = groupMessageRows(reactionRows);
-    return (await this.projectChatMessageDetails(database, channel, rows, wholeChannel)).map((message) => {
+    return (await this.projectChatMessageDetails(database, channel, rows, wholeChannel)).map((message, index) => {
       const messageReactions = !message.deleted && reactions.get(message.id)?.map(reactionOf);
-      return messageReactions ? { ...message, reactions: messageReactions } : message;
+      return forChatViewer(message, rows[index], userId, messageReactions || undefined);
     });
   }
 
@@ -3209,10 +3216,11 @@ export class ChatStore {
         from: after, cursor, ...(position !== undefined && { readThrough: position }),
         created: [...created].filter((id) => visibleIds.has(id)),
         removed: [...changed].filter((id) => !visibleIds.has(id)),
-        messages: messages.filter(({ id }) => changed.has(id)).map((message) => {
+        messages: messages.flatMap((message, index) => {
+          if (!changed.has(message.id)) return [];
           const ownReactions = !message.deleted && reactions.get(message.id)?.map((reaction) =>
             reactionOf({ ...reaction, reacted: reaction.reactors?.includes(userId) ?? false }));
-          return ownReactions ? { ...message, reactions: ownReactions } : message;
+          return forChatViewer(message, rows[index], userId, ownReactions || undefined);
         }),
         threads: viewerSummaries ? Object.fromEntries([...ownThreads].map((id) => [id, viewerSummaries[id]])) : {},
       };
@@ -3658,7 +3666,7 @@ export class ChatStore {
           .where("message_id", "=", existing.id).execute()).map(referenceOf);
         const forumTags = title ? (await tagsForPosts(transaction, channelId, [existing.id])).map(({ id, name }) => ({ id, name })) : [];
         return { ...withMessageDetails(messageOf(existing, chatPerson(user.id, user.name, user.avatarId)), attachments, saved),
-          ...(forumTags.length && { forumTags }) };
+          clientSendId: input.idempotencyKey, ...(forumTags.length && { forumTags }) };
       }
 
       if (input.threadId === null) requireChannelPosting(canPost);
@@ -3732,7 +3740,7 @@ export class ChatStore {
       await this.recordPost(transaction, channelId, sequence, message.id, { ...push, authorId: user.id });
       if (agentIds.length) await this.recordExternalAgentMentions(transaction, channelId, sequence, message.id, agentIds);
       return { ...withMessageDetails(messageOf({ ...message, steered_agent: steered }, chatPerson(user.id, user.name, user.avatarId)), attachments, references),
-        ...(forumTags.length && { forumTags }) };
+        clientSendId: input.idempotencyKey, ...(forumTags.length && { forumTags }) };
     });
   }
 

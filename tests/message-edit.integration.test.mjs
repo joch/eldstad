@@ -70,7 +70,7 @@ test("editing a reply updates other readers without changing order, read state, 
   assert.equal((await snapshot(owner, id)).cursor, after.cursor, "retries, no-ops, and conflicts do not emit a new event");
 
   const { message: duplicate } = await send(member, id, original);
-  assert.deepEqual(duplicate, edited);
+  assert.deepEqual(duplicate, { ...edited, clientSendId: original.idempotencyKey });
   await json(scoped(chat + "/messages", id), {
     cookie: member, method: "POST", body: { ...original, body: "A different original body" },
   }, 409);
@@ -100,7 +100,7 @@ test("editing a file caption keeps the attachment and requires current private-c
   const { message: cleared } = await change(member, id, message.id, "", 1);
   assert.equal(cleared.body, "");
   assert.deepEqual(cleared.attachments, [attachment]);
-  assert.deepEqual((await send(member, id, original)).message, cleared);
+  assert.deepEqual((await send(member, id, original)).message, { ...cleared, clientSendId: original.idempotencyKey });
   const download = await request(attachmentPath, { cookie: owner });
   assert.equal(download.status, 200);
   assert.equal(await download.text(), "A file kept through editing");
