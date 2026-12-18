@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatChannelDelta, ChatChannelDirectory, ChatHistory, ChatMessage, ChatWorkspaceUpdate } from "@eldstad/protocol";
 import { api, ApiError, channelEventsUrl, workspaceEventsUrl } from "./api";
 import type { ConversationHistoryTarget } from "./api";
 import { applyChannelDirectoryState, applyRoomUnread } from "./channel-directory";
-import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta, reconcileCachedHistory } from "./chat-history";
+import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta, reconcileCachedHistory, retainThreadWindow, reusableThreadRoot } from "./chat-history";
 import type { HistoryDirection } from "./chat-history";
 import type { ConversationCache, TimelinePosition } from "./conversation-cache";
 import { nextPollDelay, startPeriodicPoll } from "./periodic-poll";
@@ -385,7 +385,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     };
   }, [accountOnly, live]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!channelId) return;
     const selected = channelId;
     const controller = new AbortController();
@@ -438,7 +438,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     }
 
     function publishIncremental(snapshot: ChatHistory, { messages, removed }: Pick<ChatChannelDelta, "messages" | "removed">) {
-      publish(snapshot);
+      publish(retainThreadWindow(snapshot, current.targetStatus === "ready"));
       const targetMessage = current.targetMessage;
       if (!targetMessage) return;
       if (removed.includes(targetMessage.id)) update({ targetStatus: "unavailable", targetMessage: undefined });
@@ -487,7 +487,10 @@ export function useChatData(channelId: string | undefined, target: ConversationH
       const input = desiredTarget;
       const previous = current.snapshot;
       if (previous && !input && !replace && !historicalRoots) {
-        update({ snapshot: { ...previous, thread: undefined }, targetStatus: undefined, targetMessage: undefined });
+        // Keep one live thread on close so returning to it needs no further round trip.
+        if (previous.thread && !reusableThreadRoot(previous, liveDeltas())) {
+          update({ snapshot: { ...previous, thread: undefined } });
+        }
         return true;
       }
 
@@ -657,9 +660,10 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     function select(next?: ConversationHistoryTarget) {
       desiredTarget = next;
       const revision = ++targetRevision;
-      update({ targetKey: next && `${next.kind}:${next.id}`, targetStatus: next ? "loading" : undefined, targetMessage: undefined,
+      const root = next && reusableThreadRoot(current.snapshot, liveDeltas(), next);
+      update({ targetKey: next && `${next.kind}:${next.id}`, targetStatus: root ? "ready" : next ? "loading" : undefined, targetMessage: root,
         paging: undefined, position: undefined });
-      void queue(() => historyForTarget(revision, false));
+      if (!root) void queue(() => historyForTarget(revision, false));
     }
 
     function loadPage(scope: HistoryScope, direction: HistoryDestination) {
@@ -721,7 +725,7 @@ export function useChatData(channelId: string | undefined, target: ConversationH
     };
   }, [channelId, onSessionExpired, onUnavailable, live, cache]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     controls.current?.select(targetKind && targetId ? { kind: targetKind, id: targetId } : undefined);
   }, [channelId, targetKind, targetId, targetVisit, onSessionExpired, onUnavailable]);
 

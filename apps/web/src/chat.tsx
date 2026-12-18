@@ -70,6 +70,12 @@ type ConversationTarget = { kind: "channels" | "shared"; id: string };
 type DeleteTarget = { messageId: string; threadId: string | null; channelId: string; opener?: HTMLElement };
 type WorkflowDialogSelection = { kind: "configure" | "cases" } | { kind: "start"; workflowId: string };
 
+function PendingComposer() {
+  return <div className="composer" aria-hidden="true">
+    <div className="composer-box"><div className="composer-row"><span className="send" style={{ visibility: "hidden" }} /></div></div>
+  </div>;
+}
+
 function OpeningConversation() {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -174,7 +180,6 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   }, [postingRole, snapshotRole, local.reload]);
   const direct = sharedLink ? undefined : local.snapshot?.channel.direct;
   const groupParticipants = direct && "participants" in direct ? direct.participants : undefined;
-  const directAvatarId = direct && "peerId" in direct ? direct.avatarId : undefined;
   const retainedThread = local.snapshot?.thread;
   const localThread = local.targetStatus === "ready" ? retainedThread : undefined;
   const messages = sharedLink ? shared.snapshot?.messages : local.snapshot?.page.messages;
@@ -323,7 +328,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const targetOffline = local.targetStatus === "offline";
   const unavailableLink = !targetPending && !targetOffline && missingLink;
   const offlineSharedThreadId = shared.snapshot?.offline ? sharedLink?.threadId : undefined;
-  const openThreadId = threadId ?? offlineSharedThreadId;
+  const openingRoot = targetPending && localTarget?.kind === "threads"
+    ? local.snapshot?.page.messages.find(({ id }) => id === localTarget.id) : undefined;
+  const openThreadId = threadId ?? offlineSharedThreadId ?? openingRoot?.id;
   const focusId = linkedSharedMessage ? messageAnchor(threadId ? "thread" : "channel", linkedSharedMessage.id)
     : linkedMessage && (messageLink?.kind === "handoffs" ? `handoff-${messageLink.id}`
       : messageLink?.kind === "messages" ? messageAnchor(threadId ? "thread" : "channel", linkedMessage.id) : null);
@@ -1373,19 +1380,55 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
     );
   }
 
+  // The directory can supply the destination header while cached messages await
+  // a fresh authorization and reconciliation. Never reuse a previous room's body.
+  const unavailable = status === "unavailable" || resolution?.error === "unavailable";
+  const offline = status === "offline" || resolution?.error === "offline";
+  const destination = !channel && !offline && !unavailable && !sharedLink
+    ? [...channels, ...archivedChannels, ...directMessages].find(({ id }) => id === selectedLocalId) : undefined;
+  const headingRoom = channel ?? destination;
+  const headingDirect = direct ?? destination?.direct;
+  const headingGroup = headingDirect && "participants" in headingDirect ? headingDirect.participants : undefined;
+  const directAvatarId = headingDirect && "peerId" in headingDirect ? headingDirect.avatarId : undefined;
+  const headingForum = forumChannel || destination?.kind === "forum";
+  const privateChannel = !headingDirect && !sharedLink && headingRoom?.visibility === "private";
+  const sharedWith = local.snapshot?.channel.sharedWith ?? destination?.sharedWith;
+  const sharingLabel = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
+    : sharedWith ? `Shared with ${sharedWith}` : "";
+  const hasChannelDetail = !headingDirect && Boolean(headingRoom?.description || sharingLabel);
+  const topicOnOwnRow = phoneLayout && !headingForum && hasChannelDetail;
+  const headerClass = `section-header room-header${topicOnOwnRow ? " room-header-with-topic" : ""}`;
+  const topic = topicOnOwnRow && headingRoom && <ChannelTopicText text={headingRoom.description} context={sharingLabel} className="room-header-topic" preview />;
+  const roomTitle = headingRoom && <div className="section-title">
+    <h1 id="channel-title" className="conversation-title" title={headingRoom.name}
+      tabIndex={-1} ref={conversationHeading}>
+      {headingGroup ? <GroupAvatar /> : headingDirect ? <Avatar name={headingRoom.name} avatarId={directAvatarId} />
+        : sharedLink || sharedWith ? <span className="federated-mark" title="Shared channel"><ChatIcon name="link" />
+          <span className="sr-only">Shared channel </span></span> : privateChannel ? <>
+        <span className="private-lock" aria-hidden="true" title="Private channel" />
+        <span className="sr-only">{headingForum ? "Private forum " : "Private channel "}</span>
+      </> : headingForum ? <span className="federated-mark" title="Forum"><ChatIcon name="messages" />
+        <span className="sr-only">Forum </span></span> : <span className="hash"># </span>}
+      {headingGroup ? <span className="group-conversation-name" title={headingRoom.name}>{headingRoom.name}</span>
+        : <span className="channel-title-name">{headingRoom.name}</span>}
+    </h1>
+    {headingGroup && channel && <GroupParticipants key={headingRoom.id} participants={headingGroup} ownId={user.id}
+      onAddPeople={communityMember ? undefined : (recipients, opener) => openSearch(opener, recipients)} />}
+    {hasChannelDetail && !topicOnOwnRow && <ChannelTopicText text={headingRoom.description} context={sharingLabel} preview />}
+  </div>;
+
   if (!channel || !messages) {
-    const unavailable = status === "unavailable" || resolution?.error === "unavailable";
-    const offline = status === "offline" || resolution?.error === "offline";
     const unavailableMessage = link?.kind === "handoffs" ? "This handoff is unavailable."
       : messageLink ? "This conversation link is unavailable." : sharedLink ? "This shared channel is unavailable." : "This channel is unavailable.";
     return (
       <div className="workspace">
         {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail()}</ResizableColumn>}
         <main className="channel" ref={sidebarSwipeRef}>
-          <header className="section-header">
+          <header className={headerClass}>
             {renderDestinationBack()}
-            <div className="section-title"><h1>{sharedLink ? "Shared channel" : "Channel"}</h1></div>
-            {renderSearchButton()}
+            {roomTitle ?? <div className="section-title"><h1>{sharedLink ? "Shared channel" : "Channel"}</h1></div>}
+            {!headingForum && renderSearchButton()}
+            {topic}
           </header>
           {unavailable ? <div className="connection"><p role="alert">{unavailableMessage}</p>
             <button type="button" className="text-button" onClick={() => selectChannel(directory.defaultChannelId)}>Back to channel</button></div>
@@ -1394,7 +1437,10 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
                 if (resolution?.error === "offline") retryLinkResolution();
                 else refresh();
               }}>Try again</button></div>
-              : <OpeningConversation key={window.location.pathname} />}
+              : <>
+                <div className="conversation-timeline" aria-busy="true"><OpeningConversation key={window.location.pathname} /></div>
+                {destination?.canPost && destination.kind !== "forum" && !destination.archivedAt && <PendingComposer />}
+              </>}
         </main>
         {renderJoinChannel()}
         {renderSearch()}
@@ -1408,7 +1454,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const sharedTimelines = sharedLink ? splitConversationMessages(messages, shared.snapshot?.pending ?? []) : undefined;
   const roots = sharedTimelines?.roots ?? local.snapshot?.page.messages ?? [];
   const pendingRoots = sharedTimelines?.pendingRoots;
-  const parentMessage = sharedTimelines ? roots.find((message) => message.id === threadId) : localThread?.root;
+  const parentMessage = sharedTimelines ? roots.find((message) => message.id === threadId) : localThread?.root ?? openingRoot;
   const threadSupportCase = parentMessage && !parentMessage.deleted ? supportCases.get(parentMessage.id) : undefined;
   const activeReplies = sharedTimelines && parentMessage ? sharedTimelines.replies.get(parentMessage.id) ?? [] : localThread?.page.messages ?? [];
   const followed = localThread?.summary.following ?? false;
@@ -1423,21 +1469,15 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const autoRead = !sharedLink && !unavailableLink && !targetPending && !targetOffline && !searchOpen
     && !accountPanel && !joinOpen && !deleteTarget && !detailsOpen && !activeReactionTarget && !activeProfile && !activeReport
     && !(explicitUnread?.visit === route && explicitUnread.scope === autoReadScope);
-  const sharedWith = local.snapshot?.channel.sharedWith;
   const archived = Boolean(!sharedLink && local.snapshot?.channel.archivedAt);
   const canAskAgent = Boolean(!communityMode && personalAgent.data?.available && !archived);
   const pinsSupported = Boolean(selectedLocalId && !direct && !sharedWith);
   const attachmentChannelId = selectedLocalId;
   const allowAttachments = Boolean(!communityMember && attachmentChannelId && !sharedWith);
-  const sharingLabel = shared.snapshot ? `Shared from ${shared.snapshot.channel.workspaceName}`
-    : sharedWith ? `Shared with ${sharedWith}` : "";
   const channelSharing = shared.snapshot ? "incoming" : sharedWith ? "outgoing" : undefined;
-  const hasChannelDetail = !direct && Boolean(channel.description || sharingLabel);
-  const topicOnOwnRow = phoneLayout && !forumChannel && hasChannelDetail;
   const channelUrl = new URL(chatPath({ kind: sharedLink ? "shared" : "channels", id: channel.id }), publicOrigin).href;
   const conversationName = direct ? channel.name : "#" + channel.name;
   const threadBackScreen = fromSearch ? "Search" : screenBackLabel;
-  const privateChannel = !direct && !sharedLink && channel.visibility === "private";
   const forumDraft = forumChannel ? drafts[draftScope("forum", channel.id)] : undefined;
   const canSearchForumMessages = forumChannel && channel.id === selectedLocalId && visibleChannelIds.has(channel.id);
   const forumComposerOpen = forumComposerChannel === channel.id && canPost && !archived;
@@ -1736,25 +1776,9 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       }}>
       {!phoneLayout && <ResizableColumn pane="sidebar">{renderRail(Boolean(unreadChannel))}</ResizableColumn>}
       <main className="channel" ref={sidebarSwipeRef}>
-        <header className={`section-header room-header${topicOnOwnRow ? " room-header-with-topic" : ""}`}>
+        <header className={headerClass}>
           {renderDestinationBack(!parentMessage)}
-          <div className="section-title">
-            <h1 id="channel-title" className="conversation-title" title={channel.name}
-              tabIndex={-1} ref={conversationHeading}>
-              {groupParticipants ? <GroupAvatar /> : direct ? <Avatar name={channel.name} avatarId={directAvatarId} />
-                : sharedLink || sharedWith ? <span className="federated-mark" title="Shared channel"><ChatIcon name="link" />
-                  <span className="sr-only">Shared channel </span></span> : privateChannel ? <>
-                <span className="private-lock" aria-hidden="true" title="Private channel" />
-                <span className="sr-only">{forumChannel ? "Private forum " : "Private channel "}</span>
-              </> : forumChannel ? <span className="federated-mark" title="Forum"><ChatIcon name="messages" />
-                <span className="sr-only">Forum </span></span> : <span className="hash"># </span>}
-              {groupParticipants ? <span className="group-conversation-name" title={channel.name}>{channel.name}</span>
-                : <span className="channel-title-name">{channel.name}</span>}
-            </h1>
-            {groupParticipants && <GroupParticipants key={channel.id} participants={groupParticipants} ownId={user.id}
-              onAddPeople={communityMember ? undefined : (recipients, opener) => openSearch(opener, recipients)} />}
-            {hasChannelDetail && !topicOnOwnRow && <ChannelTopicText text={channel.description} context={sharingLabel} preview />}
-          </div>
+          {roomTitle}
           {!forumChannel && renderSearchButton("channel")}
           {!direct && <button type="button" className="icon-button" aria-label="Channel details" title="Channel details" aria-haspopup="dialog"
             disabled={!canOpenDetails} ref={channelDetailsButton} onClick={() => setDetailsRoute(route)}><ChatIcon name="info" /></button>}
@@ -1783,7 +1807,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               }}><ChatIcon name="edit" /> Channel settings</button>}
             </>}</ActionMenu>
           </div>}
-          {topicOnOwnRow && <ChannelTopicText text={channel.description} context={sharingLabel} className="room-header-topic" preview />}
+          {topic}
         </header>
         <ChannelActionRibbon key={`actions:${channel.id}`} actions={workflowActions.filter(({ placement }) => placement === "header")} disabled={status !== "online"}
           onSelect={(action, opener) => openWorkflowDialog({ kind: "start", workflowId: action.id }, opener)} />
@@ -1799,7 +1823,7 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
           }}>Dismiss</button>
         </div>}
         {actionError && <p className="connection" role="alert">{actionError}</p>}
-        {targetPending && <OpeningConversation key={window.location.pathname} />}
+        {targetPending && !openingRoot && <OpeningConversation key={window.location.pathname} />}
         {targetOffline && <div className="connection"><p role="alert">Could not load the conversation link.</p>
           <button type="button" className="text-button" onClick={local.refresh}>Try again</button></div>}
         {unavailableLink && (status !== "offline" || !sharedLink) && <div className="connection"><p role="alert">{messageLink?.kind === "handoffs" ? "This handoff is unavailable." : "This conversation link is unavailable."}</p>
@@ -1894,13 +1918,13 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               </div>
               <div className="thread-tools">
                 {!forumChannel && renderSearchButton("thread")}
-                {selectedLocalId && !archived && <button type="button" className="follow-thread" aria-pressed={followed}
+                {!openingRoot && selectedLocalId && !archived && <button type="button" className="follow-thread" aria-pressed={followed}
                   aria-label={followed ? "Following" : "Follow"} title={followed ? "Unfollow thread" : "Follow thread"}
                   disabled={actionsInFlight.includes("follow:" + parentMessage.id)} onClick={() => void runChatAction("follow:" + parentMessage.id,
                     () => api.followThread(parentMessage.id, !followed), { error: "Could not update this thread. Try again.", activity: true })}>
                   <ChatIcon name="bell" /> <span>{followed ? "Following" : "Follow"}</span>
                 </button>}
-                {(canAskAgent || canPinForumPost || canEditForumPostTitle || canEditForumPostTags || (canManageForum && parentMessage.title)
+                {!openingRoot && (canAskAgent || canPinForumPost || canEditForumPostTitle || canEditForumPostTags || (canManageForum && parentMessage.title)
                   || (phoneLayout && canSearchForumMessages)) &&
                   <ActionMenu key={parentMessage.id} kind="thread" openerRef={threadMenuButton}>{(close) => <>
                   {phoneLayout && renderForumMessageSearch(close, threadMenuButton.current)}
@@ -1943,14 +1967,17 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               canManage={Boolean(status === "online" && (threadSupportCase.canManage ?? support.data?.canManage))}
               onTransition={(action) => support.transitionCase(parentMessage.id, action)}
               onSessionExpired={onSignOut} onReload={support.refresh} />}
-            <Timeline key={parentMessage.id} scope="thread" {...outbox.timeline(channel.id, parentMessage.id, activeReplies)}
-              messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
-              threadParent={<Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
+            {/* Mount the final timeline with its real unread anchor once replies arrive. */}
+            <Timeline key={openingRoot ? "loading-" + openingRoot.id : parentMessage.id} scope="thread"
+              {...(!openingRoot && outbox.timeline(channel.id, parentMessage.id, activeReplies))}
+              messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
+              emptyLabel={openingRoot ? <OpeningConversation /> : "No replies yet."}
+              threadParent={<div inert={Boolean(openingRoot)}><Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
                 anchor={messageAnchor("thread", parentMessage.id)} controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)}
                 onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined}
                 onRemoveLinkPreview={selectedLocalId && !archived ? removeLinkPreview : undefined} onOpenChannel={selectChannel}
                 onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}>
-                {renderReactions(parentMessage)}</Message>}
+                {renderReactions(parentMessage)}</Message></div>}
               onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
               autoRead={autoRead && localThread?.page.after === undefined} readPosition={threadReadThrough} readVisit={route} offline={status === "offline"}
               history={timelineHistory("thread")} replyCount={replyCount(parentMessage.id)} calendarDays={calendarDays}
@@ -1961,11 +1988,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined}
               onRemoveLinkPreview={selectedLocalId && !archived ? removeLinkPreview : undefined} onOpenChannel={selectChannel}
               onRead={(through, automatic) => markRead(parentMessage.id, parentMessage.id, through, automatic)} />
-            {channelAgentsAvailable && selectedLocalId && !direct && <ThreadAgentRuns key={`${selectedLocalId}:${parentMessage.id}`}
+            {!openingRoot && channelAgentsAvailable && selectedLocalId && !direct && <ThreadAgentRuns key={`${selectedLocalId}:${parentMessage.id}`}
               channelId={selectedLocalId} threadId={parentMessage.id}
               latestReply={localThread ? `${localThread.summary.replyCount}:${localThread.summary.latest ?? ""}` : parentMessage.id}
               onSessionExpired={onSignOut} />}
-            {composer(parentMessage.id, "Reply to thread", "Reply to thread", "thread-location")}
+            {openingRoot ? <PendingComposer /> : composer(parentMessage.id, "Reply to thread", "Reply to thread", "thread-location")}
           </section>
         </ResizableColumn>
       )}
