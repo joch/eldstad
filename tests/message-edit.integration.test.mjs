@@ -62,7 +62,9 @@ test("editing a reply updates other readers without changing order, read state, 
   assert.ok(Date.parse(edited.editedAt) >= Date.parse(reply.createdAt));
   for (const key of ["id", "threadId", "sequence", "createdAt"]) assert.equal(edited[key], reply[key]);
   assert.equal(after.readPositions[root.id], reply.sequence);
-  assert.deepEqual(after.messages.find(({ id }) => id === reply.id), edited);
+  const { clientSendId, ...publicEdit } = edited;
+  assert.equal(clientSendId, original.idempotencyKey);
+  assert.deepEqual(after.messages.find(({ id }) => id === reply.id), publicEdit);
 
   assert.deepEqual((await change(member, id, reply.id, body, 0)).message, edited, "replaying a successful edit is harmless");
   assert.deepEqual((await change(member, id, reply.id, body, 1)).message, edited, "no-op does not change the edit marker");
@@ -70,7 +72,7 @@ test("editing a reply updates other readers without changing order, read state, 
   assert.equal((await snapshot(owner, id)).cursor, after.cursor, "retries, no-ops, and conflicts do not emit a new event");
 
   const { message: duplicate } = await send(member, id, original);
-  assert.deepEqual(duplicate, { ...edited, clientSendId: original.idempotencyKey });
+  assert.deepEqual(duplicate, edited);
   await json(scoped(chat + "/messages", id), {
     cookie: member, method: "POST", body: { ...original, body: "A different original body" },
   }, 409);
@@ -100,7 +102,7 @@ test("editing a file caption keeps the attachment and requires current private-c
   const { message: cleared } = await change(member, id, message.id, "", 1);
   assert.equal(cleared.body, "");
   assert.deepEqual(cleared.attachments, [attachment]);
-  assert.deepEqual((await send(member, id, original)).message, { ...cleared, clientSendId: original.idempotencyKey });
+  assert.deepEqual((await send(member, id, original)).message, cleared);
   const download = await request(attachmentPath, { cookie: owner });
   assert.equal(download.status, 200);
   assert.equal(await download.text(), "A file kept through editing");

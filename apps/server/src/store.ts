@@ -3808,6 +3808,7 @@ export class ChatStore {
       const forumTags = message.forum_title ? (await tagsForPosts(transaction, channelId, [messageId])).map(({ id, name }) => ({ id, name })) : [];
       return {
         ...withMessageDetails(messageOf(message, chatPerson(user.id, user.name, user.avatarId)), attachments, references),
+        clientSendId: message.idempotency_key,
         ...(reactions.length > 0 && { reactions }),
         ...(forumTags.length && { forumTags }),
       };
