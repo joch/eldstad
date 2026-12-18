@@ -230,7 +230,7 @@ async function serve(config: Config): Promise<void> {
   const attachmentStorage = createAttachmentStorage(process.env);
   const { pool, store, database } = connect(config.connection, config.uploadQuota, Boolean(config.push),
     Boolean(config.nativePush || config.pushRelayUrl));
-  const pushRelay = config.demo ? undefined : new WorkspacePushRelay(database, config.pushRelayUrl, config.origin, config.secret);
+  const pushRelay = config.demo ? undefined : new WorkspacePushRelay(database, config.pushRelayUrl, config.origin, config.secret, startPushWorker);
   const checkForUpdates = createReleaseUpdateCheck(config.version);
   const app = Fastify({
     // Bearer webhook URLs must never be serialized into request logs, even for unmatched routes.
@@ -273,6 +273,11 @@ async function serve(config: Config): Promise<void> {
     if (apiKey) return { ...selected, baseUrl, apiKey };
   };
   let pushWorker: Promise<void> | undefined;
+  function startPushWorker() {
+    if (pushWorker || pushShutdown.signal.aborted) return;
+    pushWorker = runPushWorker(store, config.push, config.nativePush, config.origin, pushShutdown.signal,
+      () => app.log.warn("Could not process pending push notifications"), pushRelay);
+  }
   let agentWorker: Promise<void> | undefined;
   let scheduledChannelAgentWorker: Promise<void> | undefined;
   let personalAgentWorker: Promise<void> | undefined;
@@ -762,10 +767,8 @@ async function serve(config: Config): Promise<void> {
       personalAgentWorker = runPersonalAgentWorker(personalAgents, store, config.secret, config.origin, readPersonalProvider, readPersonalContext,
         agentShutdown.signal, () => app.log.warn("Could not process a personal agent run."));
     }
-    if (config.push || config.nativePush || pushRelay?.configured) {
-      pushWorker = runPushWorker(store, config.push, config.nativePush, config.origin, pushShutdown.signal,
-        () => app.log.warn("Could not process pending push notifications"), pushRelay);
-    }
+    // A new workspace can offer Dash setup without polling the push queue before Connect.
+    if (config.push || config.nativePush || await pushRelay?.hasEnrollment()) startPushWorker();
   } catch (error) {
     await app.close();
     throw error;

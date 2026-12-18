@@ -26,7 +26,10 @@ const secretPattern = /^[A-Za-z0-9_-]{43}$/;
 
 export function readWorkspacePushRelayUrl(env: NodeJS.ProcessEnv): string | undefined {
   const value = env.ELDSTAD_PUSH_RELAY_URL?.trim();
-  if (!value) return;
+  const disabled = env.ELDSTAD_DISABLE_DASH?.trim().toLowerCase();
+  if (disabled === "true") return;
+  if (disabled && disabled !== "false") throw new Error("ELDSTAD_DISABLE_DASH must be true or false.");
+  if (!value) return officialRelayOrigin;
   const url = URL.parse(value);
   if (!url || url.href !== `${url.origin}/` || (url.origin !== officialRelayOrigin
       && !(env.NODE_ENV === "test" && isLoopback(url.hostname) && ["http:", "https:"].includes(url.protocol)))) {
@@ -40,12 +43,19 @@ export class WorkspacePushRelay {
   private readonly encryptionKey: string;
 
   constructor(private readonly db: Database, private readonly relayOrigin: string | undefined,
-    private readonly workspaceOrigin: string, workspaceSecret: string, private readonly fetcher = fetch) {
+    private readonly workspaceOrigin: string, workspaceSecret: string,
+    private readonly onEnrollment: () => void, private readonly fetcher = fetch) {
     this.encryptionKey = createHash("sha256").update("eldstad-workspace-push-relay-v1\0").update(workspaceSecret).digest("base64url");
   }
 
   get configured(): boolean {
     return Boolean(this.relayOrigin);
+  }
+
+  async hasEnrollment(): Promise<boolean> {
+    if (!this.relayOrigin) return false;
+    return Boolean(await this.db.selectFrom("workspace_push_relays").select("instance_id")
+      .where("workspace_origin", "=", this.workspaceOrigin).where("relay_origin", "=", this.relayOrigin).executeTakeFirst());
   }
 
   get bindingOrigins() {
@@ -189,7 +199,7 @@ export class WorkspacePushRelay {
       const row = await this.enrollment(transaction, workspaceId).forNoKeyUpdate().executeTakeFirst();
       if (!row || row.state === "disconnecting") throw new RequestError(503, "The relay is disconnecting. Try again shortly.");
       return this.refreshEnrollment(transaction, row, "PUT");
-    });
+    }).finally(this.onEnrollment); // A committed enrollment needs maintenance even when the first PUT fails.
   }
 
   async dashboardClaim(userId: string): Promise<WorkspacePushRelayClaim> {
@@ -218,7 +228,7 @@ export class WorkspacePushRelay {
     await this.db.transaction().execute(async (transaction) => {
       const { id } = await workspaceForRole(transaction, userId, "owner", { lock: true });
       const row = await this.enrollment(transaction, id).forNoKeyUpdate().executeTakeFirst();
-      if (!row) return;
+      if (!row || !this.configured) return;
       if (!this.sameOrigin(row)) {
         // A restored workspace at a new origin cannot revoke another workspace's enrollment.
         await this.discardEnrollment(transaction, row.instance_id);

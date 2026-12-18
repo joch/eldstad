@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -36,28 +36,32 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function startWorkspace(t, database, config) {
+async function startWorkspace(t, database, config, previous) {
   const probe = createSocket();
-  const port = await listen(probe);
-  await new Promise((resolve) => probe.close(resolve));
+  const port = previous?.port ?? await listen(probe);
+  if (probe.listening) await new Promise((resolve) => probe.close(resolve));
+  const secret = previous?.secret ?? randomBytes(32).toString("hex");
   const origin = `http://127.0.0.1:${port}`;
   const uploads = await mkdtemp(joinPath(tmpdir(), "eldstad-invitation-email-test-"));
   const setupToken = randomBytes(32).toString("hex");
   const child = spawn(process.execPath, [app], {
     env: { PATH: process.env.PATH, NODE_ENV: "test", HOST: "127.0.0.1", PORT: String(port),
       DATABASE_URL: loopback(database, /^postgres(?:ql)?:$/).href, BETTER_AUTH_URL: origin,
-      BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), ELDSTAD_SETUP_TOKEN: setupToken, ELDSTAD_UPLOAD_DIR: uploads, ...config },
+      BETTER_AUTH_SECRET: secret, ELDSTAD_SETUP_TOKEN: setupToken, ELDSTAD_UPLOAD_DIR: uploads, ...config },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let logs = "";
   child.stdout.on("data", (data) => { logs = (logs + data).slice(-12_000); });
   child.stderr.on("data", (data) => { logs = (logs + data).slice(-12_000); });
-  t.after(async () => {
+  async function stop() {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "exit");
       child.kill();
       await exited;
     }
+  }
+  t.after(async () => {
+    await stop();
     await rm(uploads, { recursive: true, force: true });
   });
 
@@ -93,16 +97,23 @@ async function startWorkspace(t, database, config) {
     await wait(100);
   }
   assert.ok(healthy, logs);
-  assert.equal((await json("/api/session")).setupRequired, true, "Use a fresh disposable workspace database");
-  await request("/api/workspace/setup", post({ ...owner, workspaceName: "Test workshop", token: setupToken }), 201);
-  const ownerCookie = await signIn(owner);
-  return { request, json, invite, signIn, join, ownerCookie, logs: () => logs };
+  if (!previous) {
+    assert.equal((await json("/api/session")).setupRequired, true, "Use a fresh disposable workspace database");
+    await request("/api/workspace/setup", post({ ...owner, workspaceName: "Test workshop", token: setupToken }), 201);
+  }
+  const ownerCookie = previous?.ownerCookie ?? await signIn(owner);
+  async function restart(options) {
+    await stop();
+    return startWorkspace(t, database, options, { port, secret, ownerCookie });
+  }
+  return { request, json, invite, signIn, join, ownerCookie, restart, logs: () => logs };
 }
 
 async function startDashFixture(t) {
   let enrollment;
-  const relay = { connected: false, allowed: false, outcome: 200, capabilityChecks: 0, deliveries: [] };
+  const relay = { connected: false, allowed: false, outcome: 200, capabilityChecks: 0, deliveries: [], requests: [] };
   const server = createServer(async (request, response) => {
+    relay.requests.push(request.method);
     const route = /^\/v1\/instances\/([a-f0-9-]+)(.*)$/.exec(request.url);
     const [, id, path] = route ?? [];
     const authorization = request.headers.authorization;
@@ -113,6 +124,10 @@ async function startDashFixture(t) {
       await request.toArray();
       return send({ status: relay.connected ? "connected" : "pending" });
     }
+    if (path === "/dashboard-claim") return send({ code: randomBytes(32).toString("base64url") });
+    if (path === "/pairings") return send({ ticket: randomBytes(32).toString("base64url"),
+      expiresAt: new Date(Date.now() + 300_000).toISOString() });
+    if (path.startsWith("/registrations/") && path.endsWith("/activate")) return send({}, 204);
     if (path !== "/workspace-invitation-email") return send({}, 404);
     if (request.method === "GET") {
       relay.capabilityChecks++;
@@ -210,16 +225,58 @@ test("workspace invitation delivery through Dash is admin-only and never posts d
   });
   const smtpPort = await listen(smtp);
   t.after(() => new Promise((resolve) => smtp.close(resolve)));
-  const workspace = await startWorkspace(t, dashDatabase, { ELDSTAD_PUSH_RELAY_URL: dash.origin,
+  // Keep the official origin in the workspace database across configuration changes.
+  // Intercept fetch in the child before importing the server so no traffic reaches Dash.
+  const redirect = `
+    const original = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      const url = new URL(input);
+      if (url.origin !== "https://dash.eldstad.cloud") throw new Error("Unexpected outbound request");
+      return original(new URL(url.pathname + url.search, "${dash.origin}"), init);
+    };
+  `;
+  const options = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(redirect)}`,
     ELDSTAD_WORKSPACE_INVITE_EMAIL_TRANSPORT: "dash",
-    ELDSTAD_SMTP_URL: `smtp://127.0.0.1:${smtpPort}`, ELDSTAD_EMAIL_FROM: "invites@example.test" });
+    ELDSTAD_SMTP_URL: `smtp://127.0.0.1:${smtpPort}`, ELDSTAD_EMAIL_FROM: "invites@example.test" };
+  const initial = await startWorkspace(t, dashDatabase, options);
+  const auth = { cookie: initial.ownerCookie };
+  const claim = { ...auth, method: "POST", body: {} };
+  const nativePath = "/api/push/native?relay=1";
+  assert.deepEqual(await initial.json(relayPath, auth), { status: "disconnected" });
+  assert.equal((await initial.json(nativePath, auth)).available, false);
+  assert.deepEqual(await initial.json(availabilityPath, auth), { available: false });
+  assert.deepEqual(dash.state.requests, []);
+  assert.match((await initial.json(`${relayPath}/claim`, claim)).url, /^https:\/\/dash\.eldstad\.cloud\/claim#/);
+  assert.equal(dash.state.requests[0], "PUT");
+  dash.state.connected = true;
+  assert.deepEqual(await initial.json(relayPath, auth), { status: "connected" });
+  const legacy = { ...options, ELDSTAD_PUSH_RELAY_URL: "https://dash.eldstad.cloud" };
+  const disabled = await initial.restart({ ...legacy, ELDSTAD_DISABLE_DASH: "true" });
+  const before = dash.state.requests.length;
+  assert.deepEqual(await disabled.json(relayPath, auth), { status: "unavailable" });
+  assert.equal((await disabled.json(nativePath, auth)).available, false);
+  await disabled.request(`${relayPath}/claim`, claim, 503);
+  await disabled.request(relayPath, { ...auth, method: "DELETE" }, 204);
+  assert.equal(dash.state.requests.length, before);
+  const configured = await disabled.restart(legacy);
+  const { accountId } = await configured.json(nativePath, auth);
+  const pair = { accountId, installationId: randomUUID() };
+  const { ticket } = await configured.json("/api/push/native/relay/pair", { ...claim, body: pair });
+  const activation = { ...claim, body: { ...pair, ticket, workspaceId: randomUUID(), registrationId: randomUUID() } };
+  await configured.request("/api/push/native/relay/activate", activation, 204);
+  const workspace = await configured.restart(options);
+  // An idempotent retry checks the saved device binding without reactivating it at Dash.
+  const calls = dash.state.requests.length;
+  await workspace.request("/api/push/native/relay/activate", activation, 204);
+  assert.equal(dash.state.requests.length, calls);
+  assert.deepEqual(await workspace.json(relayPath, auth), { status: "connected" });
+  assert.equal((await workspace.json(nativePath, auth)).transport, "relay");
   const { invite, json, join, ownerCookie, request, signIn } = workspace;
   const { passwordResetByEmail, emailSignup, openSignup } = await json("/api/session");
   assert.deepEqual({ passwordResetByEmail, emailSignup, openSignup },
     { passwordResetByEmail: true, emailSignup: true, openSignup: false });
   await request(availabilityPath, undefined, 401);
   assert.deepEqual(await json(availabilityPath, { cookie: ownerCookie }), { available: false });
-  await connectDash(workspace, dash);
   const denied = await invite("denied@example.test", ownerCookie, true);
   assert.equal(denied.emailDelivery, "unavailable");
   assert.deepEqual(dash.state.deliveries, []);

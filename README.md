@@ -92,7 +92,7 @@ In **Roles**, owners and admins can create a custom role such as Engineering, ch
 
 ### Enable notifications in the official Apple app
 
-Connect your workspace to Eldstad Dash to let members receive mention and channel alerts in the official iPhone, iPad, and Mac apps. Owners verify their email and connect the workspace in Dash. Members turn on **Alerts** on each device. [Set up native push](docs/native-push-relay.md)
+Workspace owners can choose **Settings → Workspace → Notifications → Connect to Dash** without configuring a relay URL. This lets members receive mention and channel alerts in the official iPhone, iPad, and Mac apps. Owners verify their email and connect the workspace in Dash. Members turn on **Alerts** on each device. [Set up native push](docs/native-push-relay.md)
 
 ### Enable Web Push
 
