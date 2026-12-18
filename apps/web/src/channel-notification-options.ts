@@ -14,5 +14,5 @@ export const channelNotificationHints: Record<DefaultChannelMode, string> = {
 
 export function defaultNotificationHint(mode: DefaultChannelMode | null, followedThreads?: boolean) {
   if (mode) return channelNotificationHints[mode];
-  return followedThreads ? "Personal and role mentions, plus replies in followed threads on the web." : "Personal and role mentions.";
+  return followedThreads ? "Personal and role mentions, plus replies in followed threads." : "Personal and role mentions.";
 }

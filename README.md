@@ -92,7 +92,7 @@ In **Roles**, owners and admins can create a custom role such as Engineering, ch
 
 ### Enable notifications in the official Apple app
 
-Workspace owners can choose **Settings → Workspace → Notifications → Connect to Dash** without configuring a relay URL. This lets members receive mention and channel alerts in the official iPhone, iPad, and Mac apps. Owners verify their email and connect the workspace in Dash. Members turn on **Alerts** on each device. [Set up native push](docs/native-push-relay.md)
+Workspace owners can choose **Settings → Workspace → Notifications → Connect to Dash** without configuring a relay URL. This lets members receive alerts for mentions, direct messages, followed replies and channel activity in the official iPhone, iPad, and Mac apps. Owners verify their email and connect the workspace in Dash. Members turn on **Alerts** on each device. [Set up native push](docs/native-push-relay.md)
 
 ### Enable Web Push
 
@@ -303,14 +303,14 @@ Once your operator has configured push, open **Settings → Personal → Notific
 
 In **Settings → Personal → Notifications**, choose **Default channel notifications** for this workspace. The choice follows your account across devices. It leaves device permissions, direct messages, moderation alerts, Activity and unread badges unchanged.
 
-- **Mentions + optional replies** is the starting setting. Personal and role mentions trigger alerts. On Web Push, turn on **Replies in followed threads** to include replies in local threads you follow. This switch starts off. Native Apple push does not send an alert solely because you follow a thread.
+- **Mentions + optional replies** is the starting setting. Personal and role mentions trigger alerts. Turn on **Replies in followed threads** to include replies in local threads you follow. This switch starts off. It applies to Web Push and native Apple alerts.
 - **All messages** includes new posts and replies, including ordinary webhook posts, on Web Push and in the native Apple app.
 - **Mentions only** includes personal and role mentions even if you have enabled followed replies. Other replies are silent.
 - **Muted** turns off channel push.
 
 In **Channel details → Overview → Notifications** on a channel’s home workspace, **Use my defaults** follows the current personal choice. Any other channel choice takes priority until you switch back. Changing the default keeps your followed-thread switch saved for when you return to **Mentions + optional replies**.
 
-A reply that also mentions you sends one notification per device. Web Push previews omit message text and names. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
+A reply that also mentions you sends one notification per device. Web Push previews omit message text and names. In the native Apple app, choose **Show message previews** per device to include encrypted excerpts. Tap a notification to open the exact message or reply through the usual sign-in and access checks.
 
 ## Search
 

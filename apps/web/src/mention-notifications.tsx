@@ -268,8 +268,8 @@ export function MentionNotifications({ userId, signingOut, onSessionExpired }: {
           <span>
             <strong id={fieldId}>{label}</strong>
             <span id={`${fieldId}-hint`} className="notification-preference-hint">
-              {key === "followedThreads" ? "Web only. Applies when you choose “Mentions + optional replies”."
-                : "Applies on devices with notifications turned on."}
+              {key === "followedThreads" ? "Applies to web and native alerts when you choose “Mentions + optional replies”."
+                : "Applies to Web Push only."}
             </span>
           </span>
           <input type="checkbox" role="switch" aria-labelledby={fieldId} aria-describedby={`${fieldId}-hint`}
