@@ -29,7 +29,8 @@ export function CompanySsoAction({ intent, token, challengeToken, name, result, 
     : result !== "failed" ? "" : intent === "join"
     ? "Could not join with your company account. Check your invitation and try again."
     : "Company sign-in didn’t finish. Try again or ask your workspace owner for help.");
-  const label = intent === "test" ? "Test connection" : intent === "link" ? "Connect company account" : "Sign in with company SSO";
+  const label = intent === "test" ? "Test connection" : intent === "link" ? "Connect company account" : intent === "signin"
+    ? `Continue with ${name || "company SSO"}` : "Sign in with company SSO";
 
   useEffect(() => {
     function restore(event: PageTransitionEvent) {
@@ -77,10 +78,10 @@ export function CompanySsoAction({ intent, token, challengeToken, name, result, 
   }
 
   return <div className="sign-in-methods">
-    <button type="button" className={primary ? "primary" : "secondary"} disabled={pending || disabled} onClick={() => void start()}>
+    <button type="button" className={intent === "signin" || primary ? "primary" : "secondary"} disabled={pending || disabled} onClick={() => void start()}>
       {pending ? "Opening sign-in…" : label}
     </button>
-    {name && (intent === "signin" || intent === "join") && <p className="input-hint company-sso-provider">{name}</p>}
+    {name && intent === "join" && <p className="input-hint company-sso-provider">{name}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </div>;
 }

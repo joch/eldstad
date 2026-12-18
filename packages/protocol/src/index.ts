@@ -1259,6 +1259,17 @@ export interface MessageLinkPreviewData {
   kind?: "video";
 }
 
+export type ProviderJoin = {
+  confirmationId: string;
+  provider: "google" | "company";
+  providerName: string;
+  workspaceName: string;
+  email: string;
+  name: string;
+};
+export type ProviderJoinInput = { confirmationId: string; challengeToken?: string };
+export type ProviderJoinResult = { url: string };
+
 export type NativeGoogleStart = { state: string; challenge: string };
 export type NativeGoogleExchange = { code: string; verifier: string };
 export type NativeGoogleResult = { url: string } | { error: string };

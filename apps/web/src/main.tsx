@@ -17,6 +17,7 @@ import { GoogleAction } from "./google-auth";
 import { GuestChat } from "./guest-chat";
 import { GuestInvitation } from "./guest-invites";
 import { browserSupportsPasskeys, loadPasskeyAuth, requirePasskeyResult } from "./passkey-auth";
+import { ProviderJoinConfirmation } from "./provider-join";
 import { PasswordRecovery } from "./password-recovery";
 import { PasswordSecondFactor } from "./password-second-factor";
 import { initializeTimeFormat } from "./time-format";
@@ -199,7 +200,6 @@ function SignIn({ demo, openSignup, passwordSignIn, googleSignIn, passkeySignIn,
         </button>}
         {notice && <p className="input-hint" role="status">{notice}</p>}
         {companySso && <CompanySsoAction intent="signin" name={companySso.name} result={ssoResult}
-          primary={required || (!passwordSignIn && !googleSignIn && !usePasskey)}
           disabled={Boolean(pending) || googlePending} onPendingChange={setSsoPending} />}
         {required && <button className="gate-link sign-in-emergency" type="button" aria-expanded={emergencyOpen}
           aria-controls="sign-in-fallback" disabled={disabled} onClick={() => setEmergencyOpen((open) => !open)}>
@@ -251,6 +251,7 @@ function App() {
   const [companySso, setCompanySso] = useState<CompanySso>();
   const [authReturn, setAuthReturn] = useState<{
     section?: "security" | "signin" | "moderation";
+    providerJoin?: string;
     googleError?: string;
     ssoResult?: CompanySsoResult;
   }>(() => {
@@ -259,6 +260,7 @@ function App() {
     const ssoResult = query.get("sso");
     return {
       section: section === "security" || section === "signin" || section === "moderation" ? section : undefined,
+      providerJoin: query.get("providerJoin") ?? undefined,
       googleError: query.get("googleError") ?? undefined,
       ssoResult: ssoResult === "linked" || ssoResult === "tested" || ssoResult === "failed" || ssoResult === "domain_not_allowed" ? ssoResult : undefined,
     };
@@ -388,6 +390,9 @@ function App() {
       </main>
     );
   }
+  if (!user && !demo && !setupRequired && (authReturn.providerJoin === "google" || authReturn.providerJoin === "company")) {
+    return <ProviderJoinConfirmation provider={authReturn.providerJoin} challengeSiteKey={signupChallengeSiteKey} />;
+  }
   if (agentOAuthRequest !== undefined) {
     if (!agentOAuthRequest || setupRequired || user?.guest) return <main className="gate">
       <section className="sign-in">
@@ -434,7 +439,7 @@ function App() {
     onProfileUpdated={setUser} onSignOut={signedOut} />;
   if (setupRequired) return <WorkspaceOnboarding mode={{ kind: "setup" }}
     onCreated={(email, password) => accountCreated(email, password, true)} />;
-  return <SignIn demo={demo} openSignup={openSignup} passwordSignIn={passwordSignIn} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn}
+  return <SignIn demo={demo} openSignup={openSignup && emailSignup && !companySso?.required} passwordSignIn={passwordSignIn} googleSignIn={googleSignIn} passkeySignIn={passkeySignIn}
     googleError={authReturn.googleError} companySso={companySso} ssoResult={authReturn.ssoResult} notice={notice} onSuccess={setUser} />;
 }
 

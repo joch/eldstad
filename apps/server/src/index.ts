@@ -9,6 +9,7 @@ import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { fromNodeHeaders } from "better-auth/node";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { type Pool } from "pg";
+import { providerJoinPlugin } from "./provider-join.js";
 import { registerActivityRoutes } from "./activity.js";
 import { createAgentEvents } from "./agent-events.js";
 import { agentOAuthAuthorizePath, agentOAuthLoginPath, createAgentOAuthProvider } from "./agent-oauth-provider.js";
@@ -132,7 +133,7 @@ function makeAuth(pool: Pool, config: Config, allowSignUp = false, store?: ChatS
       ...(config.passkeys ? [passkey({ rpID: config.passkeys, rpName: "Eldstad", origin: config.origin,
         authenticatorSelection: { residentKey: "required", userVerification: "required" },
       })] : []),
-      ...(store ? [passwordTwoFactor(store), companyOidcPlugin(store, {
+      ...(store ? [passwordTwoFactor(store), providerJoinPlugin(store, config), companyOidcPlugin(store, {
         ...config, google: Boolean(config.google), passkey: Boolean(config.passkeys),
       })] : []),
     ],
@@ -415,10 +416,14 @@ async function serve(config: Config): Promise<void> {
 
   app.post("/api/auth/sign-in/email", authHandler);
   app.post("/api/auth/sign-out", authHandler);
+  if (!config.demo) {
+    app.get("/api/auth/provider-join", authHandler);
+    app.post("/api/auth/provider-join", authHandler);
+  }
   registerBrowserSecurity(app, store, requireBrowserSession, authHandler,
     { passkeys: Boolean(config.passkeys), google: Boolean(config.google) });
   registerPasswordTwoFactor(app, store, requireBrowserSession, async (request) => Boolean(await currentSession(request)), authHandler, !config.demo);
-  registerGoogleAuth(app, auth, store, config.origin, Boolean(config.google), pool, currentUser, config.signupChallenge);
+  registerGoogleAuth(app, auth, store, config.origin, config.google, pool, currentUser, config.signupChallenge);
   const signInCapabilities = { passkey: Boolean(config.passkeys), google: Boolean(config.google) };
   if (!config.demo) registerCompanyOidc(app, store, { ...config, ...signInCapabilities }, requireBrowserSession, authHandler);
   // Keep native workspace probes and background reads from extending idle sessions.
