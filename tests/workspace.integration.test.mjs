@@ -169,7 +169,9 @@ test("workspace setup, administration, and access revocation", {
   assert.equal(memberChannels.defaultChannelId, ownerChat.channel.id);
   assert.deepEqual(new Set(memberChannels.channels.map(({ id }) => id)), new Set([ownerChat.channel.id, shared.id]));
   const sharedHistory = await json(`/api/chat?channelId=${shared.id}`, { cookie: memberCookie });
-  assert.deepEqual(sharedHistory.messages.find(({ id }) => id === announcement.id), announcement);
+  const { clientSendId: announcementSendId, ...publicAnnouncement } = announcement;
+  assert.ok(announcementSendId);
+  assert.deepEqual(sharedHistory.messages.find(({ id }) => id === announcement.id), publicAnnouncement);
   await expectStatus(`/api/chat?channelId=${privateChannel.id}`, { cookie: memberCookie }, 404);
   const directory = await json(accountsPath, { cookie: ownerCookie });
   const foundMember = directory.members.find(({ email }) => email === member.email);
@@ -493,7 +495,9 @@ test("workspace setup, administration, and access revocation", {
     const after = await snapshot(privateRoom.id, ownerCookie);
     assert.equal(after.channel.canManageSettings, true);
     assert.equal(after.channel.canManageMembers, true);
-    assert.deepEqual(after.messages.find(({ id }) => id === message.id), message);
+    const { clientSendId, ...publicMessage } = message;
+    assert.ok(clientSendId);
+    assert.deepEqual(after.messages.find(({ id }) => id === message.id), publicMessage);
     assert.deepEqual((await snapshot(privateRoom.id, memberCookie)).messages.find(({ id }) => id === message.id), message);
     await transfer(privateRoom.id, memberCookie, foundOwner.id, 403);
 

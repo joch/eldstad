@@ -275,6 +275,11 @@ test("negotiated live updates give concurrent viewers their own thread and react
   const reply = await send(member, channelId, "Live reply", root.id);
   const [ownerReply, memberReply] = await Promise.all([ownerStream.delta(cursor), memberStream.delta(cursor)]);
   assert.equal(ownerReply.cursor, memberReply.cursor);
+  assert.ok(reply.clientSendId);
+  assert.equal(memberReply.messages.find(({ id }) => id === reply.id).clientSendId, reply.clientSendId);
+  assert.equal(ownerReply.messages.find(({ id }) => id === reply.id).clientSendId, undefined);
+  assert.equal((await thread(member, channelId, root.id)).page.messages.at(-1).clientSendId, reply.clientSendId);
+  assert.equal((await thread(owner, channelId, root.id)).page.messages.at(-1).clientSendId, undefined);
   for (const update of [ownerReply, memberReply]) {
     assert.deepEqual(update.created, [reply.id]);
     assert.equal(update.messages.find(({ id }) => id === reply.id)?.body, "Live reply");

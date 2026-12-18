@@ -874,6 +874,8 @@ export interface MessageDecision {
 }
 
 export interface ChatMessage {
+  /** Original idempotency key, visible only to the sender for optimistic delivery reconciliation. */
+  clientSendId?: string;
   decision?: MessageDecision;
   id: string;
   author: ChatAuthor;

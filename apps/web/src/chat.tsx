@@ -30,6 +30,7 @@ import { Message, canChangeMessage, messageAnchor } from "./chat-message";
 import { useChatViewport } from "./chat-viewport";
 import { chatPath, currentRoute, linkedConversation, openModerationEvent, useChannelLinkResolution } from "./chat-navigation";
 import type { ChatHistoryState, ChatLink, ChatRoute } from "./chat-navigation";
+import { useOptimisticSend } from "./use-optimistic-send";
 import { Timeline, splitConversationMessages } from "./chat-timeline";
 import { relativeCalendarDay } from "./clock-format";
 import { canSendDraft, EMPTY_DRAFT, useComposerDrafts } from "./composer-attachments";
@@ -254,6 +255,11 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
   const [actionNotice, setActionNotice] = useState("");
   const [actionsInFlight, setActionsInFlight] = useState<string[]>([]);
   const [explicitUnread, setExplicitUnread] = useState<{ visit: ChatRoute; scope: string }>();
+  const outbox = useOptimisticSend(user, local.snapshot, () => {
+    local.refresh();
+    refreshActivity();
+    if (direct) refreshDirectory();
+  }, onSignOut);
   const outgoing = useRef(new Set<string>());
   const actionRequests = useRef(new Set<string>());
   const backButton = useRef<HTMLButtonElement>(null);
@@ -884,6 +890,14 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
       ...(draft.attachments.length && { attachmentIds: draft.attachments.map(({ id }) => id) }),
       ...(references?.length && { references }),
     };
+    // Keep uploads, federation and sends that open another view on their existing confirmation path.
+    const page = parent ? local.snapshot?.thread?.page : local.snapshot?.page;
+    if (page && page.after === undefined && !sharedLink && !localChannel?.sharedWith && !newForumPost && !draft.attempt && !attempt.attachmentIds
+      && (parent || !references?.some(({ kind }) => kind === "agent"))) {
+      outbox.start(selectedChannelId, attempt);
+      clearDraft(scope);
+      return;
+    }
     outgoing.current.add(scope);
     updateDraft(scope, (previous) => ({ ...previous, attempt, sending: true, error: undefined,
       ...(newForumPost && !draft.attempt && { tagIds: attempt.tagIds }),
@@ -1798,7 +1812,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
             ? roots.at(-1)?.sequence : undefined}
           onToggleComposer={() => setForumComposerChannel(forumComposerOpen ? undefined : channel.id)} onOpen={openThread}
           onRead={(through) => markRead(channel.id, null, through, true)} onSessionExpired={onSignOut} renderReactions={renderReactions} />
-        : <Timeline key={channel.id} scope="channel" messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
+        : <Timeline key={channel.id} scope="channel" {...outbox.timeline(channel.id, null, roots)}
+          messages={roots} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} firstUnread={unreadChannel?.id}
           activeThreadId={parentMessage?.id} calendarDays={calendarDays}
           position={local.position} onPositionChange={selectedLocalId && !localTarget && local.snapshot?.page.after === undefined ? saveChannelPosition : undefined}
           onOpenProfile={openMemberProfile} onSessionExpired={onSignOut}
@@ -1928,7 +1943,8 @@ export function Chat({ user, googleSignIn, passkeySignIn, openSettingsSection, g
               canManage={Boolean(status === "online" && (threadSupportCase.canManage ?? support.data?.canManage))}
               onTransition={(action) => support.transitionCase(parentMessage.id, action)}
               onSessionExpired={onSignOut} onReload={support.refresh} />}
-            <Timeline key={parentMessage.id} scope="thread" messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
+            <Timeline key={parentMessage.id} scope="thread" {...outbox.timeline(channel.id, parentMessage.id, activeReplies)}
+              messages={activeReplies} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} emptyLabel="No replies yet."
               threadParent={<Message message={parentMessage} ownId={user.id} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId}
                 anchor={messageAnchor("thread", parentMessage.id)} controls={(onEdit) => renderMessageControls(parentMessage, onEdit, true)}
                 onSaveEdit={selectedLocalId && !archived ? saveMessageEdit : undefined}

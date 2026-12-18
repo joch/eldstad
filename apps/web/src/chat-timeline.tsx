@@ -12,6 +12,7 @@ import type { TimelinePosition } from "./conversation-cache";
 import { continuesMessageGroup, distanceFromTimelineEnd, observeTimelineViewport } from "./conversation-timeline";
 import "./conversation-timeline.css";
 import { MessageText } from "./message-text";
+import type { OptimisticMessage } from "./optimistic-send";
 import { useTimeFormatters } from "./time-format";
 
 type TimelineHistory = {
@@ -98,6 +99,7 @@ export function Timeline({
   scope, messages, ownId, publicOrigin, attachmentChannelId, firstUnread, onRead, markingRead, emptyLabel, renderActions, renderControls,
   onSaveEdit, onRemoveLinkPreview, onOpenChannel, onOpenProfile, onSessionExpired, pending = [], sharedOffline = false, onRetryDelivery, autoRead, readPosition, readVisit, offline,
   threadParent, activeThreadId, history, replyCount, position, onPositionChange, calendarDays,
+  optimistic = [], onRetrySend, onDiscardSend,
 }: {
   scope: "channel" | "thread";
   messages: ChatMessage[];
@@ -127,6 +129,9 @@ export function Timeline({
   onOpenProfile: OpenMemberProfile;
   onSessionExpired: () => void;
   pending?: FederationPending[];
+  optimistic?: OptimisticMessage[];
+  onRetrySend?: (entry: OptimisticMessage) => void;
+  onDiscardSend?: (entry: OptimisticMessage) => void;
   sharedOffline?: boolean;
   onRetryDelivery?: (id: string, signal: AbortSignal) => Promise<void>;
 }) {
@@ -134,7 +139,13 @@ export function Timeline({
   const { date: formatDate, relativeDate } = useTimeFormatters();
   const jumpButton = useRef<HTMLButtonElement>(null);
   const [showJump, setShowJump] = useState(false);
-  const lastMessage = pending.at(-1)?.idempotencyKey ?? messages.at(-1)?.id;
+  // Keep local sends in the render list only. Placeholder sequences must never advance a read cursor or page boundary.
+  const outgoing: ChatMessage[] = optimistic.map(({ attempt, author, createdAt }) => ({
+    id: `sending-${attempt.idempotencyKey}`, author, createdAt, sequence: 0,
+    body: attempt.body, threadId: attempt.threadId, references: attempt.references,
+  }));
+  const rows = outgoing.length ? [...messages, ...outgoing] : messages;
+  const lastMessage = pending.at(-1)?.idempotencyKey ?? rows.at(-1)?.id;
   const positioned = useRef(false);
   const initialUnread = useRef(firstUnread);
   const initialPosition = useRef(position);
@@ -239,7 +250,7 @@ export function Timeline({
 
   useLayoutEffect(() => {
     if (list.current) updateJump(list.current);
-  }, [messages, pending, updateJump]);
+  }, [messages, pending, optimistic, updateJump]);
 
   useLayoutEffect(() => {
     const element = list.current;
@@ -350,12 +361,13 @@ export function Timeline({
               onClick={(event) => loadHistory("before", event.currentTarget)}>Load earlier {scope === "thread" ? "replies" : "messages"}</button>
           </div>}
           {history?.error && <p className="timeline-history form-error" role="alert">Could not load more history. Try again.</p>}
-          {messages.length === 0 && pending.length === 0 && !history?.earlier && !history?.newer && (
+          {rows.length === 0 && pending.length === 0 && !history?.earlier && !history?.newer && (
             typeof emptyLabel === "string" ? <p className="empty">{emptyLabel}</p> : emptyLabel
           )}
-          {messages.map((message, index) => {
+          {rows.map((message, index) => {
+            const entry = index >= messages.length ? optimistic[index - messages.length] : undefined;
             const date = new Date(message.createdAt);
-            const previous = messages[index - 1];
+            const previous = rows[index - 1];
             const day = date.toDateString();
             const newDay = scope === "channel" && day !== (previous && new Date(previous.createdAt).toDateString());
             const relativeDay = newDay ? relativeCalendarDay(day, calendarDays) : undefined;
@@ -373,12 +385,20 @@ export function Timeline({
                       onClick={() => { if (lastSequence !== undefined) onRead(lastSequence); }}>Mark read</button>
                   </div>
                 )}
-                <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
+                {entry ? <Message message={message} ownId={ownId} publicOrigin={publicOrigin} continuation={continuation}
+                  onOpenProfile={onOpenProfile} onSessionExpired={onSessionExpired} onOpenChannel={onOpenChannel}
+                  controls={() => !entry.error && !entry.confirmedId && <span className="message-controls send-progress" role="status">Sending…</span>}>
+                  {entry.error && <div className="queued-message-status">
+                    <p className="form-error" role="alert">{entry.error}</p>
+                    {onRetrySend && <button type="button" className="text-button" onClick={() => onRetrySend(entry)}>Retry send</button>}
+                    {onDiscardSend && <button type="button" className="text-button" onClick={() => onDiscardSend(entry)}>Discard</button>}
+                  </div>}
+                </Message> : <Message message={message} ownId={ownId} publicOrigin={publicOrigin} attachmentChannelId={attachmentChannelId} anchor={messageAnchor(scope, message.id)}
                   controls={(onEdit) => renderControls?.(message, onEdit)} onSaveEdit={onSaveEdit}
                   onRemoveLinkPreview={onRemoveLinkPreview} onOpenChannel={onOpenChannel}
                   onOpenProfile={onOpenProfile} onSessionExpired={onSessionExpired} continuation={continuation} threadOpen={threadOpen}>
                   {renderActions?.(message)}
-                </Message>
+                </Message>}
               </Fragment>
             );
           })}
