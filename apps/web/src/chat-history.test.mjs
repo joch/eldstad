@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta, reconcileCachedHistory } from "./chat-history.ts";
+import { retainThreadWindow, reusableThreadRoot, applyChannelDelta, findHistoryTarget, localHistoryChanges, mergeHistoryPage, parseChannelDelta, reconcileCachedHistory } from "./chat-history.ts";
 
 const message = (id, sequence, threadId = null, fields = {}) => ({ id, sequence, threadId, body: id, ...fields });
 const root = message("root", 7);
@@ -133,4 +133,44 @@ test("keeps a warm start on the latest page and fills gaps from history when nee
   assert.deepEqual(restored.page.messages, [...messages.slice(1), newest]);
   assert.equal(restored.page.before, messages[1].sequence);
   assert.equal(reconcileCachedHistory(cached, { ...fresh, messages: [], created: [], removed: [messages[0].id] }, "channel", "user"), undefined);
+});
+
+test("only reopen the synchronized latest thread in the same live channel", () => {
+  const snapshot = history();
+  const target = { kind: "threads", id: root.id };
+  assert.equal(reusableThreadRoot(snapshot, true, target), root);
+  assert.equal(reusableThreadRoot(snapshot, false, target), undefined);
+  assert.equal(reusableThreadRoot(snapshot, true, { ...target, id: "other" }), undefined);
+  assert.equal(reusableThreadRoot(snapshot, true, { kind: "messages", id: root.id }), undefined);
+  assert.equal(reusableThreadRoot({ ...snapshot, cursor: 15 }, true, target), undefined);
+  const expanded = history();
+  expanded.thread.page.messages = Array.from({ length: 51 }, (_, i) => message(String(i), i, root.id));
+  assert.equal(reusableThreadRoot(expanded, true), undefined);
+  snapshot.thread.page.after = first.sequence;
+  assert.equal(reusableThreadRoot(snapshot, true, target), undefined);
+});
+
+test("reopening a retained thread reflects live changes and never revives a removed thread", () => {
+  const target = { kind: "threads", id: root.id };
+  const edited = { ...root, body: "edited" };
+  const updated = applyChannelDelta(history(), delta({ messages: [edited] }));
+  assert.equal(reusableThreadRoot(updated, true, target), edited);
+  const removed = applyChannelDelta(history(), delta({ removed: [root.id] }));
+  assert.equal(reusableThreadRoot(removed, true, target), undefined);
+});
+
+test("do not reuse a partial window opened around a linked reply", () => {
+  const snapshot = history();
+  snapshot.thread.page.before = first.sequence;
+  assert.equal(reusableThreadRoot(snapshot, true), undefined);
+});
+
+test("live replies invalidate an oversized hidden thread without truncating an active thread", () => {
+  const snapshot = history();
+  snapshot.thread.page = { before: 10, messages: Array.from({ length: 50 }, (_, i) => message(String(i), i + 10, root.id)) };
+  assert.equal(retainThreadWindow(snapshot, false), snapshot);
+  const updated = applyChannelDelta({ ...snapshot, cursor: 59 }, delta({ from: 59, cursor: 60,
+    messages: [message("latest", 60, root.id)], created: ["latest"] }));
+  assert.equal(retainThreadWindow(updated, false).thread, undefined);
+  assert.equal(retainThreadWindow(updated, true).thread.page.messages.length, 51);
 });

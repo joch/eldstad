@@ -5,6 +5,21 @@ import type { CachedHistory } from "./conversation-cache";
 export type HistoryDirection = "before" | "after";
 const latestPageSize = 50;
 
+// Only the active channel's snapshot receives live edits, removals and read receipts.
+// Never reuse a historical window, a disconnected stream or a different linked target.
+export function reusableThreadRoot(history: ChatHistory | undefined, live: boolean, target?: ConversationHistoryTarget) {
+  const thread = history?.thread;
+  if (!live || !thread || (target && (target.kind !== "threads" || thread.root.id !== target.id)) ||
+    thread.cursor !== history.cursor || thread.page.after !== undefined || thread.page.messages.length > latestPageSize ||
+    (thread.page.before !== undefined && thread.page.messages.length < latestPageSize)) return;
+  return thread.root;
+}
+
+// A closed thread still receives deltas. Release its page as soon as it stops being reusable.
+export function retainThreadWindow(history: ChatHistory, active: boolean): ChatHistory {
+  return active || !history.thread || reusableThreadRoot(history, true) ? history : { ...history, thread: undefined };
+}
+
 export function findHistoryTarget(history: ChatHistory, { kind, id }: ConversationHistoryTarget): ChatMessage | undefined {
   const matches = (message: ChatMessage) => kind === "handoffs" ? message.handoff?.id === id : message.id === id;
   return history.page.messages.find(matches) ?? (history.thread &&

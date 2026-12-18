@@ -31,3 +31,14 @@ export function sendQueue() {
     }
   };
 }
+
+// Keep React's row identity through both HTTP-first and stream-first delivery.
+export function messageRowKey(message: ChatMessage) {
+  return message.clientSendId ? "send:" + message.clientSendId : message.id;
+}
+
+export function replyDivider(count: number, outgoing: OptimisticMessage[]) {
+  const total = count + outgoing.filter(entry => !entry.error).length;
+  if (!total) return outgoing.length ? "Unsent" : undefined;
+  return total === 1 ? "1 reply" : total + " replies";
+}

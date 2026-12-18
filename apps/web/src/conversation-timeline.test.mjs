@@ -141,3 +141,11 @@ test("late cards leave an initial unread marker above the end in place", (t) => 
   resize(600);
   assert.equal(timeline.scrollTop, 720);
 });
+
+test("a queued send stays grouped when the previous send receives a later server timestamp", () => {
+  const saved = message(person("me"), timestamp(10, 15), { clientSendId: "first" });
+  const queued = message(person("me"), timestamp(10, 14), { clientSendId: "second" });
+  assert.equal(continuesMessageGroup(saved, queued, true), true);
+  assert.equal(continuesMessageGroup(saved, queued), false);
+  assert.equal(continuesMessageGroup(saved, { ...queued, createdAt: timestamp(10, 0) }, true), false);
+});
