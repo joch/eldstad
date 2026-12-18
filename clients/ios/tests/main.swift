@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -54,3 +55,25 @@ let invite = "/join#eld_link_" + state
 precondition(workspace.invitationURL(invite)?.absoluteString == "https://chat.example.org" + invite)
 precondition(workspace.invitationURL("//evil.org" + invite) == nil)
 precondition(workspace.notificationURL(invite) == nil)
+
+// Exercise the server's real preview envelopes without using a device keychain or APNs.
+let fixture = try JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as! [String: Any]
+let deviceKey = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(base64Encoded: fixture["key"] as! String)!)
+let alerts = fixture["alerts"] as! [[String: Any]]
+let titles = ["#general", "Direct message", "Thread reply", "Mention"]
+precondition(alerts.count == titles.count * 2)
+for (index, var info) in alerts.enumerated() {
+    let envelope = EncryptedNotificationPreview(info)!
+    let content = try envelope.decrypt(using: deviceKey)
+    precondition(content.title == titles[index / 2] && content.body == "Synthetic 👋")
+    let path: String
+    if let reference = info["reference"] as? String {
+        path = "/native-notifications/" + reference
+        info["reference"] = id
+    } else {
+        path = info["path"] as! String
+        info["path"] = "/messages/" + id
+    }
+    precondition(workspace.notificationURL(path)?.absoluteString == workspace.url.absoluteString + path)
+    precondition((try? EncryptedNotificationPreview(info)!.decrypt(using: deviceKey)) == nil)
+}
