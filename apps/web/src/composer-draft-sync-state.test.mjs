@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { acknowledgeDraft, draftText, reconcileDraft, sameDraftText } from "./composer-draft-sync-state.ts";
+import { acknowledgeDraft, draftConflictChanged, draftText, reconcileDraft, sameDraftText } from "./composer-draft-sync-state.ts";
 
 const old = { text: "Previous draft" };
 const local = { text: "A local edit" };
@@ -38,4 +38,19 @@ test("draft equality ignores field order in references and leaves transient send
   assert.deepEqual(content, { text, references: [reference] });
   assert.ok(sameDraftText(content, { text, references: [{ start: 2, id: "nora", end: 7, kind: "user" }] }));
   assert.ok(!sameDraftText(content, { text, references: [{ ...reference, id: "another" }] }));
+});
+
+test("autosaves are silent while conflict notices render on appearance, update and resolution", () => {
+  const sent = { revision: 2, pending: old };
+  const typing = { ...sent, pending: local };
+  assert.equal(draftConflictChanged(undefined, sent), false);
+  assert.equal(draftConflictChanged(sent, acknowledgeDraft(sent, sent, remote(3, old))), false);
+  assert.equal(draftConflictChanged(typing, acknowledgeDraft(typing, sent, remote(3, old))), false);
+
+  const conflict = reconcileDraft(typing, remote(3, other));
+  const cleared = reconcileDraft(conflict, remote(4, null));
+  assert.equal(draftConflictChanged(typing, conflict), true);
+  assert.equal(draftConflictChanged(conflict, reconcileDraft(conflict, remote(3, other))), false);
+  assert.equal(draftConflictChanged(conflict, cleared), true);
+  assert.equal(draftConflictChanged(cleared, { revision: 4 }), true);
 });
