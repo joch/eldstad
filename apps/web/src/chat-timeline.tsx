@@ -12,6 +12,7 @@ import type { TimelinePosition } from "./conversation-cache";
 import { continuesMessageGroup, distanceFromTimelineEnd, observeTimelineViewport } from "./conversation-timeline";
 import "./conversation-timeline.css";
 import { MessageText } from "./message-text";
+import { messageRowKey, replyDivider } from "./optimistic-send";
 import type { OptimisticMessage } from "./optimistic-send";
 import { useTimeFormatters } from "./time-format";
 
@@ -141,7 +142,7 @@ export function Timeline({
   const [showJump, setShowJump] = useState(false);
   // Keep local sends in the render list only. Placeholder sequences must never advance a read cursor or page boundary.
   const outgoing: ChatMessage[] = optimistic.map(({ attempt, author, createdAt }) => ({
-    id: `sending-${attempt.idempotencyKey}`, author, createdAt, sequence: 0,
+    id: `sending-${attempt.idempotencyKey}`, clientSendId: attempt.idempotencyKey, author, createdAt, sequence: 0,
     body: attempt.body, threadId: attempt.threadId, references: attempt.references,
   }));
   const rows = outgoing.length ? [...messages, ...outgoing] : messages;
@@ -336,7 +337,7 @@ export function Timeline({
     });
   }
 
-  const totalReplies = replyCount ?? messages.length;
+  const divider = replyDivider(replyCount ?? messages.length, optimistic);
 
   return (
     <div className="conversation-timeline">
@@ -354,7 +355,7 @@ export function Timeline({
         <div className="timeline-content">
           {threadParent && <>
             <div className="thread-parent">{threadParent}</div>
-            {totalReplies > 0 && <div className="thread-reply-divider">{totalReplies} {totalReplies === 1 ? "reply" : "replies"}</div>}
+            {divider && <div className="thread-reply-divider">{divider}</div>}
           </>}
           {history?.earlier && <div className="timeline-history">
             <button type="button" className="text-button" disabled={history.busy}
@@ -374,9 +375,9 @@ export function Timeline({
             const dayLabel = newDay ? relativeDay === undefined ? formatDate.format(date) : relativeDate(relativeDay) : undefined;
             const unread = message.id === firstUnread;
             const threadOpen = message.id === activeThreadId;
-            const continuation = !unread && !threadOpen && previous?.id !== activeThreadId && continuesMessageGroup(previous, message);
+            const continuation = !unread && !threadOpen && previous?.id !== activeThreadId && continuesMessageGroup(previous, message, Boolean(entry));
             return (
-              <Fragment key={message.id}>
+              <Fragment key={messageRowKey(message)}>
                 {dayLabel && !unread && <div className="day-divider">{dayLabel}</div>}
                 {unread && (
                   <div className="unread-line">
@@ -387,7 +388,16 @@ export function Timeline({
                 )}
                 {entry ? <Message message={message} ownId={ownId} publicOrigin={publicOrigin} continuation={continuation}
                   onOpenProfile={onOpenProfile} onSessionExpired={onSessionExpired} onOpenChannel={onOpenChannel}
-                  controls={() => !entry.error && !entry.confirmedId && <span className="message-controls send-progress" role="status">Sending…</span>}>
+                  controls={() => <span className="message-controls send-placeholder">
+                    {/* Match the final toolbar, including touch sizes and the hidden reaction picker. */}
+                    <span className="message-action reaction-picker-trigger" aria-hidden="true" />
+                    {scope === "channel" && <span className="message-action" aria-hidden="true" />}
+                    <span className="message-action">
+                      {!entry.error && !entry.confirmedId && <span className="send-progress" role="status">
+                        <ChatIcon name="clock" /><span className="sr-only">Sending…</span>
+                      </span>}
+                    </span>
+                  </span>}>
                   {entry.error && <div className="queued-message-status">
                     <p className="form-error" role="alert">{entry.error}</p>
                     {onRetrySend && <button type="button" className="text-button" onClick={() => onRetrySend(entry)}>Retry send</button>}

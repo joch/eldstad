@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pendingFor, sendQueue } from "./optimistic-send.ts";
+import { pendingFor, sendQueue, replyDivider, messageRowKey } from "./optimistic-send.ts";
 
 test("identical sends reconcile independently whether the stream or POST wins", () => {
   const make = (key) => ({ channelId: "room", attempt: { body: "same", threadId: null, idempotencyKey: key } });
@@ -24,4 +24,17 @@ test("sends in one conversation stay ordered without blocking another conversati
   gate.resolve();
   await Promise.all([first, second]);
   assert.deepEqual(calls, [1, 3, 2]);
+});
+
+test("the first pending reply reserves the divider and keeps its row identity on delivery", () => {
+  const entry = { attempt: { idempotencyKey: "local" } };
+  const saved = { id: "server", clientSendId: "local" };
+  assert.equal(replyDivider(0, [entry]), "1 reply");
+  assert.equal(replyDivider(0, [{ ...entry, confirmedId: saved.id }]), "1 reply");
+  assert.equal(replyDivider(1, []), "1 reply");
+  assert.equal(replyDivider(1, [entry]), "2 replies");
+  assert.equal(replyDivider(0, [{ ...entry, error: "offline" }]), "Unsent");
+  assert.equal(replyDivider(0, []), undefined);
+  assert.equal(messageRowKey(saved), messageRowKey({ id: "placeholder", clientSendId: "local" }));
+  assert.notEqual(messageRowKey(saved), messageRowKey({ id: "local" }));
 });

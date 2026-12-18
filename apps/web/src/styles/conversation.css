@@ -285,8 +285,9 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
   flex: none;
   margin-inline-start: auto;
 }
-.message-controls.send-progress {
-  min-height: 27px;
+.message-controls.send-placeholder { pointer-events: none; }
+.send-progress {
+  display: flex;
   color: var(--quiet);
   font-size: 12px;
   animation: show-send-progress 0.15s ease 0.25s backwards;
@@ -414,12 +415,12 @@ a.message-reference:hover { text-decoration-thickness: 2px; }
 }
 @media (min-width: 681px) and (hover: hover) and (pointer: fine) {
   /* Keep the same footprint on hover so long messages never reflow under the pointer. */
-  .conversation-timeline .message-controls:not(.send-progress) {
+  .conversation-timeline .message-controls:not(.send-placeholder) {
     border-radius: 6px;
     background: var(--surface);
     box-shadow: 0 0 0 1px var(--divider), 0 2px 6px light-dark(#3827190d, #0003);
   }
-  .message:not(:hover):not(:focus-within) .message-controls:not(.send-progress, :has(details[open])) { opacity: 0; }
+  .message:not(:hover):not(:focus-within) .message-controls:not(.send-placeholder, :has(details[open])) { opacity: 0; }
 }
 @media (max-width: 680px), (pointer: coarse) {
   .message-controls > .reaction-picker-trigger { display: none; }

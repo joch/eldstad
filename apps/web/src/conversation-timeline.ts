@@ -7,13 +7,15 @@ function isRegularHumanMessage({ author, deleted, handoff, slack, steeredAgent }
     && (author.kind === undefined || author.kind === "person");
 }
 
-export function continuesMessageGroup(previous: ChatMessage | undefined, message: ChatMessage) {
+export function continuesMessageGroup(previous: ChatMessage | undefined, message: ChatMessage, pending = false) {
   if (!previous || previous.author.id !== message.author.id || previous.threadId !== message.threadId
     || !isRegularHumanMessage(previous) || !isRegularHumanMessage(message)) return false;
   const before = new Date(previous.createdAt);
   const after = new Date(message.createdAt);
   const elapsed = after.getTime() - before.getTime();
-  return elapsed >= 0 && elapsed <= messageGroupInterval && before.toDateString() === after.toDateString();
+  // The queued row uses client time while the prior send may already have a later server timestamp.
+  const interval = pending && previous.clientSendId ? Math.abs(elapsed) : elapsed;
+  return interval >= 0 && interval <= messageGroupInterval && before.toDateString() === after.toDateString();
 }
 
 export function threadReplyPreview(replies: ChatMessage[]) {
