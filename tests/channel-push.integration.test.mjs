@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createECDH, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { createDecipheriv, createPublicKey, diffieHellman, hkdfSync, createECDH, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { connect, migrate } from "../apps/server/dist/store.js";
@@ -11,7 +11,7 @@ const requireServer = createRequire(new URL("../apps/server/package.json", impor
 const fastify = requireServer("fastify");
 const origin = "https://workspace.example";
 
-test("All messages delivers new channel activity through Web Push, direct APNs and Dash", {
+test("Chat notifications through Web Push, direct APNs and Dash", {
   skip: !databaseUrl && "Set ELDSTAD_CHANNEL_PUSH_TEST_DATABASE_URL to a fresh disposable loopback PostgreSQL database.",
 }, async (t) => {
   const database = new URL(databaseUrl);
@@ -45,19 +45,21 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
   };
   await store.subscribePush(recipient.id, browser);
   const token = randomBytes(32).toString("hex");
-  const previewKey = generateKeyPairSync("x25519").publicKey.export({ format: "jwk" }).x;
+  const keys = generateKeyPairSync("x25519");
+  const previewKey = keys.publicKey.export({ format: "jwk" }).x;
   await store.subscribeNativePush(recipient.id, sessionId, { installationId: randomUUID(), token, previewKey });
   const { rows: [{ instance_id: instanceId }] } = await pool.query(
     `insert into workspace_push_relays (workspace_id, workspace_origin, relay_origin, credential, state)
      select workspace_id, $2, 'https://dash.eldstad.cloud', 'fixture-credential', 'connected'
      from channels where id = $1 returning instance_id`, [room.id, origin],
   );
+  const workspaceId = randomUUID();
   const registrationId = randomUUID();
   await pool.query(
     `insert into native_push_subscriptions (user_id, session_id, installation_id,
        relay_instance_id, relay_registration_id, relay_workspace_id, preview_key)
      values ($1, $2, $3, $4, $5, $6, $7)`,
-    [recipient.id, sessionId, randomUUID(), instanceId, registrationId, randomUUID(), Buffer.from(previewKey, "base64url")],
+    [recipient.id, sessionId, randomUUID(), instanceId, registrationId, workspaceId, Buffer.from(previewKey, "base64url")],
   );
 
   const app = fastify();
@@ -95,6 +97,27 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
     return Object.fromEntries(attempts.map(({ transport, ...attempt }) => [transport, attempt]));
   }
 
+  function decrypt({ ephemeralKey, box }, destination, reference, version) {
+    const publicKey = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "X25519", x: ephemeralKey } });
+    const shared = diffieHellman({ privateKey: keys.privateKey, publicKey });
+    const key = hkdfSync("sha256", shared, "", "eldstad-notification-preview-v" + version, 32);
+    const bytes = Buffer.from(box, "base64url");
+    const cipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
+    cipher.setAAD(Buffer.from(destination + "\n" + reference));
+    cipher.setAuthTag(bytes.subarray(-16));
+    return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(12, -16)), cipher.final()]).toString());
+  }
+
+  function checkPreviews({ apns, dash }, messageId, expected) {
+    assert.equal(apns.payload.path, "/messages/" + messageId);
+    assert.equal(dash.payload.kind, "channel");
+    assert.doesNotMatch(JSON.stringify({ apns, dash }), /Johnny|test-channel-push|private update|@Nora|Build /);
+    for (const preview of [
+      decrypt(apns.payload.preview, origin, apns.payload.path, 1),
+      decrypt(dash.payload.preview, workspaceId, dash.payload.reference, 2),
+    ]) assert.deepEqual(preview, expected);
+  }
+
   async function expectChannelAlert(messageId, mentioned = false) {
     const { web, apns, dash } = await drain();
     assert.deepEqual(attempts.map(({ transport }) => transport).sort(), ["apns", "dash", "web"]);
@@ -107,15 +130,17 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
     assert.equal(apns.device, token);
     const { preview: directPreview, readReference, ...applePayload } = apns.payload;
     assert.match(readReference, /^[\da-f-]{36}$/u);
-    assert.equal(Boolean(directPreview), mentioned, "only mentions include an encrypted APNs preview");
+    assert.ok(directPreview);
     assert.deepEqual(applePayload, {
-      aps: { alert: { title: "Eldstad", body: alertText }, sound: "default", "mutable-content": 1 },
+      aps: { alert: { title: "Eldstad", body: mentioned ? alertText : "You have a new message." }, sound: "default", "mutable-content": 1 },
       origin, path,
     });
     assert.equal(dash.target, instanceId);
     const { expiresAt, reference, preview: relayPreview, ...relayPayload } = dash.payload;
     assert.ok(Date.parse(expiresAt) > Date.now());
-    assert.equal(Boolean(relayPreview), mentioned, "only mentions include an encrypted Dash preview");
+    assert.ok(relayPreview);
+    assert.doesNotMatch(JSON.stringify({ apns, dash }), /Johnny|test-channel-push|private update|@Nora|Build /);
+    assert.deepEqual(decrypt(directPreview, origin, path, 1), decrypt(relayPreview, workspaceId, reference, 2));
     assert.deepEqual(relayPayload, { registrationId, eventId: reference, ...(mentioned ? {} : { kind: "channel" }) });
     assert.notEqual(readReference, reference, "native destinations are distinct per device");
     const { rows } = await pool.query(
@@ -130,9 +155,9 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
   assert.deepEqual(await drain(), {}, "default mode skips an ordinary post");
   await store.setThreadFollow(recipient.id, root.id, true);
   await store.setPushPreferences(recipient.id, { followedThreads: true });
-  await post(plain, root.id);
+  const followed = await post(plain, root.id);
   const followedReply = await drain();
-  assert.deepEqual(Object.keys(followedReply), ["web"]);
+  checkPreviews(followedReply, followed.id, { title: "Johnny · #test-channel-push", body: plain.body });
   assert.equal(followedReply.web.payload.kind, "thread");
 
   const setDefault = (defaultChannelMode) => store.setPushPreferences(recipient.id, { defaultChannelMode });
@@ -141,7 +166,7 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
     await post(plain, root.id);
     await setDefault("all");
     const pending = await drain();
-    assert.deepEqual(Object.keys(pending), ["web"], "changing defaults does not promote a queued thread alert");
+    assert.deepEqual(Object.keys(pending).sort(), ["apns", "dash", "web"], "changing defaults does not promote a queued thread alert");
     assert.equal(pending.web.payload.kind, "thread");
     assert.equal(await store.getChannelPushMode(recipient.id, room.id), "default");
     assert.equal((await store.getPushPreferences(author.id)).defaultChannelMode, null);
@@ -184,7 +209,7 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
     assert.deepEqual(await store.getPushPreferences(recipient.id), { defaultChannelMode: null, followedThreads: true });
     await post(plain, root.id);
     const restored = await drain();
-    assert.deepEqual(Object.keys(restored), ["web"]);
+    assert.deepEqual(Object.keys(restored).sort(), ["apns", "dash", "web"]);
     assert.equal(restored.web.payload.kind, "thread");
   });
 
@@ -247,10 +272,68 @@ test("All messages delivers new channel activity through Web Push, direct APNs a
 
   await setDefault("muted");
   const direct = await store.openDirectMessage(author.id, recipient.id);
-  await post(mention, null, direct.id);
+  const dmMessage = await post(mention, null, direct.id);
   const dm = await drain();
-  assert.deepEqual(Object.keys(dm), ["web"]);
+  checkPreviews(dm, dmMessage.id, { title: "Johnny", body: mention.body });
   assert.equal(dm.web.payload.kind, "direct");
+
+  await t.test("native-only workspaces recheck follows, device keys and signed-in sessions", async () => {
+    const native = connect(databaseUrl, undefined, false, true);
+    t.after(() => native.store.close());
+    const send = (channelId, threadId = null, message = plain) =>
+      native.store.post(author, { ...message, threadId, idempotencyKey: randomUUID() }, channelId);
+    await setMode("default");
+    await setDefault(null);
+    await send(room.id, root.id);
+    await store.setThreadFollow(recipient.id, root.id, false);
+    assert.deepEqual(await drain(), {});
+    await store.setThreadFollow(recipient.id, root.id, true);
+    await send(room.id, root.id);
+    await store.setPushPreferences(recipient.id, { followedThreads: false });
+    assert.deepEqual(await drain(), {});
+    await store.setPushPreferences(recipient.id, { followedThreads: true });
+    const third = randomUUID();
+    await pool.query('insert into "user" (id, name, email) values ($1, $2, $3)', [third, "Alex", "alex@example.test"]);
+    await pool.query("insert into workspace_members (workspace_id, user_id, role) select workspace_id, $1, 'member' from channels where id = $2",
+      [third, room.id]);
+    const group = await store.openDirectMessage(author.id, [recipient.id, third]);
+    for (const [channelId, threadId] of [[direct.id, null], [group.id, null], [room.id, root.id]]) {
+      const sent = await send(channelId, threadId);
+      const alerts = await drain();
+      assert.equal(alerts.web, undefined);
+      checkPreviews(alerts, sent.id, { title: channelId === room.id ? "Johnny · #test-channel-push" : "Johnny", body: plain.body });
+      const { rows } = await pool.query("select message_id from workspace_push_relay_destinations where reference = $1",
+        [alerts.dash.payload.reference]);
+      assert.deepEqual(rows, [{ message_id: sent.id }]);
+    }
+
+    // One older client has no preview key. The other opts out while a job is pending.
+    await pool.query("update native_push_subscriptions set preview_key = null where token = $1", [token]);
+    await send(direct.id);
+    const mixed = await drain();
+    assert.equal(mixed.apns.payload.preview, undefined);
+    assert.ok(mixed.dash.payload.preview);
+    await send(room.id, root.id);
+    await pool.query("update native_push_subscriptions set preview_key = null where relay_registration_id = $1", [registrationId]);
+    async function expectGeneric() {
+      const { apns, dash } = await drain();
+      assert.equal(apns.payload.preview, undefined);
+      assert.equal(dash.payload.preview, undefined);
+      assert.doesNotMatch(JSON.stringify({ apns, dash }), /Johnny|test-channel-push|private update|@Nora/);
+    }
+    await expectGeneric();
+    await send(direct.id);
+    await expectGeneric();
+    await send(room.id, null, mention);
+    await expectGeneric();
+    await setMode("all");
+    await send(room.id);
+    await expectGeneric();
+    await send(direct.id);
+    await pool.query('update "session" set "expiresAt" = now() where id = $1', [sessionId]);
+    assert.deepEqual(await drain(), {});
+    await pool.query(`update "session" set "expiresAt" = now() + interval '1 hour' where id = $1`, [sessionId]);
+  });
 
   await setMode("all");
   await store.deleteMessage(author.id, room.id, ordinary.id);

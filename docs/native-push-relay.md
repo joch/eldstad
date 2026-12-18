@@ -1,6 +1,6 @@
 # Native push for self-hosted Eldstad
 
-The official Eldstad app can receive mention alerts from a self-hosted workspace on iPhone, iPad, and Mac. Choose **All messages** in a channel to also receive alerts for its new posts and replies, including incoming webhooks. Eldstad Dash manages the Apple Push Notification service (APNs) credentials and forwards alerts to devices that have opted in to that workspace.
+The official Eldstad app can receive alerts for mentions, direct messages and optionally replies in followed threads from a self-hosted workspace on iPhone, iPad, and Mac. Choose **All messages** in a channel to also receive alerts for its new posts and replies, including incoming webhooks. Eldstad Dash manages the Apple Push Notification service (APNs) credentials and forwards alerts to devices that have opted in to that workspace.
 
 ## Connect your workspace
 
@@ -17,7 +17,7 @@ Keep your workspace session secret stable when restoring the same instance becau
 
 1. Install an official Eldstad build with device verification support. If you’re testing through TestFlight, use the latest build available to you for that device.
 2. Add the workspace to the app and sign in. Choose **Alerts** in the workspace rail, choose **Turn on push**, and allow notifications when prompted. On iPhone, open the workspace rail from **Home** first. Keep Eldstad open until it confirms the device. Repeat for each device and workspace where you want alerts.
-3. To include a short excerpt, sender, and channel in mention alerts, choose **Show message previews** in **Alerts**. Previews are optional and encrypted for the receiving device. Your system notification settings control when a preview appears on a locked device.
+3. To include a short excerpt, sender and (for channel messages) channel name in chat alerts, choose **Show message previews** in **Alerts**. Previews are optional and encrypted for the receiving device. Your system notification settings control when a preview appears on a locked device.
 4. To check delivery, put Eldstad in the background and have a second account mention you. Tap the alert to check that Eldstad opens the matching workspace and message or thread. Use **Alerts** to turn notifications off for this workspace on this device.
 
 On Mac TestFlight build 1.0 (8), enabling message previews can fail while Alerts are on. Dash still sends the generic mention alert. Use a newer signed build with the preview signing fix to test message previews.
@@ -44,7 +44,7 @@ sequenceDiagram
     App->>Relay: Acknowledge the proof using the device receipt
     App->>Workspace: Confirm receipt in the same session
     Workspace->>Relay: Activate that registration
-    Workspace->>Relay: Alert kind, opaque reference, and optional encrypted mention preview
+    Workspace->>Relay: Alert kind, opaque reference, and optional encrypted message preview
     Relay->>Apple: Generic alert with optional ciphertext
     Apple-->>App: Deliver notification
     App->>Workspace: Resolve the reference after a tap
@@ -65,7 +65,7 @@ The workspace checks the active owner session before it requests enrollment from
 - The [workspace push queue](../apps/server/src/store-push.ts) checks that the session and recipient are still eligible before each attempt. Its relay request contains the registration handle, an event ID, a short expiry, and an opaque notification reference.
 - The relay authorizes every send against the instance credential and its active registration. It builds the APNs payload with a generic mention or channel alert, saved-workspace ID, and opaque reference. The relay controls the bundle ID, Apple environment, urgency, and payload size. A workspace can alert only the devices paired with it.
 - The workspace stores the opaque reference with its target message and intended recipient for a short retention window, initially seven days. The app opens the matching saved workspace and resolves the reference through its authenticated session. The workspace rechecks current access and returns an internal message or thread destination. A deleted message, expired link, changed account, or unreachable workspace falls back to opening that workspace with an explanation.
-- When a user opts in to mention previews, the workspace [encrypts the preview using the device’s public key](../apps/server/src/native-push-preview.ts). The relay envelope binds the text to the saved workspace and notification reference. The relay forwards the ciphertext and the notification service extension decrypts it on-device. Ordinary channel alerts always use generic text. Generic alerts remain usable if decryption fails or previews are turned off.
+- When a user opts in to message previews, the workspace [encrypts the preview using the device’s public key](../apps/server/src/native-push-preview.ts). The relay envelope binds the text to the saved workspace and notification reference. The relay forwards the ciphertext and the notification service extension decrypts it on-device. Channel posts, direct messages and followed replies share the same generic alert kind. The encrypted DM title includes only the sender. Generic alerts remain usable if decryption fails or previews are turned off.
 
 ## Privacy, reliability, and abuse limits
 

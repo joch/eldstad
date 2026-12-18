@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { defaultNotificationHint } from "./channel-notification-options.ts";
 
-test("the standard default explains when followed replies add web alerts", () => {
-  assert.match(defaultNotificationHint(null, true), /followed threads on the web/);
+test("the standard default explains when followed replies add alerts", () => {
+  assert.match(defaultNotificationHint(null, true), /followed threads\.$/);
   assert.match(defaultNotificationHint(null, false), /Personal and role mentions/);
   assert.match(defaultNotificationHint(null, undefined), /Personal and role mentions/);
 });

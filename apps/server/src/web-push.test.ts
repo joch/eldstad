@@ -101,7 +101,7 @@ test("moderation Web Push links to the queue without carrying report details", a
   assert.equal(delivered, true);
 });
 
-test("native push sends authorized mentions and channel messages with the verified iOS routing fields", async () => {
+test("native push sends authorized chat messages with the verified iOS routing fields", async () => {
   const origin = "https://eldstad.example";
   const job = {
     id: "41cf32c4-834b-42b4-9391-ca5981168c9f", message_id: "fd9e5554-7b1e-4e17-bd88-9ede8277a702",
@@ -111,7 +111,7 @@ test("native push sends authorized mentions and channel messages with the verifi
   const signal = new AbortController().signal;
   for (const kind of ["mention", "channel", "direct", "thread", "moderation"] as const) {
     const body = kind === "mention" ? "You were mentioned."
-      : kind === "channel" ? "You have a new channel message." : undefined;
+      : kind === "moderation" ? undefined : "You have a new message.";
     let deliveries = 0;
     const processed = await deliverNextPush({
       claimPush: async () => job,

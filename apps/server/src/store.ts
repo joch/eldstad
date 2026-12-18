@@ -3297,7 +3297,7 @@ export class ChatStore {
       const message = await transaction.insertInto("messages").values({ channel_id: grant.id, author_id: user.id,
         body: input.body, idempotency_key: input.idempotencyKey, thread_id: input.threadId, sequence, is_guest: true,
       }).returningAll().executeTakeFirstOrThrow();
-      const threadRecipients = this.pushEnabled && input.threadId
+      const threadRecipients = (this.pushEnabled || this.nativePushEnabled) && input.threadId
         ? await pushStore.threadPushRecipients(transaction, grant.workspace_id, grant.id, input.threadId, user.id) : [];
       await this.recordPost(transaction, grant.id, sequence, message.id, { authorId: user.id, threadRecipients: threadRecipients.map(({ user_id }) => user_id) });
       return project(message);
@@ -3693,13 +3693,13 @@ export class ChatStore {
       let push: TargetedPush = {};
       if (this.pushEnabled || this.nativePushEnabled) {
         let recipients = mentionRecipients;
-        if (this.pushEnabled && directPeerId) recipients = [directPeerId];
-        else if (this.pushEnabled && directGroupIds) {
+        if (directPeerId) recipients = [directPeerId];
+        else if (directGroupIds) {
           const active = await this.activeWorkspaceMembers(transaction, workspaceId)
             .select("person.id").where("person.id", "in", directGroupIds).where("person.id", "!=", user.id).execute();
           recipients = active.map(({ id }) => id);
         }
-        const threadRecipients = this.pushEnabled && !directPeerId && !directGroupIds && input.threadId
+        const threadRecipients = !directPeerId && !directGroupIds && input.threadId
           ? await pushStore.threadPushRecipients(transaction, workspaceId, channelId, input.threadId, user.id)
           : [];
         push = { recipients, threadRecipients: threadRecipients.map(({ user_id }) => user_id) };

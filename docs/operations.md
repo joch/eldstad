@@ -123,6 +123,8 @@ To use the Eldstad-hosted push relay with the official app, follow [Dash enrollm
 
 When releasing native **All messages** support, deploy the Dash relay update before upgrading workspaces that use it. Earlier relays do not accept the channel alert kind. Existing workspace versions can continue sending mention alerts through the updated relay.
 
+For encrypted chat previews, update Dash first, then the workspace. Older channel-capable relays discard the preview and show generic channel text even for DMs and followed replies. The updated relay accepts existing mention and generic channel envelopes. Clients without a preview key continue to receive generic alerts. To roll back, revert the workspace first. No database or device registration changes are required.
+
 Enable native push on a workspace you operate and trust with the APNs key for `cloud.eldstad.app`. Use a production key scoped to that app. Mount the `.p8` file read-only and set these variables in the server container's environment. With Docker Compose, use a workspace-specific override for the mount and variables.
 
 | Variable | Value |
@@ -135,7 +137,7 @@ Allow outbound HTTP/2 over TLS to `api.push.apple.com` on port 443. The official
 
 On the iPhone, sign in to the workspace and choose **Alerts** in the workspace rail. Turn on notifications and allow the system prompt. Have another account mention the tester, check for the generic alert on the locked iPhone, and tap it to open the message. Verify sign-out stops delivery. To test switching, enable alerts in both workspaces, switch to the second workspace, and send a mention from the first.
 
-To test previews, choose **Show message previews** in **Alerts**, send a new mention, and check that the sender, channel, and excerpt appear when iOS permits previews. Choose **Hide message previews** and confirm the next mention shows the generic alert. When signing the app, provision `cloud.eldstad.app.notification-service` on the same Apple Developer team as the app and check that both signed targets have access to the shared preview Keychain group.
+To test previews, choose **Show message previews** in **Alerts**, test a mention, an ordinary post in an **All messages** channel, a DM and a followed reply with **Replies in followed threads** on. Check the sender, excerpt and applicable channel name when iOS permits previews. Tap each alert to verify the exact message or reply. Choose **Hide message previews** and confirm the next mention shows the generic alert. When signing the app, provision `cloud.eldstad.app.notification-service` on the same Apple Developer team as the app and check that both signed targets have access to the shared preview Keychain group.
 
 ## Live chat capacity
 

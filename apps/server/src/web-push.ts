@@ -164,11 +164,13 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
   if (!job) return false;
   const delivery = await store.authorizedPush(job);
   const subscription = delivery?.subscription;
-  const nativeKind = delivery?.kind === "mention" || delivery?.kind === "channel" ? delivery.kind : undefined;
+  // Keep the existing relay contract and keep DMs and replies indistinguishable from channel posts.
+  const nativeKind = delivery?.kind === "mention" ? "mention"
+    : delivery?.kind === "channel" || delivery?.kind === "direct" || delivery?.kind === "thread" ? "channel" : undefined;
   let outcome: PushOutcome = "done";
   if (delivery && subscription && "relayInstanceId" in subscription) {
     if (relay && nativeKind && job.message_id) {
-      const preview = nativeKind === "mention" && subscription.preview
+      const preview = subscription.preview
         && encryptNativePushPreview(subscription.preview, subscription.workspaceId, job.id, "relay");
       try {
         outcome = await relay.deliver(subscription.relayInstanceId, {
@@ -183,10 +185,11 @@ export async function deliverNextPush(store: Pick<ChatStore, "claimPush" | "auth
   } else if (delivery && subscription && "token" in subscription) {
     if (nativeTransport && nativeKind && job.message_id) {
       const path = `/messages/${job.message_id}`;
-      const preview = nativeKind === "mention" && subscription.preview && encryptNativePushPreview(subscription.preview, origin, path);
+      const preview = subscription.preview && encryptNativePushPreview(subscription.preview, origin, path);
+      const body = nativeKind === "mention" ? pushBodies.mention : "You have a new message.";
       const payload = JSON.stringify({
         // The extension also selects the device's alert sound when previews are off.
-        aps: { alert: { title: "Eldstad", body: pushBodies[nativeKind] }, sound: "default", "mutable-content": 1 },
+        aps: { alert: { title: "Eldstad", body }, sound: "default", "mutable-content": 1 },
         origin,
         path,
         readReference: job.id,
