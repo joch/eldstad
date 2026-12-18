@@ -320,7 +320,7 @@ Open **Filters** to narrow results by conversation (**In**), author (**From**), 
 
 ## Images and files
 
-Use **+** in a local channel or direct message to add a photo or file to a message or thread reply. A message can include up to five files of 20 MiB each. Eldstad checks conversation access on every preview and download. An active channel share supports text posts and replies only.
+Use **+** in a local channel or direct message to add a photo, video, or other file to a message or thread reply. A message can include up to five files of 20 MiB each. New MP4, MOV, and WebM videos play inline when your browser supports their codecs. You can always download the original file. Eldstad checks conversation access on every preview and download. An active channel share supports text posts and replies only.
 
 Compose stores files in the `uploads` volume. Back it up alongside PostgreSQL. For direct runs, set `ELDSTAD_UPLOAD_DIR` to a writable persistent directory. The default for direct runs is `./data/uploads`. Set `ELDSTAD_UPLOAD_QUOTA_BYTES` to change the 1 GiB workspace quota. Eldstad clears abandoned uploads after 24 hours.
 

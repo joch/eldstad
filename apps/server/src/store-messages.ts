@@ -80,7 +80,7 @@ export function messageOf(row: MessageRecord, author: ChatAuthor, handoff?: Chat
 export function attachmentOf(row: Pick<AttachmentRow, "id" | "file_name" | "size" | "content_type">): ChatAttachment {
   return {
     id: row.id, name: row.file_name, size: row.size, contentType: row.content_type,
-    preview: row.content_type.startsWith("image/"),
+    preview: /^(image|video)\//.test(row.content_type),
   };
 }
 

@@ -1,7 +1,8 @@
+import { attachmentVideoType } from "./attachment-video.js";
 import { createHash } from "node:crypto";
 import { attachmentMaxBytes, type ChatAttachment, type ChatUser } from "@eldstad/protocol";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { AttachmentStorage } from "./attachment-storage.js";
+import type { AttachmentRange, AttachmentStorage } from "./attachment-storage.js";
 import { RequestError, type ChatStore } from "./store.js";
 
 const attachmentPath = "/api/chat/channels/:channelId/attachments/:attachmentId";
@@ -39,7 +40,7 @@ function contentType(bytes: Buffer) {
   if (prefix.startsWith("GIF87a") || prefix.startsWith("GIF89a")) return "image/gif";
   if (prefix.startsWith("RIFF") && prefix.slice(8, 12) === "WEBP") return "image/webp";
   if (prefix.startsWith("%PDF-")) return "application/pdf";
-  return rawType;
+  return attachmentVideoType(bytes) ?? rawType;
 }
 
 function disposition(inline: boolean, name: string) {
@@ -48,18 +49,40 @@ function disposition(inline: boolean, name: string) {
   return (inline ? "inline" : "attachment") + '; filename="' + fallback + '"; filename*=UTF-8\'\'' + encoded;
 }
 
+// Ignore malformed and multipart ranges. A valid but unsatisfiable range returns 416.
+function videoRange(header: string, size: number): AttachmentRange | undefined | null {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
+  if (!match || (!match[1] && !match[2])) return undefined;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Number(match[2]) : size - 1;
+  if (start >= size) return null;
+  if (end < start) return undefined;
+  return { start, end: Math.min(end, size - 1) };
+}
+
 export async function streamPublishedAttachment(request: FastifyRequest, reply: FastifyReply, storage: AttachmentStorage,
   { attachment, key }: { attachment: ChatAttachment; key: string }, preview: boolean) {
   if (preview && !attachment.preview) throw new RequestError(404, "Resource unavailable.");
+  let range: AttachmentRange | undefined;
+  if (preview && attachment.contentType.startsWith("video/")) {
+    reply.header("Accept-Ranges", "bytes");
+    // No validators are issued for previews, so If-Range always needs the full response.
+    if (request.method === "GET" && request.headers.range && !request.headers["if-range"]) {
+      const requested = videoRange(request.headers.range, attachment.size);
+      if (requested === null) return reply.code(416).header("Content-Range", `bytes */${attachment.size}`).send();
+      range = requested;
+    }
+  }
   let file;
   try {
-    file = await storage.open(key);
+    file = await storage.open(key, range);
   } catch {
     request.log.warn("Could not open a published attachment.");
     throw new RequestError(503, "Could not open the attachment. Try again.");
   }
+  if (range) reply.code(206).header("Content-Range", `bytes ${range.start}-${range.end}/${attachment.size}`);
   return reply.type(preview ? attachment.contentType : rawType)
-    .header("Content-Length", attachment.size)
+    .header("Content-Length", range ? range.end - range.start + 1 : attachment.size)
     .header("Content-Disposition", disposition(preview, attachment.name))
     .header("X-Content-Type-Options", "nosniff")
     .header("Cross-Origin-Resource-Policy", "same-origin")

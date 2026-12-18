@@ -29,7 +29,9 @@ export type Draft = {
 };
 
 export const EMPTY_DRAFT: Draft = { text: "", attachments: [] };
-const PREVIEW_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+const PREVIEW_TYPES = new Set([
+  "image/jpeg", "image/png", "image/gif", "image/webp", "video/mp4", "video/webm", "video/quicktime",
+]);
 const UNCONFIRMED_SEND = "Could not confirm delivery. Retry to send safely.";
 
 type ComposerDrafts = { drafts: Record<string, Draft>; saved: Record<string, string> };

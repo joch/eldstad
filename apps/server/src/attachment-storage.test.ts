@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { createAttachmentStorage } from "./attachment-storage.js";
 
 test("volume uploads replace interrupted writes and removal clears every path for the key", async (t) => {
@@ -39,4 +41,21 @@ test("unsafe object keys and invalid explicit bucket configuration fail", async 
   assert.throws(() => createAttachmentStorage({
     ELDSTAD_S3_BUCKET: "attachments", ELDSTAD_S3_FORCE_PATH_STYLE: "invalid",
   }), /ELDSTAD_S3_FORCE_PATH_STYLE/);
+});
+
+test("S3 requests only the selected bytes and rejects a full object in response", async (t) => {
+  const storage = createAttachmentStorage({ ELDSTAD_S3_BUCKET: "attachments" });
+  t.after(() => storage.close?.());
+  const key = randomUUID();
+  const range = { start: 5, end: 7 };
+  let honorRange = true;
+  t.mock.method(S3Client.prototype, "send", async (command: GetObjectCommand) => {
+    assert.equal(command.input.Range, "bytes=5-7");
+    return honorRange
+      ? { Body: Readable.from("567"), ContentRange: "bytes 5-7/10" }
+      : { Body: Readable.from("0123456789") };
+  });
+  assert.equal((await buffer(await storage.open(key, range))).toString(), "567");
+  honorRange = false;
+  await assert.rejects(storage.open(key, range), /requested range/);
 });

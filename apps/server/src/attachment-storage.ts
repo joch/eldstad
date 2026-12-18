@@ -3,9 +3,11 @@ import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
+export type AttachmentRange = { start: number; end: number };
+
 export interface AttachmentStorage {
   put(key: string, bytes: Buffer): Promise<void>;
-  open(key: string): Promise<Readable>;
+  open(key: string, range?: AttachmentRange): Promise<Readable>;
   delete(key: string): Promise<void>;
   close?(): void;
 }
@@ -36,9 +38,9 @@ class VolumeStorage implements AttachmentStorage {
     }
   }
 
-  async open(key: string) {
+  async open(key: string, range?: AttachmentRange) {
     const file = await open(join(this.directory, checkedKey(key)), "r");
-    return file.createReadStream();
+    return file.createReadStream(range);
   }
 
   async delete(key: string) {
@@ -61,12 +63,19 @@ class BucketStorage implements AttachmentStorage {
     }), { abortSignal: AbortSignal.timeout(S3_TIMEOUT_MS) });
   }
 
-  async open(key: string) {
+  async open(key: string, range?: AttachmentRange) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), S3_TIMEOUT_MS);
     try {
-      const { Body } = await this.client.send(new GetObjectCommand(this.object(key)), { abortSignal: controller.signal });
+      const { Body, ContentRange } = await this.client.send(new GetObjectCommand({
+        ...this.object(key),
+        Range: range && `bytes=${range.start}-${range.end}`,
+      }), { abortSignal: controller.signal });
       if (!(Body instanceof Readable)) throw new Error("Attachment storage returned no download stream.");
+      if (range && !ContentRange?.startsWith(`bytes ${range.start}-${range.end}/`)) {
+        Body.destroy();
+        throw new Error("Attachment storage did not return the requested range.");
+      }
       return Body;
     } finally {
       clearTimeout(timeout);
