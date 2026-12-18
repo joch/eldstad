@@ -382,6 +382,81 @@ test("Google OAuth signs in linked members and enforces workspace signup and inv
   const users = await pool.query('select email from "user"');
   assert.equal(users.rowCount, 6, "Rejected callbacks leave no orphaned workspace accounts");
 
+  const joinPath = "/api/auth/provider-join";
+  async function denied(options) {
+    const response = await request(joinPath, options);
+    assert.ok([400, 401, 403, 404, 409].includes(response.status), `Expected a rejected confirmation, received ${response.status}`);
+    await response.body?.cancel();
+    assert.equal((await session(cookiesFrom(response))).user, null);
+  }
+  async function preview(cookie, identity) {
+    const response = await request(joinPath, { cookie }, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const { confirmationId, ...details } = await response.json();
+    assert.ok(confirmationId);
+    assert.deepEqual(details, { email: identity.email, name: "Google Profile", provider: "google",
+      providerName: "Google", workspaceName: "Google test" });
+    assert.equal((await session(cookie)).user, null);
+    assert.equal((await pool.query('select id from "user" where email = $1', [identity.email])).rowCount, 0);
+    return { confirmationId };
+  }
+  const continueInput = { intent: "signin", returnTo: channelRoute };
+  const outside = await finish(await start(continueInput), profile("outside@gmail.com"));
+  checkError(outside, "domain_not_allowed");
+  await denied({ cookie: outside.cookie });
+  const changing = profile("changing@partners.test", { hd: "partners.test" });
+  const beforeChange = await finish(await start(continueInput), changing);
+  const oldConfirmation = await preview(beforeChange.cookie, changing);
+  await mode("invite", ownerCookie);
+  await denied(post(oldConfirmation, beforeChange.cookie));
+  assert.equal((await pool.query('select id from "user" where email = $1', [changing.email])).rowCount, 0);
+
+  await mode("open", ownerCookie);
+  assert.equal((await session()).passwordSignIn, true);
+  const differentSubject = await finish(await start(continueInput), profile(owner.email));
+  checkError(differentSubject, "link_required");
+  await denied({ cookie: differentSubject.cookie });
+  const unverified = await finish(await start(continueInput), profile("unverified@gmail.com", { email_verified: false }));
+  checkError(unverified);
+  await denied({ cookie: unverified.cookie });
+
+  const expiredIdentity = profile("expired@gmail.com");
+  const expired = await finish(await start(continueInput), expiredIdentity);
+  const expiredConsent = await preview(expired.cookie, expiredIdentity);
+  await pool.query(`update verification set "expiresAt" = now() - interval '1 second' where identifier like 'provider-join:%'`);
+  await denied({ cookie: expired.cookie });
+  await denied(post(expiredConsent, expired.cookie));
+
+  const webIdentity = profile("first-time@gmail.com");
+  const pendingWeb = await finish(await start(continueInput), webIdentity);
+  assert.equal(pendingWeb.redirect.searchParams.get("providerJoin"), "google");
+  assert.ok(!pendingWeb.redirect.href.includes(webIdentity.email));
+  const consent = await preview(pendingWeb.cookie, webIdentity);
+  await denied(post(consent));
+  await denied(post(oldConfirmation, pendingWeb.cookie));
+  const confirm = () => request(joinPath, post(consent, pendingWeb.cookie));
+  const attempts = await Promise.all([confirm(), confirm()]);
+  assert.equal(attempts.filter((response) => response.ok).length, 1, "Only one confirmation may succeed");
+  const completed = attempts.find((response) => response.ok);
+  assert.deepEqual(await completed.json(), { url: channelRoute });
+  assert.equal((await session(cookiesFrom(completed))).user.email, webIdentity.email);
+  await denied(post(consent, pendingWeb.cookie));
+  const repeat = await finish(await start(continueInput), webIdentity);
+  assert.equal(repeat.redirect.pathname + repeat.redirect.search, channelRoute);
+  assert.equal((await session(repeat.cookie)).user.email, webIdentity.email);
+
+  const nativeIdentity = profile("first-time-native@gmail.com");
+  const exchange = await nativeFlow(continueInput, nativeIdentity);
+  const exchanged = await exchange(200);
+  const nativeUrl = new URL((await exchanged.json()).url, origin);
+  assert.equal(nativeUrl.searchParams.get("providerJoin"), "google");
+  const appCookie = cookiesFrom(exchanged);
+  const nativeConsent = await preview(appCookie, nativeIdentity);
+  await exchange(400);
+  const nativeConfirmed = await request(joinPath, post(nativeConsent, appCookie), 200);
+  assert.deepEqual(await nativeConfirmed.json(), { url: channelRoute });
+  assert.equal((await session(cookiesFrom(nativeConfirmed))).user.email, nativeIdentity.email);
+
   const privateChannel = await (await request("/api/chat/channels", post({ name: "guest-review", visibility: "private" }, ownerCookie), 201)).json();
   const guestAccessPath = `/api/chat/channels/${privateChannel.channel.id}/guest-access`;
   const guestIdentity = profile("channel-guest@gmail.com");

@@ -714,6 +714,31 @@ export class ChatStore {
     return signupStore.hasGoogleAccount(this.db, userId);
   }
 
+  previewExternalSignup(input: ExternalWorkspaceAccount) {
+    return signupStore.previewExternalSignup(this.db, input);
+  }
+
+  confirmExternalSignup(input: ExternalWorkspaceAccount, workspaceId: string) {
+    return signupStore.joinWorkspaceWithExternalIdentity(this.db, input, undefined, workspaceId);
+  }
+
+  async saveProviderJoin(key: string, value: string) {
+    await this.db.deleteFrom("verification").where("identifier", "like", "provider-join:%")
+      .where("expiresAt", "<=", sql<Date>`clock_timestamp()`).execute();
+    const id = "provider-join:" + digestSecret(key);
+    await this.db.insertInto("verification").values({ id, identifier: id, value,
+      expiresAt: sql<Date>`clock_timestamp() + interval '5 minutes'` }).execute();
+  }
+
+  async providerJoin(key: string, consume = false) {
+    const id = "provider-join:" + digestSecret(key);
+    const now = sql<Date>`clock_timestamp()`;
+    const row = consume
+      ? await this.db.deleteFrom("verification").where("id", "=", id).where("expiresAt", ">", now).returning("value").executeTakeFirst()
+      : await this.db.selectFrom("verification").select("value").where("id", "=", id).where("expiresAt", ">", now).executeTakeFirst();
+    return row?.value;
+  }
+
   async joinWorkspaceWithExternalIdentity(input: ExternalWorkspaceAccount, token?: string): Promise<string> {
     if (token !== undefined && guestInvitePattern.test(token)) {
       return this.acceptGuestInvitation(token, input, false);

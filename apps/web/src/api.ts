@@ -1,4 +1,5 @@
 import type {
+  ProviderJoin, ProviderJoinInput, ProviderJoinResult,
   NativeGoogleStart, NativeGoogleExchange, NativeGoogleResult,
   ChannelMemberChoice, ChannelPushPreferences, ChannelSettingsInput, ChannelWebhook, ChatChannel, ChatChannelDirectory, ChatChannelDirectoryState, CreateChannelInput,
   ChannelPeople, ChatActivitySummary, ChatAttachment, ChatHistory, ChatHistoryChanges, ChatMessage, ChatPerson, ChatPushConfig, ChatPushSubscription, ChatSearchFilters, ChatSearchResponse, ChatThreadHistory, ChatTypingInput, ChatUser, EditMessageInput, FederationChannel, FederationPending,
@@ -291,6 +292,8 @@ export const api = {
   verifyTwoFactor: (code: string, recovery: boolean) => post(`${twoFactorPath}/${recovery ? "verify-backup-code" : "verify-totp"}`, { code }),
   replaceRecoveryCodes: (password: string) => post<{ backupCodes: string[] }>(`${twoFactorPath}/generate-backup-codes`, { password }),
   disableTwoFactor: (password: string) => post<{ status: true }>(`${twoFactorPath}/disable`, { password }),
+  providerJoin: (signal: AbortSignal) => request<ProviderJoin>("/api/auth/provider-join", { signal }),
+  confirmProviderJoin: (input: ProviderJoinInput) => post<ProviderJoinResult>("/api/auth/provider-join", input),
   exchangeGoogle: (input: NativeGoogleExchange, signal: AbortSignal) =>
     post<NativeGoogleResult>("/api/auth/google/exchange", input, signal),
   startGoogle: (input: GoogleAuthInput & { native?: NativeGoogleStart }, signal: AbortSignal) => post<{ url: string }>("/api/auth/google/start", input, signal),

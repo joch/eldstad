@@ -3,6 +3,7 @@ import { expireCookie, setSessionCookie } from "better-auth/cookies";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { joinCookie, stageProviderJoin } from "./provider-join.js";
 import { discoverOidcProvider, finishOidcAuthorization, normalizeOidcIssuer, startOidcAuthorization } from "./oidc-provider.js";
 import { chatReturnDestination } from "./public-origin.js";
 import type { SignInCapabilities } from "./sign-in-methods.js";
@@ -98,6 +99,7 @@ export function companyOidcPlugin(store: ChatStore, config: Config) {
         }
         const destination = chatReturnDestination(intent === "join" ? undefined : returnTo, config.origin);
         destination.searchParams.delete("sso");
+        destination.searchParams.delete("providerJoin");
         const pending: PendingOidc = { intent, token, revision: provider.revision, nonce: authorization.nonce,
           verifier: authorization.verifier, returnTo: destination.pathname + destination.search,
           ...((intent === "link" || intent === "test") && session && { source: { userId: session.user.id, sessionId: session.session.id } }),
@@ -117,6 +119,7 @@ export function companyOidcPlugin(store: ChatStore, config: Config) {
         if (!raw || !url) throw ctx.redirect("/?sso=failed");
         const pending = JSON.parse(raw) as PendingOidc;
         let result: CallbackResult | undefined;
+        let confirmation: string | undefined;
         try {
           const provider = await store.companyOidc();
           if (!provider || provider.revision !== pending.revision
@@ -132,27 +135,34 @@ export function companyOidcPlugin(store: ChatStore, config: Config) {
             result = pending.intent === "test" ? "tested" : "linked";
           } else {
             let userId;
-            if (pending.intent === "join") {
+            if (pending.intent === "signin") userId = await store.findCompanyOidcUser(provider.id, identity.subject);
+            if (!userId) {
               if (identity.emailVerified !== true && !pending.token?.startsWith("eld_inv_")) throw new Error("Email ownership required.");
               const name = Array.from((identity.name ?? "").replace(/[\p{Cc}\p{Cs}]/gu, "").trim()).slice(0, 80).join("")
                 || Array.from(identity.email.split("@")[0]).slice(0, 80).join("");
-              userId = await store.joinWorkspaceWithExternalIdentity({ name, email: identity.email, subject: identity.subject,
-                providerId: provider.id, revision: provider.revision }, pending.token);
-            } else {
-              userId = await store.findCompanyOidcUser(provider.id, identity.subject);
+              const account = { name, email: identity.email, subject: identity.subject, providerId: provider.id, revision: provider.revision };
+              if (pending.intent === "join") userId = await store.joinWorkspaceWithExternalIdentity(account, pending.token);
+              else if (pending.intent === "signin") {
+                const join = await stageProviderJoin(store, { origin: config.origin }, account, provider.name, pending.returnTo);
+                const cookie = joinCookie(config.origin);
+                ctx.setCookie(cookie.name, join.secret, cookie.options);
+                confirmation = join.url;
+              }
             }
-            if (!userId) throw new Error("This company identity is not connected to a member.");
-            const user = await ctx.context.internalAdapter.findUserById(userId);
-            const session = user && await ctx.context.internalAdapter.createSession(userId, false, { oidcProviderId: provider.id });
-            if (!user || !session || !("oidcProviderId" in session) || session.oidcProviderId !== provider.id) {
-              throw new Error("Could not create a company session.");
+            if (!userId && !confirmation) throw new Error("Company sign-in failed.");
+            if (userId) {
+              const user = await ctx.context.internalAdapter.findUserById(userId);
+              const session = user && await ctx.context.internalAdapter.createSession(userId, false, { oidcProviderId: provider.id });
+              if (!user || !session || !("oidcProviderId" in session) || session.oidcProviderId !== provider.id) {
+                throw new Error("Could not create a company session.");
+              }
+              await setSessionCookie(ctx, { user, session });
             }
-            await setSessionCookie(ctx, { user, session });
           }
         } catch (error) {
           result = error instanceof SignupDomainError ? "domain_not_allowed" : "failed";
         }
-        throw ctx.redirect(callbackDestination(pending, config.origin, result));
+        throw ctx.redirect(confirmation ?? callbackDestination(pending, config.origin, result));
       }),
     },
   };

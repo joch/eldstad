@@ -220,6 +220,7 @@ button:disabled { cursor: default; opacity: .6; }
   .agent-oauth-actions button { padding-inline: 8px; }
 }
 :is(.google-action, .sign-in-methods) { display: grid; gap: 8px; }
+.sign-in-methods button { overflow-wrap: anywhere; }
 .sign-in-method-links { display: grid; justify-items: start; gap: 8px; }
 .google-action-divider { display: flex; align-items: center; gap: 10px; color: var(--quiet); font-size: 12px; }
 .google-action-divider::before, .google-action-divider::after { content: ""; flex: 1; border-top: 1px solid var(--hair); }

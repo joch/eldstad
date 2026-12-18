@@ -12,10 +12,15 @@ if (process.env.ELDSTAD_OIDC_FIXTURE_SECRET) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const originalFetch = globalThis.fetch;
 
-  // Replace only fixture-host requests. The OIDC library still validates the real token and response.
+  // Stub the provider and signup challenge responses. The OIDC library still validates the real token and response.
   globalThis.fetch = async (input, options) => {
     const request = new Request(input, options);
     const url = new URL(request.url);
+    if (url.href === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+      const form = new URLSearchParams(await request.text());
+      assert.equal(form.get("secret"), process.env.ELDSTAD_TURNSTILE_SECRET_KEY);
+      return Response.json({ success: form.get("response")?.startsWith("verified-"), action: "signup", hostname: "127.0.0.1" });
+    }
     if (url.origin !== oidcIssuer) return originalFetch(input, options);
     if (url.pathname === "/.well-known/openid-configuration") {
       assert.equal(request.method, "GET");

@@ -38,6 +38,8 @@ async function startWorkspace(t, database, setupToken, clientSecret) {
       DATABASE_URL: database.href, BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: secret(),
       ELDSTAD_DEMO: "false", ELDSTAD_SETUP_TOKEN: setupToken, ELDSTAD_UPLOAD_DIR: uploads,
       ELDSTAD_OIDC_FIXTURE_SECRET: clientSecret,
+      ELDSTAD_GOOGLE_CLIENT_ID: "mixed-methods.apps.googleusercontent.com", ELDSTAD_GOOGLE_CLIENT_SECRET: secret(),
+      ELDSTAD_TURNSTILE_SITE_KEY: "test-site", ELDSTAD_TURNSTILE_SECRET_KEY: secret(),
     }, stdio: ["ignore", "pipe", "pipe"],
   });
   let logs = "";
@@ -93,7 +95,7 @@ async function navigate(url, headers) {
 
 test("company OIDC verifies identities and enforces optional and required sign-in policy", {
   skip: !databaseSetting && "Set ELDSTAD_OIDC_TEST_DATABASE_URL to a fresh disposable PostgreSQL database on loopback.",
-  timeout: 90_000,
+  timeout: 120_000,
 }, async (t) => {
   const database = new URL(databaseSetting);
   assert.match(database.protocol, /^postgres(?:ql)?:$/);
@@ -121,7 +123,8 @@ test("company OIDC verifies identities and enforces optional and required sign-i
     let response = await send();
     if (response.status === 429) {
       const retryAfter = Number(response.headers.get("x-retry-after") ?? response.headers.get("retry-after"));
-      if (retryAfter > 0 && retryAfter <= 10) {
+      // Exercising all callbacks can fill the 20 starts per minute allowed by the SSO plugin.
+      if (retryAfter > 0 && retryAfter <= (path === startPath ? 60 : 10)) {
         await response.body.cancel();
         await wait(retryAfter * 1_000 + 100);
         response = await send();
@@ -219,7 +222,7 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   await write(policyPath, { cookie: member.cookie }, 403);
   await changePolicy(originalPolicy, member.cookie, 403);
   assert.deepEqual(await policy(ownerCookie), {
-    allowed: originalPolicy, available: { password: true, passkey: false, google: false, companySso: false }, required: false,
+    allowed: originalPolicy, available: { password: true, passkey: false, google: true, companySso: false }, required: false,
   });
   await changePolicy({ password: false, passkey: false, google: false, companySso: false }, ownerCookie, 409);
   await changePolicy({ ...originalPolicy, password: false }, ownerCookie, 409);
@@ -251,7 +254,10 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   assert.equal(tested.redirect.searchParams.get("settings"), "signin");
   assert.equal((await session(tested.cookie)).user.id, ownerId);
   assert.equal((await management(ownerCookie)).provider.tested, true);
-  assert.deepEqual((await session()).companySso, { name, required: false });
+  const mixed = await session();
+  assert.deepEqual(mixed.companySso, { name, required: false });
+  assert.equal(mixed.googleSignIn, true);
+  assert.equal(mixed.passwordSignIn, true);
   assert.equal((await policy(ownerCookie)).available.companySso, true);
   await changePolicy({ ...originalPolicy, password: false }, ownerCookie, 409);
   assert.equal((await status(ownerCookie)).linked, true);
@@ -314,6 +320,8 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   const ownerSso = await finish(await start({ intent: "signin" }), ownerIdentity);
   await write(managementPath, required(ownerSso.cookie, emergency.user.id));
   assert.deepEqual((await session()).companySso, { name, required: true });
+  assert.equal((await session()).googleSignIn, false);
+  await write("/api/auth/google/start", post({ intent: "signin" }), rejectedStatuses);
   assert.equal((await policy(ownerSso.cookie)).required, true);
   await changePolicy(withoutCompany, ownerSso.cookie, 409);
   assert.equal((await management(ownerSso.cookie)).provider.emergencyOwnerId, emergency.user.id);
@@ -329,7 +337,22 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   await write(startPath, post({ intent: "join" }), rejectedStatuses);
   await write("/api/workspace/joining", operation("PATCH", { mode: "domains", allowedDomains: ["team.test"] }, ownerSso.cookie), 204);
   assert.equal((await session()).openSignup, true);
-  const unapprovedCompanyAccount = await finish(await start({ intent: "join" }), {
+  const joinPath = "/api/auth/provider-join";
+  const firstTime = profile("verified@team.test");
+  const pending = await finish(await start({ intent: "signin", returnTo: channel }), firstTime);
+  assert.equal(pending.redirect.searchParams.get("providerJoin"), "company");
+  assert.equal((await session(pending.cookie)).user, null);
+  const { confirmationId, ...preview } = await (await request(joinPath, { cookie: pending.cookie })).json();
+  assert.deepEqual(preview, { provider: "company", providerName: name, workspaceName: "OIDC review",
+    email: firstTime.email, name: firstTime.name });
+  await write(joinPath, post({ confirmationId }, pending.cookie), 403);
+  await write(joinPath, post({ confirmationId, challengeToken: "invalid" }, pending.cookie), 403);
+  assert.equal((await pool.query('select id from "user" where email = $1', [firstTime.email])).rowCount, 0);
+  const confirmed = await request(joinPath, post({ confirmationId, challengeToken: "verified-company" }, pending.cookie));
+  assert.deepEqual(await confirmed.json(), { url: channel });
+  assert.equal((await session(cookiesFrom(confirmed))).user.email, firstTime.email, "Required SSO accepts the confirmed company session");
+
+  const unapprovedCompanyAccount = await finish(await start({ intent: "join", challengeToken: "verified-domain" }), {
     ...profile("new-member@sub.team.test"), email_verified: true,
   });
   assert.equal(unapprovedCompanyAccount.redirect.pathname, "/signup");
@@ -353,6 +376,9 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   assert.equal((await session(survivingPasswordSession)).user.id, member.user.id);
 
   await write(managementPath, { method: "DELETE", cookie: ownerSso.cookie }, 409);
+  const stale = await finish(await start({ intent: "signin" }), profile("rotated@team.test"));
+  const stalePreview = await (await request(joinPath, { cookie: stale.cookie })).json();
+  assert.ok(stalePreview.confirmationId);
   await write(managementPath, operation("PUT", configuration, ownerSso.cookie));
   assert.equal((await management(ownerSso.cookie)).provider.tested, false);
   assert.equal((await session()).companySso, undefined);
@@ -361,8 +387,10 @@ test("company OIDC verifies identities and enforces optional and required sign-i
   assert.equal(retested.redirect.searchParams.get("sso"), "tested");
   assert.deepEqual((await session()).companySso, { name, required: false });
 
+  await write(joinPath, post({ confirmationId: stalePreview.confirmationId, challengeToken: "verified-stale" }, stale.cookie), 403);
+  assert.equal((await pool.query('select id from "user" where email = $1', [stalePreview.email])).rowCount, 0);
   const accounts = await pool.query('select "accessToken", "refreshToken", "idToken" from account where "providerId" <> \'credential\'');
-  assert.equal(accounts.rowCount, 3, "Only explicit links and the admitted member persist a company identity");
+  assert.equal(accounts.rowCount, 4, "Only explicit links and admitted members persist a company identity");
   for (const row of accounts.rows) assert.deepEqual(Object.values(row), [null, null, null]);
 
   const emergencyIdentity = profile(emergency.user.email);

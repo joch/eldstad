@@ -97,7 +97,7 @@ export class SignupDomainError extends RequestError {
 async function selfSignupWorkspace(database: Database, token?: string, lock = false) {
   const link = token === undefined ? undefined : await activeWorkspaceInviteLink(database, token);
   if (token !== undefined && !link) return undefined;
-  const eligible = database.selectFrom("workspaces").select(["id", "signup_mode", "signup_domains"])
+  const eligible = database.selectFrom("workspaces").select(["id", "name", "signup_mode", "signup_domains"])
     .where("demo", "=", false).where("default_channel_id", "is not", null);
   const query = link ? eligible.where("id", "=", link.workspace_id) : eligible.where("signup_mode", "!=", "invite");
   const workspace = await (lock ? query.forUpdate() : query).executeTakeFirst();
@@ -181,10 +181,21 @@ export async function hasGoogleAccount(database: Database, userId: string): Prom
     .where("providerId", "=", "google").executeTakeFirst());
 }
 
-export async function joinWorkspaceWithExternalIdentity(database: Database, input: ExternalWorkspaceAccount, token?: string): Promise<string> {
+export async function previewExternalSignup(database: Database, input: ExternalWorkspaceAccount) {
+  const signup = await selfSignupWorkspace(database);
+  if (!signup) throw invitationUnavailable();
+  const { workspace } = signup;
+  if (!admitsSignupEmail(workspace.signup_mode, workspace.signup_domains, input.email)) throw new SignupDomainError();
+  await ensureSignupMethod(database, workspace.id, input);
+  const existing = await database.selectFrom("user").select("id").where("email", "=", input.email).executeTakeFirst();
+  if (existing) throw invitationUnavailable();
+  return { id: workspace.id, name: workspace.name };
+}
+
+export async function joinWorkspaceWithExternalIdentity(database: Database, input: ExternalWorkspaceAccount, token?: string, expectedWorkspaceId?: string): Promise<string> {
   return database.transaction().execute(async (transaction) => {
     const signup = await selfSignupWorkspace(transaction, token, true);
-    if (!signup) throw invitationUnavailable();
+    if (!signup || (expectedWorkspaceId && signup.workspace.id !== expectedWorkspaceId)) throw invitationUnavailable();
     const { workspace, link } = signup;
     if (!admitsSignupEmail(workspace.signup_mode, workspace.signup_domains, input.email)) throw new SignupDomainError();
     await ensureSignupMethod(transaction, workspace.id, input);

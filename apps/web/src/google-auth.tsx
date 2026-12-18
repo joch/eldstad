@@ -8,7 +8,7 @@ type GoogleIntent = GoogleAuthInput["intent"];
 function googleErrorMessage(error: string | undefined, intent: GoogleIntent) {
   if (!error) return "";
   if (error === "link_required") {
-    return "Sign in with your existing account, then connect Google in Settings under Security.";
+    return "Couldn’t continue with Google. Try another sign-in method or ask a workspace admin for an invitation.";
   }
   if (error === "email_mismatch") return intent === "link"
     ? "Choose a Google account with the same email address as your Eldstad account."
@@ -86,7 +86,7 @@ export function GoogleAction({ intent, token, challengeToken, callbackError, dis
   }
 
   return <div className="google-action">
-    <button type="button" className="secondary" disabled={pending || disabled} onClick={() => void start()}>
+    <button type="button" className={intent === "signin" ? "primary" : "secondary"} disabled={pending || disabled} onClick={() => void start()}>
       {pending ? "Opening Google…" : intent === "link" ? "Connect Google" : "Continue with Google"}
     </button>
     {error && <p className="form-error" role="alert">{error}</p>}

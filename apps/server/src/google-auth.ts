@@ -3,6 +3,8 @@ import type { Account, BetterAuthOptions } from "better-auth";
 import { addOAuthServerContext, APIError, createAuthMiddleware, getOAuthState } from "better-auth/api";
 import { fromNodeHeaders } from "better-auth/node";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { joinCookie, stageProviderJoin } from "./provider-join.js";
+import type { ExternalWorkspaceAccount } from "./store-signup.js";
 import { googleNonce, nativeGoogle } from "./native-google.js";
 import type { Pool } from "pg";
 import type { ChatUser, NativeGoogleStart, NativeGoogleResult } from "@eldstad/protocol";
@@ -13,6 +15,8 @@ import type { SignupChallenge } from "./signup-challenge.js";
 import { guestInvitePattern, RequestError, SignupDomainError, type ChatStore } from "./store.js";
 
 const callbackPath = "/api/auth/callback/google";
+type Callback = { identity?: ExternalWorkspaceAccount };
+const verifiedCallback = new AsyncLocalStorage<Callback>();
 const joinState = new AsyncLocalStorage<{ token?: string }>();
 const invitePattern = /^eld_(?:inv|link|guest)_[A-Za-z0-9_-]{43}$/;
 
@@ -64,8 +68,10 @@ export function googleAuthOptions(config: NonNullable<ReturnType<typeof readGoog
           throw new APIError("FORBIDDEN", { code: "join_unavailable" });
         }
         const join = oauth?.serverContext?.googleJoin as { token?: string } | undefined;
-        if (!join) return undefined;
+        const callback = verifiedCallback.getStore();
+        if (!join && (!callback || oauth?.link)) return undefined;
         if (!("googleOwnsEmail" in profile) || profile.googleOwnsEmail !== true || !validEmail) {
+          if (!join) return undefined;
           throw new APIError("FORBIDDEN", { code: "email_unverified" });
         }
         const googleSubject = "googleSubject" in profile && profile.googleSubject;
@@ -74,13 +80,20 @@ export function googleAuthOptions(config: NonNullable<ReturnType<typeof readGoog
         }
         const name = Array.from((profile.name ?? "").replace(/[\p{Cc}\p{Cs}]/gu, "").trim()).slice(0, 80).join("")
           || Array.from(email.split("@")[0]).slice(0, 80).join("");
+        const identity = { email, name, providerId: "google", subject: googleSubject };
+        if (!join) {
+          // Let Better Auth finish normal sign-in first. Never stage a join on
+          // an invalid OAuth response, a link, or a failed session check.
+          if (callback) callback.identity = identity;
+          return undefined;
+        }
         try {
           if (join.token?.startsWith("eld_inv_") && await store.canJoinWithExternalIdentity(join.token)
               && !await store.canAcceptWorkspaceInvite(join.token, email)) {
             throw new APIError("FORBIDDEN", { code: "email_mismatch" });
           }
           // Let Better Auth issue its usual session after the membership and identity commit.
-          await store.joinWorkspaceWithExternalIdentity({ email, name, providerId: "google", subject: googleSubject }, join.token);
+          await store.joinWorkspaceWithExternalIdentity(identity, join.token);
         } catch (error) {
           if (!(error instanceof RequestError)) throw error;
           throw new APIError("FORBIDDEN", { code: error instanceof SignupDomainError ? "domain_not_allowed" : "join_unavailable" });
@@ -118,16 +131,16 @@ function forwardCookies(response: Response, reply: FastifyReply) {
   if (cookies.length) reply.header("Set-Cookie", cookies);
 }
 
-export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, store: ChatStore, origin: string, enabled: boolean, pool: Pool,
+export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, store: ChatStore, origin: string, google: ReturnType<typeof readGoogleConfig>, pool: Pool,
   currentUser: (request: FastifyRequest) => Promise<ChatUser | null>, signupChallenge?: SignupChallenge) {
   app.get("/api/auth/google/status", async (request) => {
     const user = await currentUser(request);
     if (!user) throw new RequestError(401, "Sign in to continue.");
-    const available = enabled && await store.allowsSignInMethod("google");
+    const available = Boolean(google) && await store.allowsSignInMethod("google");
     return { available, linked: available && await store.hasGoogleAccount(user.id) };
   });
 
-  if (!enabled) return;
+  if (!google) return;
   app.post<{ Body: GoogleStart }>("/api/auth/google/start", {
     bodyLimit: 4_096,
     schema: { body: { type: "object", required: ["intent"], additionalProperties: false, properties: {
@@ -154,6 +167,7 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
 
     const destination = intent === "join" ? new URL("/", origin) : chatReturnDestination(returnTo, origin);
     destination.searchParams.delete("googleError");
+    destination.searchParams.delete("providerJoin");
     const errorURL = intent === "join" ? new URL(token && guestInvitePattern.test(token) ? "/guest-join" : token ? "/join" : "/signup", origin) : destination;
     if (token) errorURL.hash = token;
     const headers = fromNodeHeaders(request.headers);
@@ -185,9 +199,27 @@ export function registerGoogleAuth(app: FastifyInstance, auth: AuthHandler, stor
     headers.delete("content-length");
     headers.delete("content-type");
     const authRequest = new Request(new URL(callback, origin), { headers });
-    const response = await browserSignInMethod.run("google", () => auth.handler(authRequest));
+    const verified: Callback = {};
+    const response = await verifiedCallback.run(verified, () => browserSignInMethod.run("google", () => auth.handler(authRequest)));
     forwardCookies(response, reply);
-    return redirectForCallback(response.headers.get("Location"), origin);
+    const redirect = redirectForCallback(response.headers.get("Location"), origin);
+    const destination = new URL(redirect, origin);
+    const providerError = URL.parse(response.headers.get("Location") ?? "", origin)?.searchParams.get("error");
+    if (!verified.identity || (providerError !== "signup_disabled" && providerError !== "account_not_linked")
+        || destination.searchParams.get("googleError") !== "link_required") {
+      return redirect;
+    }
+    destination.searchParams.delete("googleError");
+    try {
+      const join = await stageProviderJoin(store, { origin, google }, verified.identity, "Google", destination.pathname + destination.search);
+      const cookie = joinCookie(origin);
+      reply.header("Set-Cookie", cookie.name + "=" + join.secret + "; Path=/; HttpOnly; SameSite=Lax; Max-Age="
+        + cookie.options.maxAge + (cookie.options.secure ? "; Secure" : ""));
+      return join.url;
+    } catch (error) {
+      if (!(error instanceof RequestError)) throw error;
+      return error instanceof SignupDomainError ? "/?googleError=domain_not_allowed" : redirect;
+    }
   }
 
   const native = nativeGoogle(app, pool, origin, async (request, reply, callback, userId): Promise<NativeGoogleResult> => {
