@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ComposerDraftContent, SyncedComposerDraft } from "@eldstad/protocol";
 import { api, ApiError } from "./api";
 import type { Draft } from "./composer-attachments";
-import { acknowledgeDraft, draftText, EMPTY_DRAFT_SYNC, reconcileDraft, sameDraftText } from "./composer-draft-sync-state";
+import { acknowledgeDraft, draftConflictChanged, draftText, EMPTY_DRAFT_SYNC, reconcileDraft, sameDraftText } from "./composer-draft-sync-state";
 import type { DraftSyncState } from "./composer-draft-sync-state";
 import { isSyncableDraftScope, parseSavedDraft } from "./composer-draft-storage";
 import { nextPollDelay, startPeriodicPoll } from "./periodic-poll";
@@ -55,25 +55,30 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
   const prefix = `sync:${storagePrefix}`;
   const [initial] = useState(() => restoreSyncStates(prefix, initialDrafts));
   const states = useRef(initial);
-  const [, setVersion] = useState(0);
+  const [, setConflictVersion] = useState(0);
   const wake = useRef<(immediate?: boolean) => void>(null);
   const readDraft = useEffectEvent((scope: string) => getDraft(scope));
   const accept = useEffectEvent((remote: SyncedComposerDraft, sent?: DraftSyncState) => receiveDraft(remote, sent));
   const expireSession = useEffectEvent(onSessionExpired);
 
+  function updateState(scope: string, state: DraftSyncState) {
+    const previous = states.current.get(scope);
+    states.current.set(scope, state);
+    if (draftConflictChanged(previous, state)) setConflictVersion((current) => current + 1);
+  }
+
   function store(scope: string, state: DraftSyncState) {
     const previous = states.current.get(scope);
     if (previous && state.revision === previous.revision && sameDraftText(state.pending, previous.pending)
       && sameDraftText(state.cleared, previous.cleared)
-      && state.conflict?.revision === previous.conflict?.revision) return;
-    states.current.set(scope, state);
+      && !draftConflictChanged(previous, state)) return;
+    updateState(scope, state);
     try {
       const raw = JSON.stringify({ revision: state.revision, pending: state.pending, cleared: state.cleared });
       if (window.localStorage.getItem(prefix + scope) !== raw) window.localStorage.setItem(prefix + scope, raw);
     } catch {
       // The server can still save the current in-memory draft once online.
     }
-    setVersion((current) => current + 1);
   }
 
   function receiveDraft(remote: SyncedComposerDraft, sent?: DraftSyncState, openedFromAgent = false) {
@@ -165,8 +170,7 @@ export function useComposerDraftSync(storagePrefix: string, initialDrafts: Recor
         const previous = states.current.get(scope);
         if (!next || previous && (next.revision < previous.revision || next.revision === previous.revision
           && sameDraftText(next.pending, previous.pending) && sameDraftText(next.cleared, previous.cleared))) return;
-        states.current.set(scope, next);
-        setVersion((current) => current + 1);
+        updateState(scope, next);
         scheduleSave();
       } catch {
         // A later focus or poll will try the server again.
