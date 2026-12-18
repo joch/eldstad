@@ -9,6 +9,12 @@ export type DraftSyncState = {
 
 export const EMPTY_DRAFT_SYNC: DraftSyncState = { revision: 0 };
 
+// Draft text renders through the draft collection. Only the conflict notice
+// depends on sync metadata, so a save acknowledgement needs no editor render.
+export function draftConflictChanged(previous: DraftSyncState | undefined, next: DraftSyncState) {
+  return previous?.conflict?.revision !== next.conflict?.revision;
+}
+
 export function draftText({ text, references }: ComposerDraftContent): ComposerDraftContent | null {
   return text.trim() ? { text, ...(references?.length && { references }) } : null;
 }
